@@ -6,7 +6,6 @@ import {
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorReadSpaceAudienceAction,
 	coordinatorReadTeamRosterAction,
-	type SpaceAccessTarget,
 	type SpaceAudienceEditInput,
 	type SpaceAudiencePreview,
 	type SpaceAudienceView,
@@ -19,8 +18,7 @@ import {
 } from "./coordinator-signed-admin-request.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import type { Database } from "./db.js";
-import { scopeDeviceRefusals } from "./scope-device-admission.js";
-import type { ScopeRefusal } from "./scope-refusal.js";
+import { type RefusedHere, refusedHere } from "./restored-access-local-check.js";
 import {
 	addedPeople,
 	hasSameEntries,
@@ -42,11 +40,6 @@ export interface SpaceAccessContext {
 	readonly target: AccessAdminTarget;
 	/** This device's database, which holds what it refuses. */
 	readonly db: Database;
-}
-
-export interface RefusedHere {
-	readonly deviceId: string;
-	readonly refusals: readonly ScopeRefusal[];
 }
 
 /** Who can get the Space through a Team, now and later. */
@@ -108,18 +101,6 @@ export type SpaceSaveOutcome = { readonly scopeId: string } & (
 	/** An earlier Space wasn't saved. */
 	| { readonly state: "not_started" }
 );
-
-/** Which of these devices this device's own rule keeps out of the Space. */
-export function refusedHere(
-	db: Database,
-	{ scopeId }: SpaceAccessTarget,
-	deviceIds: readonly string[],
-): RefusedHere[] {
-	return deviceIds.flatMap((deviceId) => {
-		const refusals = [...scopeDeviceRefusals(db, { scopeId, deviceId })];
-		return refusals.length > 0 ? [{ deviceId, refusals }] : [];
-	});
-}
 
 /**
  * The devices that the added Teams and people admit, as the coordinator works it out for a Space

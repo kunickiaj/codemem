@@ -233,6 +233,15 @@ function guards(
 	];
 }
 
+/**
+ * The enrollment that signed for attempt `a` is still turned on, in a Team that isn't archived.
+ * Admission reads this before the write. One value: that Team.
+ */
+export const SIGNING_ENROLLMENT_LIVE_SQL = `EXISTS (SELECT 1 FROM enrolled_devices s
+ JOIN groups g ON g.group_id = s.group_id
+ WHERE s.group_id = ? AND s.device_id = a.device_id AND s.public_key = a.public_key
+ AND s.fingerprint = a.fingerprint AND s.enabled = 1 AND g.archived_at IS NULL)`;
+
 // Only coordinators that ran migration 0037 have legacy owner resolutions.
 const NO_OTHER_LEGACY_OWNER: Guard = {
 	sql: `NOT EXISTS (SELECT 1 FROM coordinator_legacy_owner_resolutions o
@@ -429,6 +438,8 @@ export async function readDeviceRebindReceipt(
 
 interface DeviceRebindCommitInput {
 	backend: AuthLinkBackend;
+	/** The Team of the enrollment that signed this request. */
+	signingGroupId: string;
 	coordinatorId: string;
 	attemptId: string;
 	/** Trusted current auth config revision, never a client value. */
@@ -458,11 +469,10 @@ export async function commitDeviceRebind(
 	const scan = await keyAliasScan(backend, row);
 	if (!scan) return { kind: "refused" };
 	const authority = await currentSelfBindAuthority(backend, row, now);
-	const guard = await guardStatement(
-		backend,
-		row,
-		guards(row, now, revision, scan, authority?.snapshot ?? null),
-	);
+	const guard = await guardStatement(backend, row, [
+		...guards(row, now, revision, scan, authority?.snapshot ?? null),
+		{ sql: SIGNING_ENROLLMENT_LIVE_SQL, values: [input.signingGroupId] },
+	]);
 	const bindingId = globalThis.crypto.randomUUID();
 	const writes = statements(row, guard, {
 		now,

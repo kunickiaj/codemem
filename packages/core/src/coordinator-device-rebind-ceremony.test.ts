@@ -560,7 +560,27 @@ function registerReviewFixes(kind: Backend) {
 	});
 }
 
+function registerSigningEnrollment(kind: Backend) {
+	const changes = [
+		["turned off", "UPDATE enrolled_devices SET enabled = 0 WHERE group_id = 'group-a'"],
+		["in an archived Team", "UPDATE groups SET archived_at = 'then' WHERE group_id = 'group-a'"],
+	];
+
+	it.each(changes)("finalizes nothing once the signing enrollment is %s", async (_name, change) => {
+		const f = await rebindCeremonyFixture(kind);
+		const { completionSecret } = await throughConfirm(f);
+		// Admission, which reads the enrollment, has passed by now.
+		f.db.exec(change as string);
+
+		const result = await f.ceremony.finalize(finalizeInput(f, completionSecret));
+
+		expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+		expect(identities(f)).toEqual([null, CURRENT]);
+	});
+}
+
 describe.each(["SQLite", "D1"] as const)("%s device rebind ceremony", (kind) => {
+	registerSigningEnrollment(kind);
 	registerCeremony(kind);
 	registerRefusals(kind);
 	registerSelfBind(kind);

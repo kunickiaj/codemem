@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BetterSqliteCoordinatorStore, fingerprintPublicKey } from "@codemem/core";
+import { BetterSqliteCoordinatorStore, fingerprintPublicKey, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildCoordinatorCommand } from "./coordinator.js";
 
@@ -20,6 +20,7 @@ beforeEach(async () => {
 	vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network forbidden")));
 	directory = mkdtempSync(join(tmpdir(), "codemem-cli-enable-"));
 	path = join(directory, "coordinator.sqlite");
+	vi.stubEnv("CODEMEM_DB", join(directory, "device.sqlite"));
 	store = new BetterSqliteCoordinatorStore(path);
 	await store.createGroup(groupId);
 	await store.enrollDevice(groupId, { deviceId, publicKey, fingerprint: "fixture" });
@@ -35,6 +36,7 @@ afterEach(async () => {
 		process.exitCode = exitCode;
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
 	}
 });
 
@@ -147,4 +149,32 @@ it("does not turn a device on by approving its join request, and says how to", a
 
 	expect(await store.getEnrollment(groupId, deviceId)).toBeNull();
 	expect(await store.listJoinRequests(groupId)).toMatchObject([{ status: "pending" }]);
+});
+
+it("says that it couldn't check when this device has no sharing records", async () => {
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+	expect(await enable()).toMatchObject({ ok: true });
+
+	expect(stderr.mock.calls.join("")).toContain("no sharing records");
+});
+
+it("leaves a device off while this device refuses it a Space", async () => {
+	await store.createScope({ scopeId: "space-1", label: "Engineering", groupId });
+	await store.setDeviceEnabled(groupId, deviceId, true);
+	await store.grantScopeMembership({ effectId: "grant", scopeId: "space-1", deviceId, groupId });
+	await store.setDeviceEnabled(groupId, deviceId, false);
+	const device = new MemoryStore(join(directory, "device.sqlite"));
+	device.db
+		.prepare(`INSERT INTO recipient_policy_deny_overlays(canonical_project_identity, scope_id,
+		 device_id, generation, reason_code, created_at, updated_at)
+		 VALUES ('project', 'space-1', ?, 1, 'revoked', 'then', 'then')`)
+		.run(deviceId);
+	device.close();
+
+	expect(await enable()).toMatchObject({
+		error: "device_refused_here",
+		message: expect.stringContaining('Space "Engineering" (space-1)'),
+	});
+	expect(await store.getEnrollment(groupId, deviceId, true)).toMatchObject({ enabled: 0 });
 });
