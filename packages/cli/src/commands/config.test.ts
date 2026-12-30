@@ -231,6 +231,38 @@ it("says that a new coordinator address removed the admin secret", async () => {
 	}
 });
 
+it("answers config workspace --json with the updated settings only", async () => {
+	const tmpHome = mkdtempSync(join(tmpdir(), "codemem-config-answer-"));
+	vi.stubEnv("HOME", tmpHome);
+	const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+	const configPath = join(tmpHome, ".codemem", "workspaces", "pilot-8", "config", "codemem.json");
+	mkdirSync(dirname(configPath), { recursive: true });
+	const saved = {
+		sync_coordinator_admin_secret: "test-admin-secret",
+		sync_coordinator_invite_token_key: "test-token-key",
+		observer_headers: { authorization: "test-header" },
+		observer_model: "gpt-5.1",
+	};
+	writeFileSync(configPath, JSON.stringify(saved));
+	try {
+		await configCommand.parseAsync(["workspace", "pilot-8", "--enable-sync", "--json"], {
+			from: "user",
+		});
+
+		expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0])).config).toEqual({
+			sync_enabled: true,
+		});
+		expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({
+			...saved,
+			sync_enabled: true,
+		});
+	} finally {
+		logSpy.mockRestore();
+		vi.unstubAllEnvs();
+		rmSync(tmpHome, { recursive: true, force: true });
+	}
+});
+
 it.each([
 	{ next: "https://other.example.test", json: false, warned: true },
 	{ next: "https://other.example.test", json: true, warned: true },
