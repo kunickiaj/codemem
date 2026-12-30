@@ -209,6 +209,51 @@ stores("says before an exclusion is committed that it ends access", async (fixtu
 	);
 });
 
+stores("adds a device back to the Space that the request names", async (fixture) => {
+	const { candidate, send, members } = fixture;
+	await nameTeam(fixture);
+	const save = async (edit: object) => {
+		const { body } = await send("POST", edit, PREVIEW);
+		return send("POST", saveOf(edit, body.digest), SAVE);
+	};
+	const edit = editOf(fixture);
+	const without = edit.device_choices.map((choice) => ({ ...choice, decision: "excluded" }));
+	expect(await save(edit)).toMatchObject({ status: 200 });
+	expect(await save({ ...edit, revision: 1, device_choices: without })).toMatchObject({
+		status: 200,
+		body: { scopes: [{ loses: [candidate.deviceId] }] },
+	});
+
+	const again = { ...edit, revision: 2 };
+	const known = (await send("POST", again, PREVIEW)).body.scopes[0];
+	expect(known).toMatchObject({ gains: [], stays_removed: [candidate.deviceId] });
+	for (const name of ["returning", "can_return"]) expect(known).not.toHaveProperty(name);
+
+	const facts = {
+		device_id: candidate.deviceId,
+		identity_id: "person-c",
+		key_fingerprint: candidate.fingerprint,
+		reasons: [{ entry_kind: "team", entry_id: TEAM, problem: "device_excluded" }],
+	};
+	const unnamed = await send("POST", { ...again, returning_devices: [] }, PREVIEW);
+	expect(unnamed.body.scopes).toMatchObject([{ gains: [], returning: [], can_return: [facts] }]);
+	const wrong = [{ scope_id: "elsewhere", device_id: candidate.deviceId }];
+	expect(await send("POST", { ...again, returning_devices: wrong }, PREVIEW)).toMatchObject({
+		status: 409,
+		body: {
+			error: "device_not_returnable",
+			scope_id: "elsewhere",
+			subject_id: candidate.deviceId,
+		},
+	});
+	const named = [{ scope_id: SPACE, device_id: candidate.deviceId }];
+	expect(await save({ ...again, returning_devices: named })).toMatchObject({
+		status: 200,
+		body: { scopes: [{ gains: [candidate.deviceId], returning: [facts], can_return: [] }] },
+	});
+	expect(members()).toEqual(["candidate active", "member revoked"]);
+});
+
 stores("answers each refusal with its status and details, and changes nothing", async (fixture) => {
 	const { send, members, db } = fixture;
 	const edit = editOf(fixture);
@@ -334,6 +379,10 @@ stores("refuses a request of another form", async (fixture) => {
 		withChoice({ ...choice, ownership_binding_id: null }),
 		withChoice({ ...choice, key_fingerprint: 1 }),
 		withChoice({ ...choice, decision: "maybe" }),
+		...[null, {}, ["a"], [{ scope_id: SPACE }], [{ scope_id: SPACE, device_id: 1 }]].map(
+			(returning_devices) => ({ ...edit, returning_devices }),
+		),
+		{ ...edit, returning_devices: [{ scope_id: SPACE, device_id: "a", extra: true }] },
 	];
 	const commit = commitOf(edit, (await send("POST", edit, PREVIEW)).body.digest);
 	const commits = [

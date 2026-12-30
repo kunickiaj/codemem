@@ -25,7 +25,17 @@ import {
 	type SpaceEvidence,
 	withinLimits,
 } from "./coordinator-space-audience-read.js";
-import type { SpaceMembershipChanges } from "./coordinator-space-membership-write.js";
+import type {
+	MembershipReturn,
+	SpaceMembershipChanges,
+} from "./coordinator-space-membership-write.js";
+import {
+	type ReturnEvidence,
+	returnEvidence,
+	returnReads,
+	type SpaceReturns,
+	withReturns,
+} from "./coordinator-space-returns.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { compareCodepoints } from "./recipient-policy-identifiers.js";
@@ -42,6 +52,16 @@ export interface TeamRosterEdit extends TeamTarget {
 	readonly revision: number;
 	/** The whole new roster. */
 	readonly contents: TeamRosterContents;
+	/**
+	 * The devices to add back that have lost a Space, each with that Space. An older client leaves
+	 * the field out, and then gets the plan without anything about returns.
+	 */
+	readonly returning?: readonly SpaceReturn[];
+}
+
+export interface SpaceReturn {
+	readonly scopeId: string;
+	readonly deviceId: string;
 }
 
 export interface TeamRosterRefusal {
@@ -55,11 +75,14 @@ export interface TeamRosterRefusal {
 		| "member_removed"
 		| "member_not_removed"
 		| "audience_too_large"
-		| "audience_evidence_incomplete";
+		| "audience_evidence_incomplete"
+		/** The edit names a device to add back to a Space that it doesn't admit there, or that hasn't lost it. */
+		| "device_not_returnable";
 	/** The Space that stops the edit, when one does. */
 	readonly scopeId?: string;
 	/** For incomplete evidence: what is wrong, and with which device, person or Team. */
 	readonly problem?: AudienceProblem;
+	/** Also for a device that can't return: its ID. */
 	readonly subjectId?: string | null;
 	/** For an edit that is too large, when they are known. */
 	readonly spaces?: number;
@@ -94,19 +117,20 @@ export interface TeamRosterPlan extends TeamTarget {
 	 */
 	readonly addedIdentityIds: readonly string[];
 	/** What changes in each Space whose audience names the Team, by Space ID. */
-	readonly spaces: readonly (SpaceMembershipChanges & {
-		/** The audience admits these, but their membership was revoked and stays revoked. */
-		readonly staysRemoved: readonly string[];
-		readonly lostAccess: readonly AccessLoss[];
-		/**
-		 * Devices that this edit includes and that keep their membership for now, with each other
-		 * Team of the Space that still has to review them. The next edit ends the membership if a
-		 * Team still hasn't, unless that edit includes the device in another Team.
-		 */
-		readonly needsReview: readonly MissingReview[];
-		/** See the plan of an audience edit. */
-		readonly accountChanged: readonly ChangedAccount[];
-	})[];
+	readonly spaces: readonly (Omit<SpaceMembershipChanges, "returns"> &
+		SpaceReturns & {
+			/** The audience admits these, but their membership was revoked and stays revoked. */
+			readonly staysRemoved: readonly string[];
+			readonly lostAccess: readonly AccessLoss[];
+			/**
+			 * Devices that this edit includes and that keep their membership for now, with each other
+			 * Team of the Space that still has to review them. The next edit ends the membership if a
+			 * Team still hasn't, unless that edit includes the device in another Team.
+			 */
+			readonly needsReview: readonly MissingReview[];
+			/** See the plan of an audience edit. */
+			readonly accountChanged: readonly ChangedAccount[];
+		})[];
 	/**
 	 * Archived Spaces that name the Team. The edit leaves their memberships alone. They give no
 	 * access, and a Space can't become active again while it has any.
@@ -125,12 +149,17 @@ export interface PinnedTeamRosterPlan {
 	readonly enrollments: readonly AudienceEnrollment[];
 	readonly refusedInGroup: readonly string[];
 	readonly guards: readonly AuthLinkStatement[];
+	/** Numbers the memberships that become active again. Null when the clock can't be right. */
+	numbered(now: number): readonly (readonly MembershipReturn[])[] | null;
 }
 
 const refuse = (
 	reason: TeamRosterRefusal["reason"],
 	detail: Omit<TeamRosterRefusal, "kind" | "reason"> = {},
 ): TeamRosterRefusal => ({ kind: "refused", reason, ...detail });
+
+const notReturnable = (scopeId: string, subjectId: string) =>
+	refuse("device_not_returnable", { scopeId, subjectId });
 
 const incomplete = (problem: AudienceProblem, subjectId: string | null, scopeId?: string) =>
 	refuse("audience_evidence_incomplete", { problem, subjectId, ...(scopeId && { scopeId }) });
@@ -141,7 +170,13 @@ const validChoice = ({ deviceId, ownershipBindingId, keyFingerprint, decision }:
 	/^[a-f0-9]{64}$/u.test(keyFingerprint) &&
 	(decision === "included" || decision === "excluded");
 
-function editRefusal({ revision, contents }: TeamRosterEdit): TeamRosterRefusal | null {
+const areReturnNames = (names: readonly SpaceReturn[]) =>
+	names.every(({ scopeId, deviceId }) => isStorableId(scopeId) && isStorableId(deviceId)) &&
+	new Set(names.map(({ scopeId, deviceId }) => JSON.stringify([scopeId, deviceId]))).size ===
+		names.length;
+
+function editRefusal(edit: TeamRosterEdit): TeamRosterRefusal | null {
+	const { revision, contents, returning = [] } = edit;
 	const { deviceMode, memberIdentityIds: people, deviceChoices: choices } = contents;
 	if (people.length > AUDIENCE_LIMITS.people || choices.length > AUDIENCE_LIMITS.choices)
 		return refuse("audience_too_large");
@@ -153,7 +188,8 @@ function editRefusal({ revision, contents }: TeamRosterEdit): TeamRosterRefusal 
 		people.every(isStorableId) &&
 		choices.every(validChoice) &&
 		new Set(people).size === people.length &&
-		new Set(choices.map(({ deviceId }) => deviceId)).size === choices.length;
+		new Set(choices.map(({ deviceId }) => deviceId)).size === choices.length &&
+		areReturnNames(returning);
 	return valid ? null : refuse("roster_invalid");
 }
 
@@ -201,6 +237,8 @@ const teamRead = ({ groupId, teamId }: TeamTarget): AuthRead => ({
 type Refusals = Pick<AudienceTeam, "removedIdentityIds" | "deniedDeviceIds">;
 
 interface TeamReading extends AudienceReading {
+	/** The rows of `returnReads`, or none. */
+	readonly returnRows: AudienceReading["extras"];
 	/** Null for a Team that has no roster yet. */
 	readonly team: AudienceTeam | null;
 	readonly refusals: Refusals;
@@ -209,14 +247,17 @@ interface TeamReading extends AudienceReading {
 async function readTeam(
 	backend: AudienceReadBackend,
 	{ groupId, teamId }: TeamTarget,
-	options: StorageLayoutOptions,
+	{ returns = false, ...options }: StorageLayoutOptions & { readonly returns?: boolean },
 ): Promise<TeamReading | TeamRosterRefusal> {
 	if (![groupId, teamId].every(isStorableId)) return refuse("roster_invalid");
 	const target = {
 		groupId,
 		spaces: spacesNaming(teamId),
 		teams: teamsNeeded(teamId),
-		extras: [teamRead({ groupId, teamId })],
+		extras: [
+			teamRead({ groupId, teamId }),
+			...(returns ? returnReads(groupId, spacesNaming(teamId)) : []),
+		],
 	};
 	const reading = await readAudiences(backend, target, options);
 	if (typeof reading === "string") return refuse(reading);
@@ -225,7 +266,7 @@ async function readTeam(
 	const refusals = reading.evidence.refusalsOf(teamId);
 	const team = reading.evidence.teams.find((candidate) => candidate.teamId === teamId) ?? null;
 	if (!refusals || (stored.revision !== null && !team)) return refuse("audience_unavailable");
-	return { ...reading, team, refusals };
+	return { ...reading, team, refusals, returnRows: reading.extras.slice(1) };
 }
 
 /** The Team's roster, and the devices that an edit can name. */
@@ -344,6 +385,11 @@ function affectedSpaces({ headers, space }: TeamReading): SpaceEvidence[] | Team
 		if (!found) return refuse("audience_unavailable", { scopeId: header.scopeId });
 		affected.push(found);
 	}
+	const named = affected.flatMap(({ entries }) =>
+		entries.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
+	);
+	if (new Set(named).size > AUDIENCE_LIMITS.teams)
+		return refuse("audience_too_large", { spaces: affected.length });
 	return affected;
 }
 
@@ -356,31 +402,70 @@ function newReviews({ team }: TeamReading, { teamId, deviceChoices }: AudienceTe
 	return { teamId, deviceIds: new Set(deviceIds) };
 }
 
+/** What the edit changes in one Space, and what is on record about the devices that it adds back. */
+interface SpaceChange {
+	readonly change: TeamRosterPlan["spaces"][number];
+	readonly returns: ReturnEvidence;
+	readonly revision: number;
+}
+
 async function changesIn(
 	reading: TeamReading,
 	spaces: readonly SpaceEvidence[],
-	{ proposed, reviews }: { proposed: AudienceTeam; reviews: NewReviews },
+	{ proposed, names }: { proposed: AudienceTeam; names: TeamRosterEdit["returning"] },
 	hasKey: KeyCheck,
-): Promise<TeamRosterPlan["spaces"][number][] | TeamRosterRefusal> {
-	const changes: TeamRosterPlan["spaces"][number][] = [];
-	for (const { scopeId, snapshot, entries } of spaces) {
+): Promise<SpaceChange[] | TeamRosterRefusal> {
+	const reviews = newReviews(reading, proposed);
+	const changes: SpaceChange[] = [];
+	for (const found of spaces) {
+		const { scopeId, snapshot, entries, revision } = found;
 		const others = snapshot.teams.filter(({ teamId }) => teamId !== proposed.teamId);
-		const lists = await deriveSpaceMembers(
+		const derived = await deriveSpaceMembers(
 			{ ...snapshot, teams: [...others, proposed] },
 			entries,
 			hasKey,
 			reviews,
 		);
-		if (lists.kind === "unavailable") return incomplete(lists.problem, lists.subjectId, scopeId);
-		const { kind: _complete, ...changed } = lists;
-		changes.push({ scopeId, ...changed, accountChanged: changedAccounts(reading, lists.gains) });
+		if (derived.kind === "unavailable")
+			return incomplete(derived.problem, derived.subjectId, scopeId);
+		const { kind: _complete, ...lists } = derived;
+		const returns = returnEvidence(found, reading, reading.returnRows);
+		const here = names?.filter((name) => name.scopeId === scopeId).map(({ deviceId }) => deviceId);
+		const changed = withReturns(lists, here, returns);
+		if ("notReturnable" in changed) return notReturnable(scopeId, changed.notReturnable);
+		const accountChanged = changedAccounts(reading, changed.gains);
+		changes.push({ change: { scopeId, ...changed, accountChanged }, returns, revision });
 	}
-	return changes;
+	const affected = new Set(spaces.map(({ scopeId }) => scopeId));
+	const elsewhere = names?.find(({ scopeId }) => !affected.has(scopeId));
+	return elsewhere ? notReturnable(elsewhere.scopeId, elsewhere.deviceId) : changes;
 }
+
+const returningIn = ({ change }: SpaceChange) =>
+	(change.returning ?? []).map(({ deviceId }) => deviceId);
+
+function numberReturns(changes: readonly SpaceChange[], now: number) {
+	const lists = changes.map((space) => space.returns.numbered(returningIn(space), now));
+	return lists.every((list) => list !== null) ? lists : null;
+}
+
+/**
+ * What the digest covers of the devices that come back: what the preview shows, everything on
+ * record, and the revision of their Space. An edit without them only depends on the Team's revision.
+ */
+const returnFacts = (changes: readonly SpaceChange[]) =>
+	changes
+		.filter((space) => returningIn(space).length > 0)
+		.map((space) => [
+			...[space.change.scopeId, space.revision, space.change.returning],
+			space.returns.recordsOf(returningIn(space)),
+		]);
 
 async function planDigest(
 	plan: Omit<TeamRosterPlan, "digest" | "batchMs" | "needsUpgradeConfirmation">,
 	reading: TeamReading,
+	/** Undefined for a client that doesn't know returns. */
+	returning: unknown,
 ): Promise<string> {
 	const { groupId, teamId, coordinatorId, revision, contents, spaces, archivedScopeIds } = plan;
 	const text = JSON.stringify([
@@ -397,6 +482,7 @@ async function planDigest(
 			keysAndOwnersOf(reading, gains),
 		]),
 		archivedScopeIds,
+		...(returning ? [["returning", returning]] : []),
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -427,8 +513,9 @@ export async function planTeamRoster(
 ): Promise<PinnedTeamRosterPlan | TeamRosterRefusal> {
 	const invalid = editRefusal(input);
 	if (invalid) return invalid;
-	const { groupId, teamId, revision } = input;
-	const reading = await readTeam(backend, { groupId, teamId }, options);
+	const { groupId, teamId, revision, returning: names } = input;
+	const readOptions = { ...options, returns: names !== undefined };
+	const reading = await readTeam(backend, { groupId, teamId }, readOptions);
 	if ("kind" in reading) return reading;
 	const contents = withRemovedMembers(input.contents, reading);
 	if (contents.memberIdentityIds.length > AUDIENCE_LIMITS.people)
@@ -439,15 +526,10 @@ export async function planTeamRoster(
 
 	const affected = affectedSpaces(reading);
 	if ("kind" in affected) return affected;
-	const named = affected.flatMap(({ entries }) =>
-		entries.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
-	);
-	if (new Set(named).size > AUDIENCE_LIMITS.teams)
-		return refuse("audience_too_large", { spaces: affected.length });
 	const proposed = { ...contents, ...reading.refusals, teamId, revision: revision + 1 };
-	const reviews = newReviews(reading, proposed);
-	const spaces = await changesIn(reading, affected, { proposed, reviews }, hasKey);
-	if ("kind" in spaces) return spaces;
+	const changes = await changesIn(reading, affected, { proposed, names }, hasKey);
+	if ("kind" in changes) return changes;
+	const spaces = changes.map(({ change }) => change);
 	if (!withinLimits(reading, spaces))
 		return refuse("audience_too_large", {
 			spaces: spaces.length,
@@ -475,10 +557,11 @@ export async function planTeamRoster(
 			...plan,
 			needsUpgradeConfirmation: !reading.hasAdded && spaces.some(({ gains }) => gains.length > 0),
 			batchMs: reading.batchMs,
-			digest: await planDigest(plan, reading),
+			digest: await planDigest(plan, reading, names && returnFacts(changes)),
 		},
 		enrollments: reading.evidence.enrollments,
 		refusedInGroup: reading.evidence.refusedDeviceIds,
 		guards: reading.guards,
+		numbered: (now) => numberReturns(changes, now),
 	};
 }

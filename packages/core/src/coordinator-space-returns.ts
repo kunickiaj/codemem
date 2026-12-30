@@ -1,8 +1,9 @@
-import type { AudienceEnrollment } from "./coordinator-audience-derivation.js";
+import type { AccessLoss, AudienceEnrollment } from "./coordinator-audience-derivation.js";
 import type { IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthRead } from "./coordinator-auth-read-set.js";
 import type { AudienceReading, SpaceEvidence } from "./coordinator-space-audience-read.js";
 import type { MembershipReturn } from "./coordinator-space-membership-write.js";
+import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 /*
  * An admin can add a device back to a Space that it lost. The preview shows what is on record about
@@ -263,5 +264,51 @@ export function returnEvidence(
 				return [{ deviceId, endedEpoch: membership.epoch, epoch: epochAfter(membership, now) }];
 			});
 		},
+	};
+}
+
+interface SpaceLists {
+	readonly gains: readonly string[];
+	readonly staysRemoved: readonly string[];
+	readonly lostAccess: readonly AccessLoss[];
+}
+
+/** Both are left out for a client that doesn't know returns. */
+export interface SpaceReturns {
+	/** Of the gains, those that the edit names because they had lost the Space. */
+	readonly returning?: readonly ReturningDevice[];
+	/** The devices in `staysRemoved` that the edit could name. */
+	readonly canReturn?: readonly ReturningDevice[];
+}
+
+/**
+ * Moves the devices that an edit names for a Space from those that stay removed to those that get
+ * access. Answers with the first one that can't return, if there is any.
+ */
+export function withReturns<Lists extends SpaceLists>(
+	lists: Lists,
+	names: readonly string[] | undefined,
+	{ returnOf }: ReturnEvidence,
+): (Lists & SpaceReturns) | { readonly notReturnable: string } {
+	if (!names) return lists;
+	const removed = new Set(lists.staysRemoved);
+	const returning: ReturningDevice[] = [];
+	for (const deviceId of [...names].sort(compareCodepoints)) {
+		const device = removed.delete(deviceId) ? returnOf(deviceId) : null;
+		if (!device) return { notReturnable: deviceId };
+		returning.push(device);
+	}
+	const staysRemoved = [...removed];
+	return {
+		...lists,
+		gains: [...lists.gains, ...names].sort(compareCodepoints),
+		staysRemoved,
+		// An admin can add a device back unless it is removed, blocked or denied.
+		lostAccess: lists.lostAccess.map((loss) => ({
+			...loss,
+			permanent: loss.reason === "device_refused",
+		})),
+		returning,
+		canReturn: staysRemoved.flatMap((deviceId) => returnOf(deviceId) ?? []),
 	};
 }

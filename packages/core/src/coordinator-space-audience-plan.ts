@@ -29,9 +29,10 @@ import {
 import { type EndingReason, endingReads, giveBackEvidence } from "./coordinator-space-endings.js";
 import {
 	type ReturnEvidence,
-	type ReturningDevice,
 	returnEvidence,
 	returnReads,
+	type SpaceReturns,
+	withReturns,
 } from "./coordinator-space-returns.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
@@ -94,7 +95,10 @@ export interface SpaceAudience extends SpaceTarget {
 	} | null;
 }
 
-export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" | "needsReview"> {
+export interface AudiencePlan
+	extends SpaceTarget,
+		SpaceReturns,
+		Omit<DerivedMembers, "kind" | "needsReview"> {
 	readonly kind: "plan";
 	readonly coordinatorId: string;
 	readonly revision: number;
@@ -111,10 +115,6 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" |
 	 * not once this edit is stored.
 	 */
 	readonly becomesPermanent: readonly LostEarlier[];
-	/** Of the gains, those that the edit names because they had lost the Space. */
-	readonly returning?: readonly ReturningDevice[];
-	/** The devices in `staysRemoved` that the edit could name. */
-	readonly canReturn?: readonly ReturningDevice[];
 	/** Each Team that the new or the stored audience names, as it is now. The digest covers them. */
 	readonly teams: readonly NamedTeam[];
 	/** Of the gains, those whose person's account has changed. No event would add them. */
@@ -421,35 +421,6 @@ async function membersAfter(
 	return lists;
 }
 
-/** Moves the devices that the edit names from those that stay removed to those that get access. */
-function withReturns(
-	lists: DerivedMembers,
-	names: AudienceEdit["returning"],
-	{ returnOf }: ReturnEvidence,
-): (DerivedMembers & Pick<AudiencePlan, "returning" | "canReturn">) | AudienceRefusal {
-	if (!names) return lists;
-	const removed = new Set(lists.staysRemoved);
-	const returning: ReturningDevice[] = [];
-	for (const deviceId of [...names].sort(compareCodepoints)) {
-		const device = removed.delete(deviceId) ? returnOf(deviceId) : null;
-		if (!device) return refuse("device_not_returnable", { subjectId: deviceId });
-		returning.push(device);
-	}
-	const staysRemoved = [...removed];
-	return {
-		...lists,
-		gains: [...lists.gains, ...names].sort(compareCodepoints),
-		staysRemoved,
-		// An admin can add a device back unless it is removed, blocked or denied.
-		lostAccess: lists.lostAccess.map((loss) => ({
-			...loss,
-			permanent: loss.reason === "device_refused",
-		})),
-		returning,
-		canReturn: staysRemoved.flatMap((deviceId) => returnOf(deviceId) ?? []),
-	};
-}
-
 function withoutAccess(entries: readonly CoordinatorAudienceEntry[], listed: readonly string[]) {
 	const others = new Set(listed);
 	return entries.flatMap((entry) =>
@@ -484,7 +455,8 @@ export async function planSpaceAudience(
 	if (derived.kind === "refused") return derived;
 	const returns = returnEvidence(space.found, space, names ? space.extras : []);
 	const lists = withReturns(derived, names, returns);
-	if (lists.kind === "refused") return lists;
+	if ("notReturnable" in lists)
+		return refuse("device_not_returnable", { subjectId: lists.notReturnable });
 	if (!withinLimits(space, [{ scopeId, ...lists }])) return refuse("audience_too_large");
 
 	const { gains, loses, lostAccess, unchanged, staysRemoved, returning, canReturn } = lists;

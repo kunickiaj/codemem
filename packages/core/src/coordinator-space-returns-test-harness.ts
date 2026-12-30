@@ -37,7 +37,7 @@ type Entries = Parameters<Editor["edit"]>[0];
 
 const NOW = Date.UTC(2027, 0, 1);
 /** Sets the coordinator's clock. The signature check, which these tests leave out, has its own. */
-const clock = (at: number) => vi.spyOn(Date, "now").mockReturnValue(at);
+export const clock = (at: number) => vi.spyOn(Date, "now").mockReturnValue(at);
 
 async function preview({ db, scope, backend }: Editor, entries: Entries, returning: string[]) {
 	const before = await snapshot(db);
@@ -119,7 +119,7 @@ async function removeOften(db: AudienceFixture, groupId: string, { publicKey }: 
 }
 
 /** A removal from the group, and the sign-in or invitation that lifted it. */
-async function removeAndRejoin(db: AudienceFixture, device: Device) {
+export async function removeAndRejoin(db: AudienceFixture, device: Device) {
 	await recordRemoval(db, device);
 	await db.query(
 		`UPDATE coordinator_device_removals SET lifted_at = 'later', lifted_by_invite_id = 'invite'

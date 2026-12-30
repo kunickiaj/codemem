@@ -3,6 +3,7 @@ import type { AccessLoss, MissingReview } from "./coordinator-audience-derivatio
 import type { ChangedAccount } from "./coordinator-audience-evidence.js";
 import type { FiledProject } from "./coordinator-filed-projects.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
+import type { ReturningDevice, SpaceReturns } from "./coordinator-space-returns.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
 /** Room for the largest edit that is allowed, with IDs of ordinary length. */
@@ -142,3 +143,41 @@ export async function serveAccessRoute(
 		await store.close();
 	}
 }
+
+/** Whether the request has these fields. A client that knows returns also sends the devices. */
+export const hasEditFields = (
+	{ returning_devices: _returning, ...fields }: Fields,
+	names: string[],
+) => hasOnly(fields, names);
+
+const returningJson = (device: ReturningDevice) => ({
+	device_id: device.deviceId,
+	identity_id: device.identityId,
+	owner_identity_id: device.ownerIdentityId,
+	key_fingerprint: device.keyFingerprint,
+	ownership_binding_id: device.ownershipBindingId,
+	ended_at: device.endedAt,
+	recorded_as: device.recordedAs,
+	reasons: device.reasons.map(({ entryKind, entryId, reason }) => ({
+		entry_kind: entryKind,
+		entry_id: entryId,
+		problem: reason,
+	})),
+	earlier_key_fingerprint: device.earlierKeyFingerprint,
+	removal: device.removal && {
+		removed_at: device.removal.removedAt,
+		lifted_at: device.removal.liftedAt,
+	},
+	team_removals: device.teamRemovals.map(({ teamId, identityId, removedAt }) => ({
+		team_id: teamId,
+		identity_id: identityId,
+		removed_at: removedAt,
+	})),
+});
+
+/** Only for a client that knows returns. */
+export const returnsJson = ({ returning, canReturn }: SpaceReturns) =>
+	returning && {
+		returning: returning.map(returningJson),
+		can_return: canReturn?.map(returningJson) ?? [],
+	};

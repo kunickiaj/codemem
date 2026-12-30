@@ -423,7 +423,7 @@ it lost the Space: an edit took it out, it was removed from the group and has re
 adoption ended its access. Rejoining alone gives no Space back.
 
 A preview and a save on `reviewed-projects` can carry `returning_devices`, a list of device IDs. The
-edit adds back exactly these devices. Each has to be one that the new audience admits and whose
+edit adds back exactly these devices. [A Team edit](#edit-a-teams-roster) can add devices back too. Each has to be one that the new audience admits and whose
 membership in this Space has ended. Otherwise the answer is `409 device_not_returnable` with the
 `subject_id`, and nothing is written. So a device that is removed, blocked, turned off, denied for
 the Space, or refused by a Team that the Space names can't be added back.
@@ -628,6 +628,15 @@ Team. They also return `added_identity_ids`, the people that the edit adds. A pr
 - The commit works the plan out again and writes only what the admin reviewed, as an audience
   edit does. After another edit of the same Space, it is refused unless it would still change
   exactly what the preview said. A Team edit doesn't change an audience's revision.
+- **An edit can add devices back to Spaces that they lost.** `returning_devices` is a list of
+  `{"scope_id", "device_id"}`, and the [rules for a Space edit](#add-a-device-back) apply:
+  - A device comes back only to the Spaces that the list names it for. In another Space of the Team
+    it stays in `stays_removed`.
+  - Each of `scopes` then has `returning` and `can_return`. A wrong pair answers
+    `409 device_not_returnable` with its `scope_id` and `subject_id`. That includes a Space that
+    doesn't name the Team, or that isn't active.
+  - The `digest` also covers the revision of each Space that gets a device back. So any edit of that
+    Space's audience since the preview refuses the save, also one that changed no membership.
 - `admin_devices_upgraded` applies to the group's first added device, whichever kind of edit
   adds it.
 - A roster can hold 500 people, removed ones included, and 500 device choices. One edit can
@@ -636,7 +645,8 @@ Team. They also return `added_identity_ids`, the people that the edit adds. A pr
   `spaces` and `changes` when they are known.
 - D1 can't return a value over 2 MB, so each list the coordinator reads can be 1.5 MB. The first
   list to reach that is usually the stored memberships of the affected Spaces, at about 5,000 with
-  36-character IDs. Revoked memberships count too.
+  36-character IDs. Revoked memberships count too. With `returning_devices`, the records of how
+  they ended are read as well, and about 2,500 of those reach the limit.
 
 `coordinator-team-roster-plan.ts` works out an edit, `coordinator-team-roster-commit.ts` writes
 it, and `coordinator-team-roster-route.ts` serves both. `coordinator-access-edit-route.ts` holds

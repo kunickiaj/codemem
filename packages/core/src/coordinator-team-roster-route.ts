@@ -4,6 +4,7 @@ import {
 	accessWarnings,
 	accountChangedJson,
 	type Fields,
+	hasEditFields,
 	hasOnly,
 	isFields,
 	isText,
@@ -11,6 +12,7 @@ import {
 	needsReviewJson,
 	projectJson,
 	projectsFrom,
+	returnsJson,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { SpaceFiledProjects } from "./coordinator-filed-projects.js";
@@ -21,6 +23,7 @@ import type {
 	TeamRosterEditOperations,
 } from "./coordinator-team-roster-commit.js";
 import type {
+	SpaceReturn,
 	TeamRosterEdit,
 	TeamRosterPlan,
 	TeamRosterView,
@@ -50,6 +53,8 @@ const REFUSAL_STATUS = {
 	codemem_update_required: 409,
 	upgrade_confirmation_required: 409,
 	signer_not_current: 403,
+	coordinator_clock_wrong: 503,
+	device_not_returnable: 409,
 } as const satisfies Record<Refusal["reason"], number>;
 
 /** Checks the form only. The store decides whether the values make sense. */
@@ -63,6 +68,18 @@ function choiceFrom(value: unknown): Choice | null {
 	return { deviceId, ownershipBindingId, keyFingerprint, decision };
 }
 
+function returnFrom(value: unknown): SpaceReturn | null {
+	if (!isFields(value) || !hasOnly(value, ["scope_id", "device_id"])) return null;
+	const { scope_id: scopeId, device_id: deviceId } = value;
+	return isText(scopeId) && isText(deviceId) ? { scopeId, deviceId } : null;
+}
+
+function returnsFrom(value: unknown): SpaceReturn[] | null {
+	if (!Array.isArray(value)) return null;
+	const pairs = value.map(returnFrom).filter((pair) => pair !== null);
+	return pairs.length === value.length ? pairs : null;
+}
+
 function editFrom(fields: Fields, target: TeamTarget): TeamRosterEdit | null {
 	const { revision, device_mode: deviceMode, member_identity_ids: people } = fields;
 	const { device_choices: list } = fields;
@@ -70,11 +87,10 @@ function editFrom(fields: Fields, target: TeamTarget): TeamRosterEdit | null {
 	if (deviceMode !== "person_all_devices" && deviceMode !== "reviewed_allowlist") return null;
 	const deviceChoices = list.map(choiceFrom).filter((choice) => choice !== null);
 	if (!people.every(isText) || deviceChoices.length !== list.length) return null;
-	return {
-		...target,
-		revision,
-		contents: { deviceMode, memberIdentityIds: people, deviceChoices },
-	};
+	const contents: TeamRosterContents = { deviceMode, memberIdentityIds: people, deviceChoices };
+	if (!("returning_devices" in fields)) return { ...target, revision, contents };
+	const returning = returnsFrom(fields.returning_devices);
+	return returning && { ...target, revision, contents, returning };
 }
 
 function spaceProjectsFrom(value: unknown): SpaceFiledProjects | null {
@@ -151,6 +167,7 @@ const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
 		stays_removed: space.staysRemoved,
 		needs_review: needsReviewJson(space.needsReview),
 		account_changed: accountChangedJson(space.accountChanged),
+		...returnsJson(space),
 	})),
 	archived_scope_ids: plan.archivedScopeIds,
 	digest: plan.digest,
@@ -171,7 +188,7 @@ async function read({ operations, target }: Call): Promise<Answer> {
 }
 
 async function preview({ operations, target, body }: Call): Promise<Answer> {
-	const edit = hasOnly(body, EDIT_FIELDS) ? editFrom(body, target) : null;
+	const edit = hasEditFields(body, EDIT_FIELDS) ? editFrom(body, target) : null;
 	if (!edit) return INVALID;
 	const result = await operations.preview(edit);
 	if (result.kind === "refused") return result;
@@ -213,7 +230,7 @@ async function commit({ body, target }: Call): Promise<Answer> {
 
 /** Writes only while each Space's Project records are the reviewed ones. */
 async function commitWithProjects({ operations, target, body, caller }: Call): Promise<Answer> {
-	const request = hasOnly(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
+	const request = hasEditFields(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
 	const reviewedProjects = reviewedProjectsFrom(body.reviewed_projects);
 	if (!request || !reviewedProjects) return INVALID;
 	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
