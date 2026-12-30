@@ -157,10 +157,15 @@ it("lists every mention of a paired device's Project filters", () => {
 it("lists every place device code asks a coordinator to give access", () => {
 	// Calls only: the definitions and the package's re-exports have no opening parenthesis
 	// after the name, or are preceded by `function`.
-	const calls = /(?<!function )\bcoordinatorGrant(?:ScopeMembership|IdentityGroup)Action\(/g;
+	// A grant that an admin makes by hand goes through `coordinatorDirectGrantAction`, which asks
+	// this device's sharing records first.
+	const calls =
+		/(?<!function )\bcoordinator(?:DirectGrant|GrantScopeMembership|GrantIdentityGroup)Action\(/g;
 	expect(countByFile(calls)).toEqual({
 		"cli/src/commands/coordinator-grant-identity-group.ts": 1,
-		"cli/src/commands/coordinator.ts": 1,
-		"viewer-server/src/routes/sync.ts": 4,
+		"cli/src/commands/this-device-db.ts": 1,
+		"core/src/coordinator-actions.ts": 1,
+		"viewer-server/src/routes/coordinator-device-check.ts": 1,
+		"viewer-server/src/routes/sync.ts": 3,
 	});
 });

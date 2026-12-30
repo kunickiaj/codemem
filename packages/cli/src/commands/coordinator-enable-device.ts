@@ -1,8 +1,9 @@
 import * as p from "@clack/prompts";
-import { CoordinatorTurnOnRefusedError, coordinatorEnableDeviceAction } from "@codemem/core";
+import { CoordinatorTurnOnRefusedError, RestoredAccessRefusedError } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
+import { enableDeviceHere } from "./this-device-db.js";
 
 interface Options {
 	db?: string;
@@ -20,7 +21,7 @@ async function enableDevice(group: string, device: string, options: Options) {
 	const groupId = group.trim();
 	const deviceId = device.trim();
 	try {
-		const ok = await coordinatorEnableDeviceAction({
+		const ok = await enableDeviceHere({
 			groupId,
 			deviceId,
 			dbPath: resolveDbOpt(options),
@@ -41,7 +42,10 @@ async function enableDevice(group: string, device: string, options: Options) {
 		}
 		p.log.success("Device enabled.");
 	} catch (error) {
-		if (error instanceof CoordinatorTurnOnRefusedError)
+		if (
+			error instanceof CoordinatorTurnOnRefusedError ||
+			error instanceof RestoredAccessRefusedError
+		)
 			return fail(options, error.code, error.message);
 		const code = error instanceof Error ? error.message : "";
 		if (code === "device_removed")

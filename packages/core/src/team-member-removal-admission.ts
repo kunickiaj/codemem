@@ -2,7 +2,7 @@ import { isSpaceOfAdoptedGroup } from "./coordinator-adopted-groups.js";
 import type { Database } from "./db.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
-import { hasRefusal, type ScopeRefusal } from "./scope-refusal.js";
+import { hasRefusal, type ScopeDevice, type ScopeRefusal } from "./scope-refusal.js";
 import { teamMemberRemovalsForDevice } from "./team-member-removal-lookup.js";
 
 /*
@@ -62,10 +62,11 @@ export function teamMemberRemovalRefusesScope(
 /** Each Team whose removal of the device's person refuses the device the scope. */
 export function* teamMemberRemovalRefusals(
 	db: Database,
-	input: { scopeId: string; deviceId: string },
+	input: ScopeDevice,
 ): Generator<ScopeRefusal> {
 	const removals = teamMemberRemovalsForDevice(db, input.deviceId);
-	if (removals.length === 0 || isSpaceOfAdoptedGroup(db, input.scopeId)) return;
+	if (removals.length === 0) return;
+	if (input.inAdoptedGroup || isSpaceOfAdoptedGroup(db, input.scopeId)) return;
 	const heldProjects = teamProjectsHeldInScope(db, input.scopeId);
 	for (const { teamId } of removals) {
 		const refuses = heldProjects(teamId).some(

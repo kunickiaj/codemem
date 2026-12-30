@@ -6,7 +6,12 @@ import {
 } from "./legacy-team-project-policy.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
-import { hasRefusal, type ScopeRefusal, type ScopeRefusalReason } from "./scope-refusal.js";
+import {
+	hasRefusal,
+	type ScopeDevice,
+	type ScopeRefusal,
+	type ScopeRefusalReason,
+} from "./scope-refusal.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { outrightRefusalReason } from "./team-device-outright-refusal.js";
 import { isRemovedByTeamGroup } from "./team-member-removal-lookup.js";
@@ -246,9 +251,9 @@ function unsharedProjectIdentities(db: Database, teamId: string): Set<string> {
  */
 function isLeftToCoordinator(
 	db: Database,
-	{ teamId, scopeId, deviceId }: { teamId: string; scopeId: string; deviceId: string },
+	{ teamId, scopeId, deviceId, inAdoptedGroup }: ScopeDevice & { teamId: string },
 ): boolean {
-	if (!isSpaceOfAdoptedGroup(db, scopeId)) return false;
+	if (!inAdoptedGroup && !isSpaceOfAdoptedGroup(db, scopeId)) return false;
 	const identityId = db.prepare(INCLUDED_PERSON_SQL).pluck().get(teamId, deviceId);
 	return typeof identityId === "string" && isRemovedByTeamGroup(db, { teamId, identityId });
 }
@@ -268,11 +273,7 @@ function endedProjects(db: Database, team: SetupTeam): TeamProject[] {
  * makes ineligible. A device whose person or binding no longer makes it a Team device for any
  * other reason needs one to every Team Project.
  */
-function projectsToCheck(
-	db: Database,
-	team: SetupTeam,
-	input: { scopeId: string; deviceId: string },
-): TeamProject[] {
+function projectsToCheck(db: Database, team: SetupTeam, input: ScopeDevice): TeamProject[] {
 	const eligibility = readTeamDeviceEligibility(db, team.team_id);
 	if (eligibility?.status !== "eligible") return teamProjects(db, team);
 	if (eligibility.eligibleDeviceIds.includes(input.deviceId)) {
@@ -292,14 +293,14 @@ function projectsToCheck(
 function activeTeamRefusal(
 	db: Database,
 	team: SetupTeam,
-	input: { scopeId: string; deviceId: string; leftOut: boolean },
+	input: ScopeDevice & { leftOut: boolean },
 ): ScopeRefusalReason | null {
 	const { scopeId, deviceId } = input;
 	if (input.leftOut || !hasRow(db, INCLUDED_SQL, team.team_id, deviceId)) {
 		if (!scopeHoldsTeamProject(db, team, scopeId)) return null;
 		return outrightRefusalReason(db, { teamId: team.team_id, deviceId });
 	}
-	const projects = projectsToCheck(db, team, { scopeId, deviceId });
+	const projects = projectsToCheck(db, team, input);
 	if (projects.length === 0) return null;
 	const held = projectsHeldInScope(db, scopeId);
 	const lacksAccess = projects
@@ -357,7 +358,7 @@ function setupTeams(db: Database): SetupTeam[] {
 function setupTeamRefusal(
 	db: Database,
 	team: SetupTeam,
-	input: { scopeId: string; deviceId: string },
+	input: ScopeDevice,
 ): ScopeRefusalReason | null {
 	// A device a recovery left out stays tied to the Team whoever it is bound to now.
 	const leftOut = isTeamRecoveryExcluded(db, team.team_id, input.deviceId);
@@ -369,10 +370,7 @@ function setupTeamRefusal(
 }
 
 /** Each reviewed setup Team that refuses the device the scope now, with the reason. */
-export function* teamSetupRefusals(
-	db: Database,
-	input: { scopeId: string; deviceId: string },
-): Generator<ScopeRefusal> {
+export function* teamSetupRefusals(db: Database, input: ScopeDevice): Generator<ScopeRefusal> {
 	const teams = setupTeams(db);
 	if (teams.length === 0 || input.deviceId === localDeviceId(db)) return;
 	for (const team of teams) {
