@@ -52,9 +52,14 @@ function undecidedText(stop: Stop, names: AdoptionNames): string {
 	return `${nameOf(names.devices, stop.deviceId)} still has access to ${quoted(names.spaces, stop.scopeId)}, but ${why}.`;
 }
 
+/** Why `team connect` refuses a Team that isn't connected to a group. */
+export type ConnectRefusal = "several_groups" | "this_group";
+
 interface StopContext {
 	readonly names: AdoptionNames;
 	readonly preview: AdoptionPreviewAnswer;
+	/** By Team ID. A Team without one gets the connect command. */
+	readonly refusals: ReadonlyMap<string, ConnectRefusal>;
 }
 
 const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
@@ -82,8 +87,8 @@ const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
 		`Team ${quoted(names.teams, teamId)} has to be set up again.`,
 	team_in_conflict: ({ teamId }, { names }) =>
 		`Team ${quoted(names.teams, teamId)} is connected to more than one group.`,
-	team_not_bound: ({ teamId = "" }, { names, preview }) =>
-		`Team ${quoted(names.teams, teamId)} refuses devices permanently, but the coordinator doesn't have it in this group. Run: ${connectCommand(teamId, preview.groupId)}`,
+	team_not_bound: ({ teamId = "" }, context) =>
+		`Team ${quoted(context.names.teams, teamId)} refuses devices permanently, but the coordinator doesn't have it in this group. ${connectAdvice(teamId, context, "Run:")}`,
 	too_large: (stop) =>
 		`The group has ${stop.count ?? "too many"} ${plain(stop.what ?? "records")}. An adoption can handle ${stop.limit ?? "fewer"}.`,
 };
@@ -97,11 +102,27 @@ function shellWord(id: string): string {
 const connectCommand = (teamId: string, groupId: string) =>
 	`codemem coordinator team connect ${shellWord(teamId)} ${shellWord(groupId)}`;
 
+const REFUSED = "`codemem coordinator team connect` refuses this Team, because";
+
+const REFUSALS: Record<ConnectRefusal, (teamId: string, groupId: string) => string> = {
+	several_groups: (teamId, groupId) =>
+		`${REFUSED} more than one group has invited people to it. Revoking invitations doesn't change that. Only the coordinator's admin route can connect it (POST /v1/admin/team-group-bindings with team_id ${shellWord(teamId)} and group_id ${shellWord(groupId)}). Connecting can't be undone and can give invited people access. Then revoke the other groups' invitations. See "Team group bindings" in docs/cloudflare-coordinator-deployment.md.`,
+	this_group: (teamId, groupId) =>
+		`${REFUSED} this group has already invited people to it. A new invitation connects it, which can give invited people access. Start with: codemem coordinator invitation create --team ${shellWord(teamId)} --group ${shellWord(groupId)} --review`,
+};
+
+/** The connect command after `lead`, or what to do when that command refuses the Team. */
+function connectAdvice(teamId: string, { preview, refusals }: StopContext, lead: string): string {
+	const refusal = refusals.get(teamId);
+	if (refusal) return REFUSALS[refusal](teamId, preview.groupId);
+	return `${lead} ${connectCommand(teamId, preview.groupId)}`;
+}
+
 /** How a Team gets a roster. A Team with a stop has to be settled first. */
-function connectHint({ teamId, withoutRoster }: Team, preview: AdoptionPreviewAnswer): string[] {
-	if (withoutRoster !== "not_bound" || preview.stops.some((stop) => stop.teamId === teamId))
+function connectHint({ teamId, withoutRoster }: Team, context: StopContext): string[] {
+	if (withoutRoster !== "not_bound" || context.preview.stops.some((stop) => stop.teamId === teamId))
 		return [];
-	return [`  To connect it first, run: ${connectCommand(teamId, preview.groupId)}`];
+	return [`  ${connectAdvice(teamId, context, "To connect it first, run:")}`];
 }
 
 const stopText = (stop: Stop, context: StopContext) =>
@@ -230,8 +251,12 @@ function withoutOwner({ spaces }: AdoptionPreviewAnswer): string[] {
 }
 
 /** Each block of lines is about one thing. */
-export function adoptionPreviewText(preview: AdoptionPreviewAnswer, names: AdoptionNames): string {
-	const context = { preview, names };
+export function adoptionPreviewText(
+	preview: AdoptionPreviewAnswer,
+	names: AdoptionNames,
+	refusals: ReadonlyMap<string, ConnectRefusal> = new Map(),
+): string {
+	const context = { preview, names, refusals };
 	const unowned = withoutOwner(preview);
 	const notes = [
 		...(unowned.length > 0
@@ -246,7 +271,7 @@ export function adoptionPreviewText(preview: AdoptionPreviewAnswer, names: Adopt
 	return [
 		stopLines(context),
 		...preview.spaces.map((space) => spaceLines(space, names)),
-		...preview.teams.map((team) => [...teamLines(team, names), ...connectHint(team, preview)]),
+		...preview.teams.map((team) => [...teamLines(team, names), ...connectHint(team, context)]),
 		notes,
 	]
 		.filter((lines) => lines.length > 0)

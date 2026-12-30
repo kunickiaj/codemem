@@ -3,8 +3,10 @@ import * as p from "@clack/prompts";
 import {
 	CoordinatorAccessEditError,
 	connectReadOnly,
+	coordinatorHasTeamInvitationsAction,
 	coordinatorListDevicesAction,
 	coordinatorPreviewGroupAdoptionAction,
+	coordinatorReadTeamGroupBindingsAction,
 	expandUserPath,
 	isRefusalExport,
 	OLD_ADMIN_DEVICE_NOTICE,
@@ -21,7 +23,12 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
-import { type AdoptionNames, adoptionPreviewText, plain } from "./adoption-preview-text.js";
+import {
+	type AdoptionNames,
+	adoptionPreviewText,
+	type ConnectRefusal,
+	plain,
+} from "./adoption-preview-text.js";
 import {
 	type RemovedPersonsAccess,
 	removedPeoplesAccess,
@@ -209,6 +216,38 @@ export async function requestPreview(group: string, options: AdoptionOptions) {
 	return { ...request, preview };
 }
 
+/** The same reads that `team connect` refuses on. */
+async function connectRefusal(
+	teamId: string,
+	{ groupId, target }: Awaited<ReturnType<typeof requestPreview>>,
+): Promise<ConnectRefusal | null> {
+	const { remoteUrl, adminSecret } = target;
+	const coordinator = { remoteUrl, adminSecret };
+	const [binding] = await coordinatorReadTeamGroupBindingsAction({
+		...coordinator,
+		teamIds: [teamId],
+	});
+	if (binding?.state === "conflict") return "several_groups";
+	if (binding?.state !== "unbound") return null;
+	const invited = await coordinatorHasTeamInvitationsAction({ ...coordinator, teamId, groupId });
+	return invited ? "this_group" : null;
+}
+
+/** For each unconnected Team in the preview. One whose read fails gets the connect command. */
+async function connectRefusals(answered: Awaited<ReturnType<typeof requestPreview>>) {
+	const { stops, teams } = answered.preview;
+	const unconnected = new Set([
+		...stops.flatMap(({ kind, teamId }) => (kind === "team_not_bound" && teamId ? [teamId] : [])),
+		...teams.flatMap((team) => (team.withoutRoster === "not_bound" ? [team.teamId] : [])),
+	]);
+	const refusals = new Map<string, ConnectRefusal>();
+	for (const teamId of unconnected) {
+		const refusal = await connectRefusal(teamId, answered).catch(() => null);
+		if (refusal) refusals.set(teamId, refusal);
+	}
+	return refusals;
+}
+
 export async function printPreview(
 	answered: Awaited<ReturnType<typeof requestPreview>>,
 	options: AdoptionOptions,
@@ -216,7 +255,8 @@ export async function printPreview(
 	const names = await readNames(answered, options);
 	const ofRemovedPeople = await removedPeoplesAccess(answered, options).catch(() => null);
 	p.log.info(sourceLines(answered.exports, names), { output: process.stderr });
-	const text = [adoptionPreviewText(answered.preview, names)];
+	const refusals = await connectRefusals(answered);
+	const text = [adoptionPreviewText(answered.preview, names, refusals)];
 	if (ofRemovedPeople === null)
 		text.push("Couldn't check whether devices of removed people would have access.");
 	else if (ofRemovedPeople.length > 0) text.push(removedPeoplesAccessText(ofRemovedPeople, names));
