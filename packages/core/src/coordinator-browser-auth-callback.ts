@@ -56,6 +56,8 @@ export interface CoordinatorBrowserAuthCallbackInput {
 	 */
 	deviceRebindCallback?: (request: Request) => Promise<Response | null>;
 	deviceRejoinCallback?: (request: Request) => Promise<Response | null>;
+	/** Person invitation sign-ins keep their own state and cookie, and are matched before all others. */
+	personInvitationCallback?: (request: Request) => Promise<Response | null>;
 }
 export type CoordinatorBrowserAuthCallbackOutcome =
 	| "signed_in"
@@ -66,6 +68,7 @@ export type CoordinatorBrowserAuthCallbackOutcome =
 	| "account_change_dispatched"
 	| "device_rebind_dispatched"
 	| "device_rejoin_dispatched"
+	| "person_invitation_dispatched"
 	| "method_not_allowed"
 	| "not_found"
 	| "callback_invalid"
@@ -192,6 +195,7 @@ type Context = Readonly<{
 	accountChangeCallback?: CoordinatorBrowserAuthCallbackInput["accountChangeCallback"];
 	deviceRebindCallback?: CoordinatorBrowserAuthCallbackInput["deviceRebindCallback"];
 	deviceRejoinCallback?: CoordinatorBrowserAuthCallbackInput["deviceRejoinCallback"];
+	personInvitationCallback?: CoordinatorBrowserAuthCallbackInput["personInvitationCallback"];
 	readPurpose?: CoordinatorAuthBrowserTransactionPurposeStore["readAuthBrowserTransactionPurpose"];
 }>;
 
@@ -391,6 +395,9 @@ async function callback(
 		const parsed = callbackState(context, snapshot);
 		if ("error" in parsed)
 			return await notice(parsed.error === "not_found" ? 404 : 400, parsed.error);
+		// An invitation has its own cookie, so it is matched before any ordinary one is needed.
+		const invited = await context.personInvitationCallback?.(request);
+		if (invited) return result(invited, "person_invitation_dispatched");
 		const cookie = await readBrowserCookie(snapshot.cookie, "transaction");
 		if (cookie.kind === "invalid") return await notice(400, "cookie_invalid");
 		if (cookie.kind === "absent") return await notice(403, "cookie_missing");
@@ -433,7 +440,11 @@ function captureDeviceCallbacks(input: CoordinatorBrowserAuthCallbackInput) {
 	const deviceRejoinCallback = ownData(input, "deviceRejoinCallback");
 	if (deviceRejoinCallback !== undefined && typeof deviceRejoinCallback !== "function")
 		throw new Error();
+	const personInvitationCallback = ownData(input, "personInvitationCallback");
+	if (personInvitationCallback !== undefined && typeof personInvitationCallback !== "function")
+		throw new Error();
 	return {
+		personInvitationCallback: personInvitationCallback as Context["personInvitationCallback"],
 		deviceRebindCallback: deviceRebindCallback as Context["deviceRebindCallback"],
 		deviceRejoinCallback: deviceRejoinCallback as Context["deviceRejoinCallback"],
 	};
