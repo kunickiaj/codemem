@@ -106,6 +106,7 @@ const snapshot = (changes: Partial<AdoptionSnapshot> = {}): AdoptionSnapshot => 
 	spaces: [space()],
 	archivedSpaces: 0,
 	teams: [team()],
+	newestRemoval: 0,
 	...changes,
 });
 

@@ -66,6 +66,11 @@ function ownerChoice() {
 	if (!node) throw new Error("Missing explicit owner choice");
 	return node;
 }
+function replyOwner() {
+	const node = dialog().querySelector<HTMLInputElement>('input[id$="-manual"]');
+	if (!node) throw new Error("Missing reply owner input");
+	return node;
+}
 function ack() {
 	const node = [...dialog().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
 		(candidate) => /I reviewed these records/.test(candidate.parentElement?.textContent ?? ""),
@@ -550,6 +555,7 @@ describe("noncredential recovery assistance", () => {
 		// Arrange
 		envelope.reviewAccess = "request";
 		await open();
+		await input(replyOwner(), "identity-a");
 		const reply = dialog().querySelector<HTMLTextAreaElement>("textarea:not([readonly])");
 		if (!reply) throw new Error("Missing reply input");
 		await input(reply, "not JSON");
@@ -564,7 +570,7 @@ describe("noncredential recovery assistance", () => {
 		// Arrange
 		envelope.reviewAccess = "request";
 		await open();
-		await input(ownerChoice(), "identity-a");
+		await input(replyOwner(), "identity-a");
 		const reply = dialog().querySelector<HTMLTextAreaElement>("textarea:not([readonly])");
 		if (!reply) throw new Error("Missing reply input");
 		const text = JSON.stringify({
@@ -657,6 +663,7 @@ describe("recovery errors and focus", () => {
 		// Arrange
 		envelope.reviewAccess = "request";
 		await open();
+		await input(replyOwner(), "identity-a");
 		const reply = dialog().querySelector<HTMLTextAreaElement>("textarea:not([readonly])");
 		if (!reply) throw new Error("Missing reply input");
 		await input(

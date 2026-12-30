@@ -11,7 +11,8 @@ If you want the fastest clean validation path, use [the coordinator E2E runbook]
 ## What the coordinator does (and does not do)
 
 - It enrolls devices in a coordinator group and advertises fresh peer addresses.
-- It does **not** grant a Project, create a direct peer relationship, or relay memory payloads.
+- It does **not** grant a Project, create a direct peer relationship, or store memory payloads.
+- If you turn on [relay](relay.md), it also passes encrypted sync traffic between devices that can't reach each other.
 - **Sharing** manages Project recipients, while authoritative Team policy determines which member devices are eligible. **Devices** shows registered devices and direct Project access without inferring Team access from membership; **Health** distinguishes waiting from needs-attention recovery.
 - Removing Project access stops future delivery but cannot erase a copy already delivered to a device.
 
@@ -340,9 +341,9 @@ Use `--add-device` instead of `--team` to invite another device for the person o
 The command no longer creates connection-only codes. To connect a device without sharing any
 Projects, enroll it directly as shown above.
 
-The teammate pastes the invitation in the viewer under **Sharing**. Team-member and add-device
-invitations must be accepted in the viewer because codemem must show and confirm their reviewed
-access details before joining.
+The teammate pastes the invitation in the viewer under **Sharing**, or accepts it in a terminal.
+Either way, they review the access details of a Team-member or add-device invitation before joining.
+For the commands, see [Review and accept recipient invitations](user-guide.md#review-and-accept-recipient-invitations).
 
 Older connection-only codes can still be imported with
 `codemem coordinator invitation accept <encoded-invite>` or in **Sharing**. For an exact-Project
@@ -361,8 +362,9 @@ The coordinator stores:
 - invite tokens (group-scoped, policy, expiry)
 - join requests (pending, approved, denied)
 
-All data lives in a single SQLite database. The coordinator does **not** store or relay memory payloads — direct
-peer-to-peer sync remains the data path.
+All data lives in a single SQLite database. The coordinator does **not** store memory payloads. Devices sync
+directly with each other, and [relay](relay.md), when you turn it on, passes their encrypted traffic when they
+can't reach each other.
 
 ## Restore a backup
 

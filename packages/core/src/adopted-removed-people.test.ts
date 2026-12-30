@@ -8,6 +8,7 @@ import {
 	type AdoptedCoordinator,
 	adoptedCoordinator,
 	giveOwner,
+	storeRoster,
 } from "./adopted-coordinator-test-fixture.js";
 import { checkAdoptedRefusedAccess, refusedAccessLine } from "./adopted-refused-access.js";
 import { readRefusedAccessReport, refreshRefusedAccess } from "./adopted-refused-access-report.js";
@@ -212,6 +213,104 @@ async function edit(scopeId: string, change: { add?: string[]; remove?: string[]
 
 beforeEach(() => vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file"));
 afterEach(() => vi.unstubAllEnvs());
+
+/** Bob's Team. The desktop is Bob's. */
+const TEAM = { groupId: GROUP, teamId: "team-b" };
+const list = (kind: "team" | "identity", id: string) =>
+	coordinator.db
+		.prepare("INSERT INTO coordinator_space_audience_entries VALUES (?, ?, ?, NULL, NULL)")
+		.run(HELD, kind, id);
+async function shareWithTeam({ choice = "included" as "included" | null } = {}) {
+	coordinator.db
+		.prepare("INSERT INTO coordinator_team_group_bindings VALUES ('team-b', ?, 'then', 'admin')")
+		.run(GROUP);
+	await storeRoster(coordinator, TEAM, {
+		deviceMode: "reviewed_allowlist",
+		people: ["bob"],
+		choices: choice ? { desktop: choice } : {},
+	});
+	list("team", "team-b");
+}
+const dropOwnEntry = () =>
+	coordinator.db.exec(
+		"DELETE FROM coordinator_space_audience_entries WHERE kind = 'device' AND subject_id = 'desktop'",
+	);
+/** A removal that this device never sent, so it refuses the desktop. */
+const refuseDesktop = (db: Database) =>
+	row(db, "recipient_policy_deny_overlays", {
+		canonical_project_identity: PROJECT,
+		scope_id: HELD,
+		device_id: "desktop",
+		generation: 1,
+		reason_code: "pending_revoke",
+		...dates,
+	});
+const desktopEntry = async (db: Database) =>
+	(await check(db)).entries.find(({ deviceId }) => deviceId === "desktop");
+
+describe("access that a Team or a person gives too", () => {
+	beforeEach(() => open({ [HELD]: ["laptop", "desktop"] }));
+	afterEach(close);
+
+	it.each([
+		["next to its own entry", () => {}],
+		["alone", dropOwnEntry],
+	])("names the Team that gives access %s, and excluding the device from it", async (_how, act) => {
+		const [first] = admins as [Database];
+		refuseDesktop(first);
+		await shareWithTeam();
+		act();
+		row(first, "policy_teams", {
+			team_id: "team-b",
+			display_name: "Platform",
+			status: "active",
+			revision: "r",
+			provenance: "test",
+			idempotency_key: "b",
+			migration_state: "user_managed",
+			...dates,
+		});
+		list("identity", "bob");
+
+		expect(await desktopEntry(first)).toMatchObject({
+			through: expect.stringContaining('It has access through Team "Platform" (team-b).'),
+			command: "codemem coordinator team exclude team-b desktop",
+			instead: null,
+		});
+	});
+
+	it("keeps the command for direct access when the Space's Team doesn't admit the device", async () => {
+		const [first] = admins as [Database];
+		refuseDesktop(first);
+		await shareWithTeam({ choice: null });
+
+		expect(await desktopEntry(first)).toMatchObject({
+			command: `codemem coordinator domain access ${GROUP} ${HELD} --remove-device desktop`,
+		});
+	});
+
+	it.each([
+		["also has its own entry", " --remove-device desktop", () => {}],
+		["has no entry of its own", "", dropOwnEntry],
+	])(
+		"names the person whom the Space is shared with when the device %s",
+		async (_has, own, act) => {
+			const [first] = admins as [Database];
+			refuseDesktop(first);
+			list("identity", "bob");
+			act();
+
+			const entry = await desktopEntry(first);
+
+			expect(entry?.command).toBe(
+				`codemem coordinator domain access ${GROUP} ${HELD} --remove-person bob${own}`,
+			);
+			expect(entry && refusedAccessLine(entry)).toContain(
+				"because the Space is shared with its owner, bob. The command stops sharing the Space with this person, which also ends access for their other devices. To keep one, add --add-device <device-id>. To end the access: codemem",
+			);
+		},
+	);
+});
 
 describe.each(TEAM_KINDS)("after a person was removed from a Team %s", (kind) => {
 	beforeEach(() => open({ [HELD]: ["laptop", "spare", "desktop"], [OTHER]: ["laptop"] }, kind));

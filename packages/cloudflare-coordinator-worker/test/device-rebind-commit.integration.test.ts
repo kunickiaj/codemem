@@ -103,6 +103,7 @@ async function seed(suffix: string, groups = [`group-a-${suffix}`, `group-b-${su
 			backend: createD1AuthLinkBackend(db),
 			coordinatorId: attempt.coordinator_id,
 			attemptId: attempt.attempt_id,
+			signingGroupId: groups[0] as string,
 			revision: REVISION,
 			now: NOW,
 			completionSecret: secret,

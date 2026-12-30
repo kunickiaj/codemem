@@ -41,8 +41,8 @@ function captureProfiles(): CaptureProfile[] {
 		}));
 	}
 	return [
-		{ theme: "dark", name: "sync-overview-dark", viewport: { width: 1440, height: 900 } },
-		{ theme: "light", name: "sync-overview-light", viewport: { width: 1440, height: 900 } },
+		{ theme: "dark", name: "sync-overview-dark", viewport: { width: 1440, height: 1050 } },
+		{ theme: "light", name: "sync-overview-light", viewport: { width: 1440, height: 1050 } },
 		{
 			theme: "dark",
 			name: "sync-details-dark",
@@ -237,6 +237,8 @@ function fixtures(): Map<string, unknown> {
 			},
 		],
 		["/api/sync/status", syncStatus()],
+		["/api/sync/devices/questions", { items: [] }],
+		["/api/sync/devices/refused-access", { summary: null, items: [] }],
 		["/api/sync/actors", { items: [] }],
 		["/api/coordinator/admin/status", { configured: false, groups: [], devices: [] }],
 		["/api/sync/share-operations", { items: [] }],
@@ -413,13 +415,11 @@ async function routeRequest(
 
 async function verifyDirection(
 	row: Locator,
-	options: { index: number; label: string; value: string; state: string },
+	options: { index: number; label: string; activity: string; state: string },
 ): Promise<void> {
 	const metric = row.locator(".device-sync-direction").nth(options.index);
 	await expect(metric.locator(".device-sync-metric-heading")).toContainText(options.label);
-	await expect(metric.locator(".device-sync-metric-value strong > [aria-hidden]")).toHaveText(
-		options.value,
-	);
+	await expect(metric.locator(".device-sync-activity")).toContainText(options.activity);
 	await expect(metric).toHaveAttribute("data-state", options.state);
 }
 
@@ -434,24 +434,26 @@ async function verifyDevices(page: Page): Promise<void> {
 				.getByText(name, { exact: true }),
 		).toBeVisible();
 	const studio = page.locator("#device-identity-card-docs-studio");
-	await verifyDirection(studio, { index: 0, label: "Sent", value: "12", state: "succeeded" });
-	await verifyDirection(studio, { index: 1, label: "Received", value: "8", state: "succeeded" });
+	await verifyDirection(studio, { index: 0, label: "Send", activity: "12 operations", state: "succeeded" });
+	await verifyDirection(studio, { index: 1, label: "Receive", activity: "8 operations", state: "succeeded" });
 	const workshop = page.locator("#device-identity-card-docs-workshop");
 	await verifyDirection(workshop, {
 		index: 0,
-		label: "Sent",
-		value: "—",
+		label: "Send",
+		activity: "Operations not recorded",
 		state: "not_verified",
 	});
-	await verifyDirection(workshop, { index: 1, label: "Received", value: "5", state: "succeeded" });
+	await verifyDirection(workshop, { index: 1, label: "Receive", activity: "5 operations", state: "succeeded" });
 	const notebook = page.locator("#device-identity-card-docs-notebook");
 	await verifyDirection(notebook, {
 		index: 0,
-		label: "Sent",
-		value: "0",
+		label: "Send",
+		activity: "No operations sent",
 		state: "needs_attention",
 	});
-	await expect(notebook.locator(".device-sync-failure")).toBeVisible();
+	await expect(notebook.locator(".device-sync-direction .sync-health-state").first()).toContainText(
+		"Send failed",
+	);
 	await expect(page.locator(".sync-health-summary:visible")).toHaveAttribute(
 		"data-state",
 		"needs_attention",

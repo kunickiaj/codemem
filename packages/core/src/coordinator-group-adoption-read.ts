@@ -86,6 +86,7 @@ type Rows = {
 	archived: { spaces: number }[];
 	rosters: { stored: number }[];
 	bindings: Pick<AdoptionTeam, "teamId" | "groupId">[];
+	removals: { newest: number }[];
 	headers: unknown[];
 	denials: { scopeId: string; deviceId: string }[];
 	[evidence: `evidence${number}`]: unknown[];
@@ -143,6 +144,13 @@ const groupReads = (groupId: string, exports: AdoptionRequest["exports"]) => ({
 		 WHERE group_id = ? OR team_id IN (SELECT value FROM json_each(?))`,
 		groupId,
 		JSON.stringify(exports.flatMap(({ teams }) => teams.map(({ teamId }) => teamId))),
+	),
+	// Admin devices read every removal of the group, also from a Team that isn't bound to it.
+	removals: select(
+		["newest"],
+		`SELECT coalesce(max(removal_seq), 0) AS newest
+		 FROM main.coordinator_team_member_removals WHERE group_id = ?`,
+		groupId,
 	),
 });
 
@@ -266,6 +274,7 @@ export async function readGroup(
 			spaces,
 			archivedSpaces: rows.archived[0]?.spaces ?? 0,
 			teams,
+			newestRemoval: rows.removals[0]?.newest ?? 0,
 		},
 	};
 }
