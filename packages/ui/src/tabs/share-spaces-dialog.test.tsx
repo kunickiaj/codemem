@@ -190,7 +190,7 @@ it("starts without a Space in which a device would lose access", async () => {
 
 	expect(calls.preview).toHaveBeenCalledTimes(reviewed);
 	expect(committed()).toEqual(["Site"]);
-	expect(text()).toContain("Left outApp: A device would lose access.");
+	expect(text()).toContain("Not includedApp: A device would lose access.");
 });
 
 it("saves another Space with the same review after the selection changed", async () => {
@@ -224,7 +224,7 @@ it.each([
 	expect(() => field("App")).toThrow("field missing");
 	await click("Share 1 Space");
 	expect(committed()).toEqual(["Site"]);
-	expect(text()).toContain("Left outApp: ");
+	expect(text()).toContain("Not includedApp: ");
 });
 
 it("offers no save when no Space is left", async () => {

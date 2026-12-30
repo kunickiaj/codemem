@@ -66,7 +66,7 @@ function spaceLines(share: SpaceShare, names: ShareNames): string[] {
 	if (share.state === "ready") return changeLines(share.review, names);
 	const { review } = share;
 	const changes = review ? ["Sharing it would change:", ...changeLines(review, names)] : [];
-	return [`Left out: ${withCommand(share)}`, ...changes];
+	return [`Not included: ${withCommand(share)}`, ...changes];
 }
 
 /** The review of every Space, each under its own name. */
@@ -99,7 +99,7 @@ export function shareResultText(result: ShareResult, names: ShareNames): string 
 		),
 		...section("Not started:", result.notStarted.map(space)),
 		...section(
-			"Left out:",
+			"Not included:",
 			result.leftOut.map((left) => `${space(left.scopeId)}: ${withCommand(left)}`),
 		),
 	].join("\n");

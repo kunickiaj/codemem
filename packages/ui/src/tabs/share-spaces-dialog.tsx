@@ -495,7 +495,7 @@ function ResultStep({ step, flow }: { step: Result; flow: Flow }) {
 					title={stopped?.isRefusal ? "Not shared" : "May or may not be shared"}
 				/>
 				<SpaceList flow={flow} spaces={named(notStarted)} title="Not started" />
-				<SpaceList flow={flow} spaces={step.leftOut} title="Left out" />
+				<SpaceList flow={flow} spaces={step.leftOut} title="Not included" />
 			</div>
 			{rest.length > 0 ? (
 				<button

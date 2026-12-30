@@ -386,15 +386,15 @@ that has the admin secret.
   Team. If you stop sharing the Space with the Team later, it loses access, unless
   another Team or person of the Space covers it. To keep its direct access as well,
   share that Space alone, with `domain access`, `--add-team` and `--add-device`.
-- A Space in which a device would lose access is left out. The command names the
-  `domain access` command that shares it alone. A Space is also left out while a device
+- A Space in which a device would lose access is not included. The command names the
+  `domain access` command that shares it alone. A Space is also not included while a device
   needs a review in its Team, this device refuses a device that would get access, or the
   coordinator's records don't allow the change. The other Spaces can still be saved.
 - When a Space can't be saved, for example because somebody changed it after the
   preview, the command stops. It lists which Spaces are saved, not saved and not started,
   and those for which the coordinator didn't answer. Run the same command again to
   review and share the rest. It skips Spaces that are already shared with the Team.
-- It exits with 1 when it left out a Space or couldn't save one.
+- It exits with 1 when a Space is not included or couldn't be saved.
 - With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator domain give-back <group> <scope-id>` to see which enrolled
