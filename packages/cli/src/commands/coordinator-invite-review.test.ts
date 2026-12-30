@@ -276,7 +276,8 @@ it("reviews and accepts Team access using the assigned Identity and matching nor
 	);
 	// Assert
 	expect(afterReview).toEqual(before);
-	expect(review).toEqual(coreReview);
+	// The reviewed list has only the Team's direct Projects, and the output says so.
+	expect(review).toEqual({ ...coreReview, projects_may_be_incomplete: true });
 	expect(review).toMatchObject({
 		journey: "team",
 		target_identity_id: "identity-assigned",
@@ -354,6 +355,18 @@ it.each([true, false])("prints a safe read-only handoff (JSON=%s)", async (json)
 	expect(text()).toContain(review.reviewed_onboarding_digest);
 	if (json) expect(JSON.parse(String(output.write.mock.calls[0]?.[0]))).toEqual(review);
 	assertSafe();
+});
+
+it("tells a person reviewing a Team invitation that the Project list may be incomplete", async () => {
+	// Arrange
+	initialize();
+	await useTeamInvite();
+	// Act
+	await buildCoordinatorCommand().parseAsync(commandArgs(["--review"]), { from: "user" });
+	// Assert
+	expect(String(output.write.mock.calls.at(-1)?.[0])).toContain(
+		"The Project list may be incomplete. Where an admin manages access, Team members also get Projects in Spaces shared with the Team, and those aren't listed.",
+	);
 });
 
 it("accepts the explicit digest through Commander and adopts the reviewed Identity", async () => {

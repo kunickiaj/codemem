@@ -21,7 +21,10 @@ export type ShareStart =
 	/** The Project has a record: its Space, and the Projects filed in it. */
 	| { existing: { space: ManagedSpace; projects: string[] } }
 	/** A Space with no members, waiting for who gets access. */
-	| { setup: { id: string; name: string; reused: boolean }; access: SpaceAccess };
+	| {
+			setup: { id: string; name: string; reused: boolean; space: ManagedSpace };
+			access: SpaceAccess;
+	  };
 
 export type NewSpaceStart = Extract<ShareStart, { setup: object }>;
 
