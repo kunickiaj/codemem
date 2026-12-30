@@ -9,6 +9,7 @@ import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
  * remembers how many answers there were when it started, and saves a position only while there are
  * no more. The answers themselves can't tell, because a confirmation can end before the pass does.
  * Resuming a stopped Project counts as an answer, because a pass skipped its changes until then.
+ * So does deleting the copies of a Space that this device lost.
  */
 
 // One row of authorship_recovery, which nothing else uses, counts the answers in its next_page.
@@ -32,6 +33,11 @@ export function countDeviceAnswer(db: Database, kind: DeviceQuestionKind): void 
 
 /** Call it in the transaction that resumes the Project. The table has no cause for it, and none is read. */
 export function countProjectResume(db: Database): void {
+	countAnswer(db, "device_confirmed");
+}
+
+/** Call it in the transaction that deletes received copies, because a running pass read them before. */
+export function countDeletedCopies(db: Database): void {
 	countAnswer(db, "device_confirmed");
 }
 

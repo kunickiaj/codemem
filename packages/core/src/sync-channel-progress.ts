@@ -90,6 +90,12 @@ export function deletePeerSyncChannelProgress(db: Database, peerDeviceId: string
 		.changes;
 }
 
+/** Deletes every peer's progress in one Space. Does nothing when the table was never installed. */
+export function deleteScopeSyncChannelProgress(db: Database, scopeId: string): void {
+	if (!syncChannelProgressExists(db)) return;
+	db.prepare("DELETE FROM sync_channel_progress WHERE scope_id = ?").run(scopeId);
+}
+
 /** Deletes progress whose peer has no pairing. Does nothing when the table was never installed. */
 export function deleteUnpairedSyncChannelProgress(db: Database): number {
 	if (!syncChannelProgressExists(db)) return 0;

@@ -6,12 +6,10 @@ import { serve } from "@hono/node-server";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeGroup } from "../../core/src/coordinator-group-access-gate-test-harness.js";
+import { assign, newId } from "../../core/src/memory-author-test-fixtures.js";
+import { confirmOwnDevice } from "../../core/src/own-device-grants.js";
 import { createSyncApp } from "./index.js";
-
-vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
-	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
-	DIRECT_NOISE_ACTIVE: false,
-}));
+import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
 const GROUP = "group-a";
 const SPACE = "space-a";
@@ -37,9 +35,9 @@ afterEach(async () => {
 
 const nextTime = () => new Date(Date.UTC(2026, 0, 2, 0, minute++)).toISOString();
 
-async function listen(fetch: (request: Request) => Response | Promise<Response>) {
+async function listen(options: Pick<Parameters<typeof serve>[0], "fetch" | "createServer">) {
 	return new Promise<string>((resolve) => {
-		const server = serve({ fetch, hostname: "127.0.0.1", port: 0 }, (info) =>
+		const server = serve({ ...options, hostname: "127.0.0.1", port: 0 } as never, (info) =>
 			resolve(`http://127.0.0.1:${info.port}`),
 		);
 		cleanups.push(() => new Promise((done) => server.close(done)));
@@ -56,11 +54,16 @@ async function device(name: string) {
 	vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
 	const store = new core.MemoryStore(dbPath);
 	cleanups.push(() => store.close());
-	const app = createSyncApp({ storeFactory: () => store });
-	const url = await listen((request) => {
-		// All devices run in this process, so the server's keys are set for each request.
+	// All devices run in this process, so the server's keys are set for each request.
+	const storeFactory = () => {
 		vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
-		return app.fetch(request);
+		return store;
+	};
+	const app = createSyncApp({ storeFactory });
+	const url = await listen({
+		// As a released build listens: what a paired device asks for arrives over direct Noise.
+		createServer: createGuardedSyncServer({ directNoise: { storeFactory, keysDir } }),
+		fetch: (request) => app.fetch(request),
 	});
 	const publicKey = core.loadPublicKey(keysDir) ?? "";
 	const session = core.insertTestSession(store.db);
@@ -98,7 +101,7 @@ function write(from: Device, title: string) {
 			JSON.stringify({ clock_device_id: from.deviceId }),
 			`local:${from.deviceId}`,
 			from.deviceId,
-			`${from.deviceId}-${title}`,
+			`${newId(from.deviceId).slice(0, -12)}${String(minute).padStart(12, "0")}`,
 			SPACE,
 		);
 	const memoryId = Number(lastInsertRowid);
@@ -126,7 +129,7 @@ function shown({ store, keysDir }: Device) {
 }
 
 async function sync(from: Device, to: Device) {
-	const options = { keysDir: from.keysDir, scanner: from.store.scanner };
+	const options = { keysDir: from.keysDir, dbPath: from.dbPath, scanner: from.store.scanner };
 	return (await core.syncOnce(from.db, to.deviceId, [to.url], options)).ok;
 }
 
@@ -143,7 +146,7 @@ async function group() {
 	cleanups.push(() => coordinator.close());
 	const runtime = { adminSecret: () => "fixture", now: () => new Date().toISOString() };
 	const app = core.createBetterSqliteCoordinatorApp({ dbPath, runtime });
-	const remoteUrl = await listen((request) => app.fetch(request));
+	const remoteUrl = await listen({ fetch: (request) => app.fetch(request) });
 	const [p, x, y] = [await device("p"), await device("x"), await device("y")];
 	await coordinator.createGroup(GROUP);
 	for (const item of [p, x, y]) await coordinator.enrollDevice(GROUP, item);
@@ -173,10 +176,10 @@ async function group() {
 	const addEntry = "INSERT INTO coordinator_space_audience_entries VALUES (?, ?, ?, ?, NULL)";
 	await run(addEntry, SPACE, "team", TEAM, null);
 	await run(addEntry, SPACE, "device", p.deviceId, p.fingerprint);
-	for (const [from, to] of [
-		[p, x],
-		[x, p],
-	] as const)
+	const pairs = [p, x, y].flatMap((from) =>
+		[p, x, y].filter((to) => to !== from).map((to) => [from, to] as const),
+	);
+	for (const [from, to] of pairs)
 		from.db
 			.prepare(
 				`INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, public_key, created_at)
@@ -185,7 +188,6 @@ async function group() {
 			.run(to.deviceId, to.fingerprint, to.publicKey);
 
 	const signedBy = { deviceId: p.deviceId, publicKey: p.publicKey };
-	const { teamRosters, spaceAudiences } = coordinator;
 	let revision = 0;
 	return {
 		p,
@@ -194,6 +196,10 @@ async function group() {
 		async refresh({ db, keysDir, dbPath: path }: Device) {
 			const options = { groupIds: [GROUP], remoteUrl, keysDir, dbPath: path };
 			return (await core.refreshScopeMembershipCache(db, options)).groups[0]?.status;
+		},
+		async endAccess({ name, deviceId }: Device) {
+			const ending = { effectId: `end-${name}`, ...target, deviceId };
+			expect(await coordinator.revokeScopeMembership(ending)).toBe(true);
 		},
 		/** Stores the Team with these people, and what it says about `x`. */
 		async decide(decision: "included" | "excluded", ...people: Device[]) {
@@ -210,6 +216,7 @@ async function group() {
 				],
 			};
 			const edit = { groupId: GROUP, teamId: TEAM, revision, contents };
+			const { teamRosters } = coordinator;
 			const plan = await teamRosters.preview(edit);
 			if (plan.kind === "refused") throw new Error(plan.reason);
 			const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
@@ -217,6 +224,7 @@ async function group() {
 			revision += 1;
 		},
 		async giveBack() {
+			const { spaceAudiences } = coordinator;
 			const plan = await spaceAudiences.previewGiveBack(target);
 			if (plan.kind === "refused") throw new Error(plan.reason);
 			const reviewed = { ...target, revision: plan.revision, deviceIds: [x.deviceId] };
@@ -255,3 +263,75 @@ it("lets a device that got a Space back sync it again, and admits a new device i
 	for (const item of [p, x])
 		expect(shown(item)).toEqual(["from before", "own", "written while out"]);
 }, 60_000);
+
+const stored = ({ db }: Device) =>
+	db.prepare("SELECT title FROM memory_items ORDER BY title").pluck().all();
+
+/** One person uses all of these devices, and has confirmed that on each of them. */
+function belongTogether(...devices: Device[]) {
+	for (const { db, store, deviceId } of devices) {
+		const { actorId } = store;
+		db.prepare(
+			`INSERT OR IGNORE INTO actors (actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES (?, 'Person', 1, 'active', 'then', 'then')`,
+		).run(actorId);
+		for (const other of devices.filter((item) => item.deviceId !== deviceId)) {
+			assign({ db, actorId }, other.deviceId);
+			const shown = { localActorId: actorId, shownFingerprint: other.fingerprint };
+			expect(confirmOwnDevice(db, { deviceId: other.deviceId, ...shown })).toBe(true);
+		}
+	}
+}
+
+it("sends a new device the memories of an own device that has left the Space", async () => {
+	// Arrange: y has never been in the Space, and x wrote a memory there before leaving it.
+	const { p, x, y, refresh, decide, endAccess } = await group();
+	belongTogether(p, x, y);
+	await decide("included", x);
+	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
+	write(x, "by x");
+	expect(await sync(p, x)).toBe(true);
+	await endAccess(x);
+
+	// Act
+	await decide("included", x, y);
+	for (const item of [p, y]) expect(await refresh(item)).toBe("refreshed");
+	expect(await sync(y, p)).toBe(true);
+
+	// Assert
+	expect([shown(p), shown(y)]).toEqual([["by x"], ["by x"]]);
+}, 60_000);
+
+it.each(["nothing", "a memory that was forgotten"])(
+	"sends a device that got a Space back the memories of an own device that has left the Space, when the sender wrote %s",
+	async (written) => {
+		// Arrange: x lost the Space and deleted the copy from y. Then y left the Space.
+		const { p, x, y, refresh, decide, giveBack, endAccess } = await group();
+		belongTogether(p, x, y);
+		await decide("included", x, y);
+		for (const item of [p, x, y]) expect(await refresh(item)).toBe("refreshed");
+		write(y, "by y");
+		if (written !== "nothing") {
+			const memoryId = write(p, "by p");
+			expect(await sync(x, p)).toBe(true);
+			forget(p, memoryId);
+		}
+		for (const item of [p, x]) expect(await sync(item, y)).toBe(true);
+		for (let round = 0; round < 2; round += 1) expect(await sync(x, p)).toBe(true);
+		await decide("excluded", x, y);
+		for (const item of [p, x, y]) expect(await refresh(item)).toBe("refreshed");
+		await sync(x, y);
+		expect(stored(x)).not.toContain("by y");
+		await endAccess(y);
+
+		// Act
+		await decide("included", x, y);
+		await giveBack();
+		for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
+		for (let round = 0; round < 3; round += 1) expect(await sync(x, p)).toBe(true);
+
+		// Assert
+		expect([shown(p), shown(x)]).toEqual([["by y"], ["by y"]]);
+	},
+	60_000,
+);
