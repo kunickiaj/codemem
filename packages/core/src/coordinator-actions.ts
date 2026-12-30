@@ -10,6 +10,7 @@ import {
 } from "./coordinator-address-config.js";
 import { noteLoadedAdminSecret } from "./coordinator-admin-secret-binding.js";
 import {
+	type CoordinatorGroupAddress,
 	isAdoptedCoordinatorGroup,
 	rememberAdoptedCoordinatorGroup,
 } from "./coordinator-adopted-groups.js";
@@ -120,6 +121,13 @@ import {
 	type RecipientReviewedIntentV1,
 	verifyRecipientReviewedIntent,
 } from "./recipient-reviewed-intent.js";
+import {
+	hasSharingRecords,
+	type RestoredAccess,
+	type RestoredAccessReaders,
+	requireRestoredAccessAdmitted,
+	shellWord,
+} from "./restored-access-local-check.js";
 import {
 	type AcceptedProjectIntent,
 	acceptedProjectIntentDigest,
@@ -302,6 +310,8 @@ export class RemoteCoordinatorRequestError extends Error {
 		readonly code: string,
 		/** What a refused turn-on answers about each Space. Absent for every other refusal. */
 		readonly refusedSpaces?: unknown,
+		/** How long the coordinator says to wait after a `rate_limited` answer. */
+		readonly retryAfterS?: unknown,
 	) {
 		super(`Remote coordinator request failed (${status}): ${code}`);
 		this.name = "RemoteCoordinatorRequestError";
@@ -354,9 +364,11 @@ async function remoteRequest(
 		timeoutS,
 		maxResponseBytes,
 	});
-	if (status < 200 || status >= 300) {
+	// A read is complete only with 200, so that a partial list isn't taken as the whole one.
+	if (status < 200 || status >= 300 || (method === "GET" && status !== 200)) {
 		const detail = typeof payload?.error === "string" ? payload.error : "unknown";
-		throw new RemoteCoordinatorRequestError(status, detail, payload?.refused_spaces);
+		const { refused_spaces: refused, retry_after_s: retryAfterS } = payload ?? {};
+		throw new RemoteCoordinatorRequestError(status, detail, refused, retryAfterS);
 	}
 	if (payload?.error === "response_too_large") throw new Error("coordinator_response_too_large");
 	return payload;
@@ -795,7 +807,190 @@ export async function coordinatorArchiveGroupAction(opts: {
 	}
 }
 
+/** The coordinator that an admin action writes to. `remoteUrl` is "" for a local one. */
+interface ActionTarget {
+	readonly remoteUrl: string;
+	readonly adminSecret: string;
+	readonly dbPath?: string | null;
+}
+
+const actionTarget = (
+	remoteUrl: string | null | undefined,
+	adminSecret: string | null | undefined,
+	dbPath: string | null | undefined,
+): ActionTarget => ({ remoteUrl: remoteUrl ?? "", adminSecret: adminSecret ?? "", dbPath });
+
+async function isAdoptedForCheck(
+	db: Database,
+	target: ActionTarget,
+	groupId: string,
+): Promise<boolean> {
+	// What a hosted coordinator says is recorded from the Space list that the check accepted.
+	const { remoteUrl: coordinatorUrl } = target;
+	if (coordinatorUrl) return isAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId });
+	const store = new BetterSqliteCoordinatorStore(target.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
+	try {
+		return (await store.readGroupAccessState(groupId)) === "adopted";
+	} finally {
+		await store.close();
+	}
+}
+
+function restoredAccessReaders(
+	db: Database,
+	target: ActionTarget,
+	groupId: string,
+	{ archivedGroup = false } = {},
+): RestoredAccessReaders {
+	// A local coordinator's records can be read whether or not the group is archived.
+	const listing = {
+		...target,
+		groupId,
+		requireList: true,
+		archivedGroup: archivedGroup || !target.remoteUrl,
+	};
+	const group = { coordinatorUrl: target.remoteUrl, groupId };
+	let listed: SpaceListAnswer = null;
+	const spaceList = {
+		...listing,
+		includeInactive: true,
+		onAnswer: (answer: SpaceListAnswer) => {
+			listed = answer;
+		},
+	};
+	return {
+		cliOption: coordinatorCliOption(target),
+		isAdopted: () => {
+			// The check asks once it has accepted the list, so a rejected one records nothing.
+			rememberAdoption(db, group, listed);
+			return isAdoptedForCheck(db, target, groupId);
+		},
+		listSpaces: () => waitingForReadLimit(() => coordinatorListScopesAction(spaceList)),
+		listMembers: (scopeId) =>
+			waitingForReadLimit(() => coordinatorListScopeMembershipsAction({ ...listing, scopeId })),
+	};
+}
+
+/** The CLI option that sends a command to the coordinator of this action. */
+function coordinatorCliOption({ remoteUrl, dbPath }: ActionTarget): string {
+	if (!remoteUrl) return `--db-path ${shellWord(dbPath ?? DEFAULT_COORDINATOR_DB_PATH)}`;
+	// Without any user name, password or query that the address carries.
+	const { origin, pathname } = new URL(buildBaseUrl(remoteUrl));
+	return `--remote-url ${shellWord(`${origin}${pathname.replace(/\/+$/u, "")}`)}`;
+}
+
+const MAX_READ_WAITS = 10;
+const MAX_READ_WAIT_S = 60;
+
+/** A check of many Spaces can use up the coordinator's read limit, so it waits when told to. */
+async function waitingForReadLimit<T>(read: () => Promise<T>, waits = MAX_READ_WAITS): Promise<T> {
+	try {
+		return await read();
+	} catch (error) {
+		const isLimit = error instanceof RemoteCoordinatorRequestError && error.status === 429;
+		const seconds = isLimit ? Number(error.retryAfterS) : Number.NaN;
+		if (waits === 0 || !(seconds >= 0 && seconds <= MAX_READ_WAIT_S)) throw error;
+		await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+		return waitingForReadLimit(read, waits - 1);
+	}
+}
+
+const isActiveSpace = (space: CoordinatorScope) => space.status === "active";
+
+/** The check of one action. Null skips it: the action gives no access back. */
+async function checkRestoredAccess(
+	deviceDb: Database | null,
+	target: ActionTarget,
+	access: (RestoredAccess & { archivedGroup?: boolean }) | null,
+): Promise<void> {
+	if (!access || !hasSharingRecords(deviceDb)) return;
+	const readers = restoredAccessReaders(deviceDb, target, access.groupId, access);
+	await requireRestoredAccessAdmitted(deviceDb, readers, access).catch(rethrowArchivedGroup);
+}
+
+/** A hosted coordinator lists nothing of an archived group, so other actions wait for unarchive. */
+function rethrowArchivedGroup(error: unknown): never {
+	if (error instanceof RemoteCoordinatorRequestError && error.code === "group_archived")
+		throw new Error("Nothing was saved. This group is archived. Unarchive it, then try again.");
+	throw error;
+}
+
+/** What making the Space active gives back, or null for an update that doesn't. */
+function spaceActivation(groupId: string, scopeId: string, status: string | null | undefined) {
+	if (String(status ?? "").trim() !== "active") return null;
+	const restores = (space: CoordinatorScope) => space.scope_id === scopeId && !isActiveSpace(space);
+	return { groupId, restores };
+}
+
+async function checkJoinApproval(
+	deviceDb: Database | null,
+	target: ActionTarget,
+	{ approve, requestId }: { approve: boolean; requestId: string },
+): Promise<void> {
+	if (!approve || !hasSharingRecords(deviceDb)) return;
+	const request = await findPendingJoinRequest(target, requestId);
+	// A request that can't be found can't be checked, so it isn't approved.
+	if (!request) throw new Error("request_not_found");
+	await checkRestoredAccess(deviceDb, target, { ...request, restores: isActiveSpace });
+}
+
+/** The pending request with this ID, looked for in every group. */
+async function findPendingJoinRequest(target: ActionTarget, requestId: string) {
+	// Archived groups too: their requests are still pending, and the check says to unarchive.
+	const listing = { ...target, includeArchived: true, requireWellFormed: true };
+	const groups = await waitingForReadLimit(() => coordinatorListGroupsAction(listing));
+	for (const { group_id: groupId } of groups) {
+		const pending = await waitingForReadLimit(() =>
+			coordinatorListJoinRequestsAction({ ...target, groupId, requireList: true }),
+		);
+		if (!pending.every(isReadableJoinRequest)) throw new Error("coordinator_response_invalid");
+		const found = pending.find((request) => request.request_id === requestId);
+		if (found) return { groupId, deviceId: found.device_id };
+	}
+	return null;
+}
+
+const isReadableJoinRequest = (request: CoordinatorJoinRequest) =>
+	[request.request_id, request.device_id].every((id) => typeof id === "string" && id.trim() !== "");
+
+/** A coordinator from before archived reads answers `group_archived`. */
+const rethrowArchivedRead = (archivedGroup: boolean | undefined) => (error: unknown) => {
+	const isOld =
+		archivedGroup &&
+		error instanceof RemoteCoordinatorRequestError &&
+		error.code === "group_archived";
+	if (!isOld) throw error;
+	throw new Error(
+		"Nothing was saved. This coordinator can't list the Spaces of an archived group, so this device can't check them. Update the coordinator, then try again.",
+	);
+};
+
+async function requireLocalGroupToRead(
+	store: BetterSqliteCoordinatorStore,
+	groupId: string,
+	archivedGroup: boolean | undefined,
+): Promise<void> {
+	if (!archivedGroup) await requireLocalActiveGroup(store, groupId);
+}
+
+async function localScopeToRead(
+	store: BetterSqliteCoordinatorStore,
+	{ groupId, scopeId }: { groupId: string; scopeId: string },
+	archivedGroup: boolean | undefined,
+) {
+	if (!archivedGroup) return localScopeForGroup(store, groupId, scopeId);
+	const spaces = await store.listScopes({ groupId, includeInactive: true });
+	return spaces.find((space) => space.scope_id === scopeId) ?? null;
+}
+
+const listQuery = (flags: Readonly<Record<string, boolean | undefined>>) => {
+	const set = Object.keys(flags).filter((flag) => flags[flag]);
+	return set.length > 0 ? `?${set.map((flag) => `${flag}=1`).join("&")}` : "";
+};
+
 export async function coordinatorUnarchiveGroupAction(opts: {
+	/** This device's database, which holds what it refuses. Null when it has none. */
+	deviceDb: Database | null;
 	groupId: string;
 	dbPath?: string | null;
 	remoteUrl?: string | null;
@@ -805,6 +1000,11 @@ export async function coordinatorUnarchiveGroupAction(opts: {
 	if (!groupId) throw new Error("Group id required.");
 	const remote = opts.remoteUrl ?? null;
 	const adminSecret = opts.adminSecret ?? null;
+	await checkRestoredAccess(opts.deviceDb, actionTarget(remote, adminSecret, opts.dbPath), {
+		groupId,
+		archivedGroup: true,
+		restores: isActiveSpace,
+	});
 	if (remote) {
 		if (!adminSecret) throw new Error("Admin secret required.");
 		let payload: Record<string, unknown> | null;
@@ -1075,9 +1275,13 @@ function listedRows<Row>(
 
 export async function coordinatorListScopesAction(opts: {
 	groupId: string;
+	/** Read an archived group too, which a coordinator only does when asked. */
+	archivedGroup?: boolean;
 	includeInactive?: boolean;
 	/** Throw when the answer has no list, instead of reading it as an empty one. */
 	requireList?: boolean;
+	/** What a hosted coordinator says beside the list. */
+	onAnswer?: (answer: SpaceListAnswer) => void;
 	dbPath?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -1089,16 +1293,21 @@ export async function coordinatorListScopesAction(opts: {
 	const adminSecret = opts.adminSecret ?? target.adminSecret;
 	if (remote) {
 		if (!adminSecret) throw new Error("Admin secret required.");
+		const query = listQuery({
+			include_inactive: opts.includeInactive,
+			archived_group: opts.archivedGroup,
+		});
 		const payload = await remoteRequest(
 			"GET",
-			`${stripTrailingSlashes(remote)}/v1/admin/groups/${encodeURIComponent(groupId)}/scopes${opts.includeInactive ? "?include_inactive=1" : ""}`,
+			`${stripTrailingSlashes(remote)}/v1/admin/groups/${encodeURIComponent(groupId)}/scopes${query}`,
 			adminSecret,
-		);
+		).catch(rethrowArchivedRead(opts.archivedGroup));
+		opts.onAnswer?.(payload);
 		return listedRows<CoordinatorScope>(payload, opts);
 	}
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
-		await requireLocalActiveGroup(store, groupId);
+		await requireLocalGroupToRead(store, groupId, opts.archivedGroup);
 		return await store.listScopes({ groupId, includeInactive: opts.includeInactive === true });
 	} finally {
 		await store.close();
@@ -1164,6 +1373,14 @@ export async function readGroupAccessForInvitations(
 const isSpaceList = (items: unknown) =>
 	Array.isArray(items) && items.every((space) => typeof space?.scope_id === "string");
 
+type SpaceListAnswer = Record<string, unknown> | null;
+
+/** The record of an adoption is permanent, so it takes a complete answer. */
+function rememberAdoption(db: Database, group: CoordinatorGroupAddress, answer: SpaceListAnswer) {
+	if (answer?.group_access === "adopted" && isSpaceList(answer.items))
+		rememberAdoptedCoordinatorGroup(db, group);
+}
+
 async function askForGroupAccess(
 	db: Database,
 	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
@@ -1172,9 +1389,8 @@ async function askForGroupAccess(
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
 	const list = await askForSpaceList(opts);
 	const answer = list?.group_access;
-	// The record is permanent, so it takes a complete answer.
 	const isComplete = isSpaceList(list?.items);
-	if (answer === "adopted" && isComplete) rememberAdoptedCoordinatorGroup(db, group);
+	rememberAdoption(db, group, list);
 	// Another read can have recorded the adoption while this one waited.
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
 	if (answer === "open" || answer === "frozen") return answer;
@@ -1402,6 +1618,8 @@ export async function coordinatorSetProjectSpaceAction(
 }
 
 export async function coordinatorUpdateScopeAction(opts: {
+	/** This device's database, which holds what it refuses. Null when it has none. */
+	deviceDb: Database | null;
 	groupId: string;
 	scopeId: string;
 	label?: string | null;
@@ -1422,6 +1640,11 @@ export async function coordinatorUpdateScopeAction(opts: {
 	const target = coordinatorRemoteTarget();
 	const remote = opts.remoteUrl ?? (opts.dbPath ? null : target.remoteUrl);
 	const adminSecret = opts.adminSecret ?? target.adminSecret;
+	await checkRestoredAccess(
+		opts.deviceDb,
+		actionTarget(remote, adminSecret, opts.dbPath),
+		spaceActivation(groupId, scopeId, opts.status),
+	);
 	if (remote) {
 		if (!adminSecret) throw new Error("Admin secret required.");
 		let payload: Record<string, unknown> | null;
@@ -1471,6 +1694,8 @@ export async function coordinatorUpdateScopeAction(opts: {
 
 export async function coordinatorListScopeMembershipsAction(opts: {
 	groupId: string;
+	/** Read an archived group too, which a coordinator only does when asked. */
+	archivedGroup?: boolean;
 	scopeId: string;
 	includeRevoked?: boolean;
 	/** Throw when the answer has no list, instead of reading it as an empty one. */
@@ -1487,16 +1712,20 @@ export async function coordinatorListScopeMembershipsAction(opts: {
 	const adminSecret = opts.adminSecret ?? target.adminSecret;
 	if (remote) {
 		if (!adminSecret) throw new Error("Admin secret required.");
+		const query = listQuery({
+			include_revoked: opts.includeRevoked,
+			archived_group: opts.archivedGroup,
+		});
 		const payload = await remoteRequest(
 			"GET",
-			`${stripTrailingSlashes(remote)}/v1/admin/groups/${encodeURIComponent(groupId)}/scopes/${encodeURIComponent(scopeId)}/members${opts.includeRevoked ? "?include_revoked=1" : ""}`,
+			`${stripTrailingSlashes(remote)}/v1/admin/groups/${encodeURIComponent(groupId)}/scopes/${encodeURIComponent(scopeId)}/members${query}`,
 			adminSecret,
-		);
+		).catch(rethrowArchivedRead(opts.archivedGroup));
 		return listedRows<CoordinatorScopeMembership>(payload, opts);
 	}
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
-		if (!(await localScopeForGroup(store, groupId, scopeId))) {
+		if (!(await localScopeToRead(store, { groupId, scopeId }, opts.archivedGroup))) {
 			throw new Error(`Scope not found: ${scopeId}`);
 		}
 		return await store.listScopeMemberships(scopeId, opts.includeRevoked === true);
@@ -1645,6 +1874,8 @@ export async function coordinatorRevokeScopeMembershipAction(
 }
 
 export async function coordinatorEnrollDeviceAction(opts: {
+	/** This device's database, which holds what it refuses. Null when it has none. */
+	deviceDb: Database | null;
 	groupId: string;
 	deviceId: string;
 	fingerprint: string;
@@ -1662,6 +1893,11 @@ export async function coordinatorEnrollDeviceAction(opts: {
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
 		if (!(await store.getGroup(groupId))) throw new Error(`Group not found: ${groupId}`);
+		await checkRestoredAccess(opts.deviceDb, actionTarget("", "", opts.dbPath), {
+			groupId,
+			deviceId,
+			restores: isActiveSpace,
+		});
 		await store.enrollDevice(groupId, {
 			deviceId,
 			fingerprint,
@@ -2228,6 +2464,8 @@ function remoteEnableFailure(error: unknown): false {
 }
 
 export async function coordinatorEnableDeviceAction(opts: {
+	/** This device's database, which holds what it refuses. Null when it has none. */
+	deviceDb: Database | null;
 	groupId: string;
 	deviceId: string;
 	dbPath?: string | null;
@@ -2239,6 +2477,11 @@ export async function coordinatorEnableDeviceAction(opts: {
 	if (!groupId || !deviceId) throw new Error("group_id and device_id are required.");
 	const remote = opts.remoteUrl ?? coordinatorRemoteTarget().remoteUrl;
 	const adminSecret = opts.adminSecret ?? coordinatorRemoteTarget().adminSecret;
+	await checkRestoredAccess(opts.deviceDb, actionTarget(remote, adminSecret, opts.dbPath), {
+		groupId,
+		deviceId,
+		restores: isActiveSpace,
+	});
 	if (remote) {
 		if (!adminSecret) throw new Error("Admin secret required.");
 		try {
@@ -3321,6 +3564,8 @@ export async function coordinatorImportInviteAction(opts: {
 
 export async function coordinatorListJoinRequestsAction(opts: {
 	groupId: string;
+	/** Throw when the answer has no list, instead of reading it as an empty one. */
+	requireList?: boolean;
 	dbPath?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -3334,11 +3579,7 @@ export async function coordinatorListJoinRequestsAction(opts: {
 			`${stripTrailingSlashes(remote)}/v1/admin/join-requests?group_id=${encodeURIComponent(opts.groupId)}`,
 			adminSecret,
 		);
-		return Array.isArray(payload?.items)
-			? payload.items.filter(
-					(row): row is CoordinatorJoinRequest => Boolean(row) && typeof row === "object",
-				)
-			: [];
+		return listedRows<CoordinatorJoinRequest>(payload, opts);
 	}
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
@@ -3349,6 +3590,8 @@ export async function coordinatorListJoinRequestsAction(opts: {
 }
 
 export async function coordinatorReviewJoinRequestAction(opts: {
+	/** This device's database, which holds what it refuses. Null when it has none. */
+	deviceDb: Database | null;
 	requestId: string;
 	approve: boolean;
 	reviewedBy?: string | null;
@@ -3358,6 +3601,7 @@ export async function coordinatorReviewJoinRequestAction(opts: {
 }): Promise<CoordinatorJoinRequestReviewResult | null> {
 	const remote = opts.remoteUrl ?? coordinatorRemoteTarget().remoteUrl;
 	const adminSecret = opts.adminSecret ?? coordinatorRemoteTarget().adminSecret;
+	await checkJoinApproval(opts.deviceDb, actionTarget(remote, adminSecret, opts.dbPath), opts);
 	if (remote) {
 		if (!adminSecret) throw new Error("Admin secret required.");
 		const endpoint = opts.approve

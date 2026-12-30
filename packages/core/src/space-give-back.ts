@@ -8,12 +8,11 @@ import {
 	coordinatorPreviewSpaceGiveBackAction,
 	type SpaceGiveBackPreview,
 } from "./coordinator-space-give-back-client.js";
+import { type RefusedHere, refusedHere } from "./restored-access-local-check.js";
 import {
 	type AccessReview,
 	isSameProjects,
-	type RefusedHere,
 	readLocalCheck,
-	refusedHere,
 	type SpaceAccessContext,
 	type SpaceSaveOutcome,
 } from "./space-access-edit.js";
