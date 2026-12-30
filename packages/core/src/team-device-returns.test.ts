@@ -149,5 +149,9 @@ it("stops at an older coordinator", async () => {
 		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
 		return Response.json({ error: "roster_invalid", request_nonce: nonce }, { status: 400 });
 	});
-	await expect(review([exclude("phone")])).rejects.toMatchObject({ code: "coordinator_outdated" });
+	const outdated = { code: "coordinator_outdated" };
+	await expect(review([exclude("phone")])).rejects.toMatchObject(outdated);
+	// The Team has excluded it already, so only an entry of its own could still go.
+	await decideInTeam(coordinator, inTeam, "excluded");
+	await expect(review([exclude("phone")])).rejects.toMatchObject(outdated);
 });

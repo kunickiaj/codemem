@@ -196,8 +196,8 @@ function rosterEdit(
 	const changing = chosen.filter(({ listed, decision }) => listed.state !== decision);
 	const isJoining = added !== null && !contents.memberIdentityIds.includes(added);
 	const isUnchanged = changing.length === 0 && !isJoining;
-	const mayReturn = addsBack && chosen.some(({ decision }) => decision === "included");
-	if (isUnchanged && !mayReturn) return null;
+	// With `addsBack`, an older coordinator is found out also when only own entries would go.
+	if (isUnchanged && !addsBack) return null;
 	const memberIdentityIds = isJoining
 		? [...contents.memberIdentityIds, added]
 		: contents.memberIdentityIds;
