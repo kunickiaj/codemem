@@ -968,6 +968,8 @@ describe("device model workflow contract", () => {
 			"packages/viewer-server/src/sync-app.ts",
 			"packages/viewer-server/src/sync-listener-guard.ts",
 			"packages/viewer-server/src/snapshot-source.ts",
+			"packages/viewer-server/src/relay-reachability.ts",
+			"packages/core/src/relay-peer-client.ts",
 			"packages/viewer-server/src/routes/sync.ts",
 			"packages/viewer-server/src/device-harness/ledger.ts",
 			".github/workflows/e2e-full.yml",

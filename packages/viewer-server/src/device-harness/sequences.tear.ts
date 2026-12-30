@@ -145,3 +145,110 @@ export const nextEdit = sequence("the next edit after a second copy is gone", [
 	edit(3),
 	settle,
 ]);
+
+const relay: Action = { op: "connect", by: "relay" };
+const prune = (device: string): Action => ({ op: "prune", device });
+const coordinator = (reachable: boolean): Action => ({ op: "coordinator", reachable });
+const forget: Action = { op: "forget", device: "cal", title: "memory 1" };
+const recordIn = (project: string, space: string): Action => ({ op: "record", project, space });
+
+/** Runs the actions over direct connections, and again with every direct connection failing. */
+const overBoth = (id: string, actions: readonly Action[]) => [
+	sequence(id, actions),
+	sequence(`${id}, over relay`, [relay, ...actions]),
+];
+
+export const lifeOverRelay = sequence("a memory's life over relay", [
+	relay,
+	write("cal"),
+	settle,
+	edit(2),
+	settle,
+	forget,
+	settle,
+]);
+
+export const revokedMemberOverRelay = sequence("a revoked member, over relay", [
+	relay,
+	write("cal"),
+	settle,
+	{ op: "revoke", space: "red", device: "bix" },
+	settle,
+	write("cal", "memory 2"),
+	settle,
+]);
+
+/** Ada, which is not in green, drops its copy. */
+export const moveOverRelay = sequence("a Project that moves, over relay", [
+	relay,
+	write("cal"),
+	settle,
+	recordIn("alpha", "green"),
+	settle,
+]);
+
+/** The log no longer holds the memory when bix comes back, so bix reads a snapshot. */
+export const [prunedMemory, prunedMemoryOverRelay] = overBoth("a memory pruned before it is read", [
+	stop("bix"),
+	write("cal"),
+	pass("cal"),
+	prune("cal"),
+	settle,
+]);
+
+/** Bix still holds the memory, and cal's log no longer says that it is deleted. */
+export const [prunedDeletion, prunedDeletionOverRelay] = overBoth(
+	"a deletion pruned before it is read",
+	[write("cal"), settle, stop("bix"), forget, pass("cal"), prune("cal"), settle],
+);
+
+/** Bix keeps the version it has. Neither a new one nor the deletion goes to it, and ada gets both. */
+export const [filteredProject, filteredProjectOverRelay] = overBoth(
+	"a Project that one peer no longer gets",
+	[
+		write("cal"),
+		settle,
+		{ op: "filter", device: "cal", peer: "bix", project: "alpha" },
+		edit(2),
+		write("cal", "memory 2"),
+		settle,
+		forget,
+		settle,
+	],
+);
+
+/** Meanwhile the Project moves and ada loses its access. The devices learn both afterwards. */
+export const outage = sequence("a coordinator outage", [
+	write("cal"),
+	settle,
+	coordinator(false),
+	edit(2),
+	settle,
+	forget,
+	write("cal", "memory 2"),
+	recordIn("alpha", "green"),
+	{ op: "revoke", space: "red", device: "ada" },
+	settle,
+	coordinator(true),
+	settle,
+]);
+
+/** Gamma has no record at first, so its memory stays with cal until it gets one. */
+export const [lateRecord, lateRecordOverRelay] = overBoth(
+	"a Project recorded after its first memory",
+	[
+		{ ...write("cal"), project: "gamma" } as Action,
+		settle,
+		recordIn("gamma", "green"),
+		settle,
+		{ ...write("cal", "memory 2"), project: "gamma" } as Action,
+		settle,
+	],
+);
+
+export const nextEditOverRelay = sequence("the next edit after a second copy is gone, over relay", [
+	relay,
+	...editWhileStoredTwice,
+	edit(3),
+	settle,
+]);

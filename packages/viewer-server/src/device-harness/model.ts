@@ -46,46 +46,37 @@ async function edit(harness: DeviceHarness, action: Extract<Action, { op: "edit"
 	}
 }
 
+type Handler<Op extends Action["op"]> = (
+	harness: DeviceHarness,
+	action: Extract<Action, { op: Op }>,
+) => Promise<unknown>;
+
+/** Every action that either happens or throws. */
+const DIRECTLY: { [Op in Exclude<Action["op"], "edit" | "settle">]: Handler<Op> } = {
+	write: (harness, action) => harness.write(action.device, action),
+	forget: (harness, { device, title }) => harness.forget(device, title),
+	duplicate: (harness, { device, title, space }) => harness.duplicate(device, title, space),
+	removeDuplicate: (harness, { device, title, space }) =>
+		harness.removeDuplicate(device, title, space),
+	record: (harness, { project, space }) => harness.recordProject(project, space),
+	grant: (harness, { space, device }) => harness.grant(space, device),
+	revoke: (harness, { space, device }) => harness.revoke(space, device),
+	remove: (harness, { device }) => harness.removeDevice(device),
+	stop: (harness, { device }) => harness.stopDevice(device),
+	start: (harness, { device, resetsSpace }) => harness.startDevice(device, resetsSpace),
+	pass: (harness, { device, cut }) => harness.pass(device, cut),
+	filter: (harness, { device, peer, project }) => harness.filter(device, peer, project),
+	prune: (harness, { device }) => harness.prune(device),
+	connect: (harness, { by }) => harness.connect(by),
+	coordinator: (harness, { reachable }) => harness.coordinatorReachable(reachable),
+};
+
 async function perform(harness: DeviceHarness, action: Action): Promise<Outcome> {
 	await harness.advance(60_000);
-	switch (action.op) {
-		case "edit":
-			return edit(harness, action);
-		case "settle":
-			return (await harness.settle()) ? "done" : "never settled";
-		case "write":
-			await harness.write(action.device, action);
-			break;
-		case "forget":
-			await harness.forget(action.device, action.title);
-			break;
-		case "duplicate":
-			await harness.duplicate(action.device, action.title, action.space);
-			break;
-		case "removeDuplicate":
-			await harness.removeDuplicate(action.device, action.title, action.space);
-			break;
-		case "record":
-			await harness.recordProject(action.project, action.space);
-			break;
-		case "grant":
-			await harness.grant(action.space, action.device);
-			break;
-		case "revoke":
-			await harness.revoke(action.space, action.device);
-			break;
-		case "remove":
-			await harness.removeDevice(action.device);
-			break;
-		case "stop":
-			await harness.stopDevice(action.device);
-			break;
-		case "start":
-			await harness.startDevice(action.device, action.resetsSpace);
-			break;
-		case "pass":
-			await harness.pass(action.device, action.cut);
-	}
+	if (action.op === "edit") return edit(harness, action);
+	if (action.op === "settle") return (await harness.settle()) ? "done" : "never settled";
+	const act = DIRECTLY[action.op] as (harness: DeviceHarness, action: Action) => Promise<unknown>;
+	await act(harness, action);
 	return "done";
 }
 
