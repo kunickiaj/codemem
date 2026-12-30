@@ -17,6 +17,8 @@ import {
 } from "../lib/api/team-access";
 import { formatTimestamp } from "../lib/format";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
+import { Name, nameWithId } from "./name-with-id";
+import { ReturningDevices } from "./returning-devices";
 
 /*
  * Who is in a Team and which of their devices it includes, in a group whose Spaces the
@@ -51,8 +53,7 @@ const messageFor = (cause: unknown) =>
 		? cause.message
 		: "Couldn't finish the request. Reload the page to see who has access now.";
 
-const names = (devices: readonly DeviceLabel[]) =>
-	devices.map(({ name, shortId }) => `${name} (${shortId})`).join(", ");
+const names = (devices: readonly DeviceLabel[]) => devices.map(nameWithId).join(", ");
 
 const unfinished = ({ ownEntriesNeedReview }: TeamAccessSaved) =>
 	ownEntriesNeedReview
@@ -173,7 +174,8 @@ const STATE_LABEL: Record<ManagedDevice["state"], string> = {
 };
 
 const ACTIONS: Record<ManagedDevice["state"], TeamChoice["decision"][]> = {
-	included: ["excluded"],
+	// Including it again finds the Spaces that it lost earlier.
+	included: ["excluded", "included"],
 	// Excluding it again finds the entries of its own that it still has.
 	excluded: ["included", "excluded"],
 	not_reviewed: ["included", "excluded"],
@@ -182,16 +184,19 @@ const ACTIONS: Record<ManagedDevice["state"], TeamChoice["decision"][]> = {
 const ACTION_LABEL = { included: "Include", excluded: "Exclude" } as const;
 
 function actionLabel({ state }: ManagedDevice, decision: TeamChoice["decision"]) {
-	return state === decision ? "Review direct access" : ACTION_LABEL[decision];
+	if (state !== decision) return ACTION_LABEL[decision];
+	return decision === "included" ? "Review lost access" : "Review direct access";
 }
 
 function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTeamState }) {
-	const { deviceId, name, shortId, person, enabled } = device;
+	const { deviceId, shortId, person, enabled } = device;
 	return (
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
 				<div className="recipient-policy-team-device-name">
-					<strong>{name}</strong>
+					<strong>
+						<Name name={device.name} />
+					</strong>
 					<span className="small">
 						{person} · <code>{shortId}</code>
 						{enabled ? "" : " · turned off"}
@@ -203,7 +208,7 @@ function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTea
 				<div className="team-access-actions">
 					{ACTIONS[device.state].map((decision) => (
 						<button
-							aria-label={`${actionLabel(device, decision)} ${name} (${shortId})`}
+							aria-label={`${actionLabel(device, decision)} ${nameWithId(device)}`}
 							className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
 							disabled={state.busy}
 							key={decision}
@@ -229,15 +234,18 @@ function Devices({ label, devices }: { label: string; devices: readonly DeviceLa
 }
 
 function SpaceChange({ space }: { space: TeamSpaceChange }) {
-	const changes = [space.gains, space.loses, space.losesForNow].some((list) => list.length > 0);
+	const changes = [space.gains, space.returning, space.loses].some((list) => list.length > 0);
 	return (
 		<section>
 			<h4>{space.name}</h4>
 			{changes ? null : <p>No access changes.</p>}
 			<Devices devices={space.gains} label="Gets access:" />
-			<Devices devices={space.loses} label="Loses access permanently:" />
-			<Devices devices={space.losesForNow} label="Loses access. An admin can give it back:" />
-			<Devices devices={space.staysRemoved} label="Stays removed from this Space:" />
+			<ReturningDevices devices={space.returning} />
+			<Devices devices={space.loses} label="Loses access:" />
+			<Devices
+				devices={space.staysRemoved}
+				label="Lost access earlier, and still without access:"
+			/>
 			<Devices devices={space.refusedHere} label="This device refuses to give access to:" />
 			{space.projects && space.projects.length > 0 ? (
 				<p className="space-access-project">Projects in this Space: {space.projects.join(", ")}</p>
@@ -291,11 +299,6 @@ function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry 
 					<strong>Removing it also ends access for</strong> {names(entry.alsoLoses)}.
 				</p>
 			) : null}
-			{review.takeOut.has(key) && entry.endsForGood.length > 0 ? (
-				<p className="small">
-					If removed, an admin can no longer give back access that {names(entry.endsForGood)} lost.
-				</p>
-			) : null}
 		</div>
 	);
 }
@@ -307,7 +310,7 @@ function OwnEntries({ review, state }: ReviewProps) {
 			{ownEntries.length > 0 ? (
 				<fieldset>
 					<legend>Direct access</legend>
-					<p className="small">Direct access doesn't depend on a Team. Removing it is permanent.</p>
+					<p className="small">Direct access doesn't depend on a Team.</p>
 					{ownEntries.map((entry) => (
 						<OwnEntry entry={entry} key={entryKey(entry)} review={review} state={state} />
 					))}

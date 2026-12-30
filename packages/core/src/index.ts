@@ -2240,7 +2240,6 @@ export {
 export { deriveTags, fileTags, normalizeTag } from "./tags.js";
 export {
 	type ExcludedOwnEntries,
-	endsForGood,
 	type LocalSharingChange,
 	readTeamDevices,
 	reviewTeamDeviceChoices,

@@ -37,7 +37,7 @@ const preview = (changes: Partial<TeamAccessPreview> = {}): TeamAccessPreview =>
 			name: "Engineering",
 			gains: [],
 			loses: [laptop],
-			losesForNow: [],
+			returning: [],
 			staysRemoved: [],
 			refusedHere: [],
 			projects: ["codemem"],
@@ -52,7 +52,6 @@ const preview = (changes: Partial<TeamAccessPreview> = {}): TeamAccessPreview =>
 			device: laptop,
 			otherOwners: [],
 			suggested: true,
-			endsForGood: [],
 			access: "keeps",
 			alsoGains: [{ name: "Phone", shortId: "device-p" }],
 			alsoLoses: [],
@@ -116,11 +115,39 @@ describe("Devices of a Team that the coordinator manages", () => {
 	it("shows who loses access before anything is saved", async () => {
 		const calls = await open();
 
-		expect(mount.textContent).toContain("Loses access permanently: Laptop (device-l)");
+		expect(mount.textContent).toContain("Loses access: Laptop (device-l)");
 		expect(mount.textContent).toContain("Also remove Laptop (device-l)'s direct access to Docs");
 		expect(mount.textContent).toContain("Removing it also gives access to Phone (device-p).");
 		expect(mount.textContent).toContain("this device keeps access through a person or Team");
 		expect(calls.commit).not.toHaveBeenCalled();
+	});
+
+	it("reviews an included device for Spaces that it lost, and shows how it lost them", async () => {
+		const [space] = preview().spaces;
+		const lost = {
+			...{ name: "Laptop", shortId: "device-l", person: null, endedAt: "then" },
+			...{ keyFingerprint: "key-now", earlierKeyFingerprint: "key-then" },
+			...{ reasons: [{ text: "a Team excluded it", team: null }], removal: null },
+			teamRemovals: [],
+		};
+		const gains = [{ name: "Pho\u200bne", shortId: "device-p" }];
+		const spaces = [{ ...space, gains, loses: [], returning: [lost] }];
+		const calls = await open({
+			preview: vi.fn().mockResolvedValue(preview({ spaces, ownEntries: [] } as never)),
+		});
+		act(() => button("Back")?.click());
+		act(() => button("Review lost access Laptop (device-l)")?.click());
+		await flush();
+		expect(calls.preview).toHaveBeenLastCalledWith(
+			"team-a",
+			[{ deviceId: "device-l", decision: "included" }],
+			undefined,
+		);
+		expect(mount.textContent).toContain("Gets access again");
+		expect(mount.textContent).toContain("Lost access then: a Team excluded it.");
+		expect(mount.textContent).toContain("New key key-now. Earlier key key-then.");
+		expect(mount.textContent).toContain("Gets access: Pho\\u{200b}ne (device-p)");
+		expect(mount.textContent).not.toContain("No access changes.");
 	});
 
 	it("saves a Team change that no Space shows, with its own entry kept", async () => {
@@ -246,7 +273,7 @@ describe("Adding a person", () => {
 		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace");
 		expect(mount.textContent).toContain("Add Grace to the Team");
 		expect(mount.textContent).toContain("from this Team is permanent");
-		expect(mount.textContent).toContain("Loses access permanently:");
+		expect(mount.textContent).toContain("Loses access:");
 		expect(calls.commit).not.toHaveBeenCalled();
 	});
 

@@ -122,7 +122,7 @@ it("says a Team that the coordinator doesn't connect isn't managed", async () =>
 it("previews who loses access, then saves with the preview's digest", async () => {
 	const preview = await post("preview", exclude);
 	expect(preview.body).toMatchObject({
-		spaces: [{ spaceId: "space-a", loses: [], losesForNow: [{ shortId: "phone" }] }],
+		spaces: [{ spaceId: "space-a", loses: [{ shortId: "phone" }], returning: [] }],
 	});
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
 
@@ -130,6 +130,36 @@ it("previews who loses access, then saves with the preview's digest", async () =
 
 	expect(saved.body).toMatchObject({ saved: true, ownEntriesDone: true });
 	expect(coordinator.membersOf("space-a")).toEqual([]);
+});
+
+it("gives an excluded device its Spaces again when it is included", async () => {
+	const excluded = await post("preview", exclude);
+	await post("commit", { ...exclude, digest: excluded.body.digest });
+	const include = { choices: [{ deviceId: "phone", decision: "included" }] };
+
+	const preview = await post("preview", include);
+	expect(preview.body).toMatchObject({
+		spaces: [
+			{
+				gains: [],
+				returning: [
+					{
+						shortId: "phone",
+						earlierKeyFingerprint: null,
+						reasons: [{ text: "a Team excluded it" }],
+					},
+				],
+				staysRemoved: [],
+			},
+		],
+	});
+	expect(coordinator.membersOf("space-a")).toEqual([]);
+	const confirmed = { digest: preview.body.digest, adminDevicesUpgraded: true };
+	expect((await post("commit", { ...include, ...confirmed })).body).toMatchObject({ saved: true });
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
+
+	// It is included and has lost nothing now.
+	expect((await post("preview", include)).body).toMatchObject({ nothingToSave: true });
 });
 
 it("saves nothing when the Team changed after the preview", async () => {

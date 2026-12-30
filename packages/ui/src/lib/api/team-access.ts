@@ -3,8 +3,10 @@
 
 import {
 	type DeviceLabel,
+	isReturning,
 	post,
 	REVIEW_DEADLINE_MS,
+	type ReturningDevice,
 	request,
 	SAVE_DEADLINE_MS,
 	SpaceAccessError,
@@ -51,9 +53,10 @@ export interface TeamChoice {
 export interface TeamSpaceChange {
 	spaceId: string;
 	name: string;
+	/** Without those that are added back. */
 	gains: DeviceLabel[];
+	returning: ReturningDevice[];
 	loses: DeviceLabel[];
-	losesForNow: DeviceLabel[];
 	staysRemoved: DeviceLabel[];
 	refusedHere: DeviceLabel[];
 	projects: string[] | null;
@@ -66,7 +69,6 @@ export interface TeamOwnEntry {
 	device: DeviceLabel;
 	otherOwners: string[];
 	suggested: boolean;
-	endsForGood: DeviceLabel[];
 	access: "loses" | "keeps" | "depends";
 	alsoGains: DeviceLabel[];
 	alsoLoses: DeviceLabel[];
@@ -143,7 +145,9 @@ export async function previewTeamAccess(
 		post({ choices, addIdentityId }),
 		REVIEW_DEADLINE_MS,
 	);
-	if (typeof body.digest !== "string" || !Array.isArray(body.spaces))
+	const isComplete = (spaces: unknown) =>
+		Array.isArray(spaces) && spaces.every((space) => isReturning(space?.returning));
+	if (typeof body.digest !== "string" || !isComplete(body.spaces))
 		throw new SpaceAccessError(failure);
 	return body as TeamAccessPreview;
 }
