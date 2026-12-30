@@ -1,4 +1,4 @@
-import { allowTypedAdminSecret, useAdminSecretConfig } from "@codemem/core";
+import { allowTypedAdminSecret, noteConfigAdminSecret, useAdminSecretConfig } from "@codemem/core";
 import type { Command } from "commander";
 
 /**
@@ -14,4 +14,13 @@ export function useAdminSecretOptions(program: Command): void {
 		if (config) useAdminSecretConfig(config);
 		if (adminSecret) allowTypedAdminSecret(adminSecret);
 	});
+}
+
+/**
+ * Holds the secret of a config that was just read to its address, also when another process
+ * changes the config before the secret is used.
+ */
+export function keepSecretChecked(config: Record<string, unknown>): Record<string, unknown> {
+	noteConfigAdminSecret(config);
+	return config;
 }

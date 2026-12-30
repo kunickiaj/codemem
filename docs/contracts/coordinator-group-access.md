@@ -218,9 +218,9 @@ removed person with access there and also says that it couldn't check the group.
 whose it is.
 
 On an admin device of an adopted group, a check lists each such device and Space. The
-check asks the coordinator for the members and changes nothing there:
+check asks the coordinator for the members and changes no access there:
 
-- `codemem sync doctor` runs the check each time.
+- `codemem sync doctor` runs the check each time it finds the admin secret.
 - The background service runs it when the last one is more than 15 minutes old.
 - `codemem status` shows the count from the last check, and the Viewer's Devices tab shows its
   list. Both say how old it is, or that nothing was checked yet. They ask the coordinator nothing.
@@ -239,10 +239,14 @@ access. No command is shown when an ID holds anything but letters, digits and `_
 doesn't start with a letter or digit.
 
 Only the coordinator admin secret can list the members of a Space that the device isn't in, so the
-check runs only where `sync_coordinator_admin_secret` is saved in the config file. It doesn't read
-the secret from the environment. To read who a Space lists, the check also signs with this device's
-key. On a device without the secret, `codemem sync doctor` says that nothing
-was checked. Apart from the devices of removed people, the list covers only what this device's own
+check runs only where the device has it: `sync_coordinator_admin_secret` in the config file, or
+`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. It uses the coordinator address that sync uses. When the
+secret doesn't belong to that address, such as when only an invitation wrote it, the check doesn't
+send the secret, and `codemem sync doctor` says why. To read who a Space lists, the check also signs
+with this device's key. A secret that is set only for the service isn't seen by a command in another
+shell. `codemem sync doctor` then shows the last check on this device if it's less than 30 minutes
+old and covered the current coordinator address and groups. Otherwise it says that nothing was
+checked. Apart from the devices of removed people, the list covers only what this device's own
 records show, so another admin device can list something else.
 
 A device that is off, or that was given access after a removal was saved, isn't listed for that

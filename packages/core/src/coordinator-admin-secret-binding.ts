@@ -86,6 +86,12 @@ export function noteLoadedAdminSecret(secret: string | null): void {
 	}
 }
 
+/** Remembers the secret of a config that the caller has read, which may have changed since. */
+export function noteConfigAdminSecret(config: Config): void {
+	const value = String(config.sync_coordinator_admin_secret ?? "").trim();
+	if (value) loaded.add(loadedKey(value));
+}
+
 /** scrypt, because a secret from the environment may be weak and wasn't on disk before. */
 function hashSecret(secret: string, salt: string): string {
 	const key = `${salt}\0${secret}`;

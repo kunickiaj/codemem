@@ -37,6 +37,7 @@ import {
 } from "@codemem/core";
 import type { ReconcileConfiguredCoordinatorEnrollmentResult } from "@codemem/server";
 import { Command, Option } from "commander";
+import { keepSecretChecked } from "../admin-secret-options.js";
 import { forwardChildStderr } from "../child-stderr-forward.js";
 import { helpStyle } from "../help-style.js";
 import { ObserverRuntimeController } from "../observer-runtime-controller.js";
@@ -798,7 +799,7 @@ export interface ServeCoordinatorMaintenanceResult {
 
 type ServeCoordinatorMaintenanceDependencies = Parameters<typeof runServeCoordinatorMaintenance>[1];
 
-function createServeCoordinatorMaintenanceDependencies(
+export function createServeCoordinatorMaintenanceDependencies(
 	server: typeof import("@codemem/server"),
 ): ServeCoordinatorMaintenanceDependencies {
 	return {
@@ -810,8 +811,10 @@ function createServeCoordinatorMaintenanceDependencies(
 		reconcileConfiguredCoordinatorEnrollment: server.reconcileConfiguredCoordinatorEnrollment,
 		convertLegacyPairingAssignments: server.convertLegacyPairingAssignmentsOperation,
 		refreshTeamRosters: (store) => server.refreshTeamRosterCopies(store),
-		refreshRefusedAccess: ({ db, dbPath }) =>
-			refreshRefusedAccess({ db, dbPath, config: readCodememConfigFile() }),
+		refreshRefusedAccess: (store) => {
+			const config = keepSecretChecked(readCodememConfigFile());
+			return refreshRefusedAccess({ db: store.db, dbPath: store.dbPath, config });
+		},
 		reconcileRecipientPolicyProjects: async (store, options) => {
 			return server.reconcileRecipientPolicyProjectsOperation(store, {
 				...options,

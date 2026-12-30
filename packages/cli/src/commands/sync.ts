@@ -49,6 +49,7 @@ import {
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { keepSecretChecked } from "../admin-secret-options.js";
 import { helpStyle } from "../help-style.js";
 import {
 	addConfigOption,
@@ -579,7 +580,7 @@ addConfigOption(doctorCmd);
 addJsonOption(doctorCmd);
 doctorCmd.action(
 	async (opts: { db?: string; dbPath?: string; config?: string; json?: boolean }) => {
-		const config = readCliConfig(opts.config);
+		const config = keepSecretChecked(readCliConfig(opts.config));
 		const dbPath = resolveDbPath(resolveDbOpt(opts));
 		const store = new MemoryStore(dbPath);
 		try {

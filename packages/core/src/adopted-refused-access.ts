@@ -231,20 +231,22 @@ async function learnAdoptions(
 
 /**
  * Lists the access that was left after a removal or exclusion in the adopted groups. A device
- * without the admin secret can't end access, and asks the coordinator nothing.
+ * without the admin secret can't end access, and asks the coordinator nothing. The answer names the
+ * adopted groups that it asked about, because another process can record one in the meantime.
  */
 export async function checkAdoptedRefusedAccess(
 	db: Database,
 	config: Pick<CoordinatorSyncConfig, "syncCoordinatorUrl" | "syncCoordinatorAdminSecret"> &
 		Partial<Pick<CoordinatorSyncConfig, "syncCoordinatorGroups">>,
-): Promise<RefusedAccessCheck> {
+): Promise<RefusedAccessCheck & { adoptedGroups: readonly string[] }> {
 	const remoteUrl = config.syncCoordinatorUrl?.trim();
 	const adminSecret = config.syncCoordinatorAdminSecret?.trim();
 	const entries: RefusedAccess[] = [];
-	if (!remoteUrl || !adminSecret) return { entries, uncheckedGroups: [] };
+	if (!remoteUrl || !adminSecret) return { entries, uncheckedGroups: [], adoptedGroups: [] };
 	const admin = { remoteUrl, adminSecret };
 	const uncheckedGroups = await learnAdoptions(db, admin, config.syncCoordinatorGroups ?? []);
-	for (const groupId of adoptedCoordinatorGroupIds(db, remoteUrl)) {
+	const adoptedGroups = adoptedCoordinatorGroupIds(db, remoteUrl);
+	for (const groupId of adoptedGroups) {
 		try {
 			const found = await checkGroup(db, admin, groupId);
 			entries.push(...found.entries);
@@ -253,7 +255,7 @@ export async function checkAdoptedRefusedAccess(
 			uncheckedGroups.push(groupId);
 		}
 	}
-	return { entries, uncheckedGroups };
+	return { entries, uncheckedGroups, adoptedGroups };
 }
 
 /** One line that says who still has access where, why, and how to end it. */

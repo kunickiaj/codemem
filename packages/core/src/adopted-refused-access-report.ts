@@ -3,8 +3,8 @@
  * Reading it asks nobody, so `status` and the Viewer never wait on the coordinator.
  *
  * Only the coordinator admin secret can list the members of a Space that this device isn't in. A
- * device's own signature reads just its own Spaces. The check therefore runs where the secret is
- * saved in the config file, and takes it from nowhere else.
+ * device's own signature reads just its own Spaces. The check therefore runs where sync has the
+ * secret, from the config file or the environment, and asks the address that sync uses.
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -14,58 +14,81 @@ import {
 	type RefusedAccess,
 	type RefusedAccessCheck,
 } from "./adopted-refused-access.js";
+import {
+	AdminSecretAddressError,
+	type AdminSecretRefusal,
+	assertAdminSecretAddress,
+} from "./coordinator-admin-secret-binding.js";
 import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
-import { coordinatorGroupsIn } from "./coordinator-sync-config.js";
-import { coordinatorUrlRefusal } from "./coordinator-url-policy.js";
+import {
+	type CoordinatorSyncConfig,
+	readCoordinatorSyncConfig,
+} from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { buildBaseUrl } from "./sync-url.js";
 
 /** How old the stored check may get before the service asks again. */
 const CHECK_AGAIN_AFTER_MS = 15 * 60_000;
+/** Beyond this age, no service with the secret keeps the stored check up to date. */
+const KEPT_BY_SERVICE_MS = 2 * CHECK_AGAIN_AFTER_MS;
 
 export type RefusedAccessReport =
 	/** This device hasn't seen an adopted group of its coordinator. */
 	| { readonly state: "no_adopted_group" }
-	/** Nothing is stored, and the config file has no admin secret to check with. */
+	/** Nothing usable is stored, and there is no admin secret to check with. */
 	| { readonly state: "no_admin_secret" }
+	/** Only a check that asks says this. The secret may not go to the address in use. */
+	| {
+			readonly state: "secret_not_sent";
+			readonly reason: AdminSecretRefusal;
+			readonly message: string;
+	  }
 	| { readonly state: "not_checked" }
-	| ({ readonly state: "checked"; readonly checkedAt: string } & RefusedAccessCheck);
+	| ({
+			readonly state: "checked";
+			readonly checkedAt: string;
+			/** An earlier check, shown where there is no admin secret to check or act with. */
+			readonly withoutSecret?: true;
+	  } & RefusedAccessCheck);
 
 export interface RefusedAccessSource {
 	readonly db: Database;
 	readonly dbPath: string;
-	/** The config file's own values, without the environment's. */
+	/** The config file's values. The environment's come before them, as for sync. */
 	readonly config: Record<string, unknown>;
 	readonly now?: Date;
 }
 
 const storedPath = (dbPath: string) => `${resolve(dbPath)}.refused-access.json`;
 
-/** The address and the secret both come from the file, so the secret only goes where it names. */
-function target(config: Record<string, unknown>) {
-	const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-	const url = text(config.sync_coordinator_url);
-	return {
-		syncCoordinatorUrl: url && !coordinatorUrlRefusal(url) ? url : "",
-		syncCoordinatorAdminSecret: text(config.sync_coordinator_admin_secret),
-		syncCoordinatorGroups: coordinatorGroupsIn(config),
-	};
-}
-
 interface Stored extends RefusedAccessCheck {
 	readonly coordinatorUrl: string;
+	/** The configured groups and the ones known as adopted, which the check covered. */
+	readonly groups: string;
 	readonly checkedAt: string;
 }
 
-/** Null when nothing usable is stored for this coordinator. */
-function readStored(dbPath: string, coordinatorUrl: string): Stored | null {
+type Covered = Pick<Stored, "coordinatorUrl" | "groups">;
+
+/** What a check has to cover now. After a change of address or groups, an older one doesn't count. */
+function covering(config: CoordinatorSyncConfig, adopted: readonly string[]): Covered {
+	const { syncCoordinatorUrl: coordinatorUrl, syncCoordinatorGroups } = config;
+	const configured = [...new Set(syncCoordinatorGroups)].sort();
+	return { coordinatorUrl, groups: JSON.stringify({ configured, adopted }) };
+}
+
+/** Null when nothing usable is stored for this coordinator and these groups. */
+function readStored(dbPath: string, { coordinatorUrl, groups }: Covered): Stored | null {
 	try {
 		const stored = JSON.parse(readFileSync(storedPath(dbPath), "utf8")) as Partial<Stored>;
 		const { checkedAt, entries, uncheckedGroups } = stored;
-		if (stored.coordinatorUrl !== coordinatorUrl || typeof checkedAt !== "string") return null;
+		if (stored.coordinatorUrl !== coordinatorUrl || stored.groups !== groups) return null;
+		if (typeof checkedAt !== "string") return null;
 		if (!Number.isFinite(Date.parse(checkedAt))) return null;
 		if (!Array.isArray(entries) || !Array.isArray(uncheckedGroups)) return null;
 		return {
 			coordinatorUrl,
+			groups,
 			checkedAt,
 			entries: entries as RefusedAccess[],
 			uncheckedGroups,
@@ -78,7 +101,7 @@ function readStored(dbPath: string, coordinatorUrl: string): Stored | null {
 function store(dbPath: string, stored: Stored): void {
 	const path = storedPath(dbPath);
 	// A check that started later and finished first stays.
-	const kept = readStored(dbPath, stored.coordinatorUrl);
+	const kept = readStored(dbPath, stored);
 	const newer = kept && kept.checkedAt > stored.checkedAt;
 	if (newer && kept.checkedAt <= new Date().toISOString()) return;
 	const partial = `${path}.${randomUUID()}.tmp`;
@@ -88,13 +111,14 @@ function store(dbPath: string, stored: Stored): void {
 
 /** What the last check found. It asks nobody. */
 export function readRefusedAccessReport(source: RefusedAccessSource): RefusedAccessReport {
-	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = target(source.config);
+	const config = readCoordinatorSyncConfig(source.config);
+	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = config;
 	if (!url) return { state: "no_adopted_group" };
-	const stored = readStored(source.dbPath, url);
+	const adopted = adoptedCoordinatorGroupIds(source.db, url);
+	const stored = readStored(source.dbPath, covering(config, adopted));
 	// A group whose state couldn't be read may be adopted, so the check says that it's incomplete.
 	const mayBeAdopted = secret !== "" && stored !== null && stored.uncheckedGroups.length > 0;
-	if (!mayBeAdopted && adoptedCoordinatorGroupIds(source.db, url).length === 0)
-		return { state: "no_adopted_group" };
+	if (!mayBeAdopted && adopted.length === 0) return { state: "no_adopted_group" };
 	if (stored) {
 		const { checkedAt, entries, uncheckedGroups } = stored;
 		return { state: "checked", checkedAt, entries, uncheckedGroups };
@@ -102,20 +126,52 @@ export function readRefusedAccessReport(source: RefusedAccessSource): RefusedAcc
 	return { state: secret ? "not_checked" : "no_admin_secret" };
 }
 
-/** Asks the coordinator now and keeps the answer. */
+/** A time ahead of the clock isn't trusted as recent. */
+function isYoungerThan(limitMs: number, checkedAt: string, now: Date): boolean {
+	const age = now.getTime() - Date.parse(checkedAt);
+	return age >= 0 && age < limitMs;
+}
+
+/** Without the secret, a recent check by the service or another command is all there is. */
+function checkedElsewhere(source: RefusedAccessSource): RefusedAccessReport {
+	const known = readRefusedAccessReport(source);
+	if (known.state !== "checked") return known;
+	const isRecent = isYoungerThan(KEPT_BY_SERVICE_MS, known.checkedAt, source.now ?? new Date());
+	return isRecent ? { ...known, withoutSecret: true } : { state: "no_admin_secret" };
+}
+
+/**
+ * Why the secret may not go to the address, by the rule that every request follows. The check turns
+ * a refused request into a group that wasn't checked, which wouldn't say why.
+ */
+function whyNotSent(url: string, secret: string): RefusedAccessReport | null {
+	try {
+		assertAdminSecretAddress(`${buildBaseUrl(url)}/v1/admin/groups`, secret);
+		return null;
+	} catch (error) {
+		if (!(error instanceof AdminSecretAddressError)) return null;
+		return { state: "secret_not_sent", reason: error.reason, message: error.message };
+	}
+}
+
+/** Asks the coordinator now and keeps the answer. Without the secret, it reads a recent answer. */
 export async function checkAndKeepRefusedAccess(
 	source: RefusedAccessSource,
 ): Promise<RefusedAccessReport> {
-	const asked = target(source.config);
+	const asked = readCoordinatorSyncConfig(source.config);
 	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = asked;
+	if (!url || !secret) return checkedElsewhere(source);
 	const isAdopted = () => adoptedCoordinatorGroupIds(source.db, url).length > 0;
-	if (!url || (!secret && !isAdopted())) return { state: "no_adopted_group" };
-	if (!secret) return { state: "no_admin_secret" };
 	// The time the question was asked, not the time the answer came.
 	const checkedAt = (source.now ?? new Date()).toISOString();
-	const check = await checkAdoptedRefusedAccess(source.db, asked);
+	if (asked.syncCoordinatorGroups.length === 0 && !isAdopted())
+		return { state: "no_adopted_group" };
+	const { adoptedGroups, ...check } = await checkAdoptedRefusedAccess(source.db, asked);
+	// Asked afterwards, so that a refusal that began during the check is named too.
+	const refused = whyNotSent(url, secret);
+	if (refused) return refused;
 	try {
-		store(source.dbPath, { coordinatorUrl: url, checkedAt, ...check });
+		store(source.dbPath, { ...covering(asked, adoptedGroups), checkedAt, ...check });
 	} catch {
 		// The answer is still good when it can't be kept.
 	}
@@ -131,9 +187,8 @@ export async function refreshRefusedAccess(source: RefusedAccessSource): Promise
 	try {
 		const known = readRefusedAccessReport(source);
 		const now = source.now ?? new Date();
-		const age = known.state === "checked" ? now.getTime() - Date.parse(known.checkedAt) : -1;
-		// A time ahead of the clock isn't trusted as recent.
-		const fresh = age >= 0 && age < CHECK_AGAIN_AFTER_MS;
+		const fresh =
+			known.state === "checked" && isYoungerThan(CHECK_AGAIN_AFTER_MS, known.checkedAt, now);
 		if (!fresh) await checkAndKeepRefusedAccess(source);
 	} catch {
 		// Maintenance goes on. The next turn tries again.
