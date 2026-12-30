@@ -1,11 +1,14 @@
 import { showGlobalNotice } from "../../lib/notice";
 import {
+	KEPT_LOCAL_TITLE,
+	keptLocalStep,
 	MEMBER_SPACE_NOTE,
 	NO_SPACE_CHOSEN,
 	STALE_SPACE_NOTE,
 	UNREACHABLE_MESSAGE,
 } from "./project-record-copy";
 import {
+	keptLocalProjects,
 	projectRecordsState,
 	projectSharingPaused,
 	recordDialog,
@@ -90,6 +93,18 @@ function SpaceName({
 	);
 }
 
+/** Says that the Project's new memories aren't shared, and what changes that. */
+function KeptLocalNote({ projectName }: { projectName: string }) {
+	const item = keptLocalProjects.value.find((kept) => kept.project_name === projectName);
+	if (!item) return null;
+	return (
+		<span className="project-space-kept-local">
+			<strong>{KEPT_LOCAL_TITLE}</strong>
+			{keptLocalStep(item, spacesEditable())}
+		</span>
+	);
+}
+
 /**
  * The Space column: the Space the coordinator's record files this Project in. An admin with
  * current records changes it from the name. Without a coordinator the tab has no Space column, so
@@ -99,7 +114,12 @@ export function ProjectSpaceCell({ projectName, scopeLabels }: ProjectSpaceCellP
 	if (projectRecordsState.value.status !== "ready") return null;
 	return (
 		<td className="project-inventory-cell project-inventory-space" data-label="Space">
-			{projectName ? <SpaceName projectName={projectName} scopeLabels={scopeLabels} /> : null}
+			{projectName ? (
+				<>
+					<SpaceName projectName={projectName} scopeLabels={scopeLabels} />
+					<KeptLocalNote projectName={projectName} />
+				</>
+			) : null}
 		</td>
 	);
 }

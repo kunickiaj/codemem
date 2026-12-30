@@ -1005,3 +1005,60 @@ describe("a record write whose answer says nothing", () => {
 		expect(await response.json()).toEqual({ error: "project_record_unconfirmed" });
 	});
 });
+
+describe("the Projects kept on this device", () => {
+	const items = async () => (await json(await request("/kept-local"))).items;
+
+	/** A garden memory that a mapping puts in a Space the coordinator has no record for. */
+	function holdGarden(): void {
+		store.db
+			.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+				priority, source, created_at, updated_at) VALUES ('/work/garden', 'garden', 'space-a', 0,
+				'user', 'now', 'now')`)
+			.run();
+		const dir = mkdtempSync(join(tmpdir(), "codemem-kept-local-route-"));
+		const path = join(dir, "config.json");
+		writeFileSync(
+			path,
+			JSON.stringify({ sync_coordinator_url: ORIGIN, sync_coordinator_group: GROUP }),
+		);
+		vi.stubEnv("CODEMEM_CONFIG", path);
+		const session = store.startSession({ project: "garden", cwd: "/work/garden" });
+		store.remember(session, "discovery", "Watering", "Water the beds at dawn.");
+		vi.unstubAllEnvs();
+		rmSync(dir, { recursive: true, force: true });
+	}
+
+	it("lists a held Project, and nothing without a coordinator", async () => {
+		holdGarden();
+
+		expect(await items()).toEqual([
+			expect.objectContaining({ project_name: "garden", memories: 1, reason: "no_record" }),
+		]);
+		const alone = await request("/kept-local", undefined, {
+			syncCoordinatorUrl: "",
+			syncCoordinatorGroups: [],
+		});
+		expect(await alone.json()).toEqual({ items: [] });
+	});
+
+	it("reads the report once a minute, and again after a record change", async () => {
+		const app = projectRecordRoutes(
+			() => store,
+			() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
+		);
+		const read = async () =>
+			(await json(await app.request(`${PROJECT_RECORDS_PATH}/kept-local`))).items;
+		holdGarden();
+		expect(await read()).toHaveLength(1);
+		store.db.exec("DELETE FROM memory_items");
+
+		expect(await read()).toHaveLength(1);
+		await app.request(`${PROJECT_RECORDS_PATH}/apply`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(garden("space-a")),
+		});
+		expect(await read()).toEqual([]);
+	});
+});

@@ -4,6 +4,8 @@
  */
 import { batch, signal } from "@preact/signals";
 import {
+	type KeptLocalProject,
+	loadKeptLocalProjects,
 	loadProjectRecords,
 	loadSplitReview,
 	type ProjectRecordList,
@@ -12,6 +14,7 @@ import {
 	type SplitReview,
 	type SplitReviewItem,
 } from "../../lib/api/project-records";
+import type { ReadRequestOptions } from "../../lib/read-request";
 
 export const LOCAL_SPACE_ID = "local-default";
 
@@ -47,6 +50,18 @@ type SplitReviewState =
 	| ({ status: "ready" } & SplitReview);
 
 export const splitReviewState = signal<SplitReviewState>({ status: "hidden" });
+
+/** The Projects whose new memories stay on this device. Health and the Project's row name them. */
+export const keptLocalProjects = signal<KeptLocalProject[]>([]);
+
+/** A failed read shows no Project rather than one a record may have filed since. */
+const readKeptLocal = (options?: ReadRequestOptions) =>
+	loadKeptLocalProjects(options).catch((): KeptLocalProject[] => []);
+
+export async function refreshKeptLocalProjects(options: ReadRequestOptions = {}): Promise<void> {
+	const items = await readKeptLocal(options);
+	if (!options.signal?.aborted) keptLocalProjects.value = items;
+}
 
 let loading: Promise<ProjectRecordsState> | null = null;
 
@@ -98,11 +113,12 @@ export function refreshProjectRecords(): Promise<ProjectRecordsState> {
 	loading ??= loadProjectRecords()
 		.then(listingState, (): ProjectRecordsState => ({ status: "failed" }))
 		.then(async (state) => {
-			const review = await loadReview(state);
-			// Publish both results together so polling never pairs old rows with new permissions.
+			const [review, keptLocal] = await Promise.all([loadReview(state), readKeptLocal()]);
+			// Publish the results together so polling never pairs old rows with new permissions.
 			batch(() => {
 				projectRecordsState.value = state;
 				splitReviewState.value = review;
+				keptLocalProjects.value = keptLocal;
 			});
 			loading = null;
 			return state;

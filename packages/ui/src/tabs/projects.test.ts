@@ -1179,15 +1179,17 @@ describe("Projects inventory Space column", () => {
 		await loadProjectsData();
 		await projectRecordsSettled();
 
-		// Each load reads the records list, then the Split Projects list.
+		// Each load reads the records list, then the Split Projects and kept-local lists.
 		const recordReads = fetch.mock.calls
 			.map(([url]) => url)
 			.filter((url) => url.includes("/project-records/"));
 		expect(recordReads.map((url) => url.replace(/^.*\/v1/u, ""))).toEqual([
 			"",
 			"/review",
+			"/kept-local",
 			"",
 			"/review",
+			"/kept-local",
 		]);
 	});
 

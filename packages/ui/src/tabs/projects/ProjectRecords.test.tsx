@@ -576,3 +576,47 @@ describe("incomplete counts for a Space other than the record's", () => {
 		expect(warnings()).toEqual(["Counts incomplete: can't read Garden team"]);
 	});
 });
+
+describe("a Project whose new memories stay on this device", () => {
+	const kept = {
+		project_name: "garden",
+		memories: 2,
+		newest_at: "2026-12-29T10:00:00.000Z",
+		reason: "no_record",
+		name_source: "remote",
+		remote: "example.com/team/garden",
+	};
+	const cell = () => mount.querySelector(".project-inventory-space")?.textContent;
+
+	it.each([
+		["admin", true, "Choose its Space to share them."],
+		["member", false, "An admin chooses its Space."],
+	])("says so in the %s's row, with the step", async (_role, admin, step) => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, admin, records: [] } };
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [kept] } };
+
+		await renderTab();
+
+		expect(cell()).toContain(
+			`New memories stay on this device${step} The record must approve example.com/team/garden.`,
+		);
+	});
+
+	it("says nothing for another Project, or once the report can't be read", async () => {
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, project_name: "notes" }] } };
+		await renderTab();
+		expect(cell()).toBe("Personal");
+
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [kept] } };
+		await act(async () => {
+			await refreshProjectRecords();
+		});
+		expect(cell()).toContain("New memories stay on this device");
+
+		delete routes[`GET ${PATH}/kept-local`];
+		await act(async () => {
+			await refreshProjectRecords();
+		});
+		expect(cell()).toBe("Personal");
+	});
+});
