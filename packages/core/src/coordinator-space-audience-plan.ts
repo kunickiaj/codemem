@@ -182,11 +182,11 @@ type OneSpace = AudienceReading & { readonly found: SpaceEvidence };
 async function readSpace(
 	backend: AudienceReadBackend,
 	{ groupId, scopeId }: SpaceTarget,
-	{ teams, extras }: Pick<AudienceReadTarget, "teams" | "extras">,
+	{ teams, extras, viewOnly }: Pick<AudienceReadTarget, "teams" | "extras" | "viewOnly">,
 	options: StorageLayoutOptions,
 ): Promise<OneSpace | AudienceRefusal> {
 	if (![groupId, scopeId].every(isStorableId)) return refuse("audience_invalid");
-	const target = { groupId, spaces: idList([scopeId]), teams, extras };
+	const target = { groupId, spaces: idList([scopeId]), teams, extras, viewOnly };
 	const reading = await readAudiences(backend, target, options);
 	if (typeof reading === "string") return refuse(reading);
 	const [header] = reading.headers;
@@ -218,10 +218,13 @@ export async function readSpaceAudience(
 	options: StorageLayoutOptions = {},
 ): Promise<SpaceAudience | AudienceRefusal> {
 	const { groupId, scopeId } = target;
-	const withTeams = await readSpace(backend, target, { teams: storedTeams(scopeId) }, options);
+	const reads = { teams: storedTeams(scopeId), viewOnly: true };
+	const withTeams = await readSpace(backend, target, reads, options);
 	// Teams can make the evidence too large. The audience itself can still be read then.
 	const tooLarge = "kind" in withTeams && withTeams.reason === "audience_too_large";
-	const space = tooLarge ? await readSpace(backend, target, { teams: null }, options) : withTeams;
+	const space = tooLarge
+		? await readSpace(backend, target, { ...reads, teams: null }, options)
+		: withTeams;
 	if ("kind" in space) return space;
 	const { snapshot, revision, entries } = space.found;
 	return {

@@ -1,13 +1,16 @@
 import {
 	type Database,
 	httpsAddressMessage,
+	mayNeedUpdateMessage,
 	noiseRequiredHttpsMessage,
 	outdatedPeerMessage,
 	outdatedPeers,
 	peerAddressPath,
 	peerAddressPathMessage,
 	peerTransportBlocker,
+	peerUpdateAdvice,
 	readPeerTransportPolicy,
+	syncStaleAfterMs,
 } from "@codemem/core";
 
 interface PeerRow {
@@ -31,7 +34,7 @@ function httpsAddressIssue(address: string, noiseRequired: boolean) {
 	return noiseRequired ? noiseRequiredHttpsMessage(address) : httpsAddressMessage(address);
 }
 
-function peerIssues(db: Database, row: PeerRow): string[] {
+function peerIssues(db: Database, row: PeerRow, staleAfterMs: number): string[] {
 	const label = row.name || row.peer_device_id;
 	const issues: string[] = [];
 	const policy = readPeerTransportPolicy(db, row.peer_device_id);
@@ -45,18 +48,17 @@ function peerIssues(db: Database, row: PeerRow): string[] {
 			: httpsAddressIssue(address, policy === "noise_required");
 		if (issue) issues.push(`peer ${label}: ${issue}`);
 	}
-	if (policy === "legacy_plaintext")
-		issues.push(
-			`peer ${label} hasn't synced over an encrypted connection yet. Check that both devices run the latest codemem, then try \`codemem sync once\`.`,
-		);
+	if (peerUpdateAdvice(db, row.peer_device_id, { staleAfterMs }) === "may_need_update")
+		issues.push(`peer ${mayNeedUpdateMessage(label)} Then try \`codemem sync once\`.`);
 	return issues;
 }
 
 /** Peers direct sync can't reach as saved, and what to do about each. */
-export function directSyncPeerIssues(db: Database): string[] {
+export function directSyncPeerIssues(db: Database, config: { syncIntervalS: number }): string[] {
 	const rows = db
 		.prepare("SELECT peer_device_id, name, addresses_json FROM sync_peers ORDER BY peer_device_id")
 		.all() as PeerRow[];
 	const outdated = outdatedPeers(db).map((peer) => `peer ${outdatedPeerMessage(peer.label)}`);
-	return [...outdated, ...rows.flatMap((row) => peerIssues(db, row))];
+	const staleAfterMs = syncStaleAfterMs(config.syncIntervalS);
+	return [...outdated, ...rows.flatMap((row) => peerIssues(db, row, staleAfterMs))];
 }

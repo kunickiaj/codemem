@@ -27,6 +27,10 @@ import {
 	type SpaceMembershipChanges,
 } from "./coordinator-space-membership-write.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
+import {
+	teamMembershipGroupHistoryTrusted,
+	teamMembershipHistoryInstalled,
+} from "./coordinator-team-membership-history-read.js";
 import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 /** What one edit may touch. Ending access another way has no limit. */
@@ -66,6 +70,7 @@ type Rows = {
 	entries: (StoredEntry & { scopeId: string })[];
 	denials: { scopeId: string; deviceId: string; stored: number }[];
 	additions: { any: number }[];
+	history: { trusted: number }[];
 	[extra: `extra${number}`]: unknown[];
 	[evidence: `evidence${number}`]: unknown[];
 };
@@ -201,6 +206,8 @@ export interface AudienceReadTarget {
 	readonly teams: IdSource | null;
 	/** Read and pinned with the rest. */
 	readonly extras?: readonly AuthRead[];
+	/** Set when the answer only says how things stand, so no edit, grant or turn-on follows. */
+	readonly viewOnly?: boolean;
 }
 
 /**
@@ -323,21 +330,33 @@ function readingFrom(rows: Rows, evidence: AudienceEvidence) {
 	};
 }
 
+/** For a result that is only shown, which needs no history. */
+const NOTHING_TO_TRUST: AuthRead = { sql: "SELECT json_object('trusted', 1) AS row", values: [] };
+const historyRead = (groupId: string, { checkTemp }: StorageLayoutOptions): AuthRead => ({
+	sql: `SELECT json_object('trusted', ${teamMembershipGroupHistoryTrusted(checkTemp === true)}) AS row`,
+	values: [groupId, groupId],
+});
+
 /**
  * Reads everything an edit is worked out from, for any number of Spaces. The result comes from
  * one batch. The reads before it find the coordinator and the sizes.
+ *
+ * Unless the caller only shows the result, the group's removal history has to be trusted, and the
+ * guards keep it that way until the write.
  */
 export async function readAudiences(
 	backend: AudienceReadBackend,
-	{ groupId, spaces, teams, extras = [] }: AudienceReadTarget,
+	{ groupId, spaces, teams, extras = [], viewOnly = false }: AudienceReadTarget,
 	options: StorageLayoutOptions,
 ): Promise<AudienceReading | ReadProblem> {
 	const markers = options.checkTemp
 		? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL
 		: MANAGED_SCOPE_STORAGE_PRESENT_SQL;
 	const layout = await backend.first<{ storage: string }>(groupAccessStorage(options));
-	const marked = await backend.first<{ present: number; accountHistory: number }>({
-		sql: `SELECT (${markers}) AS present, ${ACCOUNT_HISTORY_PRESENT_SQL} AS accountHistory`,
+	const installed = teamMembershipHistoryInstalled(options.checkTemp === true);
+	const marked = await backend.first<{ present: number; accountHistory: number; history: number }>({
+		sql: `SELECT (${markers}) AS present, ${ACCOUNT_HISTORY_PRESENT_SQL} AS accountHistory,
+		 (${installed}) AS history`,
 		values: [],
 	});
 	if (layout?.storage !== "present" || marked?.present !== 1) return "audience_unavailable";
@@ -345,6 +364,8 @@ export async function readAudiences(
 	const first = await readSnapshot<Pick<Rows, "access">>(backend, { access: accessRead(groupId) });
 	const coordinatorId = groupCoordinator(first.rows);
 	if (coordinatorId === null) return "group_not_adopted";
+	// The read of the history below names its table, which may be missing.
+	if (!viewOnly && marked.history !== 1) return "audience_unavailable";
 
 	const accountHistory = marked.accountHistory === 1;
 	const evidence = planAudienceEvidence({ groupId, coordinatorId, spaces, teams, accountHistory });
@@ -353,6 +374,7 @@ export async function readAudiences(
 	const reads = {
 		...groupReads(groupId, options),
 		...spaceReads(spaces),
+		history: viewOnly ? NOTHING_TO_TRUST : historyRead(groupId, options),
 		...Object.fromEntries([...evidenceReads, ...extraReads]),
 	};
 	if (!(await fitsInValues(backend, Object.values(reads)))) return "audience_too_large";
@@ -363,6 +385,7 @@ export async function readAudiences(
 	if (storage?.audiences !== 1 || storage.markers !== 1) return "audience_unavailable";
 	// An upgrade can add the table after the first look. The write checks this row again too.
 	if ((storage.accountHistory === 1) !== accountHistory) return "audience_unavailable";
+	if (rows.history[0]?.trusted !== 1) return "audience_unavailable";
 	const decoded = evidence.decode(evidenceReads.map(([name]) => rows[name]));
 	if (!decoded || groupCoordinator(rows) !== coordinatorId) return "audience_unavailable";
 	if (decoded.enrollments.length > AUDIENCE_LIMITS.devices) return "audience_too_large";

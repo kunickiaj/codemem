@@ -21,7 +21,7 @@ Run `codemem sync doctor` after updating. Its **Direct sync** lines name each pe
 | `peer … has no saved public key` | On that device, run `codemem sync pair --payload-only` and save the output. Then run `codemem sync pair --accept-file <file>` here. The payload's public key must match the pinned fingerprint. Older versions could pin a peer by fingerprint alone, and the encrypted connection needs the key. |
 | `peer …: Peer address … has a path` | Pair the device again with an address that has no path, such as `http://host:7337`. |
 | `peer …: Peer address https://… uses https://` | Save the other device's `http://` sync address or use a relay available to both devices. |
-| `peer … hasn't synced over an encrypted connection yet` | Check that both devices run the latest codemem, then try `codemem sync once`. |
+| `peer … hasn't connected directly over an encrypted connection yet` | Check that both devices run the latest codemem, then try `codemem sync once`. |
 
 In the Viewer, **Devices** and **Advanced → Sync** show the next step for each affected device. The Viewer hides the address when diagnostics are off.
 

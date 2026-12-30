@@ -9,6 +9,7 @@ import {
 	DirectNoiseBusy,
 	DirectNoiseNotOffered,
 	DirectNoiseRejected,
+	DirectNoiseUnreachable,
 } from "./direct-noise-client.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
@@ -27,6 +28,8 @@ const stream = vi.hoisted(() => ({
 	pin: "",
 	opened: 0,
 	expectedPins: [] as string[],
+	/** Whether each connection was opened to an address that had not answered yet. */
+	firstContacts: [] as boolean[],
 	answer: (
 		_url: string,
 		_deadlineMs?: number,
@@ -35,16 +38,19 @@ const stream = vi.hoisted(() => ({
 
 vi.mock("./direct-noise-client.js", async (original) => ({
 	...(await original<typeof import("./direct-noise-client.js")>()),
-	directNoiseConnectionFactory: (endpoint: { expectedPin: string }) => ({
-		open: async () => {
-			throw new Error("unused");
-		},
-		lastFailure: () => undefined,
-		authenticatedPin: () => {
-			stream.expectedPins.push(endpoint.expectedPin);
-			return stream.pin;
-		},
-	}),
+	directNoiseConnectionFactory: (endpoint: { expectedPin: string; firstContact: boolean }) => {
+		stream.firstContacts.push(endpoint.firstContact);
+		return {
+			open: async () => {
+				throw new Error("unused");
+			},
+			lastFailure: () => undefined,
+			authenticatedPin: () => {
+				stream.expectedPins.push(endpoint.expectedPin);
+				return stream.pin;
+			},
+		};
+	},
 }));
 
 // The grant's pin request is signed. These tests check where requests go, so signing needs no key.
@@ -67,6 +73,7 @@ afterEach(() => {
 	for (const db of databases.splice(0)) db.close();
 	stream.opened = 0;
 	stream.expectedPins = [];
+	stream.firstContacts = [];
 });
 
 function pinned(pin: string, extra: Partial<PeerTransportOptions> = {}) {
@@ -726,4 +733,20 @@ it.each([
 	[null, null],
 ] as const)("reads the direct sync refusal in %j as %j", (error, code) => {
 	expect(directSyncRefusalCode(error)).toBe(code);
+});
+
+it("counts each address as a first contact until it has answered", async () => {
+	const p = pinned("key-a");
+	stream.pin = "key-a";
+	stream.answer = (url) => {
+		if (stream.opened <= 2) throw new DirectNoiseUnreachable("no answer in time");
+		return statusNaming("key-a")(url);
+	};
+
+	await statusAt(p, "127.0.0.1:7");
+	await statusAt(p, "127.0.0.1:8");
+	await statusAt(p, "127.0.0.1:9");
+	await p.execute("GET", "http://127.0.0.1:9/v1/ops?since=", { operation: "ops" });
+
+	expect(stream.firstContacts).toEqual([true, true, true, false]);
 });

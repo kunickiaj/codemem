@@ -118,8 +118,11 @@ and cache records must
 match that channel. Results are cached locally for six hours; use `--refresh` to bypass a fresh cache
 and `--json` for the additive automation contract. Existing stable-only cache records remain valid
 for stable installations, but no cache or in-process result is reused across channels. If a refresh
-fails, a previously validated same-channel cache may be returned as stale guidance. A running process
-backs off failed registry checks for 15 minutes, while `--refresh` bypasses that backoff.
+fails, a previously validated same-channel cache may be returned as stale guidance. A prerelease
+installation also looks up `latest`. When that stable version is newer than the installed version and
+the channel's newest release, the status reports it in `newer_stable_version` and `newer_stable_action`.
+These fields are informational. `latest_version`, `update_available`, and installs stay on the channel.
+A running process backs off failed registry checks for 15 minutes, while `--refresh` bypasses that backoff.
 `codemem update check` remains informational. It detects a semver-qualified
 `mise/installs/npm-codemem/<version>/` layout from the resolved CLI entry path, or the equivalent
 layout beneath a normalized `MISE_DATA_DIR`, and reports

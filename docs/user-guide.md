@@ -350,6 +350,9 @@ codemem update check --refresh
 codemem update check --json
 ```
 
+- If you're on a prerelease and a newer stable version is out, the check says so and shows the command
+  to switch to it. This still works after the prerelease's npm tag has been removed.
+  `codemem update install` and automatic updates stay on the installed channel.
 - Results are cached locally for six hours; `--refresh` bypasses a fresh cache.
 - `--json` prints one channel-aware status object and uses a non-zero exit code when no validated fresh
   or stale status is available.
@@ -1322,6 +1325,14 @@ access by itself. To bring a new person into a Team:
 
 Their device gets the Team's Spaces after step 4.
 
+Before the admin creates the invitation, its review lists the Projects shared
+with the Team directly and, by Space, the Projects in the Spaces shared with
+the Team. codemem reads the Spaces from the coordinator. If it can't read the
+whole list, the review says so instead of showing part of it, and the admin can
+still create the invitation. The invited person's review lists only the Projects
+shared with the Team directly. On the command line, use
+`codemem coordinator invitation create --team <team> --review`.
+
 For someone who has already signed in, start at **Add people**. If you can't
 find them, **Invite a teammate** opens the invitation dialog. Team removal is
 permanent. A removed person can rejoin as a new person through a new invitation.
@@ -1540,6 +1551,8 @@ Sync starts as **Not verified** after an upgrade until Codemem observes the dire
 | Not verified | Codemem has not observed that direction yet. | Wait for the next sync or run **Sync this device**. |
 | Stale | The last observed check is older than the current freshness window. | Check that the device can connect, then retry sync. |
 | Needs attention | A send or receive check reported a problem. | Open **Advanced → Sync** for the reason and retry after resolving it. |
+
+Devices and `codemem sync doctor` also say when a device's codemem version may be the reason. A device that answered with an earlier encrypted protocol needs an update. A device that has never connected directly over an encrypted connection only may need one, because it can also be off or unreachable. That second line appears only while sync with the device is failing or stale, including after its last sync through the relay has grown old.
 
 | Identity setup state | Meaning | What to do |
 | --- | --- | --- |

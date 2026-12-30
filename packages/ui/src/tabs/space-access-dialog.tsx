@@ -544,6 +544,18 @@ const escaped = (character: string) =>
 /** A name in quotes, with escapes, so that two names never read alike for hidden characters. */
 const quoted = (name: string) => JSON.stringify(name).replace(UNSEEN, escaped);
 
+export function FiledProjectNames({ projects }: { projects: readonly string[] }) {
+	return (
+		<ul>
+			{projects.map((name) => (
+				<li key={name}>
+					<code className="space-access-project">{quoted(name)}</code>
+				</li>
+			))}
+		</ul>
+	);
+}
+
 export function FiledProjects({ projects }: { projects: readonly string[] | null }) {
 	if (projects === null)
 		return (
@@ -556,13 +568,7 @@ export function FiledProjects({ projects }: { projects: readonly string[] | null
 	return (
 		<div>
 			<strong>Projects in this Space</strong>
-			<ul>
-				{projects.map((name) => (
-					<li key={name}>
-						<code className="space-access-project">{quoted(name)}</code>
-					</li>
-				))}
-			</ul>
+			<FiledProjectNames projects={projects} />
 		</div>
 	);
 }

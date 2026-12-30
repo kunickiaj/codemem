@@ -32,18 +32,21 @@ beforeAll(async () => {
 
 it("upgrades native D1 all at once or not at all, and copies every removal", async () => {
 	const { TEAM_HISTORY_DB: db, TEST_MIGRATIONS } = env;
+	// Later migrations may change definitions. This one only adds them.
+	const upToHistory = () =>
+		TEST_MIGRATIONS.filter(({ name }) => name <= TEAM_MEMBERSHIP_HISTORY_MIGRATION);
 	const removals = await legacyRows(query);
 	for (const collision of HISTORY_COLLISIONS) {
 		await query(collision);
 		const expected = await schema();
-		await expect(applyD1Migrations(db, TEST_MIGRATIONS)).rejects.toThrow();
+		await expect(applyD1Migrations(db, upToHistory())).rejects.toThrow();
 		expect(await schema()).toEqual(expected);
 		const [, type, name] = /^CREATE (TABLE|TRIGGER) (\w+)/u.exec(collision) ?? [];
 		await query(`DROP ${type} ${name}`);
 	}
 	const before = await schema();
 
-	await applyD1Migrations(db, TEST_MIGRATIONS);
+	await applyD1Migrations(db, upToHistory());
 
 	await expectCopied(query);
 	expect(await legacyRows(query)).toEqual(removals);

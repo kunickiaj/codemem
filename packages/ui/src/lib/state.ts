@@ -281,6 +281,7 @@ export interface SyncPeer {
 	sync_health?: import("./sync-health").PeerSyncHealth | null;
 	/** Why this device refused to sync with the peer directly, as a code. */
 	direct_sync_refusal?: string | null;
+	update_hint?: string;
 	peer_device_id?: string;
 	pairing_saved_at?: string;
 	pinned?: boolean;

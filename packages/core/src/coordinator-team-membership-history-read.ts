@@ -6,6 +6,9 @@
  * each removal to have one exact copy with nothing else beside it. Put `teamMembershipHistoryTrusted` in the statement that acts, so
  * that it sees the same rows.
  *
+ * Migration 0070 is a second condition for readmission only. Reading the history, and everything
+ * that depends on it now, works with either delete guard.
+ *
  * Nothing may readmit anyone yet. A readmission, or a removal after one, has no removal to be the
  * copy of, so it makes the history untrusted. The change that adds readmission has to allow those
  * events here.
@@ -13,6 +16,7 @@
 import {
 	TEAM_MEMBER_REMOVAL_OBJECTS,
 	TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL,
+	TEAM_READMISSION_GUARD_PRESENT_SQL,
 } from "./coordinator-team-member-removals.js";
 import {
 	TEAM_MEMBERSHIP_HISTORY_ON_REMOVALS,
@@ -45,15 +49,33 @@ const COPY = `e.removal_seq = r.removal_seq AND e.seq >= r.removal_seq AND e.kin
  AND e.group_id IS r.group_id AND e.team_id IS r.team_id AND e.identity_id IS r.identity_id
  AND e.actor_device_id IS r.removed_by_device_id AND e.occurred_at IS r.removed_at`;
 
-/** `removal_seq` is unique in the history, so a removal can't have two copies. */
-const COPIES_MATCH = `NOT EXISTS (SELECT 1 FROM ${REMOVALS} r
-  WHERE NOT EXISTS (SELECT 1 FROM ${EVENTS} e WHERE ${COPY}))
+/**
+ * `removal_seq` is unique in the history, so a removal can't have two copies. The filters choose
+ * which removals need a copy, and which events need a removal.
+ */
+const copiesMatch = (removals = "", events = "") => `NOT EXISTS (SELECT 1 FROM ${REMOVALS} r
+  WHERE ${removals}NOT EXISTS (SELECT 1 FROM ${EVENTS} e WHERE ${COPY}))
  AND NOT EXISTS (SELECT 1 FROM ${EVENTS} e
-  WHERE NOT EXISTS (SELECT 1 FROM ${REMOVALS} r WHERE ${COPY}))`;
+  WHERE ${events}NOT EXISTS (SELECT 1 FROM ${REMOVALS} r WHERE ${COPY}))`;
 
 /** A condition. Preparing it fails without the tables, so check that it is installed first. */
 export const teamMembershipHistoryTrusted = (checkTemp: boolean) =>
-	`(${teamMembershipHistoryInstalled(checkTemp)})\n AND ${COPIES_MATCH}`;
+	`(${teamMembershipHistoryInstalled(checkTemp)})\n AND ${copiesMatch()}`;
+
+/**
+ * The same for one group, whose ID it binds twice. The definitions are still the whole database's,
+ * but another group's rows don't count.
+ */
+export const teamMembershipGroupHistoryTrusted = (checkTemp: boolean) =>
+	`(${teamMembershipHistoryInstalled(checkTemp)})
+ AND ${copiesMatch("r.group_id = ? AND ", "e.group_id = ? AND ")}`;
+
+/**
+ * What a readmission has to satisfy in the statement or batch that writes it: the history is
+ * trusted and no coordinator from before 0070 can use the removals. Nothing readmits yet.
+ */
+export const teamReadmissionGateOpen = (checkTemp: boolean) =>
+	`${teamMembershipHistoryTrusted(checkTemp)}\n AND (${TEAM_READMISSION_GUARD_PRESENT_SQL}) = 1`;
 
 /** The number an invitation is issued after: the newest event of any group and kind. */
 export const TEAM_MEMBERSHIP_HISTORY_HEAD = `(SELECT COALESCE(max(seq), 0) FROM ${EVENTS})`;

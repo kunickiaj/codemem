@@ -34,7 +34,20 @@ export interface DirectNoiseEndpoint {
 	readonly dbPath?: string;
 	/** The key the handshake must prove. It must still be the current pin when dialing. */
 	readonly expectedPin: string;
+	/** Whether this address has yet to answer, so the limits below apply. */
+	readonly firstContact?: boolean;
 }
+
+/**
+ * How long an address that has not answered yet may take. Without these limits each silent address
+ * takes the whole 60 s of a request, while other devices wait their turn.
+ *
+ * connectMs covers the name lookup and the connection, which the operating system accepts even
+ * while codemem is busy there. Some resolvers ask their second server only after 5 s.
+ * answerMs starts once connected. A device can wait 5 s for its database before it sees the
+ * request, and its listener then allows itself 10 s. One second is left for the network.
+ */
+const FIRST_CONTACT_LIMITS = { connectMs: 7_000, answerMs: 16_000 };
 
 function localIdentity(endpoint: DirectNoiseEndpoint) {
 	const row = endpoint.db.prepare("SELECT device_id, public_key FROM sync_device LIMIT 1").get() as
@@ -61,19 +74,29 @@ export function currentPeerPin(db: Database, peerDeviceId: string): string | nul
 function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<net.Socket> {
 	return new Promise((resolve, reject) => {
 		const socket = net.connect({ host: endpoint.host, port: endpoint.port });
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settle = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", onAbort);
+			socket.off("error", fail);
+		};
 		const fail = (error: Error) => {
+			settle();
+			// A destroyed socket can still report an error, which nobody else listens for.
+			socket.on("error", () => {});
 			socket.destroy();
 			// No reply at all is not a 404, so it says nothing about the peer's Noise support.
 			reject(new DirectNoiseUnreachable(error.message));
 		};
+		const onAbort = () => fail(new Error("connect timed out or was cancelled"));
+		socket.once("error", fail);
+		if (signal.aborted) return onAbort();
 		socket.once("connect", () => {
-			socket.off("error", fail);
+			settle();
 			resolve(socket);
 		});
-		socket.once("error", fail);
-		signal.addEventListener("abort", () => fail(new Error("connect timed out or was cancelled")), {
-			once: true,
-		});
+		signal.addEventListener("abort", onAbort, { once: true });
+		if (endpoint.firstContact) timer = setTimeout(onAbort, FIRST_CONTACT_LIMITS.connectMs);
 	});
 }
 
@@ -81,10 +104,16 @@ function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<ne
  * Reads the listener's answer until it switches or refuses. A 404 counts as
  * "no Noise" only once it is complete, so the reply is read to its end.
  */
-function readSwitch(socket: net.Socket, signal: AbortSignal): Promise<void> {
+function readSwitch(
+	socket: net.Socket,
+	signal: AbortSignal,
+	limitMs: number | undefined,
+): Promise<void> {
 	return new Promise((resolve, reject) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		const reader = new SwitchReader();
 		const finish = (error?: Error) => {
+			clearTimeout(timer);
 			socket.off("data", onData);
 			socket.off("close", onClose);
 			signal.removeEventListener("abort", onAbort);
@@ -107,6 +136,7 @@ function readSwitch(socket: net.Socket, signal: AbortSignal): Promise<void> {
 		socket.on("data", onData);
 		socket.once("close", onClose);
 		signal.addEventListener("abort", onAbort, { once: true });
+		if (limitMs !== undefined) timer = setTimeout(onAbort, limitMs);
 	});
 }
 
@@ -153,7 +183,8 @@ async function openStream(
 		socket = await connect(endpoint, options.signal);
 		socket.on("error", () => {});
 		socket.write(upgradeRequest(endpoint, directNoiseUpgradeTarget(sessionId, digest)));
-		await readSwitch(socket, options.signal);
+		const answerMs = endpoint.firstContact ? FIRST_CONTACT_LIMITS.answerMs : undefined;
+		await readSwitch(socket, options.signal, answerMs);
 		wire.pipe(socket);
 		socket.pipe(wire);
 		socket.resume();

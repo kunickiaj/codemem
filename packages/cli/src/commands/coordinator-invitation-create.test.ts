@@ -95,21 +95,21 @@ describe("codemem coordinator invitation create", () => {
 		expect(deps.create).not.toHaveBeenCalled();
 	});
 
-	it.each([
-		["team_member", ["--team", "platform"], true],
-		["add_device", ["--add-device"], false],
-	])("says a %s review may leave out shared Spaces: %s", async (kind, target, named) => {
-		// Arrange: the shape the real preview returns, which doesn't say who manages access.
-		deps.preview.mockResolvedValue({ httpStatus: 200, body: { kind, preview: PREVIEW } });
-		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-		// Act
-		await buildCoordinatorInvitationCreateCommand(deps).parseAsync([...target, "--review"], {
-			from: "user",
+	it("includes what the coordinator says about the Team's Spaces in the JSON review", async () => {
+		const access = {
+			admin_adds_access: true,
+			team_spaces: [{ space_id: "s", name: "Space", projects: ["api"] }],
+		};
+		deps.preview.mockResolvedValue({
+			httpStatus: 200,
+			body: { kind: "team_member", preview: PREVIEW, ...access },
 		});
-		// Assert: the prompt library wraps lines, so match a word that fits on one.
-		const printed = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
-		expect(printed).toContain("codemem");
-		expect(printed.includes("Spaces")).toBe(named);
+
+		await expect(run(["--team", "platform", "--review"])).resolves.toEqual({
+			kind: "team_member",
+			preview: PREVIEW,
+			...access,
+		});
 	});
 
 	it("creates the reviewed invitation when given its digest", async () => {
@@ -213,6 +213,51 @@ describe("invitation create coordinator failures", () => {
 		expect(String(output.message)).toContain(message);
 		expect(output.message).not.toBe(raw);
 		expect(process.exitCode).toBe(1);
+	});
+});
+
+describe("invitation review human output", () => {
+	/** Prints the review on one line, because the prompt library wraps long ones. */
+	async function review(access: object) {
+		deps.preview.mockResolvedValue({
+			httpStatus: 200,
+			body: { kind: "team_member", preview: { ...PREVIEW, projects: [] }, ...access },
+		});
+		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		await buildCoordinatorInvitationCreateCommand(deps).parseAsync(
+			["--team", "platform", "--review"],
+			{ from: "user" },
+		);
+		const printed = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+		return printed.replace(/[\s│]+/gu, " ");
+	}
+
+	it("lists the Projects of the Team's Spaces", async () => {
+		const printed = await review({
+			team_spaces: [
+				{ space_id: "a", name: "Work", projects: ["api", "we\u001bb"] },
+				{ space_id: "b", name: "Design", projects: [] },
+			],
+		});
+
+		expect(printed).toContain("Shares no Projects directly.");
+		expect(printed).toContain("Projects in Spaces shared with this Team:");
+		expect(printed).toContain('- Work: "api", "we\\u{1b}b"');
+		expect(printed).toContain("- Design: no Projects");
+	});
+
+	it.each([
+		["the Team has none", [], "No Spaces are shared with this Team."],
+		["the list can't be read", null, "codemem couldn't read which Projects are in Spaces"],
+	])("says when %s", async (_, team_spaces, text) => {
+		await expect(review({ team_spaces })).resolves.toContain(text);
+	});
+
+	it("doesn't mention Spaces where the coordinator doesn't manage access", async () => {
+		const printed = await review({ admin_adds_access: false });
+
+		expect(printed).toContain("Shares no Projects yet.");
+		expect(printed).not.toContain("Spaces");
 	});
 });
 

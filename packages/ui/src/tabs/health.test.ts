@@ -18,7 +18,7 @@ import {
 	renderSessionSummary,
 	renderStats,
 } from "./health";
-import { renderAutomaticRecall } from "./health/components";
+import { renderAutomaticRecall, renderUpdateBanner } from "./health/components";
 import { cancelHealthUpdateStatus, loadHealthData } from "./health/lifecycle";
 
 vi.mock("../components/primitives/tooltip", () => ({
@@ -38,6 +38,8 @@ const availableStatus: UpdateStatus = {
 	install_kind: "npm-global",
 	auto_update_eligible: false,
 	recommended_action: "npm install -g codemem@0.41.0 @codemem/embeddings@0.41.0",
+	newer_stable_version: null,
+	newer_stable_action: null,
 	error: null,
 };
 
@@ -1772,5 +1774,28 @@ describe("Health update banner channels and guidance", () => {
 		expect(guidance).toContain("docker compose build --pull");
 		expect(guidance).toContain("docker compose up -d");
 		expect(guidance).not.toMatch(/npm install|codemem update install|self-update/i);
+	});
+});
+
+describe("Update banner", () => {
+	it("offers the newer stable release instead of calling an old beta up to date", () => {
+		const container = document.createElement("div");
+
+		renderUpdateBanner(container, {
+			...availableStatus,
+			current_version: "0.50.0-beta.6",
+			channel: "beta",
+			latest_version: "0.50.0-beta.6",
+			update_available: false,
+			recommended_action: "No action required; codemem is on the latest beta release.",
+			newer_stable_version: "0.55.1",
+			newer_stable_action: "npm install -g codemem@0.55.1",
+		});
+
+		expect(container.textContent).toContain("Stable update available · 0.55.1");
+		expect(container.querySelector("#healthUpdateCommand")?.textContent).toBe(
+			"npm install -g codemem@0.55.1",
+		);
+		expect(container.textContent).toContain("Copy command");
 	});
 });

@@ -123,6 +123,8 @@ describe("Team member removal storage on the SQLite coordinator", () => {
 	it("is added to a database from an earlier release without changing its other objects or rows", () => {
 		initializeBaseSchema(db);
 		dropTeamMemberRemovalStorage(db);
+		// A release from before 0052 has no history of removals either.
+		db.exec("DROP TABLE coordinator_team_membership_events");
 		db.exec(`INSERT INTO groups(group_id, created_at) VALUES ('prior-group', 'fixture-time');
 			INSERT INTO coordinator_invites(invite_id, group_id, token, token_digest, policy, expires_at, created_at, invite_kind, policy_team_id)
 			VALUES ('prior-invite', 'prior-group', 'prior-token', 'df77e44eafbdcf39e98933940d879aadeda6d4aba53d50802da638de9b8b5441', 'auto_admit', 'later', 'fixture-time', 'team_member', 'team-a');`);

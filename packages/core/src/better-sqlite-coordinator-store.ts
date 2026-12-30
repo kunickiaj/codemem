@@ -515,7 +515,7 @@ import {
 	type CoordinatorListTeamMemberRemovalsInput,
 	type CoordinatorRecordTeamMemberRemovalInput,
 	TEAM_MEMBER_REMOVAL_SCHEMA_SQL,
-	TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL,
+	TEAM_MEMBER_REMOVAL_STORAGE_ABSENT_SQL,
 	TeamMemberRemovalOperations,
 } from "./coordinator-team-member-removals.js";
 import {
@@ -1454,8 +1454,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 	initializeDeviceRemovalSchema(db);
 	if (db.prepare(DEVICE_REJOIN_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(DEVICE_REJOIN_SCHEMA_SQL)).immediate();
-	if (db.prepare(TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL).pluck().get() !== 1)
-		db.transaction(() => db.exec(TEAM_MEMBER_REMOVAL_SCHEMA_SQL)).immediate();
+	initializeTeamMemberRemovalStorage(db);
 	if (db.prepare(TEAM_GROUP_BINDING_STORAGE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(TEAM_GROUP_BINDING_MIGRATION_SQL)).immediate();
 	if (db.prepare(PROJECT_MOVES_STORAGE_PRESENT_SQL).pluck().get() !== 1)
@@ -1481,6 +1480,15 @@ function initializePostStageStorage(db: DatabaseType): void {
 	initializeTeamMembershipHistory(db);
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
+}
+
+/** Partial or altered removal storage is left as it is, and the removal routes refuse. */
+function initializeTeamMemberRemovalStorage(db: DatabaseType): void {
+	const absent = db.prepare(TEAM_MEMBER_REMOVAL_STORAGE_ABSENT_SQL).pluck();
+	if (absent.get() !== 1) return;
+	db.transaction(() => {
+		if (absent.get() === 1) db.exec(TEAM_MEMBER_REMOVAL_SCHEMA_SQL);
+	}).immediate();
 }
 
 /**

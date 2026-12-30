@@ -499,10 +499,42 @@ Apply `0069` before deploying a Worker that needs it. Creating a person invitati
 `503 person_invitations_unavailable` until the history is installed and holds exactly one matching entry for
 each removal. Existing removals keep their effect, and new removals can still be recorded without the history.
 
-Between the D1 migration and the Worker deploy, an older Worker can return `200 existing` for a first removal
+With `0069` applied and before `0070`, an older Worker can return `200 existing` for a first removal
 because D1 counts the history insert too. The removal is recorded and takes effect. The updated Worker returns
 `201 created` for a first removal and `200 existing` for a repeat. If the history insert fails, the removal
 fails as a whole. Repair the history and retry the removal. This migration does not enable readmission.
+
+### Readmission version gate (0070)
+
+Migration `0070_gate_team_readmission.sql` prepares for readmitting removed people. It changes the text of the
+trigger that refuses deleting a removal record, so that an older coordinator no longer recognizes the removal
+storage. Removal records stay immutable, no rows change, and nothing can readmit anyone yet.
+
+**Apply `0068` through `0070` and deploy the compatible Worker in the same maintenance window.** Wait for the
+owner to approve the hosted rollout. Pause access changes and let in-flight writes finish before applying the
+migrations. An older Worker can finish a write that passed its checks before `0070` applied. Keep access
+changes paused until every Worker that uses the database accepts the new trigger and the deployment serves
+all traffic.
+
+Once `0070` applies, new removal requests to a `0.55.2` Worker return `503 team_member_removal_unavailable`
+when they try to record, preview, or list Team removals. This applies even before anyone is readmitted. If the
+rollout is delayed or you roll back to `0.55.2`, Team removals stay unavailable until a compatible Worker is
+back. Keep the migration ledger and the new trigger in place.
+
+If a Team removal can't wait, use `codemem coordinator device disable <group> <device>` for each affected
+enrolled device. This stops the device from receiving any of the group's Projects. Keep the devices disabled
+until a compatible Worker records the Team removal. Review any direct access separately before re-enabling
+the devices.
+
+The migration checks the removal storage first. If an object is missing or differs, the migration fails with
+`malformed JSON` and changes nothing. Compare the schema with migration `0052` before you apply it again.
+
+A baseline records `0052` only for the original trigger. On a database that already has the new trigger, it
+leaves `0052` pending, and `wrangler d1 migrations apply` records it without changing the trigger.
+
+A built-in SQLite coordinator installs the original removal schema only when no removal storage or history is
+present. It leaves partial schemas untouched and refuses Team removals. Opening the database never installs
+the new trigger.
 
 ### Team group bindings (0053)
 
