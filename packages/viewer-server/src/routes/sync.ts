@@ -75,7 +75,6 @@ import {
 	coordinatorCreateInviteAction,
 	coordinatorCreateScopeAction,
 	coordinatorDisableDeviceAction,
-	coordinatorEnableDeviceAction,
 	coordinatorGrantScopeMembershipAction,
 	coordinatorImportInviteAction,
 	coordinatorListBootstrapGrantsAction,
@@ -92,12 +91,9 @@ import {
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
 	coordinatorRenameGroupAction,
-	coordinatorReviewJoinRequestAction,
 	coordinatorRevokeBootstrapGrantAction,
 	coordinatorRevokeScopeMembershipAction,
 	coordinatorSetProjectSpaceAction,
-	coordinatorUnarchiveGroupAction,
-	coordinatorUpdateScopeAction,
 	countShareableProjectMemories,
 	countUnattributedImportedProjectMemories,
 	createCoordinatorReciprocalApproval,
@@ -300,6 +296,13 @@ import {
 	requiresScope,
 	type SyncServerMode,
 } from "../sync-server-mode.js";
+import {
+	enableDeviceHere,
+	jsonChecked,
+	reviewJoinRequestHere,
+	unarchiveGroupHere,
+	updateScopeHere,
+} from "./coordinator-device-check.js";
 import { serveCoordinatorFree } from "./coordinator-free-lane.js";
 import { COORDINATOR_JOIN_CONFIRMATION } from "./coordinator-join-confirmation.js";
 
@@ -9579,13 +9582,13 @@ export function syncRoutes(
 		const groupId = String(c.req.param("group_id") ?? "").trim();
 		if (!groupId) return c.json({ error: "group_id required", status }, 400);
 		try {
-			const group = await coordinatorUnarchiveGroupAction({
+			const group = await unarchiveGroupHere(getStore, {
 				groupId,
 				remoteUrl: config.syncCoordinatorUrl || null,
 				adminSecret: config.syncCoordinatorAdminSecret || null,
 			});
 			if (!group) return c.json({ error: "group_not_found_or_not_archived", status }, 404);
-			return c.json({ ok: true, group, status });
+			return jsonChecked(c, getStore, { ok: true, group, status });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error), status }, 400);
 		}
@@ -9666,7 +9669,7 @@ export function syncRoutes(
 			return c.json({ error: "membership_epoch must be number", status }, 400);
 		}
 		try {
-			const scope = await coordinatorUpdateScopeAction({
+			const scope = await updateScopeHere(getStore, {
 				groupId,
 				scopeId,
 				label: body.label === undefined ? undefined : optionalViewerString(body, "label"),
@@ -9693,7 +9696,7 @@ export function syncRoutes(
 				adminSecret: config.syncCoordinatorAdminSecret || null,
 			});
 			if (!scope) return c.json({ error: "scope_not_found", status }, 404);
-			return c.json({ ok: true, scope, group_id: groupId, status });
+			return jsonChecked(c, getStore, { ok: true, scope, group_id: groupId, status }, body);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return c.json({ error: message, status }, coordinatorAdminMutationStatus(message));
@@ -9920,7 +9923,7 @@ export function syncRoutes(
 		const requestId = String(c.req.param("request_id") ?? "").trim();
 		if (!requestId) return c.json({ error: "request_id required", status }, 400);
 		try {
-			const result = await coordinatorReviewJoinRequestAction({
+			const result = await reviewJoinRequestHere(getStore, {
 				requestId,
 				approve: true,
 				reviewedBy: null,
@@ -9928,7 +9931,7 @@ export function syncRoutes(
 				adminSecret: config.syncCoordinatorAdminSecret || null,
 			});
 			if (!result) return c.json({ error: "join request not found", status }, 404);
-			return c.json({ ok: true, request: result, status });
+			return jsonChecked(c, getStore, { ok: true, request: result, status });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return c.json(
@@ -9950,7 +9953,7 @@ export function syncRoutes(
 		const requestId = String(c.req.param("request_id") ?? "").trim();
 		if (!requestId) return c.json({ error: "request_id required", status }, 400);
 		try {
-			const result = await coordinatorReviewJoinRequestAction({
+			const result = await reviewJoinRequestHere(getStore, {
 				requestId,
 				approve: false,
 				reviewedBy: null,
@@ -10077,14 +10080,14 @@ export function syncRoutes(
 		const groupId = resolveCoordinatorAdminGroup(c.req.query("group_id"), status);
 		if (!groupId) return c.json({ error: "group_id required", status }, 400);
 		try {
-			const ok = await coordinatorEnableDeviceAction({
+			const ok = await enableDeviceHere(getStore, {
 				groupId,
 				deviceId,
 				remoteUrl: config.syncCoordinatorUrl || null,
 				adminSecret: config.syncCoordinatorAdminSecret || null,
 			});
 			if (!ok) return c.json({ error: "device_not_found", status }, 404);
-			return c.json({ ok: true, device_id: deviceId, status });
+			return jsonChecked(c, getStore, { ok: true, device_id: deviceId, status });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error), status }, 400);
 		}

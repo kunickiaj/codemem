@@ -22,7 +22,6 @@ import {
 	coordinatorCreateGroupAction,
 	coordinatorCreateScopeAction,
 	coordinatorDisableDeviceAction,
-	coordinatorEnrollDeviceAction,
 	coordinatorGrantScopeMembershipAction,
 	coordinatorImportInviteAction,
 	coordinatorListBootstrapGrantsAction,
@@ -33,14 +32,13 @@ import {
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
 	coordinatorReviewInviteAction,
-	coordinatorReviewJoinRequestAction,
 	coordinatorRevokeBootstrapGrantAction,
 	coordinatorRevokeScopeMembershipAction,
-	coordinatorUpdateScopeAction,
 	createBetterSqliteCoordinatorApp,
 	DEFAULT_COORDINATOR_DB_PATH,
 	fingerprintPublicKey,
 	INVITE_ADMIN_SECRET_VARIABLE_SET,
+	RestoredAccessRefusedError,
 } from "@codemem/core";
 import { serve as honoServe } from "@hono/node-server";
 import { Command, Option } from "commander";
@@ -79,6 +77,7 @@ import { buildCoordinatorRevokeDeviceCommand } from "./coordinator-revoke-device
 import { buildCoordinatorTeamConnectCommand } from "./coordinator-team-connect.js";
 import { buildCoordinatorTeamDeviceCommands } from "./coordinator-team-devices.js";
 import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
+import { enrollDeviceHere, reviewJoinRequestHere, updateScopeHere } from "./this-device-db.js";
 
 function readCoordinatorPublicKey(opts: { publicKey?: string; publicKeyFile?: string }): string {
 	const inline = String(opts.publicKey ?? "").trim();
@@ -187,6 +186,10 @@ async function acceptInviteWithProfileCheck(
 	}
 	return coordinatorImportInviteAction({ ...profile, reviewedOnboardingDigest: digest });
 }
+
+/** A refusal by this device's own rule keeps its code. */
+const failureCode = (error: unknown, fallback: string) =>
+	error instanceof RestoredAccessRefusedError ? error.code : fallback;
 
 /** A local coordinator names the refusal alone, and a remote one after its status. */
 function joinReviewFailure(error: unknown): string {
@@ -589,7 +592,7 @@ export function buildCoordinatorCommand(): Command {
 					process.exitCode = 1;
 					return;
 				}
-				const enrollment = await coordinatorEnrollDeviceAction({
+				const enrollment = await enrollDeviceHere({
 					groupId,
 					deviceId,
 					fingerprint,
@@ -605,7 +608,7 @@ export function buildCoordinatorCommand(): Command {
 				p.log.success(`Enrolled ${deviceId.trim()} in ${groupId.trim()}`);
 				p.outro(String(enrollment.display_name ?? enrollment.device_id ?? deviceId.trim()));
 			} catch (err) {
-				reportFailure(opts, "enroll_failed", enrollFailure(err));
+				reportFailure(opts, failureCode(err, "enroll_failed"), enrollFailure(err));
 			}
 		},
 	);
@@ -782,7 +785,7 @@ export function buildCoordinatorCommand(): Command {
 			},
 		) => {
 			try {
-				const scope = await coordinatorUpdateScopeAction({
+				const scope = await updateScopeHere({
 					groupId,
 					scopeId,
 					label: opts.label?.trim(),
@@ -813,12 +816,8 @@ export function buildCoordinatorCommand(): Command {
 				p.log.success(`Updated Sharing domain: ${scope.scope_id}`);
 				p.outro(scope.label);
 			} catch (err) {
-				if (opts.json) {
-					emitJsonError("update_scope_failed", err instanceof Error ? err.message : String(err));
-					return;
-				}
-				p.log.error(err instanceof Error ? err.message : String(err));
-				process.exitCode = 1;
+				const message = err instanceof Error ? err.message : String(err);
+				reportFailure(opts, failureCode(err, "update_scope_failed"), message);
 			}
 		},
 	);
@@ -1483,7 +1482,7 @@ export function buildCoordinatorCommand(): Command {
 				},
 			) => {
 				try {
-					const request = await coordinatorReviewJoinRequestAction({
+					const request = await reviewJoinRequestHere({
 						requestId: requestId.trim(),
 						approve,
 						reviewedBy: null,
@@ -1511,7 +1510,7 @@ export function buildCoordinatorCommand(): Command {
 					p.log.success(`${approve ? "Approved" : "Denied"} join request ${requestId.trim()}`);
 					p.outro(String(request.status ?? "updated"));
 				} catch (err) {
-					reportFailure(opts, "review_failed", joinReviewFailure(err));
+					reportFailure(opts, failureCode(err, "review_failed"), joinReviewFailure(err));
 				}
 			},
 		);

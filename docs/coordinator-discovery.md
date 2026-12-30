@@ -178,6 +178,36 @@ These group/device management commands operate on the built-in local coordinator
 Remote coordinator admin for invites and join-request review exists separately; remote device-admin parity remains a
 follow-up.
 
+### Admin actions that give access back
+
+Turning a device on, approving a join request, enrolling a device, making a Space active and
+unarchiving a group can all make stored Space access count again. Before the CLI or Viewer saves one
+of these, it checks the sharing records on the device that you run it on:
+
+- If the records exclude a device that would get access back, nothing is saved. The message names the
+  device and the Space and says what to do next. No option skips the check.
+- If any list that the check reads from the coordinator fails or is incomplete, nothing is saved.
+  In a group with many Spaces, unarchiving can wait a few minutes for the coordinator's limit on
+  reads.
+- A device without sharing records says that it couldn't check, and saves the change.
+
+The check reads this device's database (`CODEMEM_DB`, or the default one). On these commands,
+`--db-path` names the coordinator's database. The members of a Space can change between the check
+and the save.
+
+To unarchive a group, the check needs a coordinator that lists an archived group's Spaces. With an
+older coordinator, a device with sharing records says to update it. On a hosted coordinator, turning
+a device on or approving a join request in an archived group says to unarchive it first.
+
+If unarchiving is refused, you can remove the named device's access while the group stays archived:
+
+```sh
+codemem coordinator domain revoke <group-id> <space-id> <device-id> --effect-id <new-id>
+```
+
+The refusal names the `--db-path` or `--remote-url` to add, so that the command reaches the same
+coordinator. The removal is permanent. That device can't be given that Space again.
+
 ## Optional account linking
 
 On an active enrolled device whose current Identity matches coordinator eligibility, users can link Google through the normal `device_claim` path without an administrator credential or review command. It links only that current Identity; it does not change keys, enrollment, grants, history, or another device's access. That path cannot enroll a separate owner profile until a future qualified authority upgrade exists. For the reviewed bootstrap alternative, follow the [first-owner bootstrap recipe](user-guide.md#first-owner-bootstrap-before-teams).

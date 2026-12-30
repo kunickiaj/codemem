@@ -12,7 +12,8 @@
 
 ### Changed
 
-- **You can remove a device's access to a Space while its group is archived.** `codemem coordinator domain revoke` now works there on an updated coordinator (for Cloudflare deployments, deploy the Worker). The removal is permanent.
+- **Turning a device on, approving a join request, enrolling a device, making a Space active and unarchiving a group now check this device's sharing records first.** If they exclude a device that would get access back, nothing is saved. The message names the device and the Space and says what to do next. A device without sharing records says that it couldn't check. Before you unarchive a group from a device that has sharing records, update the coordinator (for Cloudflare deployments, deploy the Worker).
+- **You can remove a device's access to a Space while its group is archived.** `codemem coordinator domain revoke` now works there on an updated coordinator (for Cloudflare deployments, deploy the Worker). Use it to clear a refusal before you unarchive the group. The removal is permanent.
 - `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
 - Codemem now sends a coordinator admin secret only to the address it belongs to, for the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with `--remote-url`. An existing setup keeps working: the secret is recorded for the saved address. A secret typed with `--admin-secret` isn't checked. See the [deployment guide](docs/coordinator-deployment.md).
   - A saved secret goes only to the saved `sync_coordinator_url`. A secret from the environment goes to `CODEMEM_SYNC_COORDINATOR_URL` when that is set, and otherwise to the saved address. If `CODEMEM_SYNC_COORDINATOR_URL` names another address than the one saved with your secret, set `sync_coordinator_url` to it.
