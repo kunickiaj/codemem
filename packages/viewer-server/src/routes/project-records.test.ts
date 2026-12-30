@@ -1006,45 +1006,45 @@ describe("a record write whose answer says nothing", () => {
 	});
 });
 
+/** Stores a garden memory the way a hook on a device with a coordinator does. */
+function captureGarden(): number {
+	const dir = mkdtempSync(join(tmpdir(), "codemem-kept-local-route-"));
+	const path = join(dir, "config.json");
+	writeFileSync(
+		path,
+		JSON.stringify({ sync_coordinator_url: ORIGIN, sync_coordinator_group: GROUP }),
+	);
+	vi.stubEnv("CODEMEM_CONFIG", path);
+	const session = store.startSession({ project: "garden", cwd: "/work/garden" });
+	const id = store.remember(session, "discovery", "Watering", "Water the beds at dawn.");
+	vi.unstubAllEnvs();
+	rmSync(dir, { recursive: true, force: true });
+	return id;
+}
+
+/** A garden memory that a mapping puts in a Space the coordinator has no record for. */
+function holdGarden(): void {
+	store.db
+		.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+			priority, source, created_at, updated_at) VALUES ('/work/garden', 'garden', 'space-a', 0,
+			'user', 'now', 'now')`)
+		.run();
+	captureGarden();
+}
+
+/** One app for several reads, so they share the report it keeps. */
+function viewer() {
+	const app = projectRecordRoutes(
+		() => store,
+		() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
+	);
+	const read = async () =>
+		(await json(await app.request(`${PROJECT_RECORDS_PATH}/kept-local`))).items;
+	return { app, read };
+}
+
 describe("the Projects kept on this device", () => {
 	const items = async () => (await json(await request("/kept-local"))).items;
-
-	/** Stores a garden memory the way a hook on a device with a coordinator does. */
-	function captureGarden(): number {
-		const dir = mkdtempSync(join(tmpdir(), "codemem-kept-local-route-"));
-		const path = join(dir, "config.json");
-		writeFileSync(
-			path,
-			JSON.stringify({ sync_coordinator_url: ORIGIN, sync_coordinator_group: GROUP }),
-		);
-		vi.stubEnv("CODEMEM_CONFIG", path);
-		const session = store.startSession({ project: "garden", cwd: "/work/garden" });
-		const id = store.remember(session, "discovery", "Watering", "Water the beds at dawn.");
-		vi.unstubAllEnvs();
-		rmSync(dir, { recursive: true, force: true });
-		return id;
-	}
-
-	/** A garden memory that a mapping puts in a Space the coordinator has no record for. */
-	function holdGarden(): void {
-		store.db
-			.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
-				priority, source, created_at, updated_at) VALUES ('/work/garden', 'garden', 'space-a', 0,
-				'user', 'now', 'now')`)
-			.run();
-		captureGarden();
-	}
-
-	/** One app for several reads, so they share the report it keeps. */
-	function viewer() {
-		const app = projectRecordRoutes(
-			() => store,
-			() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
-		);
-		const read = async () =>
-			(await json(await app.request(`${PROJECT_RECORDS_PATH}/kept-local`))).items;
-		return { app, read };
-	}
 
 	it("lists a held Project, and nothing without a coordinator", async () => {
 		holdGarden();
@@ -1058,20 +1058,46 @@ describe("the Projects kept on this device", () => {
 		});
 		expect(await alone.json()).toEqual({ items: [] });
 	});
+});
 
-	it("reuses the report for a minute", async () => {
+describe("how long the kept-local report is reused", () => {
+	it("reuses the report for a minute while the database is unchanged", async () => {
 		const { read } = viewer();
 		holdGarden();
+		const prepare = vi.spyOn(store.db, "prepare");
+		const reports = () =>
+			prepare.mock.calls.filter(([sql]) => String(sql).includes("MAX(m.created_at)")).length;
 		const start = Date.now();
 		const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-		expect(await read()).toHaveLength(1);
-		store.db.exec("DELETE FROM memory_items");
+		await read();
 
 		clock.mockReturnValue(start + 59_000);
 		expect(await read()).toHaveLength(1);
+		expect(reports()).toBe(1);
 		clock.mockReturnValue(start + 60_000);
-		expect(await read()).toEqual([]);
+		await read();
+		expect(reports()).toBe(2);
 		clock.mockRestore();
+	});
+
+	it("reads the report again after another connection writes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "codemem-kept-local-writes-"));
+		try {
+			store.close();
+			store = new MemoryStore(join(dir, "mem.sqlite"));
+			const { read } = viewer();
+			holdGarden();
+			expect(await read()).toHaveLength(1);
+
+			const other = new MemoryStore(store.dbPath);
+			other.db.exec("DELETE FROM memory_items");
+			other.close();
+
+			expect(await read()).toEqual([]);
+		} finally {
+			store.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("reads the report again as soon as the device caches a record", async () => {
@@ -1087,6 +1113,27 @@ describe("the Projects kept on this device", () => {
 		});
 
 		expect(await read()).toEqual([expect.objectContaining({ reason: "no_access" })]);
+	});
+
+	it("stops naming a Project once an older Space becomes the coordinator's", async () => {
+		const { read } = viewer();
+		// A Space set up by hand: this device reads what it wrote there without being a member.
+		addReadableTestSpace(store.db, "space-a");
+		const setAuthority = store.db.prepare(
+			"UPDATE replication_scopes SET authority_type = ? WHERE scope_id = 'space-a'",
+		);
+		setAuthority.run("manual");
+		store.db
+			.prepare(
+				"UPDATE memory_items SET scope_id = 'space-a', origin_device_id = 'local', import_key = NULL WHERE id = ?",
+			)
+			.run(captureGarden());
+		captureGarden();
+		expect(await read()).toHaveLength(1);
+
+		setAuthority.run("coordinator");
+
+		expect(await read()).toEqual([]);
 	});
 
 	it("stops naming a Project once this device can't read its earlier memories", async () => {

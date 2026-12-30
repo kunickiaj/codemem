@@ -237,18 +237,6 @@ function readProjectsKeptLocal(
 		.map(projectReport);
 }
 
-/**
- * What a report depends on besides the memories: the groups, what this device may read now and the
- * records it caches. A cached report is only as current as this.
- */
-export function keptLocalBasis(store: Store, config: CoordinatorSyncConfig): string {
-	const readable = readableMemorySql(readContextOf(store.db, store.localReader()), "m");
-	const records = configuredAuthorities(config).map((authority) => [
-		...readCachedProjectSpaces(store.db, authority),
-	]);
-	return JSON.stringify([config.syncCoordinatorUrl, readable, records]);
-}
-
 /** Lists the Projects, newest first. Without a coordinator there are none. Reads only. */
 export function listProjectsKeptLocal(
 	store: Store,

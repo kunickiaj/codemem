@@ -14,7 +14,6 @@ import {
 	coordinatorListScopesAction,
 	createSplitReviewReader,
 	inOneSnapshot,
-	keptLocalBasis,
 	listCachedProjectRecords,
 	listProjectsKeptLocal,
 	type MemoryStore,
@@ -265,22 +264,37 @@ async function applyChange(c: Context, store: MemoryStore, target: ProjectRecord
 
 const KEPT_LOCAL_CACHE_MS = 60_000;
 
+/** Changes with every write to the database, by this connection or another one. */
+function databaseVersion(db: MemoryStore["db"]): string {
+	const others = db.prepare("PRAGMA data_version").pluck().get();
+	const own = db.prepare("SELECT total_changes()").pluck().get();
+	return `${others}:${own}`;
+}
+
 /**
  * The Projects whose new memories stay on this device. The report walks the device's recent
- * memories, so it is reused for a minute, unless what this device may read or the records changed.
+ * memories, so it is reused for a minute, but only while the database is unchanged: what the
+ * device may read and the records it files by are both stored there.
  */
 function keptLocalReader(getStore: StoreFactory, readConfig: ReadConfig) {
 	let cached: {
-		basis: string;
+		db: MemoryStore["db"];
+		version: string;
 		at: number;
 		items: ReturnType<typeof listProjectsKeptLocal>;
 	} | null = null;
 	return (c: Context) => {
 		const config = readConfig();
 		const store = getStore();
-		const basis = JSON.stringify([store.dbPath, keptLocalBasis(store, config)]);
-		if (cached?.basis !== basis || Date.now() - cached.at >= KEPT_LOCAL_CACHE_MS)
-			cached = { basis, at: Date.now(), items: listProjectsKeptLocal(store, config) };
+		const { db } = store;
+		const version = JSON.stringify([
+			databaseVersion(db),
+			config.syncCoordinatorUrl,
+			config.syncCoordinatorGroups,
+		]);
+		const reusable = cached?.db === db && cached.version === version;
+		if (!cached || !reusable || Date.now() - cached.at >= KEPT_LOCAL_CACHE_MS)
+			cached = { db, version, at: Date.now(), items: listProjectsKeptLocal(store, config) };
 		return c.json({ items: cached.items });
 	};
 }
