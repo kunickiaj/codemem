@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { SpaceAccessPreview } from "../lib/api/space-access";
-import { managedTeamCalls, messageFor, ReviewPanel, useManagedTeam } from "./managed-team-devices";
-import { NameWithId } from "./name-with-id";
+import { SpaceAccessError, type SpaceAccessPreview } from "../lib/api/space-access";
+import {
+	type ManagedTeamCalls,
+	managedTeamCalls,
+	messageFor,
+	ReviewPanel,
+	useManagedTeam,
+} from "./managed-team-devices";
+import { NameWithId, nameWithId } from "./name-with-id";
 
 /*
  * Including a device in its Team while a change to a Space is under review. It is the Team's own
@@ -10,18 +16,47 @@ import { NameWithId } from "./name-with-id";
 
 export type UnreviewedDevice = SpaceAccessPreview["needsReview"][number];
 
+/** A Team save from here. `isKnown` is false when its answer was lost, so it may have been saved. */
+export interface TeamOutcome {
+	device: UnreviewedDevice;
+	isKnown: boolean;
+}
+
+export const outcomeText = ({ device: { team, ...device }, isKnown }: TeamOutcome) =>
+	isKnown
+		? `You included ${nameWithId(device)} in Team ${nameWithId(team)}.`
+		: `Couldn't confirm that ${nameWithId(device)} was included in Team ${nameWithId(team)}. Check the Team on the Sharing tab.`;
+
 interface Props {
 	device: UnreviewedDevice;
-	/** Whether the Team is being saved, so that the dialog stays open for the result. */
+	/** Called before the Team's save is sent and after its outcome is passed on. */
 	onSaving: (saving: boolean) => void;
-	/** `mayHaveSaved`: a save was tried, and it isn't known whether it was saved. */
-	onBack: (mayHaveSaved: boolean) => void;
-	onIncluded: () => void;
+	/** `triedSave`: the Space may need another review, whether or not the Team was saved. */
+	onBack: (triedSave: boolean, outcome?: TeamOutcome) => void;
+	onIncluded: (outcome: TeamOutcome) => void;
+}
+
+/** The Team's calls, with what is known of the last save. */
+function useRecordedCalls(device: UnreviewedDevice) {
+	const outcome = useRef<TeamOutcome | undefined>(undefined);
+	const commit: ManagedTeamCalls["commit"] = async (...change) => {
+		outcome.current = { device, isKnown: false };
+		try {
+			const saved = await managedTeamCalls.commit(...change);
+			outcome.current = { device, isKnown: true };
+			return saved;
+		} catch (cause) {
+			if (cause instanceof SpaceAccessError && cause.isRefusal) outcome.current = undefined;
+			throw cause;
+		}
+	};
+	return { outcome, calls: { ...managedTeamCalls, commit } };
 }
 
 export function IncludeInTeam({ device, onSaving, onBack, onIncluded }: Props) {
 	const { deviceId, team } = device;
-	const state = useManagedTeam(team.teamId, managedTeamCalls);
+	const { outcome, calls } = useRecordedCalls(device);
+	const state = useManagedTeam(team.teamId, calls);
 	const [loadError, setLoadError] = useState("");
 	const [triedSave, setTriedSave] = useState(false);
 	const heading = useRef<HTMLHeadingElement>(null);
@@ -45,17 +80,15 @@ export function IncludeInTeam({ device, onSaving, onBack, onIncluded }: Props) {
 		};
 		// Opening it starts one review. The device and its Team don't change while it is open.
 	}, []);
-	useEffect(() => onSaving(state.saving), [state.saving]);
-	const isSaved = state.status !== "" && !state.busy;
-	useEffect(() => {
-		if (isSaved) onIncluded();
-	}, [isSaved]);
-
 	const error = loadError || state.error;
-	const back = () => onBack(triedSave);
-	const save = () => {
+	const back = () => onBack(triedSave, outcome.current);
+	/** The dialog stays open from before the request until the outcome is passed on. */
+	const save = async () => {
+		onSaving(true);
 		setTriedSave(true);
-		return state.save();
+		await state.save();
+		if (outcome.current?.isKnown) onIncluded(outcome.current);
+		onSaving(false);
 	};
 	/** The panel goes back by closing its review, which here leads to the Space's review. */
 	const setReview: typeof state.setReview = (next) =>
@@ -67,7 +100,7 @@ export function IncludeInTeam({ device, onSaving, onBack, onIncluded }: Props) {
 				Team <NameWithId {...team} />
 			</h3>
 			<p className="small">
-				This changes the Team. The change to the Space isn't saved until you review it again.
+				This changes the Team. You then review and save the change to the Space.
 			</p>
 			{review && loaded ? (
 				<ReviewPanel

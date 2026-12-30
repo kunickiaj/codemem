@@ -141,8 +141,16 @@ export class SpaceAccessError extends Error {
 		message: string,
 		/** The filed Projects that a refusal is about. */
 		readonly projects?: readonly string[],
+		/** The server's name for its refusal. Without one, no answer of its own arrived. */
+		readonly code?: string,
 	) {
 		super(message);
+	}
+
+	/** Whether the server said that it saved nothing. Anything else may have been saved. */
+	get isRefusal(): boolean {
+		const { code } = this;
+		return code !== undefined && !/_(unconfirmed|unavailable)$/.test(code);
 	}
 }
 
@@ -219,16 +227,17 @@ export async function request<T>(
 	init?: RequestInit,
 	deadlineMs?: number,
 ): Promise<T> {
-	type Answer = T & { detail?: unknown; projects?: unknown };
+	type Answer = T & { detail?: unknown; projects?: unknown; error?: unknown };
 	const answer = await answerFrom<Answer>(url, init, deadlineMs).catch(() => {
 		throw new SpaceAccessError(failure);
 	});
 	const { response, payload } = answer;
 	if (response.ok) return payload;
-	const { detail, projects } = payload;
+	const { detail, projects, error } = payload;
 	throw new SpaceAccessError(
 		typeof detail === "string" ? detail : failure,
 		isTexts(projects) ? (projects as string[]) : undefined,
+		typeof error === "string" ? error : undefined,
 	);
 }
 

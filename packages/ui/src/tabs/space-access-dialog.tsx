@@ -16,7 +16,12 @@ import {
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
 import { AddPeoplePicker } from "./add-people-picker";
-import { IncludeInTeam, type UnreviewedDevice } from "./include-in-team";
+import {
+	IncludeInTeam,
+	outcomeText,
+	type TeamOutcome,
+	type UnreviewedDevice,
+} from "./include-in-team";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
@@ -33,19 +38,14 @@ interface Choices {
 	keepDirect: ReadonlySet<string>;
 	teamIds: ReadonlySet<string>;
 	identityIds: ReadonlySet<string>;
-}
-
-/** What the review says besides the change itself. */
-interface ReviewNotes {
-	addedPerson?: DeviceLabel;
-	/** The device that its Team now includes, since the review before this one. */
-	included?: UnreviewedDevice;
+	/** The Team saves made from this dialog, which hold whatever happens to the Space's change. */
+	teamOutcomes: readonly TeamOutcome[];
 }
 
 type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
-	| ({ name: "review"; preview: SpaceAccessPreview } & ReviewNotes & Choices)
+	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
 	| { name: "saved" }
 	| { name: "failed"; message: string; projects?: readonly string[] };
 
@@ -65,9 +65,16 @@ export interface AccessCalls {
 	commit(change: SpaceAccessCommit): Promise<void>;
 }
 
-const failed = (error: unknown): Step => ({
+/** What the Team saves came to, before anything that is said about the Space's change. */
+const withOutcomes = (outcomes: readonly TeamOutcome[], text: string) =>
+	[...outcomes.map(outcomeText), text].join(" ");
+
+const failed = (error: unknown, outcomes: readonly TeamOutcome[] = []): Step => ({
 	name: "failed",
-	message: messageFor(error),
+	message: withOutcomes(
+		outcomes,
+		outcomes.length > 0 ? `For this Space: ${messageFor(error)}` : messageFor(error),
+	),
 	projects: error instanceof SpaceAccessError ? error.projects : undefined,
 });
 
@@ -85,6 +92,7 @@ const firstChoice = (space: SpaceAccess): Choose => ({
 	keepDirect: new Set(),
 	teamIds: idsOf(space.teams, (team) => team.teamId),
 	identityIds: idsOf(space.people, (person) => person.identityId),
+	teamOutcomes: [],
 });
 
 /** The step, which starts with reading who has access. `reload` starts again. */
@@ -108,36 +116,45 @@ function useSteps(calls: AccessCalls) {
 	return { step, setStep, reload: () => setAttempt((previous) => previous + 1) };
 }
 
-const includedText = ({ team, ...device }: UnreviewedDevice) =>
-	`${nameWithId(device)} is included in Team ${nameWithId(team)}.`;
-
-const spaceNotSaved = (included: UnreviewedDevice): Step => ({
-	name: "failed",
-	message: `${includedText(included)} The change to this Space isn't saved. Start again to review it.`,
-});
-
 /**
- * The same choices once a Team includes the device. The Space isn't read again: the change keeps
- * the revision it started from, so the server refuses it if somebody else changed the Space.
+ * The same choices after a Team save. The Space isn't read again: the change keeps the revision it
+ * started from, so the server refuses it if somebody else changed the Space.
  */
-function withIncluded(step: Review, deviceId: string): Choices {
+function afterTeamSave(step: Review, outcome: TeamOutcome): Review {
+	const teamOutcomes = [...step.teamOutcomes, outcome];
+	if (!outcome.isKnown) return { ...step, teamOutcomes };
+	const { deviceId } = outcome.device;
 	const devices = step.space.devices.map((device) =>
 		device.deviceId === deviceId ? { ...device, needsReview: false } : device,
 	);
 	const unreviewed = new Set([...step.unreviewed].filter((id) => id !== deviceId));
-	return { ...step, space: { ...step.space, devices }, unreviewed };
+	return { ...step, space: { ...step.space, devices }, unreviewed, teamOutcomes };
 }
+
+/** Without the doubts that the preview settles: the Team still has to include the device. */
+const stillOpen = ({ needsReview }: SpaceAccessPreview, outcomes: readonly TeamOutcome[]) =>
+	outcomes.filter(
+		({ device, isKnown }) =>
+			isKnown ||
+			!needsReview.some(
+				(row) => row.deviceId === device.deviceId && row.team.teamId === device.team.teamId,
+			),
+	);
 
 export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const { step, setStep, reload } = useSteps(calls);
 	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
 	const [savingTeam, setSavingTeam] = useState(false);
-	const run = async (doing: "reviewing" | "saving", work: () => Promise<Step>) => {
+	const run = async (
+		doing: "reviewing" | "saving",
+		{ teamOutcomes }: Choices,
+		work: () => Promise<Step>,
+	) => {
 		setBusy(doing);
 		try {
 			setStep(await work());
 		} catch (error) {
-			setStep(failed(error));
+			setStep(failed(error, teamOutcomes));
 		} finally {
 			setBusy(false);
 		}
@@ -152,12 +169,17 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		teamIds: [...chosen.teamIds],
 		identityIds: [...chosen.identityIds],
 	});
-	const previewed = async (choices: Choices, notes: ReviewNotes): Promise<Step> => {
-		const preview = await calls.preview(editOf(choices));
-		return { ...choices, name: "review", preview, ...notes };
-	};
 	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
-		run("reviewing", () => previewed(choices, { addedPerson }));
+		run("reviewing", choices, async () => {
+			const preview = await calls.preview(editOf(choices));
+			const teamOutcomes = stillOpen(preview, choices.teamOutcomes);
+			return { ...choices, name: "review", preview, addedPerson, teamOutcomes };
+		});
+	/** Another version of the change in the review. Only its own review allows a save. */
+	const reviewAgain = (next: Review) => {
+		setStep(next);
+		return review(next, next.addedPerson);
+	};
 	return {
 		step,
 		setStep,
@@ -166,21 +188,9 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		saving: busy === "saving",
 		reload,
 		review,
-		/** Another choice in the review itself. Nothing can be saved until it is reviewed as well. */
-		reviewAgain: (step: Review, changed: Pick<Choices, "keepDirect">) => {
-			const next = { ...step, ...changed };
-			setStep(next);
-			return review(next, step.addedPerson);
-		},
-		/** The same change once more, now that its Team includes the device. */
-		reviewIncluded: (step: Review, included: UnreviewedDevice) =>
-			run("reviewing", () => {
-				const { addedPerson } = step;
-				const choices = withIncluded(step, included.deviceId);
-				return previewed(choices, { addedPerson, included }).catch(() => spaceNotSaved(included));
-			}),
+		reviewAgain,
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
-			run("saving", async () => {
+			run("saving", review, async () => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
 				await calls.commit({ ...editOf(review), ...reviewed });
@@ -230,12 +240,7 @@ function withSubjects(step: Choose, chosen: Partial<Pick<Choose, "teamIds" | "id
 }
 
 /** Back to the choices, where the devices that the review named can be taken out. */
-const backToChoices = ({
-	preview,
-	addedPerson: _person,
-	included: _in,
-	...step
-}: Review): Choose => ({
+const backToChoices = ({ preview, addedPerson: _person, ...step }: Review): Choose => ({
 	...step,
 	name: "choose",
 	unreviewed: new Set([
@@ -555,7 +560,7 @@ function CoveredDevices({ step, flow }: { step: Review; flow: Flow }) {
 	);
 	if (devices.length === 0) return null;
 	const toggle = (deviceId: string) => {
-		if (!flow.busy) void flow.reviewAgain(step, { keepDirect: toggled(keepDirect, deviceId) });
+		if (!flow.busy) void flow.reviewAgain({ ...step, keepDirect: toggled(keepDirect, deviceId) });
 	};
 	return (
 		<fieldset>
@@ -662,13 +667,13 @@ function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
 	return (
 		<IncludeInTeam
 			device={including}
-			onBack={(mayHaveSaved) => {
+			onBack={(triedSave, outcome) => {
 				setIncluding(null);
-				if (mayHaveSaved) void flow.review(step, step.addedPerson);
+				if (triedSave) void flow.reviewAgain(outcome ? afterTeamSave(step, outcome) : step);
 			}}
-			onIncluded={() => {
+			onIncluded={(outcome) => {
 				setIncluding(null);
-				void flow.reviewIncluded(step, including);
+				void flow.reviewAgain(afterTeamSave(step, outcome));
 			}}
 			onSaving={flow.setSavingTeam}
 		/>
@@ -688,7 +693,7 @@ function ReviewChanges({
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => heading.current?.focus(), []);
 	const notice = useRef<HTMLParagraphElement>(null);
-	useEffect(() => notice.current?.focus(), [step.included]);
+	useEffect(() => notice.current?.focus(), [step.teamOutcomes.length]);
 	const [upgraded, setUpgraded] = useState(false);
 	const { gains, returning, needsReview } = preview;
 	const loses = exceptUnreviewed(preview, preview.loses);
@@ -706,9 +711,9 @@ function ReviewChanges({
 			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
-			{step.included ? (
+			{step.teamOutcomes.length > 0 ? (
 				<p ref={notice} role="status" tabIndex={-1}>
-					{includedText(step.included)} The change to this Space isn't saved yet.
+					{withOutcomes(step.teamOutcomes, "The change to this Space isn't saved yet.")}
 				</p>
 			) : null}
 			<MissingReviews busy={flow.busy} devices={needsReview} onInclude={onInclude} />

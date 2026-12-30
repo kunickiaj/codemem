@@ -48,6 +48,7 @@ const SPACE_PREVIEW = {
 	deniedForGood: [],
 	withoutAccess: [],
 	coveredNow: [],
+	keptDirect: [],
 	stillOnTheirOwn: [],
 	withoutOwnershipRecord: [],
 	addedTeams: [],
@@ -135,7 +136,10 @@ const button = (label: string) =>
 		(item) => item.textContent === label || item.ariaLabel === label,
 	);
 async function click(label: string) {
-	const found = button(label);
+	const row = [...mount.querySelectorAll("label")].find((item) =>
+		item.textContent?.startsWith(label),
+	);
+	const found = button(label) ?? row?.querySelector("input");
 	if (!found) throw new Error(`button missing: ${label}`);
 	await act(async () => found.click());
 	await settle();
@@ -167,7 +171,7 @@ describe("including an unreviewed device from a Space's review", () => {
 		expect(sent[3]?.[1]).toEqual(sent[0]?.[1]);
 		expect(sent[3]?.[1]).toMatchObject({ teamIds: ["core"], identityIds: ["ada"] });
 		expect(mount.querySelector('[role="status"]')?.textContent).toBe(
-			"Laptop (id-laptop) is included in Team Core (id-core). The change to this Space isn't saved yet.",
+			"You included Laptop (id-laptop) in Team Core (id-core). The change to this Space isn't saved yet.",
 		);
 		await click("Save access");
 		expect(sent.at(-1)).toMatchObject([`${SPACE}/commit`, { digest: "space-digest" }]);
@@ -193,7 +197,7 @@ describe("including an unreviewed device from a Space's review", () => {
 		answers[`${SPACE}/preview`] = () => refusal("This Space changed.");
 		await click("Include in Team");
 		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(
-			"Laptop (id-laptop) is included in Team Core (id-core). The change to this Space isn't saved. Start again to review it.",
+			"You included Laptop (id-laptop) in Team Core (id-core). For this Space: This Space changed.",
 		);
 		expect(button("Start again")).toBeDefined();
 	});
@@ -221,21 +225,113 @@ describe("including an unreviewed device from a Space's review", () => {
 		expect(text()).toContain("Not reviewed in their Team");
 	});
 
-	it("can't be closed while the Team is being saved", async () => {
-		await click(INCLUDE);
+	/** Lets the Team's save wait, and returns what ends the wait. */
+	function holdTeamSave() {
 		let release = () => {};
-		const saved = answers[`${TEAM}/commit`];
+		const save = answers[`${TEAM}/commit`];
 		answers[`${TEAM}/commit`] = async () => {
 			await new Promise<void>((done) => {
 				release = done;
 			});
-			return saved?.() ?? new Response("", { status: 500 });
+			return save?.() ?? new Response("", { status: 500 });
 		};
-		await click("Include in Team");
+		return () => release();
+	}
+
+	it("can't be closed from the moment that the Team is being saved", async () => {
+		await click(INCLUDE);
+		const release = holdTeamSave();
+		// Effects run later than this, and an Escape can come before them.
+		button("Include in Team")?.click();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(paths().at(-1)).toBe(`${TEAM}/commit`);
 		expect(button("Close")?.disabled).toBe(true);
+
 		await act(async () => release());
 		await settle();
-		await settle();
 		expect(button("Close")?.disabled).toBe(false);
+		expect(paths().at(-1)).toBe(`${SPACE}/preview`);
+	});
+
+	it("can be closed again after a Team save that failed", async () => {
+		await click(INCLUDE);
+		answers[`${TEAM}/commit`] = () => refusal("This Team changed.");
+		await click("Include in Team");
+		expect(button("Close")?.disabled).toBe(false);
+	});
+});
+
+const alert = () => mount.querySelector('[role="alert"]')?.textContent;
+const FAILED = "For this Space: Couldn't review the change. Nothing was saved.";
+const INCLUDED = "You included Laptop (id-laptop) in Team Core (id-core).";
+const UNKNOWN =
+	"Couldn't confirm that Laptop (id-laptop) was included in Team Core (id-core). Check the Team on the Sharing tab.";
+
+describe("a Space review that fails after a Team save", () => {
+	const lose = (path: string) => {
+		answers[path] = () => new Response("", { status: 502 });
+	};
+	const refused = () =>
+		Response.json({ error: "space_access_changed", detail: "This Team changed." }, { status: 409 });
+
+	it("says that the Team's outcome is unknown when its answer was lost", async () => {
+		await click(INCLUDE);
+		lose(`${TEAM}/commit`);
+		await click("Include in Team");
+		lose(`${SPACE}/preview`);
+		await click("Back");
+		expect(alert()).toBe(`${UNKNOWN} ${FAILED}`);
+	});
+
+	it("says nothing about the Team when the Team refused the change", async () => {
+		await click(INCLUDE);
+		answers[`${TEAM}/commit`] = refused;
+		await click("Include in Team");
+		lose(`${SPACE}/preview`);
+		await click("Back");
+		expect(alert()).toBe("Couldn't review the change. Nothing was saved.");
+	});
+
+	it("drops the doubt once a review shows that the Team still has to include it", async () => {
+		await click(INCLUDE);
+		lose(`${TEAM}/commit`);
+		await click("Include in Team");
+		await click("Back");
+		expect(text()).not.toContain("Couldn't confirm");
+	});
+
+	it("keeps the doubt while a review can't tell", async () => {
+		await click(INCLUDE);
+		answers[`${TEAM}/commit`] = () => {
+			included = true;
+			return new Response("", { status: 502 });
+		};
+		await click("Include in Team");
+		await click("Back");
+		expect(mount.querySelector('[role="status"]')?.textContent).toBe(
+			`${UNKNOWN} The change to this Space isn't saved yet.`,
+		);
+	});
+
+	it.each([
+		["another choice about direct access", async () => click("Laptop")],
+		[
+			"another review of the choices",
+			async () => {
+				await click("Back");
+				await click("Review changes");
+			},
+		],
+		["the save", async () => click("Save access")],
+	])("still says that the Team was saved after %s", async (_what, act_) => {
+		await click(INCLUDE);
+		answers[`${SPACE}/preview`] = () =>
+			Response.json({ ...SPACE_PREVIEW, needsReview: [], coveredNow: [LAPTOP] });
+		await click("Include in Team");
+		lose(`${SPACE}/preview`);
+		answers[`${SPACE}/commit`] = () => refusal("Nothing was saved.");
+		await act_();
+		expect(alert()).toMatch(`${INCLUDED} For this Space: `);
 	});
 });
