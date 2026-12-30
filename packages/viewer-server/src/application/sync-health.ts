@@ -1,4 +1,9 @@
-import { type MemoryStore, readCoordinatorSyncConfig, readPeerSyncActivity } from "@codemem/core";
+import {
+	type MemoryStore,
+	readCoordinatorSyncConfig,
+	readPeerSyncActivity,
+	syncStaleAfterMs,
+} from "@codemem/core";
 
 const STALE_AFTER_MS = 10 * 60_000;
 
@@ -139,7 +144,7 @@ export function readPeerSyncHealth(
 	peerIds: string[],
 ): Map<string, PeerSyncHealth> {
 	const now = Date.now();
-	const staleAfterMs = Math.max(STALE_AFTER_MS, readCoordinatorSyncConfig().syncIntervalS * 3_000);
+	const staleAfterMs = syncStaleAfterMs(readCoordinatorSyncConfig().syncIntervalS);
 	const activity = readPeerSyncActivity(store.db, peerIds, { now: new Date(now).toISOString() });
 	// Negotiation can report actionable trust, scope, or version failures before
 	// directional observations exist. Unreachable retries cannot resolve those

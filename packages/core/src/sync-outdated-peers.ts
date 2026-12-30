@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { tableExists } from "./db.js";
+import { readPeerTransportPolicy } from "./sync-transport-policy.js";
 
 /**
  * What a direct attempt records when the peer's listener speaks an earlier
@@ -44,4 +45,46 @@ export function outdatedPeers(db: Database): OutdatedPeer[] {
 
 export function outdatedPeerMessage(label: string): string {
 	return `${label} runs a version of codemem that can't sync with this one. Update codemem on it.`;
+}
+
+export type PeerUpdateAdvice = "needs_update" | "may_need_update";
+
+/** How old a successful sync may be before the device's sync counts as stale. */
+export function syncStaleAfterMs(syncIntervalS: number): number {
+	return Math.max(10 * 60_000, syncIntervalS * 3_000);
+}
+
+export function mayNeedUpdateMessage(label: string): string {
+	return `${label} hasn't synced over an encrypted connection yet, so it may need a newer codemem. Check that it's on and that both devices run the latest codemem.`;
+}
+
+/**
+ * Whether a device's codemem version is why it doesn't sync. An outdated answer
+ * says so. A device never reached over an encrypted connection only may be old,
+ * and only while its sync is failing or stale: it can also be off or unreachable.
+ * A device last reached through the relay gets no advice.
+ */
+export function peerUpdateAdvice(
+	db: Database,
+	peerDeviceId: string,
+	options: { staleAfterMs: number; now?: number },
+): PeerUpdateAdvice | null {
+	if (!tableExists(db, "sync_attempts")) return null;
+	const latest = (where: string) =>
+		db
+			.prepare(
+				`SELECT * FROM sync_attempts WHERE peer_device_id = ? ${where}
+				ORDER BY started_at DESC, id DESC LIMIT 1`,
+			)
+			.get(peerDeviceId) as
+			| { error: string | null; finished_at: string | null; transport?: string | null }
+			| undefined;
+	const attempt = latest("");
+	if (!attempt) return null;
+	if (isOutdatedPeerError(attempt.error)) return "needs_update";
+	if (readPeerTransportPolicy(db, peerDeviceId) !== "legacy_plaintext") return null;
+	const success = latest("AND ok <> 0");
+	if (success?.transport === "relay") return null;
+	const age = (options.now ?? Date.now()) - Date.parse(success?.finished_at ?? "");
+	return age <= options.staleAfterMs ? null : "may_need_update";
 }

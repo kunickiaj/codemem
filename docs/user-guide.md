@@ -1541,6 +1541,8 @@ Sync starts as **Not verified** after an upgrade until Codemem observes the dire
 | Stale | The last observed check is older than the current freshness window. | Check that the device can connect, then retry sync. |
 | Needs attention | A send or receive check reported a problem. | Open **Advanced → Sync** for the reason and retry after resolving it. |
 
+Devices and `codemem sync doctor` also say when a device's codemem version may be the reason. A device that answered with an earlier encrypted protocol needs an update. A device that has never synced over an encrypted connection only may need one, because it can also be off or unreachable. That second line appears only while sync with the device is failing or stale, and not for a device that last synced through the relay.
+
 | Identity setup state | Meaning | What to do |
 | --- | --- | --- |
 | Configured | One active Identity binding is authoritative. | Nothing, unless you deliberately need to change the Identity. |
