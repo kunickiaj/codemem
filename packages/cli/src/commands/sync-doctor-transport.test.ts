@@ -84,47 +84,34 @@ it("still flags a peer without encrypted sync, and one at an https:// address, w
 	expect(directSyncPeerIssues(s.db, INTERVAL)).toHaveLength(3);
 });
 
-it("gives no version advice to a peer that syncs, or was never tried", () => {
+it("gives no version advice to a peer that syncs, also over the relay, or was never tried", () => {
 	const s = store();
 	s.add("recent", CANONICAL_PUBLIC_KEY, []);
 	s.attempt("recent", true, "direct");
 	s.attempt("recent", false);
 	s.add("relayed", CANONICAL_PUBLIC_KEY, []);
 	s.attempt("relayed", true, "relay");
-	s.attempt("relayed", false, "relay", "scoped channel exchange failed: relay_handshake_failed");
+	s.attempt("relayed", false, "relay", "scoped channel exchange failed: relay_rejected");
 	s.add("untried", CANONICAL_PUBLIC_KEY, []);
 
 	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([]);
 });
 
-const longAgo = (s: ReturnType<typeof store>) =>
-	s.db.prepare("UPDATE sync_attempts SET finished_at = '2026-01-02T00:00:00Z'").run();
+// A sleeping current device and an old one can't be told apart, so the text only says "may".
+it.each(["relay_handshake_failed", "relay_rejected", "relay_expired"])(
+	"flags a relay success that is old, with %s since",
+	(reason) => {
+		const s = store();
+		s.add("quiet", CANONICAL_PUBLIC_KEY, []);
+		s.attempt("quiet", true, "relay");
+		s.db.prepare("UPDATE sync_attempts SET finished_at = '2026-01-02T00:00:00Z'").run();
+		s.attempt("quiet", false, "relay", `scoped channel exchange failed: ${reason}`);
 
-it("flags an old relay success once a relay handshake has failed since", () => {
-	const s = store();
-	s.add("older", CANONICAL_PUBLIC_KEY, []);
-	s.attempt("older", true, "relay");
-	longAgo(s);
-	s.attempt("older", false, "relay", "scoped channel exchange failed: relay_expired");
-	s.attempt("older", false, "relay", "scoped channel exchange failed: relay_handshake_failed");
-	s.attempt("older", false, "relay", "scoped channel exchange failed: relay_rejected");
-
-	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([
-		expect.stringMatching(/^peer older .*may need a newer codemem/),
-	]);
-});
-
-it("gives no version advice to a sleeping peer that syncs through the relay", () => {
-	const s = store();
-	s.add("asleep", CANONICAL_PUBLIC_KEY, []);
-	s.attempt("asleep", false, "relay", "scoped channel exchange failed: relay_handshake_failed");
-	s.attempt("asleep", true, "relay");
-	longAgo(s);
-	s.attempt("asleep", false, "relay", "scoped channel exchange failed: relay_rejected");
-	s.attempt("asleep", false, "relay", "scoped channel exchange failed: relay_expired");
-
-	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([]);
-});
+		expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([
+			expect.stringMatching(/^peer quiet .*may need a newer codemem/),
+		]);
+	},
+);
 
 it("counts a success as recent by the sync interval the doctor was given", () => {
 	const s = store();
