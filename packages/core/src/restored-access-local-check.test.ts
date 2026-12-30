@@ -534,7 +534,10 @@ describe("an archived hosted group", () => {
 		archive();
 		const onSpace = { ...remote(), groupId: GROUP, scopeId: SPACE, deviceId: "device-x" };
 		await expect(unarchive()).rejects.toThrow(
-			new RegExp(`domain revoke ${GROUP} <space-id> <device-id>.*Removal is permanent`, "s"),
+			new RegExp(
+				`domain revoke ${GROUP} <space-id> <device-id>.*domain access ${GROUP} <space-id> --add-device`,
+				"s",
+			),
 		);
 
 		await coordinatorRevokeScopeMembershipAction({ ...onSpace, effectId: "take-out" });

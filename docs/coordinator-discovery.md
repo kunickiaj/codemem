@@ -211,7 +211,9 @@ codemem coordinator domain revoke <group-id> <space-id> <device-id> --effect-id 
 ```
 
 The refusal names the `--db-path` or `--remote-url` to add, so that the command reaches the same
-coordinator. The removal is permanent. That device can't be given that Space again.
+coordinator. An admin can give the device that Space again later, if the group is adopted, isn't
+archived, and the admin device's records allow it. See
+[Add a device back](contracts/coordinator-group-access.md#add-a-device-back).
 
 ## Optional account linking
 

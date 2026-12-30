@@ -101,7 +101,7 @@ export const shellWord = (value: string) =>
 	/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replace(/['\\]/gu, "'\\$&'")}'`;
 
 const removal = (groupId: string, cliOption: string) =>
-	`To remove access, run \`codemem coordinator domain revoke ${groupId} <space-id> <device-id> --effect-id <new-id> ${cliOption}\` for each device above. Removal is permanent: that device can't be given that Space again.`;
+	`To remove access, run \`codemem coordinator domain revoke ${groupId} <space-id> <device-id> --effect-id <new-id> ${cliOption}\` for each device above. An admin can give it the Space again later if the group is adopted and this device's records allow it: \`codemem coordinator domain access ${groupId} <space-id> --add-device <device-id>\`.`;
 
 export class RestoredAccessRefusedError extends Error {
 	readonly code = "device_refused_here";
