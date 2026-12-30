@@ -115,7 +115,7 @@ async function bindingAppOptions(
 		inviteTokenKeys: inviteTokenKeysFromEnv(env as unknown as Readonly<Record<string, unknown>>),
 		relayAdmission: await relayAdmissionFor(request, env),
 		relayHealthInstrumentation: relayHealthInstrumentation(request, env, ctx),
-		relayHealthProbes: relayHealthProbesFor(
+		relayHealthProbes: await relayHealthProbesFor(
 			request,
 			env as unknown as Readonly<Record<string, unknown>>,
 		),

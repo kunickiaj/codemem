@@ -3683,52 +3683,67 @@ describe("coordinator admin device revocation marks", () => {
 	});
 });
 
-describe("coordinator admin device service roles", () => {
-	it("labels only the configured relay health probe as a service device", async () => {
-		const enrollment = (deviceId: string, displayName: string, groupId = "g1") => ({
+describe("coordinator service roles", () => {
+	const PROBE_KEY = sshTestKey(1);
+	const OTHER_KEY = sshTestKey(2);
+	const relayHealthProbes = [
+		{ groupId: "g1", deviceId: "probe-1", publicKey: PROBE_KEY },
+		{ groupId: "g2", deviceId: "probe-2", publicKey: PROBE_KEY },
+	];
+	const roles = async (res: Response) => {
+		const body = (await res.json()) as { items: Array<Record<string, unknown>> };
+		return body.items.map((item) => [item.device_id, item.service_role]);
+	};
+
+	it("labels only the configured relay health probe in the admin listing", async () => {
+		const enrollment = (deviceId: string, publicKey: string, groupId = "g1") => ({
 			group_id: groupId,
 			device_id: deviceId,
-			public_key: `pk-${deviceId}`,
+			public_key: publicKey,
 			fingerprint: `fp-${deviceId}`,
 			identity_id: null,
-			display_name: displayName,
+			display_name: "Relay health probe",
 			enabled: 1,
 			created_at: "2026-03-28T00:00:00Z",
 		});
 		const store = createMockStore({
 			listEnrolledDevices: vi.fn(async () => [
-				enrollment("probe-1", "Relay health probe"),
-				// A person's device named like the probe must stay a person's device.
-				enrollment("laptop", "Relay health probe"),
-				// Device IDs are caller-chosen, so the probe's ID in an unmonitored group is not the probe.
-				enrollment("probe-1", "Relay health probe", "g2"),
+				enrollment("probe-1", PROBE_KEY),
+				// Device IDs and names are caller-chosen, so another key under the probe's ID is not the probe.
+				enrollment("probe-1", OTHER_KEY),
+				enrollment("laptop", OTHER_KEY),
+				// The probe's ID in an unmonitored group is not the probe either.
+				enrollment("probe-1", PROBE_KEY, "g3"),
 			]),
 		});
 		const app = createCoordinatorApp({
 			storeFactory: () => store,
 			runtime: { adminSecret: () => "test-secret", now: () => "2026-03-28T00:00:00Z" },
 			requestVerifier: allowRequest,
-			relayHealthProbes: [{ groupId: "g1", deviceId: "probe-1" }],
+			relayHealthProbes,
 		});
 
 		const res = await app.request("/v1/admin/devices?group_id=g1", {
 			headers: { "X-Codemem-Coordinator-Admin": "test-secret" },
 		});
 
-		const body = (await res.json()) as { items: Array<Record<string, unknown>> };
-		expect(body.items.map((item) => [item.group_id, item.device_id, item.service_role])).toEqual([
-			["g1", "probe-1", "relay_health_probe"],
-			["g1", "laptop", undefined],
-			["g2", "probe-1", undefined],
+		expect(await roles(res)).toEqual([
+			["probe-1", "relay_health_probe"],
+			["probe-1", undefined],
+			["laptop", undefined],
+			["probe-1", undefined],
 		]);
 	});
-});
 
-describe("peer listing service roles", () => {
-	it("labels only the relay health probe that the coordinator itself runs", async () => {
-		const peer = (deviceId: string, capabilities: Record<string, unknown> = {}) => ({
+	it.each([
+		["the probe's key", PROBE_KEY, "relay_health_probe"],
+		["the probe's key with a comment", `${PROBE_KEY} probe`, "relay_health_probe"],
+		["another key", OTHER_KEY, undefined],
+		["an unreadable key", "pk-probe-1", undefined],
+	])("labels the probe's ID in the peer listing by key: %s", async (_label, publicKey, role) => {
+		const peer = (deviceId: string, key: string, capabilities: Record<string, unknown> = {}) => ({
 			device_id: deviceId,
-			public_key: `pk-${deviceId}`,
+			public_key: key,
 			fingerprint: `fp-${deviceId}`,
 			display_name: "Relay health probe",
 			addresses: [],
@@ -3741,33 +3756,37 @@ describe("peer listing service roles", () => {
 			getEnrollment: vi.fn(async () => enrolledDevice()),
 			getGroup: vi.fn(async () => sharingGroupFixture()),
 			listGroupPeers: vi.fn(async () => [
-				peer("probe-1"),
+				peer("probe-1", publicKey),
 				// Presence comes from the device, so what it claims there labels nothing.
-				peer("laptop", { service_role: "relay_health_probe" }),
+				peer("laptop", OTHER_KEY, { service_role: "relay_health_probe" }),
 				// The coordinator runs this probe in another group.
-				peer("probe-2"),
+				peer("probe-2", PROBE_KEY),
 			]),
 		});
 		const app = createCoordinatorApp({
 			storeFactory: () => store,
 			runtime: { adminSecret: () => null, now: () => "2026-03-28T00:00:00Z" },
 			requestVerifier: allowRequest,
-			relayHealthProbes: [
-				{ groupId: "g1", deviceId: "probe-1" },
-				{ groupId: "g2", deviceId: "probe-2" },
-			],
+			relayHealthProbes,
 		});
 
 		const res = await app.request("/v1/peers?group_id=g1", { headers: authHeaders() });
 
-		const body = (await res.json()) as { items: Array<Record<string, unknown>> };
-		expect(body.items.map((item) => [item.device_id, item.service_role])).toEqual([
-			["probe-1", "relay_health_probe"],
+		expect(await roles(res)).toEqual([
+			["probe-1", role],
 			["laptop", undefined],
 			["probe-2", undefined],
 		]);
 	});
 });
+
+function sshTestKey(fill: number): string {
+	const wire = Buffer.concat([
+		Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
+		Buffer.alloc(32, fill),
+	]);
+	return `ssh-ed25519 ${wire.toString("base64")}`;
+}
 
 describe("POST /v1/peers/revocations", () => {
 	const caller: CoordinatorEnrollment = {

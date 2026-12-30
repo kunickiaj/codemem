@@ -997,7 +997,7 @@ async function peerDiscoveryResponse(
 	const groupId = requester.group_id;
 	try {
 		const peers = await store.listGroupPeers(groupId, requester.device_id);
-		const items = withServiceRoles(peers, () => groupId, relayHealthProbes);
+		const items = await withServiceRoles(peers, () => groupId, relayHealthProbes);
 		return c.json({ items: await withDeviceRejoinDisplay(store, groupId, items) });
 	} catch {
 		return c.json({ error: "peer_discovery_unavailable" }, 503);
@@ -1340,26 +1340,45 @@ function isEnabledQueryFlag(value: string | undefined): boolean {
 	return ["1", "true", "yes"].includes((value ?? "0").trim().toLowerCase());
 }
 
-/** A probe device in one group it monitors. Device IDs are caller-chosen, so both must match. */
+/**
+ * A probe device in one group it monitors. Device IDs are caller-chosen, so an enrollment is
+ * the probe only when its group, ID and key all match.
+ */
 export interface RelayHealthProbeEnrollment {
 	readonly groupId: string;
 	readonly deviceId: string;
+	/** SSH text of the probe's public key. */
+	readonly publicKey: string;
+}
+
+async function isConfiguredProbe(
+	device: { device_id: string; public_key: string },
+	groupId: string,
+	probes: readonly RelayHealthProbeEnrollment[],
+): Promise<boolean> {
+	const probe = probes.find(
+		(item) => item.groupId === groupId && item.deviceId === device.device_id,
+	);
+	if (!probe) return false;
+	const keyId = await ed25519KeyIdForRevocation(device.public_key);
+	return keyId !== null && keyId === (await ed25519KeyIdForRevocation(probe.publicKey));
 }
 
 /**
  * Labels this coordinator's own configured infrastructure devices in a listing. The label
  * comes only from the coordinator's settings, never from what a device sent about itself.
  */
-function withServiceRoles<T extends { device_id: string }>(
+async function withServiceRoles<T extends { device_id: string; public_key: string }>(
 	devices: T[],
 	groupIdOf: (device: T) => string,
-	relayHealthProbes: readonly RelayHealthProbeEnrollment[] = [],
-): (T & { service_role?: CoordinatorServiceRole })[] {
-	const probes = new Set(relayHealthProbes.map((probe) => `${probe.groupId}\n${probe.deviceId}`));
-	return devices.map((device) =>
-		probes.has(`${groupIdOf(device)}\n${device.device_id}`)
-			? { ...device, service_role: "relay_health_probe" }
-			: device,
+	probes: readonly RelayHealthProbeEnrollment[] = [],
+): Promise<(T & { service_role?: CoordinatorServiceRole })[]> {
+	return await Promise.all(
+		devices.map(async (device) =>
+			(await isConfiguredProbe(device, groupIdOf(device), probes))
+				? { ...device, service_role: "relay_health_probe" as const }
+				: device,
+		),
 	);
 }
 
@@ -1398,7 +1417,7 @@ async function adminDeviceListing(
 	relayHealthProbes: readonly RelayHealthProbeEnrollment[] = [],
 ): Promise<Response> {
 	const enrollments = await store.listEnrolledDevices(groupId, includeDisabled);
-	const labeled = withServiceRoles(enrollments, (row) => row.group_id, relayHealthProbes);
+	const labeled = await withServiceRoles(enrollments, (row) => row.group_id, relayHealthProbes);
 	const listed = await withRevocationMarks(store, labeled);
 	return c.json({ items: await withDeviceRejoinDisplay(store, groupId, listed) });
 }

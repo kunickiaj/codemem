@@ -25,25 +25,44 @@ const valid = {
 };
 
 describe("relay health probe service label", () => {
+	const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+	const configured = {
+		...valid,
+		CODEMEM_RELAY_HEALTH_PROBE_KEY: privateKey
+			.export({ type: "pkcs8", format: "der" })
+			.toString("base64"),
+	};
+	const sshText = `ssh-ed25519 ${Buffer.concat([
+		Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
+		publicKey.export({ type: "spki", format: "der" }).subarray(-32),
+	]).toString("base64")}`;
 	const listing = (method = "GET", path = "/v1/admin/devices?group_id=group-a") =>
 		new Request(`https://coordinator.example.test${path}`, { method });
 
 	it.each([
 		["admin device listing", "/v1/admin/devices?group_id=group-a"],
 		["peer listing", "/v1/peers?group_id=group-a"],
-	])("names the configured probe in each monitored group for the %s", (_label, path) => {
-		expect(relayHealthProbesFor(listing("GET", path), valid)).toEqual([
-			{ groupId: "group-a", deviceId: "probe" },
-			{ groupId: "group-b", deviceId: "probe" },
-		]);
-	});
+	])(
+		"names the configured probe and its key in each monitored group for the %s",
+		async (_label, path) => {
+			expect(await relayHealthProbesFor(listing("GET", path), configured)).toEqual([
+				{ groupId: "group-a", deviceId: "probe", publicKey: sshText },
+				{ groupId: "group-b", deviceId: "probe", publicKey: sshText },
+			]);
+		},
+	);
 
 	it.each([
-		["another route", listing("GET", "/v1/scopes?group_id=group-a"), valid],
-		["an enrollment write", listing("POST", "/v1/admin/devices"), valid],
-		["missing health settings", listing(), { ...valid, CODEMEM_RELAY_HEALTH_PROBE_DEVICE: "" }],
-	])("returns nothing for %s", (_label, request, env) => {
-		expect(relayHealthProbesFor(request, env)).toBeUndefined();
+		["another route", listing("GET", "/v1/scopes?group_id=group-a"), configured],
+		["an enrollment write", listing("POST", "/v1/admin/devices"), configured],
+		[
+			"missing health settings",
+			listing(),
+			{ ...configured, CODEMEM_RELAY_HEALTH_PROBE_DEVICE: "" },
+		],
+		["a probe key that isn't an Ed25519 key", listing(), valid],
+	])("returns nothing for %s", async (_label, request, env) => {
+		expect(await relayHealthProbesFor(request, env)).toBeUndefined();
 	});
 });
 

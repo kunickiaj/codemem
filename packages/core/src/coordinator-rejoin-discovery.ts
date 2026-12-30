@@ -102,6 +102,10 @@ function mergedProof(prior: Proof | null | undefined, proof: Proof | null): Proo
 	return (proof.rejoinedAtMs ?? -1) > (prior.rejoinedAtMs ?? -1) ? proof : prior;
 }
 
+async function listedKeyId(record: ListedDevice): Promise<string | null> {
+	return typeof record.public_key === "string" ? await ed25519KeyId(record.public_key) : null;
+}
+
 function isLabeledService(record: ListedDevice): boolean {
 	return record.service_role === "relay_health_probe";
 }
@@ -109,14 +113,15 @@ function isLabeledService(record: ListedDevice): boolean {
 /**
  * The devices the coordinator labels as its own services. A device ID or key that any group
  * also lists without the label belongs to a person's device as well, so it isn't a service.
+ * Keys are compared by key ID, because their text can carry a comment.
  */
 async function collectServices(records: ListedDevice[]): Promise<DeviceIdentityServiceEvidence[]> {
 	const unlabeled = records.filter((record) => !isLabeledService(record));
 	const deviceIds = new Set(unlabeled.map((record) => record.device_id));
-	const fingerprints = new Set(unlabeled.map((record) => record.fingerprint));
+	const keyIds = new Set(await Promise.all(unlabeled.map(listedKeyId)));
 	const services: DeviceIdentityServiceEvidence[] = [];
 	for (const record of records.filter(isLabeledService)) {
-		if (deviceIds.has(record.device_id) || fingerprints.has(record.fingerprint)) continue;
+		if (deviceIds.has(record.device_id) || keyIds.has(await listedKeyId(record))) continue;
 		const proof = await extractPeerProof(record);
 		if (!proof) continue;
 		services.push({

@@ -1,7 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureDeviceIdentity, initTestSchema, MemoryStore } from "@codemem/core";
+import {
+	ensureDeviceIdentity,
+	fingerprintPublicKey,
+	initTestSchema,
+	MemoryStore,
+} from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateDeviceKey } from "../../cloudflare-coordinator-worker/test/device-rejoin-ceremony-fixture.js";
@@ -131,12 +136,17 @@ describe("coordinator service devices on a device without the admin secret", () 
 		expect(probeRow(inventory)).toMatchObject({ state: "pairing_required" });
 	});
 
-	it("keeps a device in review when another listed device has the same key", async () => {
+	it.each([
+		["the same key", ""],
+		["the same key with a comment", " laptop"],
+	])("keeps a device in review when another listed device has %s", async (_label, comment) => {
 		const key = generateDeviceKey();
+		const publicKey = `${key.publicKey}${comment}`;
+		const other = { publicKey, fingerprint: fingerprintPublicKey(publicKey) } as DeviceKey;
 		pin(key, "coordinator_policy");
 
 		const inventory = await readInventory({
-			"group-a": [listed(key, SERVICE), listed(key, { device_id: "laptop" })],
+			"group-a": [listed(key, SERVICE), listed(other, { device_id: "laptop" })],
 		});
 
 		expect(probeRow(inventory)).toMatchObject({ state: "pairing_required" });
