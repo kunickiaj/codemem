@@ -61,7 +61,7 @@ function RenameForm({
 					value={name}
 				/>
 			</label>
-			<button className="settings-save" disabled={disabled} type="submit">
+			<button className="settings-button settings-save" disabled={disabled} type="submit">
 				{busy ? "Saving…" : "Save name"}
 			</button>
 			<button className="settings-button" disabled={busy} onClick={onCancel} type="button">

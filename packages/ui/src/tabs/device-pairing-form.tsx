@@ -158,7 +158,7 @@ export function DevicePairingForm({
 				value={flow.code}
 			/>
 			{flow.reviewed && flow.review ? <PairingReviewDetails device={flow.review.device} /> : null}
-			<button className="settings-save" disabled={flow.busy} type="submit">
+			<button className="settings-button settings-save" disabled={flow.busy} type="submit">
 				{submitLabel(flow.busy, flow.reviewed)}
 			</button>
 			<p

@@ -97,6 +97,10 @@ function useStanding(repository: string, binding: string) {
 	return { page, preview, show, busy, message, load, inspect, save };
 }
 
+function decisionClassName(action: string): string {
+	return action === "withdraw" ? "settings-button danger" : "settings-button settings-save";
+}
+
 export function StandingInstructions({
 	repository,
 	binding,
@@ -165,7 +169,7 @@ export function StandingInstructions({
 					<StandingContext preview={preview} />
 					<button
 						type="button"
-						className={preview.action === "withdraw" ? "settings-button danger" : "settings-save"}
+						className={decisionClassName(preview.action)}
 						disabled={busy}
 						onClick={save}
 					>

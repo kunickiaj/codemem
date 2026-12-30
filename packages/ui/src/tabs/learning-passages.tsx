@@ -88,7 +88,7 @@ function PassageFields() {
 					</span>
 				</label>
 			)}
-			<button className="settings-save" type="submit">
+			<button className="settings-button settings-save" type="submit">
 				Preview change
 			</button>
 		</>

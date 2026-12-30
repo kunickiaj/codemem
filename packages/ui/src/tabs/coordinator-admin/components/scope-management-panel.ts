@@ -1020,7 +1020,7 @@ export function renderGroupScopeManagementPanel(deps: ScopeManagementPanelDeps) 
 							h(
 								"button",
 								{
-									class: "settings-save",
+									class: "settings-button settings-save",
 									disabled: mutationDisabled,
 									type: "submit",
 								},
