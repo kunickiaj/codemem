@@ -36,7 +36,7 @@ export interface CreateD1CoordinatorAppOptions {
 	 * Worker that forwards samples to a Durable Object. Ignored when `relayHealth` is enabled.
 	 */
 	relayHealthInstrumentation?: RelayHealthServerHook;
-	/** Configured relay health probe enrollments, labeled as service devices in admin listings. */
+	/** Configured relay health probe enrollments, labeled as service devices in device listings. */
 	relayHealthProbes?: readonly RelayHealthProbeEnrollment[];
 	recipientInviteCoordinatorId?: string;
 	/** Invitation token keys. A Worker passes its CODEMEM_INVITE_TOKEN_KEY bindings. */

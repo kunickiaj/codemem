@@ -78,15 +78,18 @@ export function readRelayHealthConfig(
 	return Object.freeze({ relay, origin: `${origin.origin}/`, probeDeviceId, probeKey, scopes });
 }
 
+/** The listings that label the probe as a service device. */
+const SERVICE_ROLE_PATHS = new Set(["/v1/admin/devices", "/v1/peers"]);
+
 /**
- * The configured probe enrollment in each monitored group, for the admin device
- * listing that labels it as a service device. Other requests skip parsing the config.
+ * The configured probe enrollment in each monitored group, for the listings that
+ * label it as a service device. Other requests skip parsing the config.
  */
 export function relayHealthProbesFor(
 	request: Request,
 	env: Readonly<Record<string, unknown>>,
 ): { groupId: string; deviceId: string }[] | undefined {
-	if (request.method !== "GET" || new URL(request.url).pathname !== "/v1/admin/devices")
+	if (request.method !== "GET" || !SERVICE_ROLE_PATHS.has(new URL(request.url).pathname))
 		return undefined;
 	const config = readRelayHealthConfig(env);
 	if (!config) return undefined;

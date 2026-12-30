@@ -378,7 +378,6 @@ describe("device Identity binding routes", () => {
 describe("device Identity binding configuration", () => {
 	it.each([
 		{ sync_coordinator_admin_secret: "test-secret" },
-		{ sync_coordinator_url: "https://coord.example.test", sync_coordinator_group: "team-a" },
 		{ sync_coordinator_admin_secret: "test-secret", sync_coordinator_group: "team-a" },
 		{
 			sync_coordinator_url: "https://coord.example.test",

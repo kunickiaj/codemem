@@ -28,15 +28,18 @@ describe("relay health probe service label", () => {
 	const listing = (method = "GET", path = "/v1/admin/devices?group_id=group-a") =>
 		new Request(`https://coordinator.example.test${path}`, { method });
 
-	it("names the configured probe in each monitored group for the admin device listing", () => {
-		expect(relayHealthProbesFor(listing(), valid)).toEqual([
+	it.each([
+		["admin device listing", "/v1/admin/devices?group_id=group-a"],
+		["peer listing", "/v1/peers?group_id=group-a"],
+	])("names the configured probe in each monitored group for the %s", (_label, path) => {
+		expect(relayHealthProbesFor(listing("GET", path), valid)).toEqual([
 			{ groupId: "group-a", deviceId: "probe" },
 			{ groupId: "group-b", deviceId: "probe" },
 		]);
 	});
 
 	it.each([
-		["another route", listing("GET", "/v1/peers?group_id=group-a"), valid],
+		["another route", listing("GET", "/v1/scopes?group_id=group-a"), valid],
 		["an enrollment write", listing("POST", "/v1/admin/devices"), valid],
 		["missing health settings", listing(), { ...valid, CODEMEM_RELAY_HEALTH_PROBE_DEVICE: "" }],
 	])("returns nothing for %s", (_label, request, env) => {

@@ -3724,6 +3724,51 @@ describe("coordinator admin device service roles", () => {
 	});
 });
 
+describe("peer listing service roles", () => {
+	it("labels only the relay health probe that the coordinator itself runs", async () => {
+		const peer = (deviceId: string, capabilities: Record<string, unknown> = {}) => ({
+			device_id: deviceId,
+			public_key: `pk-${deviceId}`,
+			fingerprint: `fp-${deviceId}`,
+			display_name: "Relay health probe",
+			addresses: [],
+			last_seen_at: null,
+			expires_at: null,
+			stale: true,
+			capabilities,
+		});
+		const store = createMockStore({
+			getEnrollment: vi.fn(async () => enrolledDevice()),
+			getGroup: vi.fn(async () => sharingGroupFixture()),
+			listGroupPeers: vi.fn(async () => [
+				peer("probe-1"),
+				// Presence comes from the device, so what it claims there labels nothing.
+				peer("laptop", { service_role: "relay_health_probe" }),
+				// The coordinator runs this probe in another group.
+				peer("probe-2"),
+			]),
+		});
+		const app = createCoordinatorApp({
+			storeFactory: () => store,
+			runtime: { adminSecret: () => null, now: () => "2026-03-28T00:00:00Z" },
+			requestVerifier: allowRequest,
+			relayHealthProbes: [
+				{ groupId: "g1", deviceId: "probe-1" },
+				{ groupId: "g2", deviceId: "probe-2" },
+			],
+		});
+
+		const res = await app.request("/v1/peers?group_id=g1", { headers: authHeaders() });
+
+		const body = (await res.json()) as { items: Array<Record<string, unknown>> };
+		expect(body.items.map((item) => [item.device_id, item.service_role])).toEqual([
+			["probe-1", "relay_health_probe"],
+			["laptop", undefined],
+			["probe-2", undefined],
+		]);
+	});
+});
+
 describe("POST /v1/peers/revocations", () => {
 	const caller: CoordinatorEnrollment = {
 		group_id: "g1",

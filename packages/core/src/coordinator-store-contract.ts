@@ -242,6 +242,8 @@ export interface CoordinatorPeerRecord {
 	device_id: string;
 	public_key: string;
 	fingerprint: string;
+	/** Set by the coordinator for its own configured infrastructure devices, never by callers. */
+	service_role?: CoordinatorServiceRole;
 	rejoined_at_ms?: number;
 	display_name: string | null;
 	addresses: string[];

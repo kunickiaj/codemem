@@ -4,13 +4,13 @@ import {
 	fingerprintPublicKey,
 	listDeviceIdentityInventory,
 	type MemoryStore,
-	readCoordinatorRejoinDiscovery,
+	readCoordinatorDiscovery,
 	readCoordinatorSyncConfig,
 } from "@codemem/core";
 
 type ReadConfig = typeof readCoordinatorSyncConfig;
 type Pin = { peer_device_id: string; public_key: string; pinned_fingerprint: string };
-type Proof = Awaited<ReturnType<typeof readCoordinatorRejoinDiscovery>>;
+type Proofs = Awaited<ReturnType<typeof readCoordinatorDiscovery>>["proofs"];
 
 function localPins(store: MemoryStore): Map<string, string> {
 	const rows = store.db
@@ -36,7 +36,7 @@ function configPin(config: ReturnType<ReadConfig>) {
 
 function applyDiscovery(
 	inventory: DeviceIdentityInventoryV1,
-	proofs: Proof,
+	proofs: Proofs,
 	pins: ReadonlyMap<string, string>,
 ): DeviceIdentityInventoryV1 {
 	return {
@@ -57,8 +57,12 @@ function applyDiscovery(
 	};
 }
 
-/** Confirm the signed enrollment against the same local key used to project the row. */
-export async function readInventoryWithRejoinEvidence(
+/**
+ * Without the admin device listing, the signed peer listing still names the coordinator's
+ * service devices and shows rejoin times. A rejoin time is confirmed against the same local
+ * key used to project the row.
+ */
+export async function readInventoryWithDiscovery(
 	store: MemoryStore,
 	input: DeviceIdentityInventoryInput,
 	readConfig: ReadConfig = readCoordinatorSyncConfig,
@@ -70,22 +74,24 @@ export async function readInventoryWithRejoinEvidence(
 		const config = readConfig();
 		const pin = configPin(config);
 		const peerIds = new Set(localPins(store).keys());
-		if (!peerIds.size || !config.syncCoordinatorUrl || signal?.aborted) return inventory();
-		const proofs = await readCoordinatorRejoinDiscovery({
+		if (!config.syncCoordinatorUrl || signal?.aborted) return inventory();
+		const { proofs, services } = await readCoordinatorDiscovery({
 			config,
 			deviceId: input.localDeviceId,
 			dbPath: store.dbPath,
 			peerIds,
 			signal,
 		});
-		const current = inventory();
 		if (
-			!proofs.size ||
 			signal?.aborted ||
 			store.deviceId !== input.localDeviceId ||
 			configPin(readConfig()) !== pin
 		)
-			return current;
+			return inventory();
+		const current = listDeviceIdentityInventory(store.db, {
+			...input,
+			coordinator: { ...input.coordinator, services },
+		});
 		return applyDiscovery(current, proofs, localPins(store));
 	} catch {
 		return inventory();

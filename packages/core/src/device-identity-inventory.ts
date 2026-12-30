@@ -61,6 +61,18 @@ export interface DeviceIdentityCoordinatorEvidence {
 	availability: "available" | "unavailable";
 	safeErrorCode: string | null;
 	enrollments: CoordinatorEnrollment[];
+	/**
+	 * Devices that the coordinator labels as its own services in the signed peer listing.
+	 * They are used only while `enrollments` is unavailable, as on a device without the admin secret.
+	 */
+	services?: DeviceIdentityServiceEvidence[];
+}
+
+export interface DeviceIdentityServiceEvidence {
+	deviceId: string;
+	displayName: string;
+	publicKey: string;
+	fingerprint: string;
 }
 
 export interface DeviceIdentityInventorySnapshot {
@@ -247,14 +259,39 @@ function enrollmentEvidence(value: CoordinatorEnrollment): Evidence {
 	};
 }
 
+function serviceEvidence(value: DeviceIdentityServiceEvidence): Evidence {
+	const validated = fingerprint(clean(value.publicKey), clean(value.fingerprint));
+	return {
+		deviceId: value.deviceId,
+		displayName: clean(value.displayName) ?? "",
+		source: "coordinator_enrollment",
+		fingerprint: validated.value,
+		fingerprintConflict: validated.conflict,
+		isLocal: false,
+		suggestedIdentityId: null,
+		bindingIdentityId: null,
+		bindingStatus: null,
+		bindingIdentityStatus: null,
+		bindingAuthoritative: false,
+		enrollmentEnabled: true,
+		pairingProof: false,
+		serviceDevice: true,
+		revoked: false,
+		rejoinedAtMs: null,
+	};
+}
+
+function coordinatorEvidence(value: DeviceIdentityCoordinatorEvidence): Evidence[] {
+	if (value.availability === "available") return value.enrollments.map(enrollmentEvidence);
+	return (value.services ?? []).map(serviceEvidence);
+}
+
 function evidence(snapshot: DeviceIdentityInventorySnapshot): Evidence[] {
 	return [
 		...(snapshot.localDevice ? [localEvidence(snapshot.localDevice)] : []),
 		...snapshot.peers.map(peerEvidence),
 		...snapshot.bindings.map(bindingEvidence),
-		...(snapshot.coordinator.availability === "available"
-			? snapshot.coordinator.enrollments.map(enrollmentEvidence)
-			: []),
+		...coordinatorEvidence(snapshot.coordinator),
 	].filter((item) => clean(item.deviceId) != null);
 }
 
