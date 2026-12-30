@@ -299,6 +299,7 @@ async function createReceiver(
 	options: CoordinatorAccountLinkReceiverOptions,
 	mode: ReceiverMode,
 	ownerPage = "Your computer received the confirmation. Return to the app to finish adding the device.",
+	refusedPage = ownerPage,
 ): Promise<{
 	destination: string;
 	completion: Promise<Delivery>;
@@ -330,7 +331,8 @@ async function createReceiver(
 				reply(response, 410, "Completion is no longer available.");
 				return;
 			}
-			replyWithReceipt(response, page, receipt);
+			const refused = typeof proof !== "string" && "kind" in proof && proof.kind === "refused";
+			replyWithReceipt(response, refused ? refusedPage : page, receipt);
 		},
 	);
 	server.setTimeout(5000, (socket) => socket.destroy());
@@ -390,6 +392,7 @@ export async function createCoordinatorDeviceRebindReceiver(
 		options,
 		"device_rebind",
 		"Your computer received the result. Return to Codemem.",
+		"This device didn’t switch. Return to Codemem to see the next step.",
 	);
 	return {
 		...receiver,
