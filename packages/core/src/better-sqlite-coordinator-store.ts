@@ -306,6 +306,8 @@ import {
 	inviteRenewal,
 } from "./coordinator-invite-token-storage.js";
 import { joinReviewGuardEvidence } from "./coordinator-join-review-guards.js";
+import { type KeptAccessOperations, keptAccessOperations } from "./coordinator-kept-access.js";
+import { KEPT_ACCESS, KEPT_ACCESS_SCHEMA_SQL } from "./coordinator-kept-access-schema.js";
 import {
 	captureLegacyCompletionOwnerProof,
 	legacyCompletionOwnerProofSql,
@@ -1482,6 +1484,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(SPACE_AUDIENCE_SCHEMA_SQL)).immediate();
 	initializePersonInvitationStorage(db);
 	initializeTeamMembershipHistory(db);
+	initializeKeptAccessStorage(db);
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
@@ -1513,6 +1516,18 @@ function initializePersonInvitationStorage(db: DatabaseType): void {
 		const taken = (error as { code?: unknown }).code === "SQLITE_ERROR";
 		if (error !== incomplete && !taken) throw error;
 	}
+}
+
+/** Where the name is taken, nothing is added, and every entry is listed as before. */
+function initializeKeptAccessStorage(db: DatabaseType): void {
+	const taken = db
+		.prepare(
+			"SELECT count(*) FROM main.sqlite_schema WHERE lower(name) = @name OR lower(tbl_name) = @name",
+		)
+		.pluck();
+	db.transaction(() => {
+		if (taken.get({ name: KEPT_ACCESS }) === 0) db.exec(KEPT_ACCESS_SCHEMA_SQL);
+	}).immediate();
 }
 
 /**
@@ -1674,6 +1689,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	/** The raw backend, without the auth schema wrapper. */
 	private readonly schemaBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
+	readonly keptAccess: KeptAccessOperations;
 	readonly personInvitations: PersonInvitationOperations;
 	readonly personTeamApprovals: PersonTeamApprovalOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
@@ -1732,6 +1748,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.assertAuthSchemaReady = () => assertCoordinatorAuthSchema(rawAuthBackend);
 		this.schemaBackend = rawAuthBackend;
 		this.spaceAudiences = spaceAudienceOperations(rawAuthBackend, { checkTemp: true });
+		this.keptAccess = keptAccessOperations(rawAuthBackend, { checkTemp: true });
 		this.spaceCoordinatorIds = spaceCoordinatorIdOperations(rawAuthBackend, { checkTemp: true });
 		this.groupAdoption = groupAdoptionOperations(rawAuthBackend, { checkTemp: true });
 		this.teamRosters = teamRosterEditOperations(rawAuthBackend, { checkTemp: true });
@@ -2639,12 +2656,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	 * an enrollment trigger is missing or any enrollment has no key ID.
 	 */
 	async removeDevice(groupId: string, deviceId: string): Promise<boolean> {
-		const result = await this.deviceRemovals.removeEnrollment({ groupId, deviceId });
+		const result = await this.removeEnrollment({ groupId, deviceId });
 		return result.kind === "removed";
 	}
 
 	async removeEnrollment(input: CoordinatorRemoveEnrollmentInput) {
-		return this.deviceRemovals.removeEnrollment(input);
+		return this.keptAccess.forgetAfter(this.deviceRemovals.removeEnrollment(input));
 	}
 
 	async previewDeviceRemoval(input: CoordinatorDeviceRemovalPreviewInput) {
@@ -2660,7 +2677,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async removeDeviceEnrollments(input: CoordinatorRemoveDeviceEnrollmentsInput) {
-		return this.deviceRemovals.removeDeviceEnrollments(input);
+		return this.keptAccess.forgetAfter(this.deviceRemovals.removeDeviceEnrollments(input));
 	}
 
 	async fillEnrollmentKeyIds(options?: CoordinatorFillEnrollmentKeyIdsOptions) {
@@ -2700,7 +2717,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
-		return this.teamMemberRemovals.recordTeamMemberRemoval(input);
+		return this.keptAccess.forgetAfter(this.teamMemberRemovals.recordTeamMemberRemoval(input));
 	}
 
 	async previewTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
@@ -2747,7 +2764,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async createDeviceRevocation(input: CoordinatorCreateDeviceRevocationInput) {
-		return this.deviceRevocations.createDeviceRevocation(input);
+		return this.keptAccess.forgetAfter(this.deviceRevocations.createDeviceRevocation(input));
 	}
 
 	async listDeviceRevocations(input: CoordinatorListDeviceRevocationsInput) {
@@ -4485,7 +4502,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			insertRevokeRecordsSync(this.db, request, { current: membership, previous: existing });
 			return true;
 		});
-		return revoke.immediate();
+		return this.keptAccess.forgetAfter(Promise.resolve(revoke.immediate()));
 	}
 
 	async readGroupAccessState(groupId: string): Promise<GroupAccessState> {

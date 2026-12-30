@@ -10,6 +10,7 @@ import type {
 	InviteTokenDigestProgress,
 	InviteTokenSealProgress,
 } from "./coordinator-invite-token-storage.js";
+import type { KeptAccessOperations } from "./coordinator-kept-access.js";
 import type {
 	CoordinatorLegacyTeamCompletionManifestV1,
 	CoordinatorLegacyTeamCompletionRecord,
@@ -608,6 +609,8 @@ export interface CoordinatorStore
 	readonly groupAdoption?: GroupAdoptionOperations;
 	/** Fills in the coordinator's own ID on a Space that was created without one. */
 	readonly spaceCoordinatorIds?: SpaceCoordinatorIdOperations;
+	/** Remembers which own entries of removed people's devices an admin kept. Changes no access. */
+	readonly keptAccess?: KeptAccessOperations;
 	/** Reads and edits a Team's roster, in a group that manages its Spaces here. */
 	readonly teamRosters?: TeamRosterEditOperations;
 	/** Approves a linked person's Team invitation. Nothing routes here yet. */

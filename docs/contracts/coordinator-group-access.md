@@ -763,6 +763,45 @@ device that removes a person also takes their devices' own entries out of the Sp
 
 `own-space-entries.ts` does this, and `team-member-removal-review.ts` calls it.
 
+### Remember what an admin kept
+
+When the admin keeps an entry, the admin device tells the coordinator after the removal is recorded.
+The coordinator stores one row for each Space and device in `coordinator_kept_access` (migration
+0071), and the list of access that was left doesn't name the entry any more on any admin device.
+
+A row changes nothing else. It doesn't give, extend or protect access, and it doesn't stop a later
+removal or block. Only the list reads it. It counts while all of this holds:
+
+- The person hasn't been removed from another Team of the group since, or from the same Team again.
+  After such a removal, the entry is listed until an admin decides again.
+- The device still has the same entry, with the same key and ownership record, and the same
+  membership.
+- Every save of the Space since then carried the row on to its new revision. A save by a coordinator
+  from before 0071 doesn't. The row also stops counting when carrying it on fails.
+
+A save that takes the entry out deletes the row, right after it is stored. So do the removal or block
+of the device, the removal of its enrollment, a direct revoke, and a Team edit or a removal from a
+Team that ends the device's membership. None of them fails because of the table. The coordinator
+answers after the delete.
+
+`GET /v1/admin/groups/<group>/kept-access` returns:
+
+- `removals`: the number of each person's newest removal from a Team in the group
+- `entries`: the own entries of the active Spaces whose device has access now, with
+  `membership_epoch`, the Space's `audience_revision`, and `kept_for`, the person for whom the entry
+  was kept, or null
+
+`POST` to the same path stores what an admin kept. Its body has `identity_id`, the `entries` as they
+were reviewed, `reviewed_removal`, which is the person's number in `removals` at the review or 0, and
+`removal_seq` from the admin's own removal. The coordinator stores an entry only when it is the same
+as in the review, when the Space hasn't been saved since, and when no removal of the person except
+that one was recorded since. When the admin's own removal saved the Space and the coordinator
+confirmed that, the admin device sends the revision that this save made. `stored` names the entries
+that count as kept. Both requests are signed by an enrolled device and need the admin secret. They
+answer `503 kept_access_unavailable` when the table or the history of removals isn't as migrated.
+
+`coordinator-kept-access.ts` holds these rules.
+
 ## Turn a device on in an adopted group
 
 Turning a device off keeps its memberships, and turning it on makes them count again. In an

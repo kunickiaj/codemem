@@ -7,6 +7,7 @@ import {
 	readFiledProjects,
 	type SpaceFiledProjects,
 } from "./coordinator-filed-projects.js";
+import { keptAccessOperations } from "./coordinator-kept-access.js";
 import {
 	type ClockRefusal,
 	type CommitRefusal,
@@ -228,6 +229,7 @@ export function teamRosterEditOperations(
 	options: StorageLayoutOptions = {},
 ): TeamRosterEditOperations {
 	const atomic: Backend = { ...backend, readBatch: requireReadBatch(backend).readBatch };
+	const { forgetAfter } = keptAccessOperations(atomic, options);
 	return {
 		read: (target) => readTeamRoster(atomic, target, options),
 		preview: async (edit) => {
@@ -241,6 +243,6 @@ export function teamRosterEditOperations(
 					projects: await readFiledProjects(atomic, { groupId, scopeId }),
 				})),
 			),
-		commit: (request) => commitTeamRoster(atomic, request, options),
+		commit: (request) => forgetAfter(commitTeamRoster(atomic, request, options)),
 	};
 }
