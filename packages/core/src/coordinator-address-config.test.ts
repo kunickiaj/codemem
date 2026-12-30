@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { withCoordinatorAddress } from "./coordinator-address-config.js";
+import { ADMIN_SECRET_BINDINGS_KEY } from "./coordinator-admin-secret-binding.js";
 
 const SECRET = "test-admin-secret";
 
@@ -56,7 +57,8 @@ it.each([
 
 	const result = withCoordinatorAddress(before, next);
 
-	expect(result).toEqual({
+	const { [ADMIN_SECRET_BINDINGS_KEY]: _records, ...config } = result.config;
+	expect({ ...result, config }).toEqual({
 		config: { sync_coordinator_url: next, sync_port: 7337 },
 		adminSecretRemoved: true,
 	});
@@ -90,3 +92,17 @@ it.each([[undefined], [""], ["  "], [null]])(
 		expect(result.adminSecretRemoved).toBe(false);
 	},
 );
+
+it("records the old address of a secret that the address change removes", () => {
+	const result = withCoordinatorAddress(
+		{
+			sync_coordinator_url: "https://coord.example.test",
+			sync_coordinator_admin_secret: SECRET,
+		},
+		"https://other.example.test",
+	);
+
+	expect(result.config[ADMIN_SECRET_BINDINGS_KEY]).toEqual([
+		expect.objectContaining({ url: "https://coord.example.test" }),
+	]);
+});

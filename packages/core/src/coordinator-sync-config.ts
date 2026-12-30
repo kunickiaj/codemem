@@ -1,3 +1,4 @@
+import { noteLoadedAdminSecret } from "./coordinator-admin-secret-binding.js";
 import { type CoordinatorUrlRefusal, coordinatorUrlRefusal } from "./coordinator-url-policy.js";
 import { getCodememEnvOverrides, readCodememConfigFile } from "./observer-config.js";
 
@@ -116,6 +117,8 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 	const syncCoordinatorUrlRefusal = configuredCoordinatorUrl
 		? coordinatorUrlRefusal(configuredCoordinatorUrl)
 		: null;
+	const syncCoordinatorAdminSecret = clean(raw.sync_coordinator_admin_secret);
+	noteLoadedAdminSecret(syncCoordinatorAdminSecret);
 	return {
 		syncEnabled: parseBoolOr(raw.sync_enabled, false),
 		syncHost: clean(raw.sync_host) || "0.0.0.0",
@@ -144,7 +147,7 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncCoordinatorGroups,
 		syncCoordinatorTimeoutS: parseIntOr(raw.sync_coordinator_timeout_s, 3),
 		syncCoordinatorPresenceTtlS: parseIntOr(raw.sync_coordinator_presence_ttl_s, 180),
-		syncCoordinatorAdminSecret: clean(raw.sync_coordinator_admin_secret),
+		syncCoordinatorAdminSecret,
 	};
 }
 

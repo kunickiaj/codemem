@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -132,4 +132,17 @@ it("connects with the confirmation flag when paired devices would stop receiving
 
 	expect(process.exitCode).toBeUndefined();
 	expect(savedUrl()).toBe("https://coordinator.example.test");
+});
+
+it("counts connecting to the saved address as the user's choice of an invitation's address", async () => {
+	const url = "https://coordinator.example.test";
+	writeFileSync(
+		configPath,
+		JSON.stringify({ sync_coordinator_url: url, sync_coordinator_url_from_invitation: url }),
+	);
+
+	await connect(url);
+
+	expect(process.exitCode).toBeUndefined();
+	expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ sync_coordinator_url: url });
 });

@@ -8,6 +8,7 @@ import {
 	isSecretVariableRefusal,
 	withCoordinatorAddress,
 } from "./coordinator-address-config.js";
+import { noteLoadedAdminSecret } from "./coordinator-admin-secret-binding.js";
 import {
 	isAdoptedCoordinatorGroup,
 	rememberAdoptedCoordinatorGroup,
@@ -250,7 +251,9 @@ function updateInviteConfig(opts: {
 		});
 		previous = { ...current };
 		created = outcome.status === "missing";
-		const addressed = withCoordinatorAddress(current, opts.coordinatorUrl);
+		const addressed = withCoordinatorAddress(current, opts.coordinatorUrl, {
+			fromInvitation: true,
+		});
 		adminSecretRemoved = addressed.adminSecretRemoved;
 		const next = opts.enableSync ? enableInviteSync(addressed.config) : addressed.config;
 		if (opts.identity) {
@@ -289,6 +292,7 @@ export function coordinatorRemoteTarget(config = readCodememConfigFile()): {
 				config.sync_coordinator_admin_secret ??
 				"",
 		).trim() || null;
+	noteLoadedAdminSecret(adminSecret);
 	return { remoteUrl, adminSecret };
 }
 
