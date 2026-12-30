@@ -402,11 +402,11 @@ const LIMIT = "The coordinator limits how many requests a device can send in a m
 
 it("waits for the coordinator's request limit, and says how many Spaces are done", async () => {
 	clock.skipWaits();
-	let isRefused = false;
+	let refusals = 0;
 	clock.limiter.check = () => {
 		const isFirstDone = coordinator.membersOf("family").length === 0;
-		const allowed = isRefused || !isFirstDone;
-		isRefused ||= isFirstDone;
+		const allowed = refusals === 3 || !isFirstDone;
+		if (!allowed) refusals += 1;
 		return { allowed, retryAfterS: 2 };
 	};
 
@@ -415,6 +415,7 @@ it("waits for the coordinator's request limit, and says how many Spaces are done
 	expect(text).toContain(
 		`${LIMIT} This continues in about a minute. To stop, press Ctrl+C.\nSpaces done: 1 of 2`,
 	);
+	expect(text.split(LIMIT)).toHaveLength(2);
 	expect(text).toContain("Ada is removed.");
 	expect(process.exitCode).toBeUndefined();
 	expect(access()).toEqual([["other"], []]);

@@ -90,15 +90,13 @@ export function createAdminWork(options: AdminWorkOptions = {}): AdminWork {
 		if (hasWaited && signal?.aborted) throw new AdminWorkStoppedError();
 	};
 
-	const endWait = () => {
-		if (progress.isWaiting) update({ isWaiting: false });
-	};
-
 	async function wait(ms: number): Promise<void> {
 		hasWaited = true;
 		requireRunning();
-		if (!progress.isWaiting) update({ isWaiting: true });
+		update({ isWaiting: true });
 		await sleep(ms, signal);
+		// The next request can save something, so it isn't a moment to stop.
+		update({ isWaiting: false });
 		requireRunning();
 	}
 
@@ -107,15 +105,12 @@ export function createAdminWork(options: AdminWorkOptions = {}): AdminWork {
 			requireRunning();
 			const ms = WAITS_MS[turn];
 			try {
-				const answer = await attempt();
-				endWait();
-				return answer;
+				return await attempt();
 			} catch (error) {
 				const isLimited = isRequestLimit(error);
 				// A read inside this one can have given up already.
 				if (!isLimited || hasGivenUp || ms === undefined) {
 					hasGivenUp ||= isLimited;
-					endWait();
 					throw error;
 				}
 			}

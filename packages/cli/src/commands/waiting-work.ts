@@ -16,12 +16,14 @@ function waitingText({ step, done, total }: AdminWorkProgress): string {
  * process, so nothing is sent after it.
  */
 export function waitingWork(): AdminWork {
-	let wasWaiting = false;
+	let said = "";
 	return createAdminWork({
 		onProgress: (progress) => {
-			if (progress.isWaiting && !wasWaiting)
-				p.log.info(waitingText(progress), { output: process.stderr });
-			wasWaiting = progress.isWaiting;
+			const text = waitingText(progress);
+			// A request can be refused again after a wait. Say it again only once more is done.
+			if (!progress.isWaiting || text === said) return;
+			said = text;
+			p.log.info(text, { output: process.stderr });
 		},
 	});
 }
