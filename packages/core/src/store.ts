@@ -121,6 +121,7 @@ import {
 	PROJECT_NAME_SOURCE_METADATA_KEY,
 	type ProjectNameSource,
 	type SessionProjectEvidence,
+	type SpaceAccess,
 	sessionProjectNameSource,
 } from "./project-space-filing.js";
 import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";
@@ -1062,8 +1063,7 @@ export class MemoryStore {
 		const session = this.sessionProjectEvidence(sessionId);
 		const filed = fileByProjectRecord(this.db, {
 			session,
-			canWrite: (scopeId) => this.isScopeWritable(scopeId),
-			isRefused: (scopeId) => this.isRefusedSpace(scopeId),
+			...this.spaceAccess(),
 			config: readCoordinatorSyncConfig(),
 		});
 		if (filed) return filed;
@@ -1185,6 +1185,14 @@ export class MemoryStore {
 
 	isScopeWritable(scopeId: string | null): boolean {
 		return this.visibleScopeIds().includes(scopeId ?? "");
+	}
+
+	/** The Space access that filing a new memory by its Project record asks about. */
+	spaceAccess(): SpaceAccess {
+		return {
+			canWrite: (scopeId) => this.isScopeWritable(scopeId),
+			isRefused: (scopeId) => this.isRefusedSpace(scopeId),
+		};
 	}
 
 	/** Whether a coordinator's refusal is all that keeps this device out of the Space. */

@@ -27,6 +27,7 @@ import {
 	resolveDbPath,
 	StoreNeedsNewerCodememError,
 	StoreUpgradeBlockedError,
+	shellWord,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -305,10 +306,6 @@ function reviewLines(item: ProjectSplitReviewItem, options: Options): string[] {
 	lines.push(resolveLine(item, options));
 	return lines;
 }
-
-/** Quotes a word for a POSIX or fish shell when it holds anything beyond plain path characters. */
-const shellWord = (value: string) =>
-	/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 /**
  * The `set` command that files the item's Project with every remote it can approve, against the

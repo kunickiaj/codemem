@@ -20,6 +20,7 @@ import {
 	getCodememConfigPath,
 	isIncomplete,
 	listPerPeerScopeSyncState,
+	listProjectsKeptLocal,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
 	mdnsEnabled,
@@ -67,6 +68,7 @@ import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { printWithheldText, readWithheldText, withheldTextJson } from "./sync-doctor-hidden.js";
+import { printKeptLocal } from "./sync-doctor-kept-local.js";
 import {
 	printRefusedAccess,
 	readRefusedAccess,
@@ -498,8 +500,11 @@ async function readDoctorWaiting(
 	// A group that refuses this device is already named there.
 	const stale = staleGroups(store.db, readCoordinatorSyncConfig(config), withheld.groups);
 	if (stale.length > 0) issues.push("group member list not refreshed");
+	const keptLocal = listProjectsKeptLocal(store, readCoordinatorSyncConfig(config));
+	if (keptLocal.length > 0) issues.push("new memories stay on this device");
 	const refused = await readRefusedAccess({ db: store.db, dbPath: store.dbPath, config }, issues);
 	return {
+		keptLocal,
 		refused,
 		triggerAdvice: triggerMissing ? authorTriggerWarning(lost, store.db.name) : null,
 		awaiting: pairingsAwaitingAcceptance(store.db, {
@@ -522,6 +527,7 @@ function printWaiting(
 	printUnappliedChanges(waiting.unapplied);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, waiting.unapplied);
+	printKeptLocal(waiting.keptLocal, opts);
 	printRefusedAccess(waiting.refused, opts);
 }
 
@@ -530,6 +536,7 @@ function waitingJson({
 	unapplied,
 	withheld,
 	stale,
+	keptLocal,
 	refused,
 }: Awaited<ReturnType<typeof readDoctorWaiting>>) {
 	return {
@@ -537,6 +544,7 @@ function waitingJson({
 		unapplied_changes: { ...unapplied, entries: undefined },
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
+		projects_kept_local: keptLocal,
 		...refusedAccessJson(refused),
 	};
 }

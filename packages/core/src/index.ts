@@ -1503,6 +1503,12 @@ export {
 	resumeProjectOnThisDevice,
 	stopProjectOnThisDevice,
 } from "./project-withdrawal-state.js";
+export {
+	KEPT_LOCAL_WINDOW_DAYS,
+	type KeptLocalReason,
+	listProjectsKeptLocal,
+	type ProjectKeptLocal,
+} from "./projects-kept-local.js";
 export * from "./prompt-pack-ledger.js";
 export * from "./prompt-transport.js";
 export { writingPush } from "./push-transaction.js";
@@ -1941,6 +1947,7 @@ export {
 	planShareProvisioning,
 	projectIdentityLocal,
 } from "./share-provisioning.js";
+export { shellWord } from "./shell-word.js";
 export {
 	shownAuthors,
 	uncheckedAuthorCondition,
