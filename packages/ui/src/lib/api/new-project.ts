@@ -1,5 +1,6 @@
 /* Viewer calls for sharing a Project that has no record, in an adopted group. */
 
+import type { Follow } from "./admin-work";
 import type { ProjectRecordPreview } from "./project-records";
 import {
 	commitAccessAt,
@@ -28,13 +29,13 @@ export type ShareStart =
 
 export type NewSpaceStart = Extract<ShareStart, { setup: object }>;
 
-export async function startProjectShare(projectName: string): Promise<ShareStart> {
+export async function startProjectShare(projectName: string, follow?: Follow): Promise<ShareStart> {
 	const failure = "Couldn't start sharing this Project. Reload the page and try again.";
 	const body = await request<Partial<Record<"existing" | "setup" | "access", object>>>(
 		PATH,
 		failure,
 		post({ project_name: projectName }),
-		SAVE_DEADLINE_MS,
+		{ deadlineMs: SAVE_DEADLINE_MS, follow },
 	);
 	if (!body.existing && !(body.setup && body.access)) throw new SpaceAccessError(failure);
 	return body as ShareStart;
@@ -42,11 +43,11 @@ export async function startProjectShare(projectName: string): Promise<ShareStart
 
 const setupPath = (setupId: string) => `${PATH}/${encodeURIComponent(setupId)}`;
 
-export const previewNewAccess = (setupId: string, edit: SpaceAccessEdit) =>
-	previewAccessAt(`${setupPath(setupId)}/preview`, edit);
+export const previewNewAccess = (setupId: string, edit: SpaceAccessEdit, follow?: Follow) =>
+	previewAccessAt(`${setupPath(setupId)}/preview`, edit, follow);
 
-export const saveNewAccess = (setupId: string, change: SpaceAccessCommit) =>
-	commitAccessAt(`${setupPath(setupId)}/access`, change);
+export const saveNewAccess = (setupId: string, change: SpaceAccessCommit, follow?: Follow) =>
+	commitAccessAt(`${setupPath(setupId)}/access`, change, follow);
 
 export type RecordAdded =
 	| { result: "recorded" }
@@ -71,13 +72,14 @@ function addedFrom({ result, approved_remotes: remotes }: RecordAnswer): RecordA
 export async function previewNewRecord(
 	setupId: string,
 	approvedRemotes: string[],
+	follow?: Follow,
 ): Promise<RecordReview> {
 	const failure = "Couldn't review the Project. Try again.";
 	const body = await request<RecordAnswer>(
 		`${setupPath(setupId)}/record/preview`,
 		failure,
 		post({ approved_remotes: approvedRemotes }),
-		REVIEW_DEADLINE_MS,
+		{ deadlineMs: REVIEW_DEADLINE_MS, follow },
 	);
 	const added = addedFrom(body);
 	if (added) return added;
@@ -89,6 +91,7 @@ export async function previewNewRecord(
 export async function addNewRecord(
 	setupId: string,
 	preview: ProjectRecordPreview,
+	follow?: Follow,
 ): Promise<RecordAdded> {
 	const failure =
 		"Couldn't confirm whether the Project was added. Reload the page to check the Space column.";
@@ -99,7 +102,7 @@ export async function addNewRecord(
 			approved_remotes: preview.proposed.approved_remotes,
 			review_digest: preview.review_digest,
 		}),
-		SAVE_DEADLINE_MS,
+		{ deadlineMs: SAVE_DEADLINE_MS, follow },
 	);
 	const added = addedFrom(body);
 	if (!added) throw new SpaceAccessError(failure);

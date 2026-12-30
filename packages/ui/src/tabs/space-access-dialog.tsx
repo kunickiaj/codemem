@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
+import type { Follow } from "../lib/api/admin-work";
 import {
 	type AddedTeam,
 	commitSpaceAccess,
@@ -16,6 +17,7 @@ import {
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
 import { AddPeoplePicker } from "./add-people-picker";
+import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
@@ -50,9 +52,9 @@ const messageFor = (error: unknown) =>
 
 /** The calls behind the steps. It has to keep its identity, or the steps start again. */
 export interface AccessCalls {
-	load(signal: AbortSignal): Promise<SpaceAccess>;
-	preview(edit: SpaceAccessEdit): Promise<SpaceAccessPreview>;
-	commit(change: SpaceAccessCommit): Promise<void>;
+	load(follow: Follow): Promise<SpaceAccess>;
+	preview(edit: SpaceAccessEdit, follow: Follow): Promise<SpaceAccessPreview>;
+	commit(change: SpaceAccessCommit, follow: Follow): Promise<void>;
 }
 
 const failed = (error: unknown): Step => ({
@@ -81,25 +83,28 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
 	const [busy, setBusy] = useState(false);
 	const [attempt, setAttempt] = useState(0);
+	const { progress, isWaiting, run: runWork, stop } = useAdminWork();
 	useEffect(() => {
-		const read = new AbortController();
+		let isCurrent = true;
 		setStep({ name: "loading" });
-		void calls.load(read.signal).then(
+		void runWork(calls.load).then(
 			(space) => {
-				if (read.signal.aborted) return;
-				setStep(firstChoice(space));
+				if (isCurrent) setStep(firstChoice(space));
 			},
 			(error) => {
-				if (!read.signal.aborted) setStep(failed(error));
+				if (isCurrent) setStep(failed(error));
 			},
 		);
-		return () => read.abort();
+		return () => {
+			isCurrent = false;
+			stop();
+		};
 	}, [calls, attempt]);
 
-	const run = async (work: () => Promise<Step>) => {
+	const run = async (work: (follow: Follow) => Promise<Step>) => {
 		setBusy(true);
 		try {
-			setStep(await work());
+			setStep(await runWork(work));
 		} catch (error) {
 			setStep(failed(error));
 		} finally {
@@ -119,17 +124,20 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		step,
 		setStep,
 		busy,
+		progress,
+		/** The dialog can't close while a change is being saved, unless the change waits. */
+		isLocked: busy && !isWaiting,
 		reload: () => setAttempt((previous) => previous + 1),
 		review: (choose: Choose, addedPerson?: DeviceLabel) =>
-			run(async () => {
-				const preview = await calls.preview(editOf(choose));
+			run(async (follow) => {
+				const preview = await calls.preview(editOf(choose), follow);
 				return { ...choose, name: "review", preview, addedPerson };
 			}),
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
-			run(async () => {
+			run(async (follow) => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
-				await calls.commit({ ...editOf(review), ...reviewed });
+				await calls.commit({ ...editOf(review), ...reviewed }, follow);
 				onSaved();
 				return { name: "saved" };
 			}),
@@ -668,9 +676,9 @@ export function SpaceAccessDialog({
 }) {
 	const calls = useMemo<AccessCalls>(
 		() => ({
-			load: (signal) => loadSpaceAccess(target, signal),
-			preview: (edit) => previewSpaceAccess(target, edit),
-			commit: (change) => commitSpaceAccess(target, change),
+			load: (follow) => loadSpaceAccess(target, follow),
+			preview: (edit, follow) => previewSpaceAccess(target, edit, follow),
+			commit: (change, follow) => commitSpaceAccess(target, change, follow),
 		}),
 		[target],
 	);
@@ -678,7 +686,7 @@ export function SpaceAccessDialog({
 	const titleId = useId();
 	const close = () => {
 		// A save in progress is waited for, so that its result is seen.
-		if (!flow.busy) onClose();
+		if (!flow.isLocked) onClose();
 	};
 	return (
 		<RadixDialog
@@ -695,11 +703,12 @@ export function SpaceAccessDialog({
 			<div className="modal-card sync-dialog-card">
 				<div className="modal-header">
 					<h2 id={titleId}>Access to {target.name}</h2>
-					<DialogCloseButton ariaLabel="Close" disabled={flow.busy} onClick={close} />
+					<DialogCloseButton ariaLabel="Close" disabled={flow.isLocked} onClick={close} />
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
 					{note}
 					<AccessSteps flow={flow} onInvite={onInvite} />
+					<AdminWorkProgress progress={flow.progress} />
 				</div>
 			</div>
 		</RadixDialog>

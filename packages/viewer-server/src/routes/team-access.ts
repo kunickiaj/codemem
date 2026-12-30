@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+	type AdminWork,
+	AdminWorkStoppedError,
+	askWithin,
 	CoordinatorAccessEditError,
 	coordinatorListDevicesAction,
 	coordinatorListScopesAction,
@@ -104,21 +107,19 @@ async function managedGroup(coordinator: Coordinator, teamId: string): Promise<s
 	);
 	const adopted = states.filter(({ state }) => state === "adopted").map(({ groupId }) => groupId);
 	if (adopted.length === 0) return null;
-	const { remoteUrl, adminSecret } = coordinator;
-	const [binding] = await coordinatorReadTeamGroupBindingsAction({
-		remoteUrl,
-		adminSecret,
-		teamIds: [teamId],
-	});
+	const { remoteUrl, adminSecret, work } = coordinator;
+	const [binding] = await askWithin(work, () =>
+		coordinatorReadTeamGroupBindingsAction({ remoteUrl, adminSecret, teamIds: [teamId] }),
+	);
 	return binding?.state === "bound" && adopted.includes(binding.group_id) ? binding.group_id : null;
 }
 
 /** How this device asks the coordinator, or null when it has no key to sign with. */
-function signedTarget({ store, remoteUrl, adminSecret }: Coordinator) {
+function signedTarget({ store, remoteUrl, adminSecret, work }: Coordinator) {
 	const identity = daemonSigningIdentity(store);
 	if (!identity) return null;
 	const { localDeviceId: deviceId, keysDir } = identity;
-	return { remoteUrl, adminSecret, device: { deviceId, dbPath: store.dbPath, keysDir } };
+	return { remoteUrl, adminSecret, device: { deviceId, dbPath: store.dbPath, keysDir }, work };
 }
 
 async function openTeam(coordinator: Coordinator, teamId: string) {
@@ -128,7 +129,9 @@ async function openTeam(coordinator: Coordinator, teamId: string) {
 	const target = signedTarget(coordinator);
 	if (!target) throw new Refused("no_device_key");
 	const admin = { remoteUrl, adminSecret, groupId };
-	const enrolled = await coordinatorListDevicesAction({ ...admin, includeDisabled: true });
+	const enrolled = await askWithin(target.work, () =>
+		coordinatorListDevicesAction({ ...admin, includeDisabled: true }),
+	);
 	return {
 		context: { target, db: store.db },
 		team: { groupId, teamId },
@@ -341,8 +344,10 @@ const digestOf = (review: TeamChoiceReview) =>
 		)
 		.digest("hex");
 
-async function spaceNames({ admin }: OpenTeam): Promise<(scopeId: string) => string> {
-	const scopes = await coordinatorListScopesAction({ ...admin, requireList: true });
+async function spaceNames({ admin, context }: OpenTeam): Promise<(scopeId: string) => string> {
+	const scopes = await askWithin(context.target.work, () =>
+		coordinatorListScopesAction({ ...admin, requireList: true }),
+	);
 	const names = new Map(scopes.map((scope) => [scope.scope_id, scope.label]));
 	return (scopeId) => names.get(scopeId) || "Unnamed Space";
 }
@@ -493,9 +498,9 @@ async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
 	const { review } = await reviewChange(opened, change);
 	if (body?.digest !== digestOf(review)) throw new Refused("changed");
 	const decisions = decisionsFor(review, takeOut);
-	await requireSameDevices(opened, review);
 	const outcome = await saveTeamDeviceChoices(opened.context, review, {
 		adminDevicesUpgraded: body.adminDevicesUpgraded === true,
+		checkAgain: () => requireSameDevices(opened, review),
 	});
 	if (outcome.state === "unknown") throw new Refused("unconfirmed");
 	const own = await takeOutExcludedEntries(opened.context, review, decisions).catch(() => null);
@@ -531,20 +536,20 @@ export async function refreshTeamRosterCopies(
 export function teamAccessRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
 	const app = new Hono();
 	/** The Team in its adopted group, or null when the coordinator doesn't manage it. */
-	const open = async (teamId: string) => {
+	const open = async (teamId: string, work: AdminWork) => {
 		if (!isStrictRecipientPolicyId(teamId)) throw new Refused("invalid_input");
-		const coordinator = coordinatorFor(getStore, options);
+		const coordinator = coordinatorFor(getStore, options, work);
 		return coordinator ? openTeam(coordinator, teamId) : null;
 	};
-	const requireOpen = async (teamId: string) => {
-		const opened = await open(teamId);
+	const requireOpen = async (teamId: string, work: AdminWork) => {
+		const opened = await open(teamId, work);
 		if (!opened) throw new Refused("group_not_adopted");
 		return opened;
 	};
 	app.get(ONE, (c) =>
-		answer(c, () =>
+		answer(c, (work) =>
 			translating(async () => {
-				const opened = await open(c.req.param("team_id"));
+				const opened = await open(c.req.param("team_id"), work);
 				if (!opened) return { managed: false };
 				const { context, team, store, label } = opened;
 				return describeTeam(store, await readTeamRoster(context, team), label);
@@ -558,20 +563,26 @@ export function teamAccessRoutes(getStore: StoreFactory, options: SpaceAccessRou
 		}),
 	);
 	app.post(`${ONE}/preview`, (c) =>
-		answer(c, () =>
+		answer(c, (work) =>
 			translating(async () => {
 				const change = changeFrom(await parseViewerJsonBody(c));
-				return preview(await requireOpen(c.req.param("team_id")), change);
+				return preview(await requireOpen(c.req.param("team_id"), work), change);
 			}),
 		),
 	);
 	app.post(`${ONE}/commit`, (c) =>
-		answer(c, () =>
+		answer(c, (work) =>
 			translating(async () => {
 				const body = await parseViewerJsonBody(c);
-				const opened = await requireOpen(c.req.param("team_id"));
-				return serializeRecipientPolicyTeamMutation(opened.store.db, opened.team.teamId, () =>
-					commit(opened, body),
+				const opened = await requireOpen(c.req.param("team_id"), work);
+				return serializeRecipientPolicyTeamMutation(
+					opened.store.db,
+					opened.team.teamId,
+					async () => {
+						// Another save can take minutes. Nobody waits for this one any more.
+						if (c.req.raw.signal.aborted) throw new AdminWorkStoppedError();
+						return commit(opened, body);
+					},
 				);
 			}),
 		),

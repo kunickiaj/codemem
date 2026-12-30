@@ -1,6 +1,7 @@
 import type { ComponentChildren, Ref } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Chip } from "../components/primitives/chip";
+import type { Follow } from "../lib/api/admin-work";
 import { type DeviceLabel, SpaceAccessError } from "../lib/api/space-access";
 import {
 	commitTeamAccess,
@@ -16,6 +17,7 @@ import {
 	type TeamSpaceChange,
 } from "../lib/api/team-access";
 import { formatTimestamp } from "../lib/format";
+import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
@@ -76,13 +78,15 @@ function useLatestRequest(onSettled: () => void) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const session = useRef(0);
-	const run = async (work: (isCurrent: () => boolean) => Promise<void>) => {
+	const adminWork = useAdminWork();
+	const { progress, isWaiting } = adminWork;
+	const run = async (work: (isCurrent: () => boolean, follow: Follow) => Promise<void>) => {
 		const id = session.current;
 		const isCurrent = () => session.current === id;
 		setBusy(true);
 		setError("");
 		try {
-			await work(isCurrent);
+			await adminWork.run((follow) => work(isCurrent, follow));
 		} catch (cause) {
 			if (isCurrent()) setError(messageFor(cause));
 		} finally {
@@ -94,10 +98,11 @@ function useLatestRequest(onSettled: () => void) {
 	};
 	const stop = () => {
 		session.current += 1;
+		adminWork.stop();
 		setBusy(false);
 		setError("");
 	};
-	return { busy, error, run, stop };
+	return { busy, progress, isWaiting, error, run, stop };
 }
 
 /** What the dialog shows in place of the device list. */
@@ -120,11 +125,11 @@ export function useManagedTeam(
 	const { review, setReview, setAdding } = panel;
 	const [saving, setSaving] = useState(false);
 	const [status, setStatus] = useState("");
-	const { busy, error, run, stop } = useLatestRequest(() => setSaving(false));
+	const { run, stop, ...request } = useLatestRequest(() => setSaving(false));
 	const propose = (choices: TeamChoice[], addIdentityId?: string) =>
-		run(async (isCurrent) => {
+		run(async (isCurrent, follow) => {
 			setStatus("");
-			const preview = await calls.preview(teamId, choices, addIdentityId);
+			const preview = await calls.preview(teamId, choices, addIdentityId, follow);
 			if (!isCurrent()) return;
 			const suggested = preview.ownEntries.filter((entry) => entry.suggested).map(entryKey);
 			const takeOut = new Set(suggested);
@@ -132,20 +137,21 @@ export function useManagedTeam(
 			setAdding(false);
 		});
 	const save = () =>
-		run(async (isCurrent) => {
+		run(async (isCurrent, follow) => {
 			if (!review) return;
 			setSaving(true);
 			const { choices, addIdentityId, preview, takeOut, upgraded } = review;
 			const rows = preview.ownEntries.filter((entry) => takeOut.has(entryKey(entry)));
 			// A refused save leaves nothing to approve, so the next try starts with a new preview.
 			setReview(null);
-			const saved = await calls.commit(teamId, {
+			const change = {
 				choices,
 				addIdentityId,
 				digest: preview.digest,
 				takeOut: rows.map(({ spaceId, deviceId }) => ({ spaceId, deviceId })),
 				adminDevicesUpgraded: upgraded,
-			});
+			};
+			const saved = await calls.commit(teamId, change, follow);
 			if (!isCurrent()) return;
 			setStatus(savedMessage(saved));
 			const reloaded = await calls.load(teamId);
@@ -162,7 +168,7 @@ export function useManagedTeam(
 		setStatus("");
 	};
 	const shown = { team, setTeam, copyError, setCopyError };
-	return { ...panel, ...shown, busy, saving, error, status, propose, save, reset };
+	return { ...panel, ...shown, ...request, saving, status, propose, save, reset };
 }
 
 export type ManagedTeamState = ReturnType<typeof useManagedTeam>;
@@ -584,6 +590,7 @@ export function ManagedTeamBody({
 					Checking with the coordinator…
 				</p>
 			) : null}
+			<AdminWorkProgress progress={state.progress} />
 			<BodyPanel onInvite={onInvite} state={{ ...state, busy: state.busy || isCopy }} team={team} />
 		</div>
 	);

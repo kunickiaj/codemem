@@ -27,6 +27,7 @@ export {
 export {
 	type AdminWork,
 	type AdminWorkProgress,
+	AdminWorkStoppedError,
 	askWithin,
 	createAdminWork,
 } from "./admin-work.js";

@@ -2,8 +2,10 @@ import { useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import * as api from "../lib/api";
+import type { Follow, WorkProgress } from "../lib/api/admin-work";
 import type { TeamInvitationRevokeResult } from "../lib/api/team-member-removal";
 import type { OwnEntryDecision, SpaceDevice } from "../lib/api/team-member-removal-own-entries";
+import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import {
 	type Choices,
 	carriedChoices,
@@ -23,9 +25,9 @@ export interface TeamMemberRemovalActions {
 
 // Read at call time, so a module that mocks the API only in part can still load this one.
 const defaultActions: TeamMemberRemovalActions = {
-	preview: (input) => api.previewTeamMemberRemoval(input),
-	commit: (input) => api.commitTeamMemberRemoval(input),
-	retryRevokes: (input) => api.retryTeamInvitationRevokes(input),
+	preview: (input, follow) => api.previewTeamMemberRemoval(input, follow),
+	commit: (input, follow) => api.commitTeamMemberRemoval(input, follow),
+	retryRevokes: (input, follow) => api.retryTeamInvitationRevokes(input, follow),
 };
 
 const ERRORS: Partial<Record<string, string>> = {
@@ -47,6 +49,8 @@ const ERRORS: Partial<Record<string, string>> = {
 		"Something changed since you reviewed this removal. Nothing changed. Review it again.",
 	coordinator_unavailable:
 		"The coordinator couldn't record the removal. Nothing changed. Try again.",
+	rate_limited:
+		"The coordinator limits how many requests a device can send in a minute. Nothing changed. Wait about a minute, then try again.",
 };
 
 /** The commit's answer was lost or unreadable, so the removal may have been recorded. */
@@ -99,128 +103,143 @@ export interface RemovableMember {
 	displayName: string;
 }
 
-/**
- * Removing one person from one Team: pick the person, review what they lose and
- * which pending invitations to revoke, then remove. Shown only on a device that
- * holds the coordinator admin secret.
- */
+/** One request at a time. One that was stopped because the dialog closed changes nothing here. */
+function useRequests(onStep: (step: Step) => void) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	// Set once a removal was recorded, or may have been: closing then refreshes Sharing. The dialog
+	// may have gone back to a review by then.
+	const [needsRefresh, setNeedsRefresh] = useState(false);
+	const adminWork = useAdminWork();
+	const session = useRef(0);
+
+	const run = async (work: (follow: Follow) => Promise<Step>) => {
+		if (busy) return null;
+		const id = session.current;
+		setBusy(true);
+		setError("");
+		const result = await adminWork.run(work).then(
+			(step) => ({ step }),
+			(cause: unknown) => ({ cause }),
+		);
+		if (session.current !== id) return null;
+		setBusy(false);
+		if ("step" in result) onStep(result.step);
+		return result;
+	};
+	const read = async (work: (follow: Follow) => Promise<Step>) => {
+		const result = await run(work);
+		if (result && "cause" in result) setError(errorMessage(result.cause));
+	};
+	const commit = async (work: (follow: Follow) => Promise<Step>) => {
+		// Until the coordinator is known to have refused, the removal may be recorded.
+		if (!busy) setNeedsRefresh(true);
+		const result = await run(work);
+		if (!result || !("cause" in result)) return;
+		const unknown = commitOutcomeUnknown(result.cause);
+		if (!unknown) setNeedsRefresh(needsRefresh);
+		setError(unknown ? COMMIT_OUTCOME_UNKNOWN : errorMessage(result.cause));
+	};
+	const stop = () => {
+		session.current += 1;
+		adminWork.stop();
+		setBusy(false);
+		setError("");
+		setNeedsRefresh(false);
+	};
+	const isLocked = busy && !adminWork.isWaiting;
+	return { busy, isLocked, progress: adminWork.progress, error, needsRefresh, read, commit, stop };
+}
+
 /** The dialog's steps and the calls behind them. */
 function useTeamMemberRemoval(input: {
 	actions: TeamMemberRemovalActions;
 	onRemoved?: () => Promise<unknown> | unknown;
 	teamId: string;
 }) {
-	const { actions, onRemoved, teamId } = input;
+	const { onRemoved, teamId } = input;
+	const actions = { ...input.actions, teamId };
 	const [open, setOpen] = useState(false);
 	const [step, setStep] = useState<Step>({ kind: "choose" });
 	const [chosen, setChosen] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
-	// Set once a removal was recorded, or may have been: closing then refreshes Sharing. The dialog
-	// may have gone back to a review by then.
-	const [needsRefresh, setNeedsRefresh] = useState(false);
-
-	const run = async (work: () => Promise<void>, options: { committing?: boolean } = {}) => {
-		if (busy) return;
-		setBusy(true);
-		setError("");
-		try {
-			await work();
-		} catch (cause) {
-			const unknown = options.committing === true && commitOutcomeUnknown(cause);
-			if (unknown) setNeedsRefresh(true);
-			setError(unknown ? COMMIT_OUTCOME_UNKNOWN : errorMessage(cause));
-		} finally {
-			setBusy(false);
-		}
-	};
+	const { read, commit, stop, needsRefresh, ...request } = useRequests(setStep);
 	const close = () => {
-		if (busy) return;
+		if (request.isLocked) return;
+		stop();
 		setOpen(false);
 		setStep({ kind: "choose" });
 		setChosen("");
-		setError("");
-		setNeedsRefresh(false);
 		if (needsRefresh) void onRemoved?.();
 	};
 	const handlers = {
 		onBack: () => setStep({ kind: "choose" }),
 		onChoose: setChosen,
 		onClose: close,
-		onReview: () => run(async () => setStep(await review(actions, teamId, chosen))),
+		onReview: () => read((follow) => review(actions, chosen, follow)),
 		onRemove: (current: ReviewState) =>
-			run(
-				async () => {
-					setStep(await commitReviewed(actions, teamId, current));
-					setNeedsRefresh(true);
-				},
-				{ committing: true },
-			),
-		onCheckAgain: (current: DoneState) =>
-			run(async () => setStep(await reviewAgain(actions, teamId, current))),
+			commit((follow) => commitReviewed(actions, current, follow)),
+		onCheckAgain: (current: DoneState) => read((follow) => reviewAgain(actions, current, follow)),
 		onDecide: (current: ReviewState, entry: SpaceDevice, decision: OwnEntryDecision["decision"]) =>
 			setStep({ ...current, choices: choose(current.choices, entry, decision) }),
-		onRetry: (current: DoneState) =>
-			run(async () => setStep(await retryFailedRevokes(actions, teamId, current))),
+		onRetry: (current: DoneState) => read((follow) => retryFailedRevokes(actions, current, follow)),
 		onToggle: (current: ReviewState, inviteId: string) => setStep(toggled(current, inviteId)),
 	};
-	return { open, setOpen, step, chosen, busy, error, close, handlers };
+	return { open, setOpen, step, chosen, ...request, close, handlers };
 }
 
 type ReviewState = Extract<Step, { kind: "review" }>;
 type DoneState = Extract<Step, { kind: "done" }>;
 
+type TeamActions = TeamMemberRemovalActions & { readonly teamId: string };
+
 /** Reviews an unfinished removal again, without forgetting what the person chose not to remove. */
 async function reviewAgain(
-	actions: TeamMemberRemovalActions,
-	teamId: string,
+	actions: TeamActions,
 	{ reviewed, choices }: DoneState,
+	follow: Follow,
 ): Promise<ReviewState> {
-	const next = await review(actions, teamId, reviewed.identityId);
+	const next = await review(actions, reviewed.identityId, follow);
 	const before = { entries: reviewed.ownEntries, choices };
 	return { ...next, choices: carriedChoices(before, next.preview.ownEntries) };
 }
 
 async function review(
-	actions: TeamMemberRemovalActions,
-	teamId: string,
+	{ teamId, preview: read }: TeamActions,
 	identityId: string,
+	follow: Follow,
 ): Promise<ReviewState> {
-	const preview = await actions.preview({ teamId, identityId });
+	const preview = await read({ teamId, identityId }, follow);
 	const revoke = new Set(preview.pendingInvitations.map((invite) => invite.inviteId));
 	return { kind: "review", preview, revoke, choices: presetChoices(preview.ownEntries) };
 }
 
 async function commitReviewed(
-	actions: TeamMemberRemovalActions,
-	teamId: string,
-	current: ReviewState,
+	{ teamId, commit }: TeamActions,
+	{ preview, choices, revoke }: ReviewState,
+	follow: Follow,
 ): Promise<DoneState> {
-	const result = await actions.commit({
-		teamId,
-		identityId: current.preview.identityId,
-		expectedDigest: current.preview.expectedDigest,
-		revokeInvitationIds: [...current.revoke],
-		...(current.preview.ownEntries
-			? {
-					ownEntryDecisions: decisionsFor(current.preview.ownEntries, current.choices) ?? [],
-				}
-			: {}),
-	});
-	const { preview, choices } = current;
+	const { identityId, expectedDigest, ownEntries } = preview;
+	const result = await commit(
+		{
+			teamId,
+			identityId,
+			expectedDigest,
+			revokeInvitationIds: [...revoke],
+			...(ownEntries ? { ownEntryDecisions: decisionsFor(ownEntries, choices) ?? [] } : {}),
+		},
+		follow,
+	);
 	return { kind: "done", name: preview.displayName, result, reviewed: preview, choices };
 }
 
 async function retryFailedRevokes(
-	actions: TeamMemberRemovalActions,
-	teamId: string,
+	{ teamId, retryRevokes }: TeamActions,
 	current: DoneState,
+	follow: Follow,
 ): Promise<DoneState> {
 	const failed = current.result.invitations.filter((row) => STILL_OPEN.has(row.result));
-	const retried = await actions.retryRevokes({
-		teamId,
-		inviteIds: failed.map((row) => row.inviteId),
-	});
+	const inviteIds = failed.map((row) => row.inviteId);
+	const retried = await retryRevokes({ teamId, inviteIds }, follow);
 	const byId = new Map(retried.map((row) => [row.inviteId, row.result]));
 	const invitations = current.result.invitations.map((row) => ({
 		...row,
@@ -288,7 +307,7 @@ function RemovalDialog({
 	teamName: string;
 	trigger: { current: HTMLButtonElement | null };
 }) {
-	const { busy } = removal;
+	const { busy, isLocked } = removal;
 	return (
 		<RadixDialog
 			ariaDescribedby="recipient-policy-team-member-removal-description"
@@ -300,10 +319,10 @@ function RemovalDialog({
 				trigger.current?.focus();
 			}}
 			onEscapeKeyDown={(event) => {
-				if (busy) event.preventDefault();
+				if (isLocked) event.preventDefault();
 			}}
 			onInteractOutside={(event) => {
-				if (busy) event.preventDefault();
+				if (isLocked) event.preventDefault();
 			}}
 			onOpenChange={(nextOpen) => {
 				if (!nextOpen) removal.close();
@@ -315,7 +334,7 @@ function RemovalDialog({
 			<div aria-busy={busy ? "true" : "false"} className="modal-card sync-dialog-card">
 				<div className="modal-header">
 					<h2 id="recipient-policy-team-member-removal-title">Remove a member from {teamName}</h2>
-					<DialogCloseButton ariaLabel="Close" disabled={busy} onClick={removal.close} />
+					<DialogCloseButton ariaLabel="Close" disabled={isLocked} onClick={removal.close} />
 				</div>
 				<RemovalStep
 					{...removal.handlers}
@@ -323,6 +342,7 @@ function RemovalDialog({
 					chosen={removal.chosen}
 					error={removal.error}
 					members={members}
+					progress={removal.progress}
 					step={removal.step}
 					teamName={teamName}
 				/>
@@ -345,6 +365,7 @@ interface StepProps {
 	onRetry: (step: DoneState) => void;
 	onReview: () => void;
 	onToggle: (step: ReviewState, inviteId: string) => void;
+	progress: WorkProgress | null;
 	step: Step;
 	teamName: string;
 }
@@ -356,7 +377,14 @@ function RemovalStep(props: StepProps) {
 	return <ChooseStep {...props} />;
 }
 
-function Status({ busy, error, busyText }: { busy: boolean; error: string; busyText: string }) {
+interface StatusProps {
+	busy: boolean;
+	error: string;
+	busyText: string;
+	progress: WorkProgress | null;
+}
+
+function Status({ busy, error, busyText, progress }: StatusProps) {
 	return (
 		<>
 			{busy ? (
@@ -364,6 +392,7 @@ function Status({ busy, error, busyText }: { busy: boolean; error: string; busyT
 					{busyText}
 				</p>
 			) : null}
+			<AdminWorkProgress progress={progress} />
 			{error ? (
 				<p aria-live="assertive" role="alert">
 					{error}
@@ -373,7 +402,16 @@ function Status({ busy, error, busyText }: { busy: boolean; error: string; busyT
 	);
 }
 
-function ChooseStep({ busy, chosen, error, members, onChoose, onClose, onReview }: StepProps) {
+function ChooseStep({
+	busy,
+	chosen,
+	error,
+	members,
+	onChoose,
+	onClose,
+	onReview,
+	progress,
+}: StepProps) {
 	return (
 		<>
 			<div className="modal-body">
@@ -396,7 +434,7 @@ function ChooseStep({ busy, chosen, error, members, onChoose, onClose, onReview 
 						</label>
 					))}
 				</fieldset>
-				<Status busy={busy} busyText="Checking what changes…" error={error} />
+				<Status busy={busy} busyText="Checking what changes…" error={error} progress={progress} />
 			</div>
 			<div className="modal-footer">
 				<button className="settings-button" disabled={busy} onClick={onClose} type="button">
@@ -422,6 +460,7 @@ function ReviewStep({
 	onDecide,
 	onRemove,
 	onToggle,
+	progress,
 	step,
 	teamName,
 }: StepProps & { step: Extract<Step, { kind: "review" }> }) {
@@ -458,7 +497,12 @@ function ReviewStep({
 						To continue, choose Remove direct access or Keep direct access for every device.
 					</p>
 				) : null}
-				<Status busy={busy} busyText={`Removing ${preview.displayName}…`} error={error} />
+				<Status
+					busy={busy}
+					busyText={`Removing ${preview.displayName}…`}
+					error={error}
+					progress={progress}
+				/>
 			</div>
 			<div className="modal-footer">
 				<button className="settings-button" disabled={busy} onClick={onBack} type="button">
@@ -567,6 +611,7 @@ function DoneStep({
 	onCheckAgain,
 	onClose,
 	onRetry,
+	progress,
 	step,
 }: StepProps & { step: DoneState }) {
 	const { ownEntries: left, incomplete } = step.result;
@@ -613,6 +658,7 @@ function DoneStep({
 					busy={busy}
 					busyText={incomplete ? "Working…" : "Revoking invitations…"}
 					error={error}
+					progress={progress}
 				/>
 			</div>
 			<div className="modal-footer">

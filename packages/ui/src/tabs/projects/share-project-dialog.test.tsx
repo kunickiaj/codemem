@@ -12,6 +12,7 @@ import { ProjectRowDetails } from "./ProjectRowDetails";
 import { projectRecordsState, recordDialog, splitReviewState } from "./project-record-state";
 
 const BASE = "/api/sync/new-project";
+const WORK = "/api/sync/admin-work";
 const SPACE_PATH = "/api/sync/space-access/group-a/shared";
 const ACCESS = {
 	revision: 1,
@@ -72,13 +73,16 @@ const RECORD_PREVIEW = {
 
 let mount: HTMLDivElement;
 let sent: Array<[string, unknown]>;
-let answers: Record<string, () => Response>;
+/** Of each request that was sent, to see whether closing the dialog ended it. */
+let signals: Array<AbortSignal | null | undefined>;
+let answers: Record<string, () => Response | Promise<Response>>;
 
 const refusal = (status: number, detail: string) => () =>
 	Response.json({ error: "space_access_refused", detail }, { status });
 
 beforeEach(() => {
 	sent = [];
+	signals = [];
 	answers = {
 		"/api/sync/adopted-groups": () => Response.json({ groups: ["group-a"], all: true }),
 		[BASE]: () =>
@@ -100,8 +104,13 @@ beforeEach(() => {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (path: string, init?: RequestInit) => {
-			if (init?.method === "POST") sent.push([path, JSON.parse(String(init.body))]);
-			return answers[path]?.() ?? new Response("", { status: 404 });
+			if (init?.method === "POST") {
+				sent.push([path, JSON.parse(String(init.body))]);
+				signals.push(init.signal);
+			}
+			// The page makes the ID after this path up.
+			const known = path.startsWith(`${WORK}/`) ? WORK : path;
+			return answers[known]?.() ?? new Response("", { status: 404 });
 		}),
 	);
 	projectRecordsState.value = {
@@ -240,6 +249,45 @@ describe("sharing a Project that has no Space", () => {
 			`${BASE}/s1/record`,
 		]);
 		expect(sent.at(-1)?.[1]).toEqual({ approved_remotes: [], review_digest: "record-1" });
+	});
+
+	describe("while it waits for the coordinator's request limit", () => {
+		const close = () => document.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+		beforeEach(() => {
+			const progress = { step: null, done: 0, total: 0, isWaiting: true, requests: 3 };
+			answers[WORK] = () => Response.json({ progress });
+		});
+
+		/** Presses the button, whose request gets no answer, and lets the page ask how far it is. */
+		async function pressAndWait(label: string) {
+			vi.useFakeTimers();
+			try {
+				act(() => button(label)?.click());
+				await act(async () => void (await vi.advanceTimersByTimeAsync(1_500)));
+				expect(close()?.disabled).toBe(true);
+				await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+			} finally {
+				vi.useRealTimers();
+			}
+		}
+
+		it.each(["when it starts", "when it reviews the Project"])("can close %s", async (moment) => {
+			const isStart = moment === "when it starts";
+			answers[isStart ? BASE : `${BASE}/s1/record/preview`] = () => new Promise(() => {});
+			if (isStart) await renderRow();
+			else {
+				await share();
+				await giveLaptopAccess();
+			}
+
+			await pressAndWait(isStart ? "Share" : "Preview change");
+
+			expect(text()).toContain("This continues in about a minute.");
+			expect(close()?.disabled).toBe(false);
+			act(() => close()?.click());
+			expect(close()).toBeNull();
+			expect(signals.at(-1)?.aborted).toBe(true);
+		});
 	});
 
 	it("says which steps were saved when adding the Project fails", async () => {

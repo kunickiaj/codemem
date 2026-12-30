@@ -1,4 +1,5 @@
 import {
+	type AdminWork,
 	buildBaseUrl,
 	commitTeamMemberRemoval,
 	isCoordinatorAdminDevice,
@@ -13,6 +14,7 @@ import {
 	teamCoordinatorLinkConflicts,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
+import { doAdminWork } from "./admin-work.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 
 /*
@@ -106,6 +108,7 @@ function revokeBody(body: unknown): string[] | null {
 function removalContext(
 	getStore: StoreFactory,
 	options: TeamMemberRemovalRouteOptions,
+	work: AdminWork,
 ): TeamMemberRemovalContext | null {
 	const config = (options.readCoordinatorConfig ?? readCoordinatorSyncConfig)();
 	if (!isCoordinatorAdminDevice(config)) return null;
@@ -116,6 +119,7 @@ function removalContext(
 			adminSecret: config.syncCoordinatorAdminSecret,
 			groupIds: config.syncCoordinatorGroups,
 			timeoutS: Math.max(1, config.syncCoordinatorTimeoutS),
+			work,
 		},
 		localIdentityId: store.actorId ?? null,
 		localDeviceId: store.deviceId ?? null,
@@ -130,13 +134,11 @@ export function teamMemberRemovalRoutes(
 	options: TeamMemberRemovalRouteOptions = {},
 ) {
 	const app = new Hono();
-	const context = () => removalContext(getStore, options);
 
-	const handle = async (
-		c: Context,
-		run: (teamId: string, body: unknown, ctx: TeamMemberRemovalContext) => Promise<unknown>,
-	) => {
-		const ctx = context();
+	type Run = (teamId: string, body: unknown, ctx: TeamMemberRemovalContext) => Promise<unknown>;
+	const handle = (c: Context, run: Run) => doAdminWork(c, (work) => respond(c, run, work));
+	const respond = async (c: Context, run: Run, work: AdminWork) => {
+		const ctx = removalContext(getStore, options, work);
 		if (!ctx) return c.json({ error: "coordinator_admin_required" }, 403);
 		const teamId = c.req.param("teamId");
 		if (!isId(teamId)) return c.json({ error: "invalid_input" }, 400);

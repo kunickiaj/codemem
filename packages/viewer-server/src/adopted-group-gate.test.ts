@@ -94,6 +94,7 @@ const ANY_METHOD_PATHS = [
 	"/api/pi/sessions/search",
 	"/api/runtime",
 	"/api/sync/*",
+	"/api/sync/admin-work/*",
 	"/api/sync/bootstrap-grants",
 	"/api/sync/bootstrap-grants/*",
 	"/api/sync/devices/refused-access",

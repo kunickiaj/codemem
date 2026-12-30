@@ -7,6 +7,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../../components/primitives/dialog-close-button";
 import { RadixDialog } from "../../components/primitives/radix-dialog";
 import { loadAdoptedGroups } from "../../lib/adopted-group";
+import type { Follow } from "../../lib/api/admin-work";
 import {
 	addNewRecord,
 	type NewSpaceStart,
@@ -23,6 +24,7 @@ import {
 	type ProjectRecordPreview,
 } from "../../lib/api/project-records";
 import { type ManagedSpace, SpaceAccessError } from "../../lib/api/space-access";
+import { AdminWorkProgress, useAdminWork } from "../admin-work-progress";
 import {
 	type AccessCalls,
 	AccessSteps,
@@ -63,13 +65,16 @@ const messageFor = (error: unknown) =>
 function Frame(props: {
 	title: string;
 	busy: boolean;
+	/** Set when the change waits, and the dialog can close although it is busy. */
+	isWaiting?: boolean;
 	onClose: () => void;
 	children: ComponentChildren;
 }) {
 	const titleId = useId();
 	// A save in progress is waited for, so that its result is seen.
+	const isLocked = props.busy && !props.isWaiting;
 	const close = () => {
-		if (!props.busy) props.onClose();
+		if (!isLocked) props.onClose();
 	};
 	return (
 		<RadixDialog
@@ -86,7 +91,7 @@ function Frame(props: {
 			<div className="modal-card sync-dialog-card">
 				<div className="modal-header">
 					<h2 id={titleId}>{props.title}</h2>
-					<DialogCloseButton ariaLabel="Close" disabled={props.busy} onClick={close} />
+					<DialogCloseButton ariaLabel="Close" disabled={isLocked} onClick={close} />
 				</div>
 				<div aria-busy={props.busy} className="modal-body">
 					{props.children}
@@ -137,11 +142,12 @@ function useNewRecord(setupId: string, projectName: string) {
 		approvedRemotes: [],
 	});
 	const [busy, setBusy] = useState(false);
-	const run = async (work: () => Promise<RecordStep>) => {
+	const { progress, run: runWork } = useAdminWork();
+	const run = async (work: (follow: Follow) => Promise<RecordStep>) => {
 		setBusy(true);
 		let next: RecordStep;
 		try {
-			next = await work();
+			next = await runWork(work);
 		} catch (error) {
 			const refusal = error instanceof SpaceAccessError ? error : undefined;
 			const { projects, code } = refusal ?? {};
@@ -154,16 +160,17 @@ function useNewRecord(setupId: string, projectName: string) {
 	return {
 		step,
 		busy,
+		progress,
 		draft,
 		setDraft,
 		back: () => setStep({ name: "remotes" }),
 		review: (remotes: string[]) =>
-			run(async () => {
-				const review = await previewNewRecord(setupId, remotes);
+			run(async (follow) => {
+				const review = await previewNewRecord(setupId, remotes, follow);
 				return "result" in review ? addedStep(review) : { name: "review", ...review };
 			}),
 		add: (preview: ProjectRecordPreview) =>
-			run(async () => addedStep(await addNewRecord(setupId, preview))),
+			run(async (follow) => addedStep(await addNewRecord(setupId, preview, follow))),
 	};
 }
 
@@ -335,9 +342,9 @@ function useNewSpaceCalls(projectName: string, started: NewSpaceStart) {
 	const current = useRef<{ start: NewSpaceStart; used: boolean }>({ start: started, used: false });
 	const calls = useMemo<AccessCalls>(
 		() => ({
-			async load() {
+			async load(follow) {
 				if (current.current.used) {
-					const next = await startProjectShare(projectName);
+					const next = await startProjectShare(projectName, follow);
 					if (!("setup" in next))
 						throw new SpaceAccessError(
 							"This Project has a Space now. Close this, then share it again.",
@@ -347,8 +354,8 @@ function useNewSpaceCalls(projectName: string, started: NewSpaceStart) {
 				current.current.used = true;
 				return current.current.start.access;
 			},
-			preview: (edit) => previewNewAccess(current.current.start.setup.id, edit),
-			commit: (change) => saveNewAccess(current.current.start.setup.id, change),
+			preview: (edit, follow) => previewNewAccess(current.current.start.setup.id, edit, follow),
+			commit: (change, follow) => saveNewAccess(current.current.start.setup.id, change, follow),
 		}),
 		[projectName],
 	);
@@ -367,8 +374,14 @@ function NewProjectDialog({ projectName, started, onClose, exits }: NewProjectPr
 	const access = useSpaceAccess(calls, () => undefined);
 	const record = useNewRecord(setup().id, projectName);
 	const saved = access.step.name === "saved";
+	const progress = access.progress ?? record.progress;
 	return (
-		<Frame busy={access.busy || record.busy} onClose={onClose} title={`Share ${projectName}`}>
+		<Frame
+			busy={access.busy || record.busy}
+			isWaiting={progress?.isWaiting}
+			onClose={onClose}
+			title={`Share ${projectName}`}
+		>
 			<p>Every Project named {projectName} uses this Space.</p>
 			{saved ? (
 				<NewRecord exits={exits} flow={record} projectName={projectName} setup={setup()} />
@@ -386,6 +399,7 @@ function NewProjectDialog({ projectName, started, onClose, exits }: NewProjectPr
 					) : null}
 				</>
 			)}
+			<AdminWorkProgress progress={progress} />
 		</Frame>
 	);
 }
@@ -412,8 +426,9 @@ function ShareProjectDialog({
 	const [start, setStart] = useState<ShareStart | { error: string } | null>(null);
 	/** The new Space whose access dialog takes this dialog's place. */
 	const [checking, setChecking] = useState<ManagedSpace | null>(null);
+	const { progress, run } = useAdminWork();
 	useEffect(() => {
-		void startProjectShare(projectName).then(setStart, (error) =>
+		void run((follow) => startProjectShare(projectName, follow)).then(setStart, (error) =>
 			setStart({ error: messageFor(error) }),
 		);
 	}, [projectName]);
@@ -440,12 +455,18 @@ function ShareProjectDialog({
 			/>
 		);
 	return (
-		<Frame busy={!start} onClose={onClose} title={`Share ${projectName}`}>
+		<Frame
+			busy={!start}
+			isWaiting={progress?.isWaiting}
+			onClose={onClose}
+			title={`Share ${projectName}`}
+		>
 			{start && "error" in start ? (
 				<p role="alert">{start.error}</p>
 			) : (
 				<p role="status">Loading the Space…</p>
 			)}
+			<AdminWorkProgress progress={progress} />
 		</Frame>
 	);
 }

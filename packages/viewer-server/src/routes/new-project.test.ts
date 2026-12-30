@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, ensureDeviceIdentity, MemoryStore, verifySignature } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { addTeam, storeRoster } from "../../../core/src/adopted-coordinator-test-fixture.js";
+import {
+	addTeam,
+	limiterWithClock,
+	storeRoster,
+} from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { createCoordinatorApp } from "../../../core/src/coordinator-api.js";
 import { setupStore } from "../../../core/src/coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "../../../core/src/coordinator-device-headless-link-test-fixtures.js";
@@ -725,6 +729,76 @@ describe("an answer that doesn't come from the coordinator", () => {
 		expect((await write()).error).toBe("space_access_record_unconfirmed");
 		expect(await remote.records()).toEqual([]);
 	});
+});
+
+describe("the review of the record at the coordinator's request limit", () => {
+	const limited = () => Response.json({ error: "rate_limited", retry_after_s: 2 }, { status: 429 });
+	beforeEach(() => limiterWithClock().skipWaits());
+
+	it("waits, and then shows the record", async () => {
+		let readsUntilLimit = Number.POSITIVE_INFINITY;
+		const remote = await coordinator("adopted", {
+			before: async (url) => {
+				if (!url.includes("/project-spaces?")) return undefined;
+				readsUntilLimit -= 1;
+				return readsUntilLimit === 0 ? limited() : undefined;
+			},
+		});
+		const { path } = await saveAccess(await start(), [remote.laptop.deviceId]);
+		// The first read finds the Projects filed in the Space, and the second one is the review.
+		readsUntilLimit = 2;
+
+		expect((await post(`${path}/record/preview`)).preview).toBeDefined();
+		expect(readsUntilLimit).toBeLessThan(0);
+	});
+
+	it("doesn't take its own record for another admin's", async () => {
+		let isLimited = false;
+		const remote = await coordinator("adopted", {
+			before: async (url) =>
+				isLimited && url.endsWith("/reviewed-access") ? limited() : undefined,
+		});
+		const { path, write } = await reviewed(remote);
+		expect((await write()).result).toBe("recorded");
+		isLimited = true;
+
+		expect((await post(`${path}/record/preview`)).error).toBe("space_access_rate_limited");
+	});
+
+	it.each(["/project-spaces?", "/scopes?", "/members", "/devices?"])(
+		"writes no record once the page is gone after a wait, while it reads %s",
+		async (read) => {
+			const page = new AbortController();
+			const sentAfter: string[] = [];
+			let isWriting = false;
+			let recordReads = 0;
+			const answerWrite = (url: string) => {
+				if (page.signal.aborted) sentAfter.push(url);
+				if (url.includes("/project-spaces?")) recordReads += 1;
+				if (recordReads === 1) return limited();
+				// The second read is the one after the wait, and the third belongs to the review.
+				if (recordReads === 3 && url.includes(read)) page.abort();
+				return undefined;
+			};
+			const remote = await coordinator("adopted", {
+				before: async (url) => (isWriting ? answerWrite(url) : undefined),
+			});
+			const { path } = await saveAccess(await start(), [remote.laptop.deviceId]);
+			const { preview } = await post(`${path}/record/preview`);
+			isWriting = true;
+
+			await viewer.request(`${path}/record`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ review_digest: preview?.review_digest }),
+				signal: page.signal,
+			});
+
+			expect(page.signal.aborted).toBe(true);
+			expect(sentAfter).toEqual([]);
+			expect(await remote.records()).toEqual([]);
+		},
+	);
 });
 
 describe("an access save that gets no answer", () => {

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+	type AdminWork,
+	askWithin,
 	buildBaseUrl,
 	CoordinatorAccessEditError,
 	type CoordinatorAudienceEntry,
@@ -7,6 +9,7 @@ import {
 	coordinatorListScopesAction,
 	coordinatorReadSpaceAudienceAction,
 	isCoordinatorAdminDevice,
+	isRequestLimit,
 	type MemoryStore,
 	readCoordinatorGroupAccess,
 	readCoordinatorSyncConfig,
@@ -19,6 +22,7 @@ import {
 	saveSpaceAccess,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
+import { doAdminWork } from "./admin-work.js";
 import {
 	describeReturning,
 	describeSharing,
@@ -48,7 +52,7 @@ export interface SpaceAccessRouteOptions {
 	readCoordinatorConfig?: typeof readCoordinatorSyncConfig;
 }
 
-type Status = 400 | 403 | 404 | 409 | 502 | 503;
+type Status = 400 | 403 | 404 | 409 | 429 | 502 | 503;
 
 const REFUSALS = {
 	invalid_input: [400, "The request to change access is incomplete."],
@@ -112,6 +116,10 @@ const REFUSALS = {
 		"The coordinator didn't confirm the change. Reload the page to see who has access now.",
 	],
 	unavailable: [503, "The coordinator couldn't be reached. Try again."],
+	rate_limited: [
+		429,
+		"The coordinator limits how many requests a device can send in a minute. Wait about a minute, then try again.",
+	],
 	// Sharing a new Project.
 	needs_one_group: [409, "Sharing a new Project needs exactly one coordinator group."],
 	coordinator_outdated: [409, "Update the coordinator before sharing a new Project."],
@@ -192,6 +200,7 @@ const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
 
 function refusalFor(error: unknown): Refusal {
 	if (error instanceof Refused) return error.refusal;
+	if (isRequestLimit(error)) return "rate_limited";
 	if (error instanceof SpaceAccessChangeError) return CHANGE_REFUSALS[error.code];
 	if (!(error instanceof CoordinatorAccessEditError)) return "unavailable";
 	// Whatever the code says, a write with an unknown outcome may have been saved.
@@ -201,10 +210,13 @@ function refusalFor(error: unknown): Refusal {
 	return error.status >= 400 && error.status < 500 ? "refused" : "unavailable";
 }
 
-export async function answer(c: Context, run: () => Promise<object>): Promise<Response> {
+export async function answer(
+	c: Context,
+	run: (work: AdminWork) => Promise<object>,
+): Promise<Response> {
 	c.header("Cache-Control", "no-store");
 	try {
-		return c.json(await run());
+		return c.json(await doAdminWork(c, run));
 	} catch (error) {
 		const refusal = refusalFor(error);
 		const [status, standard] = REFUSALS[refusal];
@@ -218,12 +230,14 @@ export interface Coordinator {
 	readonly remoteUrl: string;
 	readonly adminSecret: string;
 	readonly groups: readonly string[];
+	readonly work?: AdminWork;
 }
 
 /** The configured coordinator, or null on a device without the admin secret. */
 export function coordinatorFor(
 	getStore: StoreFactory,
 	options: SpaceAccessRouteOptions,
+	work?: AdminWork,
 ): Coordinator | null {
 	const config = (options.readCoordinatorConfig ?? readCoordinatorSyncConfig)();
 	if (!isCoordinatorAdminDevice(config)) return null;
@@ -232,23 +246,24 @@ export function coordinatorFor(
 		remoteUrl: buildBaseUrl(config.syncCoordinatorUrl),
 		adminSecret: config.syncCoordinatorAdminSecret,
 		groups: config.syncCoordinatorGroups,
+		work,
 	};
 }
 
 /** Null when nothing says what the group is, as when the coordinator can't be reached. */
 export function groupState(coordinator: Coordinator, groupId: string) {
-	const { store, remoteUrl, adminSecret } = coordinator;
-	return readCoordinatorGroupAccess(store.db, { coordinatorUrl: remoteUrl, adminSecret, groupId });
+	const { store, remoteUrl: coordinatorUrl, adminSecret, work } = coordinator;
+	return readCoordinatorGroupAccess(store.db, { coordinatorUrl, adminSecret, groupId, work });
 }
 
 /** The Spaces of the adopted groups. This device needn't be in a Space to manage it. */
 async function listSpaces(coordinator: Coordinator) {
-	const { remoteUrl, adminSecret } = coordinator;
+	const { remoteUrl, adminSecret, work } = coordinator;
 	const spaces = await Promise.all(
 		coordinator.groups.map(async (groupId) => {
 			if ((await groupState(coordinator, groupId)) !== "adopted") return [];
 			const target = { remoteUrl, adminSecret, groupId, requireList: true };
-			const scopes = await coordinatorListScopesAction(target);
+			const scopes = await askWithin(work, () => coordinatorListScopesAction(target));
 			return scopes.map((scope) => ({
 				groupId,
 				spaceId: scope.scope_id,
@@ -279,7 +294,7 @@ export async function openSpace(
 	if (!coordinator.groups.includes(groupId)) throw new Refused("space_not_found");
 	const state = await groupState(coordinator, groupId);
 	if (state !== "adopted") throw new Refused(state ? "group_not_adopted" : "unavailable");
-	const { store, remoteUrl, adminSecret } = coordinator;
+	const { store, remoteUrl, adminSecret, work } = coordinator;
 	const identity = daemonSigningIdentity(store);
 	if (!identity) throw new Refused("no_device_key");
 	const device = {
@@ -287,11 +302,13 @@ export async function openSpace(
 		dbPath: store.dbPath,
 		keysDir: identity.keysDir,
 	};
-	const target = { remoteUrl, adminSecret, device };
+	const target = { remoteUrl, adminSecret, device, work };
 	const space = { groupId, scopeId };
 	const [view, enrolled] = await Promise.all([
 		coordinatorReadSpaceAudienceAction(target, space),
-		coordinatorListDevicesAction({ remoteUrl, adminSecret, groupId, includeDisabled: true }),
+		askWithin(work, () =>
+			coordinatorListDevicesAction({ remoteUrl, adminSecret, groupId, includeDisabled: true }),
+		),
 	]);
 	const known = [...view.devices.map((row) => row.deviceId), ...entryDevices(view.entries)];
 	const label = deviceLabels(enrolled, known);
@@ -594,27 +611,27 @@ const spaceOf = (c: Context) => ({
 
 export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
 	const app = new Hono();
-	const coordinator = () => coordinatorFor(getStore, options);
+	const coordinator = (work: AdminWork) => coordinatorFor(getStore, options, work);
 	app.get(SPACE_ACCESS_PATH, (c) =>
-		answer(c, async () => {
-			const configured = coordinator();
+		answer(c, async (work) => {
+			const configured = coordinator(work);
 			return configured ? listSpaces(configured) : { spaces: [] };
 		}),
 	);
 	app.get(SPACE, (c) =>
-		answer(c, async () => await describeSpace(await openSpace(coordinator(), spaceOf(c)))),
+		answer(c, async (work) => describeSpace(await openSpace(coordinator(work), spaceOf(c)))),
 	);
 	app.post(`${SPACE}/preview`, (c) =>
-		answer(c, async () => {
+		answer(c, async (work) => {
 			const edit = editFrom(await parseViewerJsonBody(c));
-			return preview(await openSpace(coordinator(), spaceOf(c)), edit);
+			return preview(await openSpace(coordinator(work), spaceOf(c)), edit);
 		}),
 	);
 	app.post(`${SPACE}/commit`, (c) =>
-		answer(c, async () => {
+		answer(c, async (work) => {
 			const body = await parseViewerJsonBody(c);
 			const edit = editFrom(body);
-			const opened = await openSpace(coordinator(), spaceOf(c));
+			const opened = await openSpace(coordinator(work), spaceOf(c));
 			const { revision } = await commit(opened, edit, body ?? {});
 			return { revision };
 		}),

@@ -125,16 +125,22 @@ describe("removing a member from a Team", () => {
 		act(() => second?.click());
 		await press("Remove Casey");
 
-		expect(removal.preview).toHaveBeenCalledWith({
-			teamId: "team-product",
-			identityId: "identity-casey",
-		});
-		expect(removal.commit).toHaveBeenCalledWith({
-			teamId: "team-product",
-			identityId: "identity-casey",
-			expectedDigest: "digest-1",
-			revokeInvitationIds: ["invite-1"],
-		});
+		expect(removal.preview).toHaveBeenCalledWith(
+			{
+				teamId: "team-product",
+				identityId: "identity-casey",
+			},
+			expect.anything(),
+		);
+		expect(removal.commit).toHaveBeenCalledWith(
+			{
+				teamId: "team-product",
+				identityId: "identity-casey",
+				expectedDigest: "digest-1",
+				revokeInvitationIds: ["invite-1"],
+			},
+			expect.anything(),
+		);
 		expect(dialogText()).toContain("Casey was removed from the Team.");
 		expect(onRemoved).not.toHaveBeenCalled();
 		act(() => button("Done").click());
@@ -161,10 +167,13 @@ describe("removing a member from a Team", () => {
 		expect(dialogText()).toContain("It will at its next coordinator check.");
 		await press("Retry revoking");
 
-		expect(removal.retryRevokes).toHaveBeenCalledWith({
-			teamId: "team-product",
-			inviteIds: ["invite-1"],
-		});
+		expect(removal.retryRevokes).toHaveBeenCalledWith(
+			{
+				teamId: "team-product",
+				inviteIds: ["invite-1"],
+			},
+			expect.anything(),
+		);
 		expect(dialogText()).not.toContain("couldn't be revoked");
 		expect(() => button("Retry revoking")).toThrow();
 	});
