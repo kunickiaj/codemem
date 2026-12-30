@@ -4,10 +4,14 @@
  *
  * A claim made after a confirmation stores its fingerprint as `confirmed-v1:<fingerprint>`. A
  * claim without that prefix was made by a page that submitted by itself. Approval must read claims
- * through `claimedPersonDevice`, and refuse one it returns null for.
+ * through `claimedPersonDevice`, and refuse one it returns null for. The prefix says nothing about
+ * when the invitation was issued: `coordinator-person-invitation-approval.ts` checks that too.
  */
 import { formatShortKeyFingerprint } from "./coordinator-auth-key-fingerprint.js";
-import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import {
+	KNOWN_STORAGE_VERSIONS,
+	type PersonInvitationOperations,
+} from "./coordinator-person-invitation.js";
 
 export const CONFIRMED_KEY_PREFIX = "confirmed-v1:";
 
@@ -94,7 +98,7 @@ export async function readClaimedPersonDevice(
 		{
 			sql: `SELECT claim_public_key, claim_key_fingerprint, claim_device_display_name
  FROM main.coordinator_person_invitations
- WHERE version = 1 AND invitation_id = ? AND group_id = ? AND state = 'claimed' AND expires_at > ?`,
+ WHERE ${KNOWN_STORAGE_VERSIONS} AND invitation_id = ? AND group_id = ? AND state = 'claimed' AND expires_at > ?`,
 			values: [invitationId, groupId, new Date(clock()).toISOString()],
 			read: true,
 		},

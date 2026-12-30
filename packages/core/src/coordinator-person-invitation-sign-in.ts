@@ -13,6 +13,7 @@ import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { verifyOwnerEnrollmentSignature } from "./coordinator-owner-enrollment-proof.js";
 import {
 	DESTINATION_ACTIVE,
+	KNOWN_STORAGE_VERSIONS,
 	PERSON_INVITATION_VERSION,
 	type PersonInvitationOperations,
 	personTokenDigest,
@@ -35,7 +36,7 @@ export const PERSON_SIGN_IN_LIMIT = 8;
 
 export const INVITATIONS = "main.coordinator_person_invitations";
 export const SIGN_INS = "main.coordinator_person_invitation_sign_ins";
-export const PENDING = "p.version = 1 AND p.state IN ('invited', 'claimed')";
+export const PENDING = `p.${KNOWN_STORAGE_VERSIONS} AND p.state IN ('invited', 'claimed')`;
 
 /** The link `p` can start a sign-in now. The first start and every repeat of it ask this. */
 const LINK_USABLE = `${PENDING} AND p.coordinator_id = i.coordinator_id AND p.expires_at > i.now

@@ -498,6 +498,8 @@ migration on a backup copy and verify that every original removal has a matching
 Apply `0069` before deploying a Worker that needs it. Creating a person invitation returns
 `503 person_invitations_unavailable` until the history is installed and holds exactly one matching entry for
 each removal. Existing removals keep their effect, and new removals can still be recorded without the history.
+The upgraded Worker refuses Space audience and Team roster edits for adopted groups if `0069` is missing,
+so apply `0068` through `0070` in the same rollout.
 
 With `0069` applied and before `0070`, an older Worker can return `200 existing` for a first removal
 because D1 counts the history insert too. The removal is recorded and takes effect. The updated Worker returns
@@ -515,6 +517,10 @@ owner to approve the hosted rollout. Pause access changes and let in-flight writ
 migrations. An older Worker can finish a write that passed its checks before `0070` applied. Keep access
 changes paused until every Worker that uses the database accepts the new trigger and the deployment serves
 all traffic.
+
+An older Worker cannot open, cancel, or expire person invitations created by the upgraded Worker. If you
+roll back, restore a compatible Worker so it can process cancellation or expiry and clear the stored
+invitation details.
 
 Once `0070` applies, new removal requests to a `0.55.2` Worker return `503 team_member_removal_unavailable`
 when they try to record, preview, or list Team removals. This applies even before anyone is readmitted. If the

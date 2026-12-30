@@ -27,7 +27,17 @@ import {
 } from "./coordinator-team-membership-history-read.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
+/** The version of the requests, responses and links. */
 export const PERSON_INVITATION_VERSION = 1;
+/**
+ * The stored `version` of a new invitation, which never changes after the insert. Its
+ * `issued_after_removal_seq` is the newest membership event, from history that the issuing
+ * statement trusted. A row of version 1 holds that or the newest legacy removal number, and
+ * nothing tells which, so it can never be approved.
+ */
+export const PERSON_INVITATION_STORAGE_VERSION = 2;
+/** The rows this build lists, signs in and ends. A row of any other version is left alone. */
+export const KNOWN_STORAGE_VERSIONS = `version IN (1, ${PERSON_INVITATION_STORAGE_VERSION})`;
 export const PERSON_INVITATIONS_PATH = "/v1/admin/person-invitations";
 export const PERSON_INVITATION_INSPECT_PATH = "/v1/person-invitations/inspect";
 /** The path of a link. The token follows in the fragment, which no server receives. */
@@ -73,12 +83,12 @@ const TABLE = "main.coordinator_person_invitations";
 
 const SELECT_SQL = `SELECT invitation_id, group_id, destination_kind, destination_id, intended_email,
  state, created_at, expires_at, cancelled_at FROM ${TABLE}
- WHERE version = ${PERSON_INVITATION_VERSION} AND group_id = ?`;
+ WHERE ${KNOWN_STORAGE_VERSIONS} AND group_id = ?`;
 
 /** Ends pending invitations, keeping nothing about the person. Takes the current time first. */
 const END_SQL = `UPDATE ${TABLE} SET state = 'cancelled', cancelled_at = ?,
  ${PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`).join(", ")}
- WHERE version = ${PERSON_INVITATION_VERSION} AND group_id = ? AND ${PENDING}`;
+ WHERE ${KNOWN_STORAGE_VERSIONS} AND group_id = ? AND ${PENDING}`;
 const CANCEL_SQL = `${END_SQL} AND invitation_id = ?`;
 /** Runs first in every admin list, create and cancel of a group. */
 const EXPIRE_SQL = `${END_SQL} AND expires_at <= ?`;
@@ -116,7 +126,7 @@ const insertSql = (
  destination_id, coordinator_id, intended_email, token_digest, token_ciphertext, token_key_id,
  state, issued_after_removal_seq, issued_after_membership_event_id, issued_destination_revision,
  created_at, expires_at)
- SELECT i.invitation_id, ${PERSON_INVITATION_VERSION}, g.group_id, i.kind, i.destination_id,
+ SELECT i.invitation_id, ${PERSON_INVITATION_STORAGE_VERSION}, g.group_id, i.kind, i.destination_id,
   a.coordinator_id, i.email, i.token_digest, i.ciphertext, i.key_id, 'invited',
   ${TEAM_MEMBERSHIP_HISTORY_HEAD},
   (SELECT COALESCE(max(event_id), 0) FROM main.coordinator_scope_membership_audit_log),
@@ -262,7 +272,7 @@ export class PersonInvitationOperations {
 		const result = await this.backend.all({
 			sql: `SELECT CASE WHEN ${PENDING} AND expires_at > ? AND coordinator_id = ?
 			 AND ${DESTINATION_ACTIVE} THEN token_ciphertext END AS ciphertext, token_key_id AS keyId FROM ${TABLE} p
-			 WHERE version = ${PERSON_INVITATION_VERSION} AND invitation_id = ? AND group_id = ?`,
+			 WHERE ${KNOWN_STORAGE_VERSIONS} AND invitation_id = ? AND group_id = ?`,
 			values: [this.now(), coordinatorId, invitationId, groupId],
 		});
 		const [row] = rowsOf<{ ciphertext: string | null; keyId: string | null }>(result);
@@ -295,7 +305,7 @@ export class PersonInvitationOperations {
 	async isOpen(token: string): Promise<boolean> {
 		if (!(await this.ready())) return false;
 		const result = await this.backend.all({
-			sql: `SELECT 1 AS open FROM ${TABLE} p WHERE version = ${PERSON_INVITATION_VERSION}
+			sql: `SELECT 1 AS open FROM ${TABLE} p WHERE ${KNOWN_STORAGE_VERSIONS}
 			 AND token_digest = ? AND ${PENDING} AND expires_at > ? AND ${DESTINATION_ACTIVE}`,
 			values: [await personTokenDigest(token), this.now()],
 		});

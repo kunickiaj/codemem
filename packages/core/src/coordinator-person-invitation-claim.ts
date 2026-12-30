@@ -7,6 +7,7 @@ import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import {
 	DESTINATION_ACTIVE,
+	KNOWN_STORAGE_VERSIONS,
 	type PersonInvitationOperations,
 } from "./coordinator-person-invitation.js";
 import {
@@ -296,7 +297,7 @@ signed AS (SELECT s.invitation_id, s.device_display_name,
   AND s.device_id = i.device_id AND s.public_key = i.public_key
   AND s.key_fingerprint = i.fingerprint AND s.device_display_name IS i.device_name),
 account AS (${accountIdentities(claim.connections)})`;
-	const current = `p.invitation_id = s.invitation_id AND p.version = 1
+	const current = `p.invitation_id = s.invitation_id AND p.${KNOWN_STORAGE_VERSIONS}
  AND p.coordinator_id = s.coordinator_id AND p.expires_at > s.now AND p.intended_email = s.email
  AND ${DESTINATION_ACTIVE}`;
 	const results = await backend.batch([
