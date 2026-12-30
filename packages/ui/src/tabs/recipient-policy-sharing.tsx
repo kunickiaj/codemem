@@ -82,6 +82,8 @@ export interface RecipientPolicySharingOptions
 		TeamActions,
 		IdentityActions {
 	refreshError?: boolean;
+	/** Changes with each refresh, for the parts of the page that read their own data. */
+	refreshRevision?: number;
 	/** True only when this device holds the coordinator admin secret. */
 	accessChangesAllowed?: boolean;
 	/** Teams whose coordinator group is a conflict. Their cards show a warning. */
@@ -1195,7 +1197,7 @@ function RecipientPolicySharing(props: SharingProps) {
 					disabled until a refresh succeeds.
 				</p>
 			) : null}
-			<SharingSpaces />
+			<SharingSpaces refreshRevision={options.refreshRevision} />
 			<div
 				aria-label="Sharing views"
 				className="recipient-policy-sharing-tabs recipient-policy-sharing-responsive-tabs"

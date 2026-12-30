@@ -207,14 +207,10 @@ export const post = (body: object): RequestInit => ({
 const spacePath = ({ groupId, spaceId }: ManagedSpace) =>
 	`${PATH}/${encodeURIComponent(groupId)}/${encodeURIComponent(spaceId)}`;
 
-/** Empty on a device that can't change access, and when the list can't be read. */
+/** Empty on a device that can't change access. */
 export async function loadManagedSpaces(signal?: AbortSignal): Promise<ManagedSpace[]> {
-	try {
-		const body = await request<{ spaces?: unknown }>(PATH, "", { signal });
-		return Array.isArray(body.spaces) ? (body.spaces as ManagedSpace[]) : [];
-	} catch {
-		return [];
-	}
+	const body = await request<{ spaces?: unknown }>(PATH, "", { signal });
+	return Array.isArray(body.spaces) ? (body.spaces as ManagedSpace[]) : [];
 }
 
 export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal) {
