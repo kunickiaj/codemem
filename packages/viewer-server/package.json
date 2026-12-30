@@ -18,6 +18,7 @@
 		"clean": "rm -rf dist tsconfig.tsbuildinfo",
 		"build": "pnpm exec vite build --ssr src/index.ts --outDir dist && rm -f tsconfig.tsbuildinfo && pnpm exec tsc --build && test -f dist/index.d.ts",
 		"test:model": "pnpm run test:model:sequences && pnpm run test:model:generated --runs 20",
+		"test:model:deliveries": "bun src/device-harness/deliveries.ts",
 		"test:model:generated": "TEAR_CALL_TIMEOUT_MS=60000 TEAR_OPEN_TIMEOUT_MS=60000 tear test src/device-harness/devices.tear.ts",
 		"test:model:sequences": "TEAR_CALL_TIMEOUT_MS=60000 TEAR_OPEN_TIMEOUT_MS=60000 tear test src/device-harness/sequences.tear.ts --runs 1 --keep-going",
 		"typecheck": "pnpm exec tsc --noEmit"

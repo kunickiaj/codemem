@@ -5,6 +5,7 @@ import type { Follow, WorkProgress } from "../lib/api/admin-work";
 export function useAdminWork() {
 	const [progress, setProgress] = useState<WorkProgress | null>(null);
 	const current = useRef<AbortController | null>(null);
+	const isGone = useRef(false);
 	const end = () => {
 		current.current = null;
 		setProgress(null);
@@ -13,7 +14,13 @@ export function useAdminWork() {
 		current.current?.abort();
 		end();
 	};
-	useEffect(() => () => current.current?.abort(), []);
+	useEffect(
+		() => () => {
+			isGone.current = true;
+			current.current?.abort();
+		},
+		[],
+	);
 	return {
 		progress,
 		/** The dialog can close now, although the change isn't done. */
@@ -21,6 +28,8 @@ export function useAdminWork() {
 		stop,
 		/** Runs one request, and hands it what it needs to be followed and stopped. */
 		run: async <T,>(send: (follow: Follow) => Promise<T>): Promise<T> => {
+			// A step can end just as the dialog closes. The step after it sends nothing then.
+			if (isGone.current) throw new DOMException("The dialog closed", "AbortError");
 			const work = new AbortController();
 			current.current = work;
 			const onProgress = (next: WorkProgress) => {

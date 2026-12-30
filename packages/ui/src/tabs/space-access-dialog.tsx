@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
-import type { Follow } from "../lib/api/admin-work";
+import type { Follow, WorkProgress } from "../lib/api/admin-work";
 import {
 	type AddedTeam,
 	commitSpaceAccess,
@@ -18,6 +18,12 @@ import {
 } from "../lib/api/space-access";
 import { AddPeoplePicker } from "./add-people-picker";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
+import {
+	IncludeInTeam,
+	outcomeText,
+	type TeamOutcome,
+	type UnreviewedDevice,
+} from "./include-in-team";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
@@ -30,20 +36,31 @@ interface Choices {
 	removed: ReadonlySet<string>;
 	/** Devices that a review named because their Team hasn't reviewed them. */
 	unreviewed: ReadonlySet<string>;
+	/** Devices that keep direct access next to a new Team or person that covers them. */
+	keepDirect: ReadonlySet<string>;
 	teamIds: ReadonlySet<string>;
 	identityIds: ReadonlySet<string>;
+	/**
+	 * The Team saves made from this dialog, which hold whatever happens to the Space's change. No
+	 * review of the Space settles an unknown one, because the lost save can still arrive later.
+	 */
+	teamOutcomes: readonly TeamOutcome[];
 }
 
 type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
-	| { name: "saved" }
-	| { name: "failed"; message: string; projects?: readonly string[]; code?: string };
+	| ({ name: "saved" } & Pick<Choices, "teamOutcomes">)
+	| ({ name: "failed"; message: string; projects?: readonly string[]; code?: string } & Pick<
+			Choices,
+			"teamOutcomes"
+	  >);
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
+type Failed = Extract<Step, { name: "failed" }>;
 
 const messageFor = (error: unknown) =>
 	error instanceof SpaceAccessError
@@ -57,89 +74,143 @@ export interface AccessCalls {
 	commit(change: SpaceAccessCommit, follow: Follow): Promise<void>;
 }
 
-const failed = (error: unknown): Step => ({
+/** What the Team saves came to, before anything that is said about the Space's change. */
+const withOutcomes = (outcomes: readonly TeamOutcome[], text: string) =>
+	[...outcomes.map(outcomeText), text].join(" ");
+
+const failed = (error: unknown, outcomes: readonly TeamOutcome[]): Step => ({
 	name: "failed",
-	message: messageFor(error),
+	message: withOutcomes(
+		outcomes,
+		outcomes.length > 0 ? `For this Space: ${messageFor(error)}` : messageFor(error),
+	),
 	projects: error instanceof SpaceAccessError ? error.projects : undefined,
 	code: error instanceof SpaceAccessError ? error.code : undefined,
+	teamOutcomes: outcomes,
 });
 
 const idsOf = <T extends { selected: boolean }>(items: readonly T[], id: (item: T) => string) =>
 	new Set(items.filter((item) => item.selected).map(id));
 
 /** The choices as the Space has them now. */
-const firstChoice = (space: SpaceAccess): Choose => ({
+const firstChoice = (space: SpaceAccess, teamOutcomes: readonly TeamOutcome[]): Choose => ({
 	name: "choose",
 	space,
 	selected: idsOf(space.devices, (device) => device.deviceId),
 	addBack: new Set(),
 	removed: new Set(),
 	unreviewed: new Set(),
+	keepDirect: new Set(),
 	teamIds: idsOf(space.teams, (team) => team.teamId),
 	identityIds: idsOf(space.people, (person) => person.identityId),
+	teamOutcomes,
 });
 
-export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
+/**
+ * The step, which starts with reading who has access. `reload` starts again. What the Team saves
+ * came to stays, because reading the Space doesn't settle it.
+ */
+function useSteps(calls: AccessCalls, { run, stop }: ReturnType<typeof useAdminWork>) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
-	const [busy, setBusy] = useState(false);
-	const [attempt, setAttempt] = useState(0);
-	const { progress, isWaiting, run: runWork, stop } = useAdminWork();
+	const [start, setStart] = useState<Pick<Choices, "teamOutcomes">>({ teamOutcomes: [] });
 	useEffect(() => {
 		let isCurrent = true;
 		setStep({ name: "loading" });
-		void runWork(calls.load).then(
+		void run(calls.load).then(
 			(space) => {
-				if (isCurrent) setStep(firstChoice(space));
+				if (isCurrent) setStep(firstChoice(space, start.teamOutcomes));
 			},
 			(error) => {
-				if (isCurrent) setStep(failed(error));
+				if (isCurrent) setStep(failed(error, start.teamOutcomes));
 			},
 		);
 		return () => {
 			isCurrent = false;
 			stop();
 		};
-	}, [calls, attempt]);
+	}, [calls, start]);
+	const reload = ({ teamOutcomes }: Failed) => setStart({ teamOutcomes });
+	return { step, setStep, reload };
+}
 
-	const run = async (work: (follow: Follow) => Promise<Step>) => {
-		setBusy(true);
+/**
+ * The same choices after a Team save. The Space isn't read again: the change keeps the revision it
+ * started from, so the server refuses it if somebody else changed the Space.
+ */
+function afterTeamSave(step: Review, outcome: TeamOutcome): Review {
+	const { deviceId, team } = outcome.device;
+	const others = step.teamOutcomes.filter(
+		({ device }) => device.deviceId !== deviceId || device.team.teamId !== team.teamId,
+	);
+	const teamOutcomes = [...others, outcome];
+	if (!outcome.isKnown) return { ...step, teamOutcomes };
+	const devices = step.space.devices.map((device) =>
+		device.deviceId === deviceId ? { ...device, needsReview: false } : device,
+	);
+	const unreviewed = new Set([...step.unreviewed].filter((id) => id !== deviceId));
+	return { ...step, space: { ...step.space, devices }, unreviewed, teamOutcomes };
+}
+
+export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
+	const adminWork = useAdminWork();
+	const { run: runWork } = adminWork;
+	const { step, setStep, reload } = useSteps(calls, adminWork);
+	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
+	const [savingTeam, setSavingTeam] = useState(false);
+	const [teamProgress, setTeamProgress] = useState<WorkProgress | null>(null);
+	const run = async (
+		doing: "reviewing" | "saving",
+		{ teamOutcomes }: Choices,
+		work: (follow: Follow) => Promise<Step>,
+	) => {
+		setBusy(doing);
 		try {
 			setStep(await runWork(work));
 		} catch (error) {
-			setStep(failed(error));
+			setStep(failed(error, teamOutcomes));
 		} finally {
 			setBusy(false);
 		}
 	};
-	const editOf = ({ space, selected, addBack, removed, ...chosen }: Choose | Review) => ({
+	const editOf = ({ space, selected, addBack, removed, keepDirect, ...chosen }: Choices) => ({
 		revision: space.revision,
 		inventory: space.inventory,
 		deviceIds: [...selected],
 		addBack: [...addBack].filter((deviceId) => selected.has(deviceId)),
 		removeOldEntries: [...removed].filter((deviceId) => !selected.has(deviceId)),
+		keepDirect: [...keepDirect].filter((deviceId) => selected.has(deviceId)),
 		teamIds: [...chosen.teamIds],
 		identityIds: [...chosen.identityIds],
 	});
+	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
+		run("reviewing", choices, async (follow) => {
+			const preview = await calls.preview(editOf(choices), follow);
+			return { ...choices, name: "review", preview, addedPerson };
+		});
+	/** Another version of the change in the review. Only its own review allows a save. */
+	const reviewAgain = (next: Review) => {
+		setStep(next);
+		return review(next, next.addedPerson);
+	};
 	return {
 		step,
 		setStep,
-		busy,
-		progress,
-		/** The dialog can't close while a change is being saved, unless the change waits. */
-		isLocked: busy && !isWaiting,
-		reload: () => setAttempt((previous) => previous + 1),
-		review: (choose: Choose, addedPerson?: DeviceLabel) =>
-			run(async (follow) => {
-				const preview = await calls.preview(editOf(choose), follow);
-				return { ...choose, name: "review", preview, addedPerson };
-			}),
+		busy: busy !== false || savingTeam,
+		setSavingTeam,
+		saving: busy === "saving",
+		reload,
+		review,
+		reviewAgain,
+		/** Of the Space's request, or the Team's while a device is being included. */
+		progress: adminWork.progress ?? teamProgress,
+		setTeamProgress,
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
-			run(async (follow) => {
+			run("saving", review, async (follow) => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
 				await calls.commit({ ...editOf(review), ...reviewed }, follow);
 				onSaved();
-				return { name: "saved" };
+				return { name: "saved", teamOutcomes: review.teamOutcomes };
 			}),
 	};
 }
@@ -184,7 +255,7 @@ function withSubjects(step: Choose, chosen: Partial<Pick<Choose, "teamIds" | "id
 }
 
 /** Back to the choices, where the devices that the review named can be taken out. */
-const backToChoices = ({ preview, addedPerson: _addedPerson, ...step }: Review): Choose => ({
+const backToChoices = ({ preview, addedPerson: _person, ...step }: Review): Choose => ({
 	...step,
 	name: "choose",
 	unreviewed: new Set([
@@ -216,8 +287,8 @@ function DeviceOptions({ step, flow, device }: DeviceProps) {
 			) : null}
 			{unreviewed ? (
 				<p className="small">
-					Not reviewed in its Team. Before you change this Space, include the device in the Team or
-					remove it here.
+					Not reviewed in its Team. Before you save, include the device in the Team or remove it
+					here. You can include it from the review.
 				</p>
 			) : null}
 			{canGetBack(device) && device.selected && selected ? (
@@ -394,8 +465,8 @@ function AccessChoices({
 					<p className="small">
 						Selected devices have direct access, which they keep when their owner leaves a Team.
 						Devices with access only through a Team or person aren't selected. Saving a new Team or
-						person removes direct access from the devices it covers. To keep a device's direct
-						access, select it again after you save.
+						person removes direct access from the devices it covers, unless you keep it in the
+						review.
 					</p>
 				) : null}
 				{step.space.devices.map((device) => (
@@ -496,18 +567,48 @@ function TeamPeople({ team }: { team: AddedTeam }) {
 	);
 }
 
+/** The devices that a new Team or person covers, and whether each one keeps direct access. */
+function CoveredDevices({ step, flow }: { step: Review; flow: Flow }) {
+	const { keepDirect, preview } = step;
+	const devices = [...preview.coveredNow, ...preview.keptDirect].sort(
+		(a, b) => a.name.localeCompare(b.name) || a.shortId.localeCompare(b.shortId),
+	);
+	if (devices.length === 0) return null;
+	const toggle = (deviceId: string) => {
+		if (!flow.busy) void flow.reviewAgain({ ...step, keepDirect: toggled(keepDirect, deviceId) });
+	};
+	return (
+		<fieldset>
+			<legend>Covered by the new Team or person</legend>
+			<p className="small">
+				Saving removes direct access from the devices that you don't select. Selected devices keep
+				access when their owner leaves a Team.
+			</p>
+			{devices.map(({ deviceId, ...device }) => (
+				<label className="space-access-device" key={deviceId}>
+					<input
+						aria-disabled={flow.busy}
+						checked={keepDirect.has(deviceId)}
+						onChange={() => toggle(deviceId)}
+						type="checkbox"
+					/>
+					<Label device={device} />
+					<span className="small">Keep direct access</span>
+				</label>
+			))}
+		</fieldset>
+	);
+}
+
 /** What a new Team or person changes about the devices that are listed on their own. */
-function SharingChanges({ preview }: { preview: SpaceAccessPreview }) {
+function SharingChanges({ step, flow }: { step: Review; flow: Flow }) {
+	const { preview } = step;
 	return (
 		<>
 			{preview.addedTeams.map((team) => (
 				<TeamPeople key={team.shortId} team={team} />
 			))}
-			<Names
-				devices={preview.coveredNow}
-				note="Their direct access is removed. Their access now comes from the Team or person."
-				title="Covered by the new Team or person"
-			/>
+			<CoveredDevices flow={flow} step={step} />
 			<Names
 				devices={preview.stillOnTheirOwn}
 				note="They keep access when their owner leaves a Team."
@@ -523,7 +624,15 @@ function SharingChanges({ preview }: { preview: SpaceAccessPreview }) {
 }
 
 /** Losing access only for a missing review is never saved. */
-function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"] }) {
+function MissingReviews({
+	devices,
+	busy,
+	onInclude,
+}: {
+	devices: readonly UnreviewedDevice[];
+	busy: boolean;
+	onInclude: (device: UnreviewedDevice) => void;
+}) {
 	if (devices.length === 0) return null;
 	return (
 		<div role="alert">
@@ -538,6 +647,15 @@ function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"
 						<Label device={device} />
 						<span className="small">Team</span>
 						<Label device={device.team} />
+						<button
+							aria-label={`Include ${nameWithId(device)} in Team ${nameWithId(device.team)}`}
+							className="settings-button"
+							disabled={busy}
+							onClick={() => onInclude(device)}
+							type="button"
+						>
+							Include in Team
+						</button>
 					</li>
 				))}
 			</ul>
@@ -552,10 +670,46 @@ const exceptUnreviewed = (
 ): DeviceLabel[] =>
 	devices.filter((device) => !needsReview.some(({ shortId }) => shortId === device.shortId));
 
-function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
+function saveLabel({ busy, saving }: Flow) {
+	if (saving) return "Saving…";
+	return busy ? "Reviewing…" : "Save access";
+}
+
+/** The Space's review, or the Team's while the admin includes a device from here. */
+function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
+	const [including, setIncluding] = useState<UnreviewedDevice | null>(null);
+	if (!including) return <ReviewChanges flow={flow} onInclude={setIncluding} step={step} />;
+	return (
+		<IncludeInTeam
+			device={including}
+			onBack={(triedSave, outcome) => {
+				setIncluding(null);
+				if (triedSave) void flow.reviewAgain(outcome ? afterTeamSave(step, outcome) : step);
+			}}
+			onIncluded={(outcome) => {
+				setIncluding(null);
+				void flow.reviewAgain(afterTeamSave(step, outcome));
+			}}
+			onSaving={flow.setSavingTeam}
+			onProgress={flow.setTeamProgress}
+		/>
+	);
+}
+
+function ReviewChanges({
+	step,
+	flow,
+	onInclude,
+}: {
+	step: Review;
+	flow: Flow;
+	onInclude: (device: UnreviewedDevice) => void;
+}) {
 	const { addedPerson, preview } = step;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => heading.current?.focus(), []);
+	const notice = useRef<HTMLParagraphElement>(null);
+	useEffect(() => notice.current?.focus(), [step.teamOutcomes.length]);
 	const [upgraded, setUpgraded] = useState(false);
 	const { gains, returning, needsReview } = preview;
 	const loses = exceptUnreviewed(preview, preview.loses);
@@ -573,7 +727,12 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
-			<MissingReviews devices={needsReview} />
+			{step.teamOutcomes.length > 0 ? (
+				<p ref={notice} role="status" tabIndex={-1}>
+					{withOutcomes(step.teamOutcomes, "The change to this Space isn't saved yet.")}
+				</p>
+			) : null}
+			<MissingReviews busy={flow.busy} devices={needsReview} onInclude={onInclude} />
 			<Names devices={preview.gains} title="Gets access" />
 			<ReturningDevices devices={returning} />
 			<Names devices={loses} title="Loses access" />
@@ -584,7 +743,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 				note="To give one access again, go back and select it, or choose Give access again if it is already selected."
 				title="Lost access earlier, and still without access"
 			/>
-			<SharingChanges preview={preview} />
+			<SharingChanges flow={flow} step={step} />
 			<FiledProjects projects={preview.projects} />
 			{preview.checkedHere ? null : (
 				<p className="small">This device has no sharing records to check this change against.</p>
@@ -615,7 +774,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 					onClick={() => void flow.save(step, upgraded)}
 					type="button"
 				>
-					{flow.busy ? "Saving…" : "Save access"}
+					{saveLabel(flow)}
 				</button>
 			</div>
 		</>
@@ -640,11 +799,14 @@ export function AccessSteps({
 		case "choose":
 			return <ChooseDevices flow={flow} onInvite={onInvite} step={step} />;
 		case "review":
-			return <ReviewChanges flow={flow} step={step} />;
+			return <ReviewStep flow={flow} step={step} />;
 		case "saved":
 			return (
 				<p ref={saved} role="status" tabIndex={-1}>
-					Access saved.
+					{withOutcomes(
+						step.teamOutcomes.filter(({ isKnown }) => !isKnown),
+						"Access saved.",
+					)}
 				</p>
 			);
 		case "failed":
@@ -652,7 +814,7 @@ export function AccessSteps({
 				<>
 					<p role="alert">{step.message}</p>
 					{step.projects ? <FiledProjects projects={step.projects} /> : null}
-					<button className="settings-button" onClick={flow.reload} type="button">
+					<button className="settings-button" onClick={() => flow.reload(step)} type="button">
 						Start again
 					</button>
 				</>
@@ -683,10 +845,11 @@ export function SpaceAccessDialog({
 		[target],
 	);
 	const flow = useSpaceAccess(calls, onSaved);
+	const isLocked = flow.busy && !flow.progress?.isWaiting;
 	const titleId = useId();
 	const close = () => {
 		// A save in progress is waited for, so that its result is seen.
-		if (!flow.isLocked) onClose();
+		if (!isLocked) onClose();
 	};
 	return (
 		<RadixDialog
@@ -703,7 +866,7 @@ export function SpaceAccessDialog({
 			<div className="modal-card sync-dialog-card">
 				<div className="modal-header">
 					<h2 id={titleId}>Access to {target.name}</h2>
-					<DialogCloseButton ariaLabel="Close" disabled={flow.isLocked} onClick={close} />
+					<DialogCloseButton ariaLabel="Close" disabled={isLocked} onClick={close} />
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
 					{note}

@@ -1,8 +1,13 @@
 /** What the harness driver and its processes say to each other. */
+import type { RelayGroupClientConfig } from "../../../core/src/relay-client-config.js";
 import type { PairingPayload } from "../../../core/src/sync-transport-evidence.js";
+
+/** The wire in front of the coordinator, which carries what devices ask it and its relay. */
+export const COORDINATOR_WIRE = "coordinator";
 
 export interface CoordinatorSpec {
 	dbPath: string;
+	group: string;
 	adminSecret: string;
 	devices: readonly string[];
 	/** The ports to use again, or null to take free ones. */
@@ -14,15 +19,18 @@ export type CoordinatorCommand =
 	| { do: "clock" }
 	/** Where the wire sends connections for a device, or null while the device is stopped. */
 	| { do: "route"; device: string; port: number | null }
-	/** Cuts a device's inbound connections after this many bytes, counted in both directions. */
+	/** Cuts a wire's connections after this many bytes, counted in both directions. */
 	| { do: "allow"; device: string; bytes: number | null };
 export interface CoordinatorOpened {
+	/** Where the driver reaches the coordinator. No wire is in front of it, so it always answers. */
 	port: number;
 	wirePorts: Record<string, number>;
+	relay: RelayGroupClientConfig;
 }
 
 export interface DeviceSpec {
 	id: string;
+	group: string;
 	/** Holds the device's store, keys and config file. */
 	dir: string;
 	/** The address other devices are told, which is the device's wire. */
@@ -47,6 +55,10 @@ export type DeviceCommand =
 	| { do: "duplicate"; title: string; space: string }
 	/** Deletes the copy in this Space, so the other one is left as if it had been the only one. */
 	| { do: "removeDuplicate"; title: string; space: string }
+	/** Deletes the device's whole sync log, as retention does with entries that are old enough. */
+	| { do: "prune" }
+	/** Registers with the relay, or renews that as `serve` does each minute. Null leaves the relay. */
+	| { do: "relay"; config: RelayGroupClientConfig | null }
 	/** One pass of the sync daemon. */
 	| { do: "pass" }
 	| { do: "report" };

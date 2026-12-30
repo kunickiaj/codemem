@@ -246,6 +246,16 @@ describe("devices that stay out", () => {
 		});
 	});
 
+	it("leaves it out when only its direct access is kept", async () => {
+		await phoneThroughTeam([]);
+		endAccess("laptop");
+		const { spaces } = await review({ addTeamIds: ["team-a"], keepOwnDeviceIds: ["laptop"] });
+		expect(spaces[0]?.preview).toMatchObject({
+			returning: [],
+			canReturn: [{ deviceId: "laptop" }],
+		});
+	});
+
 	it("says that a listed device is kept out, and saves nothing", async () => {
 		endAccess("phone");
 		coordinator.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'phone'");

@@ -13,6 +13,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { ChannelReply } from "./process-channel.js";
 import {
+	COORDINATOR_WIRE,
 	type CoordinatorCommand,
 	type CoordinatorOpened,
 	type CoordinatorSpec,
@@ -122,6 +123,8 @@ export class DeviceHarness {
 	private readonly devices = new Map<string, HarnessProcess<DeviceCommand>>();
 	private coordinator!: HarnessProcess<CoordinatorCommand>;
 	private network!: CoordinatorOpened;
+	/** Whether devices reach each other only over the coordinator's relay. */
+	private relayOnly = false;
 
 	private constructor(private readonly options: HarnessOptions) {}
 
@@ -167,6 +170,7 @@ export class DeviceHarness {
 		const { dir, devices } = this.options;
 		const spec: CoordinatorSpec = {
 			dbPath: join(dir, "coordinator.sqlite"),
+			group: GROUP,
 			adminSecret: ADMIN_SECRET,
 			devices,
 			ports,
@@ -195,7 +199,7 @@ export class DeviceHarness {
 		};
 		writeFileSync(join(dir, "config.json"), JSON.stringify(config));
 		const seed = this.options.devices.indexOf(id) + 1;
-		const spec: DeviceSpec = { id, dir, advertise, at: this.now, seed };
+		const spec: DeviceSpec = { id, group: GROUP, dir, advertise, at: this.now, seed };
 		const clock = () => this.now;
 		const device = startProcess<DeviceCommand>("device-process.ts", spec, clock, resetsSpace);
 		this.devices.set(id, device);
@@ -240,7 +244,7 @@ export class DeviceHarness {
 	}
 
 	private get coordinatorUrl(): string {
-		return `http://127.0.0.1:${this.network.port}`;
+		return `http://127.0.0.1:${this.network.wirePorts[COORDINATOR_WIRE]}`;
 	}
 
 	private device(id: string): HarnessProcess<DeviceCommand> {
@@ -251,7 +255,7 @@ export class DeviceHarness {
 
 	/** Calls one of the coordinator's admin routes. */
 	private async admin(path: string, body?: object): Promise<Record<string, unknown>> {
-		const response = await fetch(`${this.coordinatorUrl}/v1/admin/${path}`, {
+		const response = await fetch(`http://127.0.0.1:${this.network.port}/v1/admin/${path}`, {
 			method: body ? "POST" : "GET",
 			headers: {
 				"content-type": "application/json",
@@ -317,10 +321,46 @@ export class DeviceHarness {
 	 * bytes have crossed, and stay unavailable for the rest of the pass.
 	 */
 	async pass(id: string, cut?: { peer: string; bytes: number }): Promise<void> {
-		await this.advance(5_000);
-		if (cut) await this.coordinator.send({ do: "allow", device: cut.peer, bytes: cut.bytes });
+		// Relay admission lets a device open only so many connections a minute, by this clock.
+		await this.advance(this.relayOnly ? 30_000 : 5_000);
+		if (this.relayOnly) await this.sendRelay(this.network.relay);
+		if (cut) await this.allow(cut.peer, cut.bytes);
 		await this.device(id).send({ do: "pass" });
-		if (cut) await this.coordinator.send({ do: "allow", device: cut.peer, bytes: null });
+		if (cut) await this.allow(cut.peer, this.relayOnly ? 0 : null);
+	}
+
+	private allow(device: string, bytes: number | null): Promise<unknown> {
+		return this.coordinator.send({ do: "allow", device, bytes });
+	}
+
+	private async sendRelay(config: CoordinatorOpened["relay"] | null): Promise<void> {
+		// One at a time: the relay accepts two pending connections from an address.
+		for (const device of this.devices.values()) await device.send({ do: "relay", config });
+	}
+
+	/**
+	 * How devices reach each other from now on. With "relay", every direct connection fails and all
+	 * devices use the coordinator's relay. With "direct", no device uses the relay.
+	 */
+	async connect(by: "direct" | "relay"): Promise<void> {
+		this.relayOnly = by === "relay";
+		for (const id of this.options.devices) await this.reachable(id, !this.relayOnly);
+		if (!this.relayOnly) await this.sendRelay(null);
+	}
+
+	/** Lets others connect directly to a device, or not. It can still connect to them. */
+	reachable(id: string, reachable: boolean): Promise<unknown> {
+		return this.allow(id, reachable ? null : 0);
+	}
+
+	/** Lets devices reach the coordinator and its relay, or not. Its admin routes always answer. */
+	coordinatorReachable(reachable: boolean): Promise<unknown> {
+		return this.reachable(COORDINATOR_WIRE, reachable);
+	}
+
+	/** Deletes the device's whole sync log. What it stores stays. */
+	prune(id: string): Promise<unknown> {
+		return this.device(id).send({ do: "prune" });
 	}
 
 	write(id: string, memory: { title: string; project: string; text: string }): Promise<unknown> {

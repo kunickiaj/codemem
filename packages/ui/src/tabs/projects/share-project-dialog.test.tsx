@@ -44,6 +44,7 @@ const ACCESS_PREVIEW = {
 	staysRemoved: [],
 	refusedHere: [],
 	coveredNow: [],
+	keptDirect: [],
 	stillOnTheirOwn: [],
 	withoutOwnershipRecord: [],
 	addedTeams: [],

@@ -306,6 +306,7 @@ describe.each(["SQLite", "D1"] as const)("device rebind callback cleanup (%s)", 
 		const page = await callback.text();
 		// Assert: the device learns the refusal from the loopback and stops waiting.
 		expect(page).toContain("This Google account isn’t set up");
+		expect(page).toContain("Return to Codemem to link it to this device’s Identity.");
 		expect(decodeAmpersands(page)).toContain(
 			`${LOOPBACK}?attempt_id=rebind-a&refused=account_not_linked`,
 		);

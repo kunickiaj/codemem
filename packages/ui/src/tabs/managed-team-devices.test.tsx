@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Follow } from "../lib/api/admin-work";
 import { SpaceAccessError } from "../lib/api/space-access";
 import type { ManagedTeam, TeamAccessPreview } from "../lib/api/team-access";
 import { ManagedTeamBody, type ManagedTeamCalls, useManagedTeam } from "./managed-team-devices";
@@ -177,6 +178,16 @@ describe("Devices of a Team that the coordinator manages", () => {
 			expect.anything(),
 		);
 		expect(mount.textContent).toContain("Saved.");
+	});
+
+	it("stops reading the saved Team when it closes", async () => {
+		const load = vi.fn((_teamId: string, _follow?: Follow) => new Promise<never>(() => {}));
+		await open({ load });
+		act(() => button("Save and remove direct access")?.click());
+		await flush();
+		act(() => render(null, mount));
+
+		expect(load.mock.lastCall?.[1]?.signal?.aborted).toBe(true);
 	});
 
 	it("can't save while a device would lose access for want of a review", async () => {

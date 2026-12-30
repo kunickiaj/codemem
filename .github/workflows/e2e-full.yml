@@ -137,7 +137,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -vE '\.test\.ts$' | grep -qE '^(\.github/workflows/e2e-full\.yml$|packages/viewer-server/src/((routes/)?(sync|coordinator-free)|snapshot-source|device-harness/)|packages/core/src/(sync|snapshot|replication|project-(move|scope|space)|memory-(cop|creation|placement|scope|tombstone)|scope|peer|direct-noise|held-pull|local-copy|retired-device|delivery-decision|recipient-|coordinator-(free|peer|presence|project-space|scope|sync)))'; then
+          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -vE '\.test\.ts$' | grep -qE '^(\.github/workflows/e2e-full\.yml$|packages/viewer-server/src/((routes/)?(sync|coordinator-free)|relay-|snapshot-source|device-harness/)|packages/core/src/(sync|relay-|snapshot|replication|project-(move|scope|space)|memory-(cop|creation|placement|scope|tombstone)|scope|peer|direct-noise|held-pull|local-copy|retired-device|delivery-decision|recipient-|coordinator-(free|peer|presence|project-space|scope|sync)))'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

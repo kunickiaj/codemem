@@ -7,8 +7,8 @@ Start in **Projects**. A Project is the canonical repository whose memories you 
 The first time you give a Project you have never shared to a Team or Identity, the device that holds the coordinator admin secret sets the Project up for sharing. It moves your shared memories of the Project into that setup and adds your own Identity as a recipient, so your other devices keep the Project. A Team with no members yet still gets the Project, and each member receives it on joining. Projects refuses the change, and saves nothing, when:
 
 - the Project has no Git remote, because other devices can't match a folder path or workspace name to their copy
-- the Project's details already keep its memories somewhere else
-- the Project's sharing setup is already used by a different Project
+- the Project's settings already send its memories somewhere else, which codemem can't change yet
+- the Space for sharing the Project already holds a different Project, which codemem can't change yet
 - the device manages more than one coordinator group
 
 Each recipient on a group row shows how many of the group's known Project entries include it, such as **7 of 24 entries**. Different recipients on different entries do not mean that every recipient has access to the whole group. These counts describe the loaded entries. **None** in the **Shared with** column describes saved sharing settings, not every possible source of access.
