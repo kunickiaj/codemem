@@ -1,0 +1,64 @@
+/** A coordinator app with real browser sign-in over a synthetic provider, for person invitations. */
+import { createCoordinatorApp } from "./coordinator-api.js";
+import {
+	type CoordinatorBrowserAuthStore,
+	captureCoordinatorBrowserAuthOptions,
+	createCoordinatorBrowserAuth,
+} from "./coordinator-browser-auth-app.js";
+import { importBrowserCsrfKey } from "./coordinator-browser-csrf.js";
+import type { CoordinatorDeviceAuthLinkStore } from "./coordinator-device-auth-link.js";
+import { oidcFixture, PROVIDER } from "./coordinator-oidc-test-fixtures.js";
+import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
+
+export const SIGN_IN_ORIGIN = new URL(PROVIDER.redirectUri).origin;
+const GOOGLE = "https://accounts.google.com";
+
+/** What both concrete stores are: the app's store and the browser sign-in's. */
+export type PersonSignInStore = CoordinatorStore &
+	CoordinatorBrowserAuthStore &
+	CoordinatorDeviceAuthLinkStore;
+
+export async function personSignInApp(
+	storeFactory: () => PersonSignInStore,
+	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId", string>> = {},
+) {
+	const oidc = oidcFixture({ issuer: GOOGLE });
+	const secret = crypto.randomUUID();
+	// Each sign-in comes from its own client, so rate limits don't join unrelated checks.
+	const client = { id: 0 };
+	const clientKey = () => `client-${client.id}`;
+	const snapshot = captureCoordinatorBrowserAuthOptions({
+		config: {
+			enabled: true,
+			coordinatorId: options.coordinatorId ?? "coordinator",
+			issuer: GOOGLE,
+			clientId: PROVIDER.clientId,
+			clientSecret: PROVIDER.clientSecret,
+			redirectUri: options.redirectUri ?? PROVIDER.redirectUri,
+			revision: options.revision ?? "a".repeat(64),
+		},
+		csrfKey: await importBrowserCsrfKey(new Uint8Array(32).fill(7)),
+		oidcOptions: { fetch: oidc.fetch },
+	});
+	const browser = await createCoordinatorBrowserAuth(
+		snapshot,
+		storeFactory(),
+		createInMemoryRequestRateLimiter(),
+	);
+	if (!browser.ok) throw new Error(`browser auth: ${browser.error}`);
+	const app = createCoordinatorApp({
+		storeFactory,
+		runtime: { adminSecret: () => secret, now: () => new Date().toISOString() },
+		requestVerifier: async () => false,
+		requestRateLimit: { mutationLimit: 1000, unauthenticatedMutationLimit: 1000 },
+		browserAuth: {
+			kind: "ready",
+			auth: browser.auth,
+			storeFactory,
+			clientKey,
+			clientAddress: clientKey,
+		},
+	});
+	return { app, oidc, secret, client };
+}

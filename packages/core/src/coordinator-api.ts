@@ -100,6 +100,10 @@ import {
 } from "./coordinator-membership-effects.js";
 import { registerCoordinatorPeerRevocationCheckRoute } from "./coordinator-peer-revocation-route.js";
 import { registerCoordinatorPersonInvitationRoutes } from "./coordinator-person-invitation.js";
+import {
+	createPersonInvitationSignInHandler,
+	PERSON_INVITATION_SIGN_IN_PATH,
+} from "./coordinator-person-invitation-sign-in.js";
 import { registerCoordinatorProjectMoveRoutes } from "./coordinator-project-move-route.js";
 import { registerCoordinatorProjectSpaceRoutes } from "./coordinator-project-space-route.js";
 import {
@@ -338,6 +342,7 @@ function registerOptionalCoordinatorAuth(
 			DEVICE_REJOIN_START_PATH,
 			DEVICE_REJOIN_STATUS_PATH,
 			DEVICE_REJOIN_EVENTS_PATH,
+			PERSON_INVITATION_SIGN_IN_PATH,
 			"/v1/admin/auth-controller-reviews",
 		]) {
 			app.all(path, unavailable);
@@ -384,6 +389,11 @@ function registerBrowserHalfRoutes(
 			DEVICE_REJOIN_START_PATH,
 			createDeviceRejoinStartHandler({ ...browserDeps, clientAddress: ready.clientAddress }),
 		);
+	if (ready.clientAddress)
+		app.post(
+			PERSON_INVITATION_SIGN_IN_PATH,
+			createPersonInvitationSignInHandler({ ...browserDeps, clientAddress: ready.clientAddress }),
+		);
 	// Code entry is mounted only with a verified client address; without that page,
 	// a device could create attempts that no browser can ever claim.
 	if (ready.clientAddress) registerCoordinatorDeviceHeadlessLinkRoutes(app, browserDeps);
@@ -426,6 +436,14 @@ function registerSpaceRoutes(
 	registerCoordinatorTeamRosterRoutes(app, signed);
 }
 
+/** Matches where the sign-in routes are mounted: ready browser settings and a client address. */
+function personInvitationSignIn(opts: CreateCoordinatorAppOptions) {
+	const ready = opts.browserAuth?.kind === "ready" ? opts.browserAuth : undefined;
+	if (!ready?.clientAddress || !ready.auth.storeConfig.enabled) return null;
+	const { redirectUri, coordinatorId } = ready.auth.storeConfig;
+	return { origin: new URL(redirectUri).origin, coordinatorId };
+}
+
 function registerCoordinatorAdminAccessRoutes(
 	app: Hono,
 	opts: CreateCoordinatorAppOptions,
@@ -445,6 +463,7 @@ function registerCoordinatorAdminAccessRoutes(
 	registerCoordinatorPersonInvitationRoutes(app, {
 		...existingStoreAdmin,
 		storeFactory: () => createStore(),
+		signIn: personInvitationSignIn(opts),
 	});
 	registerCoordinatorProjectMoveRoutes(app, {
 		...existingStoreAdmin,
