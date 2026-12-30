@@ -193,6 +193,7 @@ describe("a hosted coordinator", () => {
 			);
 		configure(hosted.target.remoteUrl);
 		vi.stubEnv("CODEMEM_CONFIG", config);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
 		const send = hosted.fetch.getMockImplementation();
 		hosted.fetch.mockImplementation(async (url, init) => {
 			if (url.includes("/scopes?")) configure("https://other.example.invalid");
