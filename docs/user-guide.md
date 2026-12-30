@@ -1316,10 +1316,19 @@ access by itself. To bring a new person into a Team:
 2. The new person accepts it on their device.
 3. The new person [signs in with Google](#sign-in-with-google-on-a-device) on that
    device.
-4. The admin opens **People and devices** on the Team, chooses **Add person**, and adds them.
+4. The admin opens **People and devices** on the Team and chooses **Add people**.
+   They pick the person, review the changes, and save.
    In a Team that takes reviewed devices only, the admin also includes the device.
 
 Their device gets the Team's Spaces after step 4.
+
+For someone who has already signed in, start at **Add people**. If you can't
+find them, **Invite a teammate** opens the invitation dialog. Team removal is
+permanent. A removed person can rejoin as a new person through a new invitation.
+To share one Space directly, open
+**Change access → Add people** on the Space and review the changes before
+saving. Invitations are for Teams, so invite the person to a Team first if
+they're new, then add them to the Space after they join.
 
 Local Identity suggestions are optional: no action is needed to preserve your current setup. They collect under one line above the Projects table, such as **2 optional sharing suggestions**, which opens to list them. The **Sharing review** card above **Projects** lists only the items that need a decision, and it's hidden when there are none. **Review this suggestion** shows the recorded evidence. **Apply** records the selected review decision only; it does not grant or revoke access, assign an Identity, or change project mappings. Recording a local preference does not remove existing recipients. Use **Update sharing** in the project list to change recipients explicitly, or **Devices** for Identity and device setup; these actions are not review responses. If the suggested action requires input elsewhere, choose a review response before applying anything. Select items with their checkboxes, or every ready item with **Select all ready decisions**, then choose **Apply selected**.
 

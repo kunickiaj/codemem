@@ -76,6 +76,7 @@ interface TeamDevicesProps {
 	disabled: boolean;
 	displayName: string;
 	onChanged?: () => Promise<unknown> | unknown;
+	onInvite?: () => void;
 	teamId: string;
 	loadDevices?: typeof api.loadTeamReviewDevices;
 	saveDecision?: typeof api.saveTeamDeviceDecision;
@@ -336,22 +337,27 @@ function useManagedScreen(props: TeamDevicesProps, review: TeamDeviceReview) {
 
 function DialogScreen({
 	displayName,
+	onInvite,
 	review,
 	screen,
 }: {
 	displayName: string;
+	onInvite?: () => void;
 	review: TeamDeviceReview;
 	screen: ReturnType<typeof useManagedScreen>;
 }) {
 	const { managed, waiting } = screen;
 	const retry = () => void screen.load();
 	if (waiting) return <WaitingBody error={waiting.error} onRetry={retry} />;
-	if (managed.team) return <ManagedTeamBody onRetry={retry} state={managed} team={managed.team} />;
+	if (managed.team)
+		return (
+			<ManagedTeamBody onInvite={onInvite} onRetry={retry} state={managed} team={managed.team} />
+		);
 	return <TeamDevicesBody displayName={displayName} review={review} />;
 }
 
-export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
-	const { disabled, displayName } = props;
+function useTeamDevicesDialog(props: TeamDevicesProps) {
+	const { disabled, onInvite } = props;
 	const [open, setOpen] = useState(false);
 	const review = useTeamDeviceReview(props);
 	const screen = useManagedScreen(props, review);
@@ -370,6 +376,19 @@ export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
 		screen.reset();
 		void screen.load();
 	};
+	const invite =
+		onInvite &&
+		(() => {
+			close();
+			onInvite();
+		});
+	return { open, review, screen, trigger, saving, close, openDialog, invite };
+}
+
+export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
+	const { disabled, displayName } = props;
+	const { open, review, screen, trigger, saving, close, openDialog, invite } =
+		useTeamDevicesDialog(props);
 	return (
 		<>
 			<button
@@ -413,7 +432,12 @@ export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
 							onClick={close}
 						/>
 					</div>
-					<DialogScreen displayName={displayName} review={review} screen={screen} />
+					<DialogScreen
+						displayName={displayName}
+						onInvite={invite}
+						review={review}
+						screen={screen}
+					/>
 				</div>
 			</RadixDialog>
 		</>

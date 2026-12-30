@@ -2,22 +2,19 @@ import { writeFileSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { loadEarlierPeer } from "../../core/src/earlier-peer-stream-test-fixtures.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadPeerOn } from "../../core/src/earlier-peer-stream-test-fixtures.js";
 import { simulatedRelayPairPacing } from "../../core/src/relay-pair-pacing-test-fixtures.js";
 import { relayDeadline } from "../../core/src/relay-peer-client-test-fixtures.js";
-import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
-import { syncOnce } from "../../core/src/sync-pass.js";
 import { promotePeerToNoiseRequired } from "../../core/src/sync-transport-policy.js";
 import { vouchForWorkerGrant } from "./bootstrap-grant-test-fixtures.js";
 import { relaySyncCleanups, relaySyncFixture, titles } from "./relay-sync-test-fixtures.js";
-import { createSyncApp } from "./sync-app.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
-import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
 /**
  * Devices on different encrypted protocols, over real listeners and a real local
- * relay. The earlier device runs this build's code with the earlier wire constants.
+ * relay. All of them run this build's code. A device on another version than this
+ * build's has that version's wire constants underneath.
  */
 const loadPeer = async () => ({
 	createSyncApp: (await import("./sync-app.js")).createSyncApp,
@@ -28,16 +25,11 @@ const loadPeer = async () => ({
 	createRelayPeerClient: (await import("../../core/src/relay-peer-client.js"))
 		.createRelayPeerClient,
 });
-type Peer = Pick<
-	Awaited<ReturnType<typeof loadPeer>>,
-	"createSyncApp" | "createGuardedSyncServer" | "syncOnce"
->;
-const current: Peer = { createSyncApp, createGuardedSyncServer, syncOnce };
-let earlier: Awaited<ReturnType<typeof loadPeer>>;
+type Peer = Awaited<ReturnType<typeof loadPeer>>;
+/** Two versions next to each other. Each group of tests below sets them. */
+let current: Peer;
+let earlier: Peer;
 
-beforeAll(async () => {
-	earlier = await loadEarlierPeer(loadPeer);
-}, 120_000);
 afterEach(async () => {
 	for (const cleanup of relaySyncCleanups.splice(0).reverse()) await cleanup();
 	vi.restoreAllMocks();
@@ -143,68 +135,6 @@ async function expectRetryDelivers(f: Awaited<ReturnType<typeof directFixture>>)
 	for (const side of ["client", "remote"] as const) expect(memories(f, side)).toEqual(BOTH);
 }
 
-it("still syncs two earlier devices with each other, so the refusals below come from the version", async () => {
-	const f = await directFixture();
-	f.serving.version = () => "earlier";
-
-	expect(await f.sync(earlier)).toMatchObject({ ok: true });
-
-	for (const side of ["client", "remote"] as const) expect(memories(f, side)).toEqual(BOTH);
-});
-
-it("sends an earlier listener nothing over direct sync, then delivers once it is updated", async () => {
-	const f = await directFixture();
-	f.serving.version = () => "earlier";
-	const before = [saved(f), authenticationRows(f)];
-
-	const refused = await f.sync(current);
-
-	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-	expect(refused.error).toContain("noise_rejected");
-	expect(f.exchanges).toEqual(["GET /v2/noise -> 400"]);
-	expect([saved(f), authenticationRows(f)]).toEqual(before);
-	await expectRetryDelivers(f);
-});
-
-it("answers an earlier device 426 over direct sync, then delivers once it is updated", async () => {
-	const f = await directFixture();
-	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-	const before = [saved(f), authenticationRows(f)];
-
-	const refused = await f.sync(earlier);
-	await f.sync(earlier);
-
-	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-	expect(refused.error).toContain("status 426");
-	expect(f.exchanges).toEqual(["GET /v1/noise -> 426", "GET /v1/noise -> 426"]);
-	expect([saved(f), authenticationRows(f)]).toEqual(before);
-	// The updated device names the device to update, once.
-	expect(warn.mock.calls.map(([line]) => line)).toEqual([
-		`[sync] device ${f.remote.peerDeviceId} uses an earlier sync protocol. Update codemem on it to resume syncing.`,
-	]);
-	await expectRetryDelivers(f);
-});
-
-it.each([
-	["current", "earlier", "GET /v2/noise -> 400"],
-	["earlier", "current", "GET /v1/noise -> 426"],
-] as const)(
-	"exchanges no memory when the listener changes from %s to %s after the status",
-	async (first, second, refusal) => {
-		const f = await directFixture();
-		f.serving.version = (connection) => (connection === 0 ? first : second);
-		const before = saved(f);
-
-		const result = await f.sync(first === "current" ? current : earlier);
-
-		expect(result.ok).toBe(false);
-		expect(f.exchanges.slice(0, 2)).toEqual([expect.stringMatching(/ -> 101$/), refusal]);
-		expect(f.exchanges.slice(1).every((exchange) => exchange === refusal)).toBe(true);
-		expect(saved(f)).toEqual(before);
-		await expectRetryDelivers(f);
-	},
-);
-
 /** The direct fixture, with the serving device as a seed that must pin its worker from a grant first. */
 async function grantFixture() {
 	const f = await directFixture();
@@ -233,39 +163,6 @@ async function grantFixture() {
 	return { ...f, lookups, pendingGrant, expectGrantRetryDelivers };
 }
 
-it.each([
-	["an updated worker", "an earlier seed", "earlier", "GET /v2/bootstrap-pin -> 404"],
-	["an earlier worker", "an updated seed", "current", "GET /v1/status -> 401"],
-] as const)(
-	"pins nothing when %s holds a grant for %s, then pins and delivers once both are updated",
-	async (_worker, _seed, serving, refusal) => {
-		const f = await grantFixture();
-		f.serving.version = () => serving;
-		const before = [saved(f), authenticationRows(f)];
-
-		const refused = await f.sync(serving === "earlier" ? current : earlier);
-
-		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-		expect(f.exchanges).toEqual([refusal]);
-		expect(f.lookups).toEqual([]);
-		expect(f.pendingGrant()).toBe("grant-1");
-		expect([saved(f), authenticationRows(f)]).toEqual(before);
-		await f.expectGrantRetryDelivers();
-	},
-);
-
-it("keeps a grant pending when the seed is replaced by an earlier one after pinning", async () => {
-	const f = await grantFixture();
-	f.serving.version = (connection) => (connection === 0 ? "current" : "earlier");
-
-	const refused = await f.sync(current);
-
-	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-	expect(f.exchanges).toEqual(["GET /v2/bootstrap-pin -> 200", "GET /v2/noise -> 400"]);
-	expect(f.pendingGrant()).toBe("grant-1");
-	await f.expectGrantRetryDelivers();
-});
-
 /** Two devices paired through the local relay, each with one queued change. */
 async function relayFixture() {
 	const pacing = simulatedRelayPairPacing();
@@ -273,18 +170,18 @@ async function relayFixture() {
 	f.seed("client", "queued-client");
 	f.seed("remote", "queued-remote");
 	/** Puts a serving device on the relay, after the time a device's registrations take to refill. */
-	const serveFrom = async (create?: typeof earlier.createRelayPeerClient) => {
+	const serveFrom = async (peer = current) => {
 		pacing.advance(60_000);
-		const target = f.openTarget(create);
+		const target = f.openTarget(peer.createRelayPeerClient);
 		await target.connect(new AbortController().signal, relayDeadline());
 		return target;
 	};
-	const syncFrom = (peer?: typeof earlier) => {
-		const source = f.relay.client("source", {}, peer?.createRelayPeerClient);
-		const pass = peer?.syncScopedChannelOnce ?? syncScopedChannelOnce;
+	const syncFrom = (peer = current) => {
+		const source = f.relay.client("source", {}, peer.createRelayPeerClient);
 		const connections = source.factory(f.remote.localDeviceId, f.remote.localPublicKey);
 		const factory = { ...connections, open: vi.fn(connections.open) };
-		const run = () => pass({ ...f.options, factory }).finally(() => source.close());
+		const run = () =>
+			peer.syncScopedChannelOnce({ ...f.options, factory }).finally(() => source.close());
 		return { factory, run };
 	};
 	const expectDelivery = async () => {
@@ -295,60 +192,180 @@ async function relayFixture() {
 	return { ...f, serveFrom, syncFrom, expectDelivery };
 }
 
-it("still syncs two earlier devices with each other through the relay", async () => {
-	const f = await relayFixture();
-	await f.serveFrom(earlier.createRelayPeerClient);
+/** How a device on each version asks to be pinned, and what a listener one version ahead answers. */
+const EARLIER_GRANT = { 1: "GET /v1/status -> 401", 2: "GET /v2/bootstrap-pin -> 404" };
 
-	expect(await f.syncFrom(earlier).run()).toMatchObject({ ok: true, opsIn: 1, opsOut: 1 });
-}, 60_000);
+/** Version 2 is current. No device uses version 3 yet. */
+const VERSIONS = [
+	{ now: 2, before: 1 },
+	{ now: 3, before: 2 },
+] as const;
 
-it("sends an earlier device nothing through the relay, then delivers once it is updated", async () => {
-	const f = await relayFixture();
-	const target = await f.serveFrom(earlier.createRelayPeerClient);
-	const before = [saved(f), authenticationRows(f)];
+function loadPeers({ now, before }: (typeof VERSIONS)[number]) {
+	beforeAll(async () => {
+		current = await loadPeerOn(now, loadPeer);
+		earlier = await loadPeerOn(before, loadPeer);
+	}, 120_000);
+}
 
-	const refused = await f.syncFrom().run();
+describe.each(VERSIONS)("version $now and version $before, direct", (versions) => {
+	const { now, before } = versions;
+	loadPeers(versions);
 
-	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-	expect([saved(f), authenticationRows(f)]).toEqual(before);
-	await target.close();
-	await f.serveFrom();
-	await f.expectDelivery();
-}, 60_000);
+	it("still syncs two earlier devices with each other, so the refusals below come from the version", async () => {
+		const f = await directFixture();
+		f.serving.version = () => "earlier";
 
-it("takes nothing from an earlier device through the relay, then syncs once it is updated", async () => {
-	const f = await relayFixture();
-	await f.serveFrom();
-	const before = [saved(f), authenticationRows(f)];
+		expect(await f.sync(earlier)).toMatchObject({ ok: true });
 
-	const refused = await f.syncFrom(earlier).run();
-
-	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-	expect([saved(f), authenticationRows(f)]).toEqual(before);
-	await f.expectDelivery();
-}, 60_000);
-
-it("exchanges no memory when the relay peer is replaced by an earlier one after the status", async () => {
-	const f = await relayFixture();
-	let target = await f.serveFrom();
-	const before = saved(f);
-	const { factory, run } = f.syncFrom();
-	const open = factory.open.getMockImplementation();
-	if (!open) throw new Error("relay factory missing");
-	factory.open.mockImplementation(async (options) => {
-		if (factory.open.mock.calls.length === 2) {
-			await target.close();
-			target = await f.serveFrom(earlier.createRelayPeerClient);
-		}
-		return open(options);
+		for (const side of ["client", "remote"] as const) expect(memories(f, side)).toEqual(BOTH);
 	});
 
-	const result = await run();
+	it("sends an earlier listener nothing over direct sync, then delivers once it is updated", async () => {
+		const f = await directFixture();
+		f.serving.version = () => "earlier";
+		const untouched = [saved(f), authenticationRows(f)];
 
-	expect(factory.open.mock.calls.length).toBeGreaterThanOrEqual(2);
-	expect(result).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
-	expect(saved(f)).toEqual(before);
-	await target.close();
-	await f.serveFrom();
-	await f.expectDelivery();
-}, 60_000);
+		const refused = await f.sync(current);
+
+		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect(refused.error).toContain("noise_rejected");
+		expect(f.exchanges).toEqual([`GET /v${now}/noise -> 400`]);
+		expect([saved(f), authenticationRows(f)]).toEqual(untouched);
+		await expectRetryDelivers(f);
+	});
+
+	it("answers an earlier device 426 over direct sync, then delivers once it is updated", async () => {
+		const f = await directFixture();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const untouched = [saved(f), authenticationRows(f)];
+
+		const refused = await f.sync(earlier);
+		await f.sync(earlier);
+
+		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect(refused.error).toContain("status 426");
+		expect(f.exchanges).toEqual([`GET /v${before}/noise -> 426`, `GET /v${before}/noise -> 426`]);
+		expect([saved(f), authenticationRows(f)]).toEqual(untouched);
+		// The updated device names the device to update, once.
+		expect(warn.mock.calls.map(([line]) => line)).toEqual([
+			`[sync] device ${f.remote.peerDeviceId} uses an earlier sync protocol. Update codemem on it to resume syncing.`,
+		]);
+		await expectRetryDelivers(f);
+	});
+
+	it.each([
+		["current", "earlier", `GET /v${now}/noise -> 400`],
+		["earlier", "current", `GET /v${before}/noise -> 426`],
+	] as const)(
+		"exchanges no memory when the listener changes from %s to %s after the status",
+		async (first, second, refusal) => {
+			const f = await directFixture();
+			f.serving.version = (connection) => (connection === 0 ? first : second);
+			const untouched = saved(f);
+
+			const result = await f.sync(first === "current" ? current : earlier);
+
+			expect(result.ok).toBe(false);
+			expect(f.exchanges.slice(0, 2)).toEqual([expect.stringMatching(/ -> 101$/), refusal]);
+			expect(f.exchanges.slice(1).every((exchange) => exchange === refusal)).toBe(true);
+			expect(saved(f)).toEqual(untouched);
+			await expectRetryDelivers(f);
+		},
+	);
+
+	it.each([
+		["an updated worker", "an earlier seed", "earlier", `GET /v${now}/bootstrap-pin -> 404`],
+		["an earlier worker", "an updated seed", "current", EARLIER_GRANT[before]],
+	] as const)(
+		"pins nothing when %s holds a grant for %s, then pins and delivers once both are updated",
+		async (_worker, _seed, serving, refusal) => {
+			const f = await grantFixture();
+			f.serving.version = () => serving;
+			const untouched = [saved(f), authenticationRows(f)];
+
+			const refused = await f.sync(serving === "earlier" ? current : earlier);
+
+			expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+			expect(f.exchanges).toEqual([refusal]);
+			expect(f.lookups).toEqual([]);
+			expect(f.pendingGrant()).toBe("grant-1");
+			expect([saved(f), authenticationRows(f)]).toEqual(untouched);
+			await f.expectGrantRetryDelivers();
+		},
+	);
+
+	it("keeps a grant pending when the seed is replaced by an earlier one after pinning", async () => {
+		const f = await grantFixture();
+		f.serving.version = (connection) => (connection === 0 ? "current" : "earlier");
+
+		const refused = await f.sync(current);
+
+		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect(f.exchanges).toEqual([`GET /v${now}/bootstrap-pin -> 200`, `GET /v${now}/noise -> 400`]);
+		expect(f.pendingGrant()).toBe("grant-1");
+		await f.expectGrantRetryDelivers();
+	});
+});
+
+describe.each(VERSIONS)("version $now and version $before, over relay", (versions) => {
+	loadPeers(versions);
+
+	it("still syncs two earlier devices with each other through the relay", async () => {
+		const f = await relayFixture();
+		await f.serveFrom(earlier);
+
+		expect(await f.syncFrom(earlier).run()).toMatchObject({ ok: true, opsIn: 1, opsOut: 1 });
+	}, 60_000);
+
+	it("sends an earlier device nothing through the relay, then delivers once it is updated", async () => {
+		const f = await relayFixture();
+		const target = await f.serveFrom(earlier);
+		const untouched = [saved(f), authenticationRows(f)];
+
+		const refused = await f.syncFrom().run();
+
+		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect([saved(f), authenticationRows(f)]).toEqual(untouched);
+		await target.close();
+		await f.serveFrom();
+		await f.expectDelivery();
+	}, 60_000);
+
+	it("takes nothing from an earlier device through the relay, then syncs once it is updated", async () => {
+		const f = await relayFixture();
+		await f.serveFrom();
+		const untouched = [saved(f), authenticationRows(f)];
+
+		const refused = await f.syncFrom(earlier).run();
+
+		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect([saved(f), authenticationRows(f)]).toEqual(untouched);
+		await f.expectDelivery();
+	}, 60_000);
+
+	it("exchanges no memory when the relay peer is replaced by an earlier one after the status", async () => {
+		const f = await relayFixture();
+		let target = await f.serveFrom();
+		const untouched = saved(f);
+		const { factory, run } = f.syncFrom();
+		const open = factory.open.getMockImplementation();
+		if (!open) throw new Error("relay factory missing");
+		factory.open.mockImplementation(async (options) => {
+			if (factory.open.mock.calls.length === 2) {
+				await target.close();
+				target = await f.serveFrom(earlier);
+			}
+			return open(options);
+		});
+
+		const result = await run();
+
+		expect(factory.open.mock.calls.length).toBeGreaterThanOrEqual(2);
+		expect(result).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+		expect(saved(f)).toEqual(untouched);
+		await target.close();
+		await f.serveFrom();
+		await f.expectDelivery();
+	}, 60_000);
+});

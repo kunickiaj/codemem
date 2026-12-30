@@ -93,7 +93,9 @@ async function settle() {
 }
 
 async function click(label: string) {
-	const button = [...mount.querySelectorAll("button")].find((item) => item.textContent === label);
+	const button = [...mount.querySelectorAll("button")].find(
+		(item) => item.textContent === label || item.getAttribute("aria-label") === label,
+	);
 	if (!button) throw new Error(`button missing: ${label}`);
 	await act(async () => {
 		button.click();
@@ -101,9 +103,9 @@ async function click(label: string) {
 	await settle();
 }
 
-async function open() {
+async function open(onInvite?: () => void) {
 	await act(async () => {
-		render(<SharingSpaces />, mount);
+		render(<SharingSpaces onInvite={onInvite} />, mount);
 	});
 	await settle();
 	await click("Change access");
@@ -128,6 +130,84 @@ async function choosePhoneInsteadOfLaptop() {
 	});
 	await click("Review changes");
 }
+
+describe("adding people to a Space", () => {
+	it("identifies the person in the picker and review when someone with the same name has access", async () => {
+		answers[PATH] = () =>
+			Response.json({
+				...ACCESS,
+				people: [
+					{ name: "Alex", shortId: "alex-a", identityId: "alex-already-shared", selected: true },
+					{ name: "Alex", shortId: "alex-b", identityId: "alex-new-share", selected: false },
+				],
+			});
+		await open(vi.fn());
+		await click("Add people");
+		await click("Add Alex (alex-b)");
+
+		expect(mount.querySelector("h3 code")?.textContent).toBe("alex-b");
+		expect(sent[0]?.[1]).toMatchObject({
+			identityIds: ["alex-already-shared", "alex-new-share"],
+		});
+	});
+
+	it("adds a known person through the Space preview and reviewed save", async () => {
+		answers[PATH] = () =>
+			Response.json({
+				...ACCESS,
+				people: [{ ...label("Grace"), identityId: "grace", selected: false }],
+			});
+		await open(vi.fn());
+		await click("Add people");
+		await click("Add");
+		expect(mount.textContent).toContain("Add Grace (id-grace) to this Space");
+		expect(sent).toEqual([
+			[
+				`${PATH}/preview`,
+				expect.objectContaining({ identityIds: ["grace"], deviceIds: ["laptop"] }),
+			],
+		]);
+
+		await click("Save access");
+
+		expect(sent[1]).toEqual([
+			`${PATH}/commit`,
+			expect.objectContaining({
+				identityIds: ["grace"],
+				digest: PREVIEW.digest,
+				projectsDigest: PREVIEW.projectsDigest,
+			}),
+		]);
+	});
+
+	it("opens the invitation fallback from a Space without writing access", async () => {
+		const onInvite = vi.fn();
+		await open(onInvite);
+		await click("Add people");
+		expect(mount.textContent).toContain("No matching people.");
+		expect(mount.textContent).toContain("An invitation is for a Team.");
+		await click("Invite a teammate");
+		expect(onInvite).toHaveBeenCalledOnce();
+		expect(mount.textContent).not.toContain("Access to Team code");
+		expect(sent).toEqual([]);
+	});
+
+	it("blocks a known-person save when the Space preview refuses their device", async () => {
+		answers[PATH] = () =>
+			Response.json({
+				...ACCESS,
+				people: [{ ...label("Grace"), identityId: "grace", selected: false }],
+			});
+		answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, refusedHere: [label("Phone")] });
+		await open(vi.fn());
+		await click("Add people");
+		await click("Add Grace");
+		await click("Save access");
+
+		expect(mount.textContent).toContain("This device refuses to give access to");
+		expect(sent.map(([path]) => path)).toEqual([`${PATH}/preview`]);
+	});
+});
 
 describe("changing who has access to a Space", () => {
 	it("offers no change when this device can't make one", async () => {
