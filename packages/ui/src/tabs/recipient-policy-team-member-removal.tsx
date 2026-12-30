@@ -282,7 +282,7 @@ export function RecipientPolicyTeamMemberRemoval({
 			<button
 				aria-disabled={disabled ? "true" : undefined}
 				aria-label={`Remove a member from ${teamName}`}
-				className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
+				className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24 danger"
 				onClick={() => {
 					if (!disabled) removal.setOpen(true);
 				}}
@@ -509,7 +509,7 @@ function ReviewStep({
 					Back
 				</button>
 				<button
-					className="settings-button sync-dialog-confirm"
+					className="settings-button sync-dialog-confirm danger"
 					disabled={busy || undecided}
 					onClick={() => onRemove(step)}
 					type="button"
@@ -665,7 +665,7 @@ function DoneStep({
 			<div className="modal-footer">
 				{incomplete ? (
 					<button
-						className="settings-button"
+						className="settings-button sync-dialog-confirm"
 						disabled={busy}
 						onClick={() => onCheckAgain(step)}
 						type="button"
@@ -675,7 +675,7 @@ function DoneStep({
 				) : null}
 				{failed > 0 ? (
 					<button
-						className="settings-button"
+						className="settings-button danger"
 						disabled={busy}
 						onClick={() => onRetry(step)}
 						type="button"
@@ -683,12 +683,7 @@ function DoneStep({
 						Retry revoking
 					</button>
 				) : null}
-				<button
-					className="settings-button sync-dialog-confirm"
-					disabled={busy}
-					onClick={onClose}
-					type="button"
-				>
+				<button className="settings-button" disabled={busy} onClick={onClose} type="button">
 					Done
 				</button>
 			</div>

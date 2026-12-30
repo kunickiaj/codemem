@@ -32,6 +32,13 @@ export function ButtonExamples() {
 				<button type="button" className="settings-save" onClick={() => setCount(count + 1)}>
 					Save fixture
 				</button>
+				<button
+					type="button"
+					className="settings-button sync-dialog-confirm danger"
+					onClick={() => setCount(count + 1)}
+				>
+					Remove fixture
+				</button>
 				<button type="button" className="sync-legacy-button" onClick={() => setCount(count + 1)}>
 					Review fixture
 				</button>

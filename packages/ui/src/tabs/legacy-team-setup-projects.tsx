@@ -221,7 +221,7 @@ export function LegacyTeamSetupProjects(props: LegacyTeamSetupProjectsProps) {
 							.filter(Boolean)
 							.join(" ")}
 						aria-disabled={props.blocked ? "true" : undefined}
-						className="settings-button legacy-team-setup-target"
+						className="settings-button legacy-team-setup-target sync-dialog-confirm"
 						onClick={() => {
 							if (!props.blocked) props.onContinue();
 						}}

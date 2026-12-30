@@ -51,7 +51,7 @@ function Fields() {
 					Copy text that appears exactly once in the memory.
 				</span>
 			</label>
-			<button className="settings-button" type="submit">
+			<button className="settings-button settings-save" type="submit">
 				Preview evidence
 			</button>
 		</>

@@ -73,6 +73,10 @@
   --control-hover-bg:     rgba(126, 240, 194, 0.12);
   --control-hover-border: rgba(126, 240, 194, 0.4);
   --control-text:         var(--accent);
+  --primary-bg:           var(--accent);
+  --primary-hover-bg:     var(--accent-hover);
+  --primary-text:         var(--text-inverse);
+  --danger-text:          var(--accent-warm);
 
   /* Toggles */
   --toggle-active-bg:   var(--accent-subtle);

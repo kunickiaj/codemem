@@ -378,7 +378,7 @@ function DeviceRow({
 					<button
 						aria-describedby={actionDescription}
 						aria-disabled={controlsBlocked || !device.actions.remove.enabled ? "true" : undefined}
-						className="settings-button legacy-team-setup-target"
+						className="settings-button legacy-team-setup-target danger"
 						onClick={() => {
 							if (!controlsBlocked && device.actions.remove.enabled) onDecision(device, "removed");
 						}}

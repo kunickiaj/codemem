@@ -114,6 +114,12 @@ function ExactDeltaList({ items, title }: { items: string[]; title: string }) {
 	);
 }
 
+/** Finishing is a removal when all it does is stop legacy default sharing. */
+function finishClassName(onlyRemoves: boolean): string {
+	const name = "settings-button legacy-team-setup-target sync-dialog-confirm";
+	return onlyRemoves ? `${name} danger` : name;
+}
+
 export function LegacyTeamSetupReview({
 	blocked,
 	blockedDescriptionId,
@@ -414,7 +420,7 @@ export function LegacyTeamSetupReview({
 			<button
 				aria-describedby={finishBlockedDescription || undefined}
 				aria-disabled={finishBlocked ? "true" : undefined}
-				className="settings-button legacy-team-setup-target"
+				className={finishClassName(onlyLegacyDefaultCleanup)}
 				onClick={() => {
 					if (!finishBlocked) onFinish(detail);
 				}}

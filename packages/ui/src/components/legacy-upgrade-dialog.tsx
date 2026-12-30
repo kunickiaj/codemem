@@ -117,7 +117,12 @@ function LegacyUpgradeFooter({
 		<div className="modal-footer">
 			<div className="legacy-upgrade-actions">
 				{reviewing ? (
-					<button className="settings-save" id="legacyUpgradeClose" onClick={onClose} type="button">
+					<button
+						className="settings-button"
+						id="legacyUpgradeClose"
+						onClick={onClose}
+						type="button"
+					>
 						Close
 					</button>
 				) : (

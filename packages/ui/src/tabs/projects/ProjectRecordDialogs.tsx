@@ -364,7 +364,7 @@ function PreviewDialog({
 				Cancel
 			</button>
 			<button
-				className="settings-button sync-dialog-confirm"
+				className={`settings-button sync-dialog-confirm${kind === "stop" ? " danger" : ""}`}
 				disabled={busy || held !== null}
 				onClick={() => void apply()}
 				type="button"

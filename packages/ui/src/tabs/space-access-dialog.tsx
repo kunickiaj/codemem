@@ -489,7 +489,7 @@ function AccessChoices({
 				))}
 			</fieldset>
 			<button
-				className="settings-button"
+				className="settings-button sync-dialog-confirm"
 				disabled={flow.busy || undecided}
 				onClick={() => void flow.review(step)}
 				type="button"
@@ -790,7 +790,7 @@ function ReviewChanges({
 					Back
 				</button>
 				<button
-					className="settings-button"
+					className="settings-button sync-dialog-confirm"
 					disabled={flow.busy || unconfirmed || blocked}
 					onClick={() => void flow.save(step, upgraded)}
 					type="button"

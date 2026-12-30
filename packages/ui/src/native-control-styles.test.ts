@@ -306,6 +306,14 @@ describe("shared popup styles", () => {
 		expect(item).not.toContain("overflow: hidden");
 	});
 
+	it("leaves the color of dialog and form danger buttons to the shared danger style", () => {
+		// The light theme's --accent-warm is too pale for button text.
+		expect(html).not.toMatch(/\.peer-actions button\.danger/);
+		expect(html.replace(/\s+/g, " ")).toContain(
+			":is(.settings-button, .settings-save, .sync-dialog-confirm).danger {",
+		);
+	});
+
 	it("mutes disabled danger items and never highlights disabled menu actions", () => {
 		// Arrange: inspect the shipped CSS, including its cascade ordering.
 		const normalized = html.replace(/\s+/g, " ");

@@ -674,6 +674,11 @@ it("ignores an old owner response after leaving and then refreshing Learning", a
 	await act(async () => finish(json({ ...muted, enabledChannels: ["notice"] })));
 	expect(checkbox("Notices").checked).toBe(false);
 });
+async function shownStyled(label: string, style: string) {
+	await shown(label);
+	const button = [...root.querySelectorAll("button")].find((item) => item.textContent === label);
+	expect(button?.classList).toContain(style);
+}
 function press(label: string) {
 	const button = [...root.querySelectorAll("button")].find((item) =>
 		item.textContent?.startsWith(label),
@@ -732,6 +737,9 @@ it("shows feedback on demand and offers deletion but no undo after withdrawal", 
 	expect(root.textContent).not.toContain("Undo rating");
 	await act(async () => press("Delete feedback"));
 	await shown("Confirm deletion");
+	expect(
+		[...root.querySelectorAll("button.danger")].map(({ textContent }) => textContent),
+	).toContain("Confirm deletion");
 	preferences
 		.mockReturnValueOnce(json({ saved: true }))
 		.mockReturnValueOnce(json({ ...current, enabled: false, binding: amended, attempts: [] }));
@@ -1016,7 +1024,7 @@ it.each(["standing_project", "withdraw"])(
 		const summary = await openStanding(json({ ...standing, action }), action);
 		const withdraw = action === "withdraw";
 		const label = withdraw ? "Withdraw standing instruction" : "Confirm standing instruction";
-		await shown(label);
+		await shownStyled(label, withdraw ? "danger" : "settings-save");
 		expect(send.mock.calls.at(-1)?.[0]).toEqual({
 			repositoryIdentity,
 			operation: { kind: "previewStanding", memoryId: 42 },

@@ -265,7 +265,7 @@ function CorrectLesson({ detail, decide }: LessonEdit) {
 					<textarea name="correction" defaultValue={initial} required maxLength={256} />
 				</label>
 				{error && <p role="alert">{error}</p>}
-				<button type="submit" className="settings-button">
+				<button type="submit" className="settings-button settings-save">
 					Save correction
 				</button>
 			</form>
@@ -326,7 +326,7 @@ function NarrowLesson({ detail, decide }: LessonEdit) {
 					</div>
 				</details>
 				{error && <p role="alert">{error}</p>}
-				<button type="submit" className="settings-button">
+				<button type="submit" className="settings-button settings-save">
 					Save scope restriction
 				</button>
 			</form>

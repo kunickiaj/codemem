@@ -226,7 +226,7 @@ export class LearningPreferenceControls {
 							disabled={!!this.write}
 							aria-describedby="comparison-usage"
 						/>
-						<button className="settings-button" type="submit" disabled={!!this.write}>
+						<button className="settings-button settings-save" type="submit" disabled={!!this.write}>
 							Save limit
 						</button>
 					</div>

@@ -123,6 +123,8 @@ describe("removing a member from a Team", () => {
 		expect(dialogText()).toContain("Casey's laptop");
 		const second = document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
 		act(() => second?.click());
+		expect(button("Remove Casey").classList).toContain("danger");
+		expect(button("Back").classList).not.toContain("sync-dialog-confirm");
 		await press("Remove Casey");
 
 		expect(removal.preview).toHaveBeenCalledWith(
@@ -165,6 +167,8 @@ describe("removing a member from a Team", () => {
 
 		expect(dialogText()).toContain("1 invitation couldn't be revoked and can still be used.");
 		expect(dialogText()).toContain("It will at its next coordinator check.");
+		expect(button("Retry revoking").classList).toContain("danger");
+		expect(button("Done").classList).not.toContain("sync-dialog-confirm");
 		await press("Retry revoking");
 
 		expect(removal.retryRevokes).toHaveBeenCalledWith(

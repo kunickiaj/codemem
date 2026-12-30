@@ -209,7 +209,12 @@ function RemoteChoice({ projectName, flow }: { projectName: string; flow: Record
 					value={remote.value}
 				/>
 			</section>
-			<button className="settings-button" disabled={flow.busy} onClick={review} type="button">
+			<button
+				className="settings-button sync-dialog-confirm"
+				disabled={flow.busy}
+				onClick={review}
+				type="button"
+			>
 				{flow.busy ? "Previewing…" : "Preview change"}
 			</button>
 		</>
@@ -248,7 +253,7 @@ function RecordReview({ preview, spaceName, flow }: RecordReviewProps) {
 					Back
 				</button>
 				<button
-					className="settings-button"
+					className="settings-button sync-dialog-confirm"
 					disabled={flow.busy || held !== null}
 					onClick={() => void flow.add(preview)}
 					type="button"

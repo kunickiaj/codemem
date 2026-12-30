@@ -1269,7 +1269,11 @@ function CreatedInvitation({
 					After they accept and sign in, open People and devices on the Team and choose Add people.
 				</p>
 			) : null}
-			<button className="settings-button" onClick={() => void actions.copy()} type="button">
+			<button
+				className="settings-button sync-dialog-confirm"
+				onClick={() => void actions.copy()}
+				type="button"
+			>
 				Copy invitation
 			</button>
 		</div>
@@ -1296,7 +1300,7 @@ function InvitationDialogMessages({
 						The code is already filled in.
 					</p>
 					<button
-						className="settings-button"
+						className="settings-button sync-dialog-confirm"
 						onClick={() => {
 							const code = state.invite.trim();
 							// Close first so the dialog does not cover Devices.

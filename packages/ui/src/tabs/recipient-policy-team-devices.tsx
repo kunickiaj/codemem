@@ -167,7 +167,7 @@ function InlineConfirm({ displayName, review }: { displayName: string; review: T
 			</button>
 			<button
 				aria-busy={busy ? "true" : "false"}
-				className="settings-button sync-dialog-confirm"
+				className={`settings-button sync-dialog-confirm${including ? "" : " danger"}`}
 				disabled={busy}
 				onClick={() => void review.confirm()}
 				type="button"

@@ -246,6 +246,9 @@ it("previews and creates a Team-member invitation with the exact reviewed reques
 		policy_team_id: "team-one",
 		reviewed_onboarding_digest: teamPreview.reviewedOnboardingDigest,
 	});
+	await vi.waitFor(() =>
+		expect(button("Copy invitation", dialog).classList).toContain("sync-dialog-confirm"),
+	);
 });
 
 it("groups worktree names and memory counts when creating a Team invitation", async () => {
