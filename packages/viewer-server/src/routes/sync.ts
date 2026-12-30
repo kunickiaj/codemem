@@ -106,6 +106,7 @@ import {
 	diagnoseStalePeerReceivedRows,
 	directSyncRefusalCode,
 	EXACT_PROJECT_SHARES_PAUSED,
+	effectiveSyncProjectFilters,
 	endSentPerson,
 	ensureDeviceIdentity,
 	entriesWithinLimit,
@@ -3945,37 +3946,6 @@ function parseJsonList(value: unknown): string[] {
 	return value.map((entry) => String(entry ?? "").trim()).filter(Boolean);
 }
 
-function readPeerProjectFilters(
-	store: MemoryStore,
-	peerDeviceId: string,
-): { include: string[]; exclude: string[] } {
-	const globalConfig = readCoordinatorSyncConfig();
-	const row = store.db
-		.prepare(
-			"SELECT projects_include_json, projects_exclude_json FROM sync_peers WHERE peer_device_id = ? LIMIT 1",
-		)
-		.get(peerDeviceId) as
-		| { projects_include_json: string | null; projects_exclude_json: string | null }
-		| undefined;
-	if (!row) {
-		return {
-			include: globalConfig.syncProjectsInclude,
-			exclude: globalConfig.syncProjectsExclude,
-		};
-	}
-	const hasOverride = row.projects_include_json != null || row.projects_exclude_json != null;
-	if (!hasOverride) {
-		return {
-			include: globalConfig.syncProjectsInclude,
-			exclude: globalConfig.syncProjectsExclude,
-		};
-	}
-	return {
-		include: parseJsonList(row.projects_include_json),
-		exclude: parseJsonList(row.projects_exclude_json),
-	};
-}
-
 function currentProjectScope(
 	row: Record<string, unknown>,
 	effective?: { include: string[]; exclude: string[] },
@@ -4741,7 +4711,10 @@ function mapPeerRow(
 		// shorthand that hid scoped sync gaps in 0.32.x.
 		per_scope_sync: perScopeSync,
 		project_scope: {
-			...currentProjectScope(row, readPeerProjectFilters(store, String(row.peer_device_id ?? ""))),
+			...currentProjectScope(
+				row,
+				effectiveSyncProjectFilters(store.db, String(row.peer_device_id ?? "")),
+			),
 		},
 		recent_ops: { in: recentOps.in, out: recentOps.out },
 		scope_rejections: {
@@ -7415,7 +7388,7 @@ function savePeerProjectScope(
 		if (!row) return c.json({ error: "peer not found" }, 404);
 		return c.json({
 			ok: true,
-			project_scope: currentProjectScope(row, readPeerProjectFilters(store, peerDeviceId)),
+			project_scope: currentProjectScope(row, effectiveSyncProjectFilters(store.db, peerDeviceId)),
 		});
 	};
 }

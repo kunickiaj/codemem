@@ -198,25 +198,27 @@ async function expectPublicationGate(
 function testInviterFilterEvidence(
 	fixture: () => { db: InstanceType<typeof Database>; operationId: string },
 ): void {
-	it.each(["other", "   ", null])("reports a provisioning restriction: %j", (restriction) => {
-		const { db, operationId } = fixture();
-		vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", "");
-		vi.stubEnv("CODEMEM_SYNC_PROJECTS_EXCLUDE", "");
-		try {
-			db.exec("UPDATE sync_peers SET projects_include_json='[]', projects_exclude_json='[]'");
-			const plan = () => planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" });
-			expect(plan).not.toThrow();
-			db.prepare(
-				"UPDATE sync_peers SET projects_include_json=? WHERE peer_device_id='owner-proven'",
-			).run(JSON.stringify([restriction]));
-			expect(plan).toThrow("inviter_project_access_ambiguous");
-		} finally {
-			vi.unstubAllEnvs();
-		}
-	});
+	it.each(["other", "   ", " api ", "", null])(
+		"reports a provisioning restriction: %j",
+		(restriction) => {
+			const { db, operationId } = fixture();
+			vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", "");
+			vi.stubEnv("CODEMEM_SYNC_PROJECTS_EXCLUDE", "");
+			try {
+				db.exec("UPDATE sync_peers SET projects_include_json='[]', projects_exclude_json='[]'");
+				const plan = () => planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" });
+				expect(plan).not.toThrow();
+				db.prepare(
+					"UPDATE sync_peers SET projects_include_json=? WHERE peer_device_id='owner-proven'",
+				).run(JSON.stringify([restriction]));
+				expect(plan).toThrow("inviter_project_access_ambiguous");
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
 
-	// Sync falls back to this device's own filters for a pairing with none. This check does not.
-	it("reads only the second inviter's own filters, and none it can't read", () => {
+	it("reads the filters that sync uses for the second inviter, and none it can't read", () => {
 		const { db, operationId } = fixture();
 		vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", "other");
 		vi.stubEnv("CODEMEM_SYNC_PROJECTS_EXCLUDE", undefined);
@@ -227,6 +229,8 @@ function testInviterFilterEvidence(
 			);
 			setFilters.run(null, null);
 			expect(syncProjectAllowed(db, "api", "owner-proven")).toBe(false);
+			expect(plan).toThrow("inviter_project_access_ambiguous");
+			vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", "api");
 			expect(plan).not.toThrow();
 
 			setFilters.run("not a list", null);
