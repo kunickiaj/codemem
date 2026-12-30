@@ -10,7 +10,8 @@
 
 - `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
 - Codemem now sends a coordinator admin secret only to the address it belongs to, for the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with `--remote-url`. An existing setup keeps working: the secret is recorded for the saved address. A secret typed with `--admin-secret` isn't checked. See the [deployment guide](docs/coordinator-deployment.md).
-  - With a secret and no coordinator address saved or in `CODEMEM_SYNC_COORDINATOR_URL`, admin requests are refused. Run `codemem sync connect <address>`.
+  - A saved secret goes only to the saved `sync_coordinator_url`. A secret from the environment goes to `CODEMEM_SYNC_COORDINATOR_URL` when that is set, and otherwise to the saved address. If `CODEMEM_SYNC_COORDINATOR_URL` names another address than the one saved with your secret, set `sync_coordinator_url` to it.
+  - A saved secret with no saved address isn't sent. Set `sync_coordinator_url` in the config.
   - After accepting an invitation to a new address, run `codemem sync connect <address>` before using an admin secret with it. An address accepted by invitation before this version can't be told apart.
   - If your coordinator moves and keeps its secret, remove `sync_coordinator_admin_secret_bindings` from the config.
 

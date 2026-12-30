@@ -22,6 +22,7 @@ const URL_VARIABLE = "CODEMEM_SYNC_COORDINATOR_URL";
 export type AdminSecretRefusal =
 	| "other_address"
 	| "invited_address"
+	| "unconfirmed_address"
 	| "no_address"
 	| "record_unreadable";
 
@@ -29,8 +30,10 @@ const REFUSAL_MESSAGES: Record<AdminSecretRefusal, string> = {
 	other_address: `The coordinator admin secret belongs to another coordinator address, so codemem didn't send it. If the coordinator moved, remove ${ADMIN_SECRET_BINDINGS_KEY} from the codemem config.`,
 	invited_address:
 		"The coordinator address came from an invitation, so codemem didn't send the admin secret to it. If the secret belongs to that coordinator, run codemem sync connect with that address.",
+	unconfirmed_address:
+		"Codemem didn't send the coordinator admin secret, because it isn't set up for this address. A saved secret is used with the saved sync_coordinator_url. A secret from CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is used with CODEMEM_SYNC_COORDINATOR_URL when that is set, and otherwise with the saved address. If the secret belongs to this address, make that setting name it.",
 	no_address:
-		"No coordinator address is saved, so codemem didn't send the admin secret. Run codemem sync connect with your coordinator's address.",
+		"No coordinator address is saved for the admin secret, so codemem didn't send it. Set sync_coordinator_url in the codemem config to your coordinator's address.",
 	record_unreadable: `Codemem couldn't read which address the admin secret belongs to, so it didn't send it. Fix the codemem config, or remove ${ADMIN_SECRET_BINDINGS_KEY} from it.`,
 };
 
@@ -139,17 +142,23 @@ function heldSecrets(config: Config): string[] {
 }
 
 /**
- * The addresses a new record may name: the one in the environment and the saved one. A saved
- * address that only an invitation named doesn't count.
+ * The one address that a first record for `secret` may name, which comes from where the secret
+ * comes from. A secret in the environment goes with the address there, or with the saved one. A
+ * saved secret goes only with the saved one. A saved address that only an invitation named
+ * doesn't count.
  */
-function chosenAddresses(config: Config): { chosen: string[]; invited: string[] } {
-	const fromVariable = normalizedCoordinatorId(text(process.env[URL_VARIABLE]));
+function firstAddressFor(
+	config: Config,
+	secret: string,
+): { address: string | null; invited: string | null } {
+	if (secret === text(process.env[SECRET_VARIABLE])) {
+		const fromVariable = normalizedCoordinatorId(text(process.env[URL_VARIABLE]));
+		if (fromVariable) return { address: fromVariable, invited: null };
+	}
 	const saved = normalizedCoordinatorId(text(config.sync_coordinator_url));
 	const mark = config[INVITED_COORDINATOR_URL_KEY];
 	const marked = mark !== undefined && (typeof mark !== "string" || mark === saved);
-	const chosen = [fromVariable, marked ? null : saved].filter((url) => url !== null);
-	const invited = marked && saved ? [saved] : [];
-	return { chosen, invited };
+	return marked ? { address: null, invited: saved } : { address: saved, invited: null };
 }
 
 /** Whether a request to `requestUrl` is an admin request to the coordinator at `address`. */
@@ -191,8 +200,8 @@ function allowedByRecord(config: Config, requestUrl: string, secret: string): bo
 }
 
 /**
- * Throws unless `secret` may go to `requestUrl`. The first request records the chosen address
- * for a secret that has none.
+ * Throws unless `secret` may go to `requestUrl`. A secret without a record is recorded by the
+ * first request to the address that goes with it.
  */
 export function assertAdminSecretAddress(requestUrl: string, secret: string): void {
 	const value = secret.trim();
@@ -200,26 +209,25 @@ export function assertAdminSecretAddress(requestUrl: string, secret: string): vo
 	const config = readConfig();
 	if (allowedByRecord(config, requestUrl, value)) return;
 	if (!loaded.has(loadedKey(value)) && !heldSecrets(config).includes(value)) return;
-	const { chosen, invited } = chosenAddresses(config);
-	const address = chosen.find((url) => goesTo(requestUrl, url));
-	if (address) {
+	const { address, invited } = firstAddressFor(config, value);
+	if (address && goesTo(requestUrl, address)) {
 		record(value, address);
 		// Another process may have recorded a different address first.
 		allowedByRecord(readConfig(), requestUrl, value);
 		return;
 	}
-	if (invited.some((url) => goesTo(requestUrl, url)))
-		throw new AdminSecretAddressError("invited_address");
-	throw new AdminSecretAddressError(chosen.length === 0 ? "no_address" : "other_address");
+	if (invited && goesTo(requestUrl, invited)) throw new AdminSecretAddressError("invited_address");
+	throw new AdminSecretAddressError(address || invited ? "unconfirmed_address" : "no_address");
 }
 
 /** Records the secrets a service starts with, before anything can change the saved address. */
 export function recordAdminSecretAddressAtStart(): void {
 	try {
 		const config = readConfig();
-		const address = chosenAddresses(config).chosen[0];
-		if (!address) return;
-		for (const secret of heldSecrets(config)) record(secret, address);
+		for (const secret of heldSecrets(config)) {
+			const { address } = firstAddressFor(config, secret);
+			if (address) record(secret, address);
+		}
 	} catch {
 		// An unreadable config is refused when a request is made.
 	}
@@ -228,12 +236,13 @@ export function recordAdminSecretAddressAtStart(): void {
 /** The records with the current secrets added for the address that is about to be replaced. */
 function recordsBeforeChange(config: Config): unknown {
 	const bindings = bindingsIn(config);
-	// The address in use: the environment's comes before the saved one, which it overrides.
-	const previous = chosenAddresses(config).chosen[0];
-	if (!bindings || !previous) return config[ADMIN_SECRET_BINDINGS_KEY];
+	if (!bindings) return config[ADMIN_SECRET_BINDINGS_KEY];
 	const added = heldSecrets(config)
 		.filter((secret) => !bindingFor(bindings, secret))
-		.map((secret) => newBinding(secret, previous));
+		.flatMap((secret) => {
+			const { address } = firstAddressFor(config, secret);
+			return address ? [newBinding(secret, address)] : [];
+		});
 	const all = [...bindings, ...added];
 	return all.length > 0 ? all : undefined;
 }

@@ -256,11 +256,18 @@ An admin secret belongs to one coordinator address, and codemem sends it nowhere
 the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with
 `--remote-url`. A secret that you type with `--admin-secret` goes where you point it.
 
-Codemem records the address as a salted hash of the secret in
-`sync_coordinator_admin_secret_bindings`: when the service starts, when codemem is about to change
-the saved address, and otherwise on the first admin request. The address is the saved one, or
-`CODEMEM_SYNC_COORDINATOR_URL`. With neither, admin requests are refused. If your coordinator moves to
-another address and keeps its secret, remove `sync_coordinator_admin_secret_bindings` from the config.
+Which address depends on where the secret is:
+
+- A secret in the config goes to the saved `sync_coordinator_url`.
+- A secret in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` goes to `CODEMEM_SYNC_COORDINATOR_URL` when that
+  is set, and otherwise to the saved address.
+
+Requests to any other address are refused. To use a saved secret with the address in the variable, set
+`sync_coordinator_url` in the config to that address. Codemem then records the address as a salted hash
+of the secret in `sync_coordinator_admin_secret_bindings`: when the service starts, when codemem is
+about to change the saved address, and otherwise on the first admin request. If your coordinator moves
+to another address and keeps its secret, remove `sync_coordinator_admin_secret_bindings` from the
+config.
 
 An address that only an invitation saved doesn't count. To use an admin secret with it, run
 `codemem sync connect <address>` with that address. Codemem can't tell this for an address that an

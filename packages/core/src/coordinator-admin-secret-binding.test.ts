@@ -263,7 +263,7 @@ it("accepts the address that the environment sets", async () => {
 it("refuses another destination for a saved secret that has no record yet", async () => {
 	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
 
-	await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+	await expect(send(OTHER)).rejects.toThrow("isn't set up for this address");
 
 	expect(sent()).toEqual([]);
 });
@@ -317,7 +317,7 @@ it.each([`${HOME}/v1/tenant`, `${HOME}/v1/admin/tenant`])(
 it("checks a number that the config holds as the secret", async () => {
 	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: 12345 });
 
-	await expect(send(OTHER, "12345")).rejects.toThrow("belongs to another coordinator address");
+	await expect(send(OTHER, "12345")).rejects.toThrow("isn't set up for this address");
 
 	expect(sent()).toEqual([]);
 });
@@ -344,7 +344,7 @@ it.each([
 	// Another process saves an address, which removes the secret before anything recorded it.
 	save({ sync_coordinator_url: HOME });
 
-	await expect(send(OTHER, secret)).rejects.toThrow("belongs to another coordinator address");
+	await expect(send(OTHER, secret)).rejects.toThrow("isn't set up for this address");
 
 	expect(sent()).toEqual([]);
 });
@@ -419,7 +419,7 @@ it("reads the address from the config file that the command was given", async ()
 	);
 	useAdminSecretConfig(given);
 
-	await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+	await expect(send(OTHER)).rejects.toThrow("isn't set up for this address");
 	await send(HOME);
 
 	expect(JSON.parse(readFileSync(given, "utf8"))[ADMIN_SECRET_BINDINGS_KEY]).toHaveLength(1);
@@ -431,4 +431,79 @@ it("never follows a redirect with the secret", async () => {
 	await send(HOME);
 
 	expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("error");
+});
+
+// Saved address HOME. `variable` is CODEMEM_SYNC_COORDINATOR_URL and `record` an earlier first use.
+it.each`
+	secret           | variable     | request  | record   | sends
+	${"saved"}       | ${undefined} | ${HOME}  | ${false} | ${true}
+	${"saved"}       | ${undefined} | ${OTHER} | ${false} | ${false}
+	${"saved"}       | ${HOME}      | ${HOME}  | ${false} | ${true}
+	${"saved"}       | ${HOME}      | ${OTHER} | ${false} | ${false}
+	${"saved"}       | ${OTHER}     | ${HOME}  | ${false} | ${true}
+	${"saved"}       | ${OTHER}     | ${OTHER} | ${false} | ${false}
+	${"saved"}       | ${undefined} | ${HOME}  | ${true}  | ${true}
+	${"saved"}       | ${undefined} | ${OTHER} | ${true}  | ${false}
+	${"saved"}       | ${HOME}      | ${HOME}  | ${true}  | ${true}
+	${"saved"}       | ${HOME}      | ${OTHER} | ${true}  | ${false}
+	${"saved"}       | ${OTHER}     | ${HOME}  | ${true}  | ${true}
+	${"saved"}       | ${OTHER}     | ${OTHER} | ${true}  | ${false}
+	${"environment"} | ${undefined} | ${HOME}  | ${false} | ${true}
+	${"environment"} | ${undefined} | ${OTHER} | ${false} | ${false}
+	${"environment"} | ${HOME}      | ${HOME}  | ${false} | ${true}
+	${"environment"} | ${HOME}      | ${OTHER} | ${false} | ${false}
+	${"environment"} | ${OTHER}     | ${HOME}  | ${false} | ${false}
+	${"environment"} | ${OTHER}     | ${OTHER} | ${false} | ${true}
+	${"environment"} | ${undefined} | ${HOME}  | ${true}  | ${true}
+	${"environment"} | ${undefined} | ${OTHER} | ${true}  | ${false}
+	${"environment"} | ${HOME}      | ${HOME}  | ${true}  | ${true}
+	${"environment"} | ${HOME}      | ${OTHER} | ${true}  | ${false}
+	${"environment"} | ${OTHER}     | ${HOME}  | ${true}  | ${true}
+	${"environment"} | ${OTHER}     | ${OTHER} | ${true}  | ${false}
+`(
+	"$secret secret, variable $variable, to $request, recorded $record: sends $sends",
+	async ({ secret, variable, request, record, sends }) => {
+		const value = `${secret}-table-secret`;
+		const stored = secret === "saved" ? { sync_coordinator_admin_secret: value } : {};
+		save({ sync_coordinator_url: HOME, ...stored });
+		if (secret === "environment") serviceHasSecret(value);
+		else vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+		if (record) await send(HOME, value);
+		const before = saved()[ADMIN_SECRET_BINDINGS_KEY];
+		fetchMock.mockClear();
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", variable);
+
+		const outcome = await send(request, value).then(
+			() => true,
+			() => false,
+		);
+
+		expect(outcome).toBe(sends);
+		expect(sent()).toHaveLength(sends ? 1 : 0);
+		if (!sends) expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toEqual(before);
+	},
+);
+
+it("lets the user confirm the variable's address for a saved secret by saving it", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", OTHER);
+	recordAdminSecretAddressAtStart();
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toEqual([expect.objectContaining({ url: HOME })]);
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+	await expect(send(OTHER)).rejects.toThrow("make that setting name it");
+
+	save({ ...saved(), sync_coordinator_url: OTHER });
+	await send(OTHER);
+
+	expect(sent()).toEqual([`${OTHER}/v1/admin/groups`]);
+});
+
+it("records nothing at start for a saved secret without a saved address", () => {
+	save({ sync_coordinator_admin_secret: SECRET });
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", HOME);
+
+	recordAdminSecretAddressAtStart();
+
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toBeUndefined();
 });
