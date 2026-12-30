@@ -2117,6 +2117,8 @@
       }
       .team-access-review { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); overflow-wrap: anywhere; }
       .team-access-review :is(h3, h4, p, fieldset) { margin: 0; }
+      /* The review heading receives focus for announcement, but is not a tab stop. */
+      .team-access-review > h3[tabindex="-1"]:focus { outline: none; }
       .team-access-review section { display: grid; gap: var(--sp-1); }
       .team-access-review fieldset { display: grid; gap: var(--sp-2); min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
       .team-access-review [role="alert"] { display: grid; gap: var(--sp-2); justify-items: start; }
