@@ -276,8 +276,9 @@ down first, and enter them again before any other device reaches the coordinator
      Check from another network that its address no longer answers.
    - A self-hosted coordinator: stop it, and stop the tunnel or proxy in front of it.
 2. [Back up](#back-up-the-database) the current database too. Compare it with the backup that you want to restore, and
-   list every decision since then that the table in step 5 names. When the current database can't be trusted or read, use
-   other records, such as the admins' notes.
+   list every decision since then that the table in step 5 names, and every Google account that a person unlinked. Run
+   the statements of step 6 on both databases, and compare what they print. When the current database can't be trusted or
+   read, use other records, such as the admins' notes, and ask every person whether they unlinked an account.
 3. Restore the database.
    - On Cloudflare, `wrangler d1 time-travel restore codemem-coordinator --timestamp=<time>` overwrites the database in
      place. It reaches back 30 days on the paid plan and 7 days on the free plan. It prints a bookmark that undoes the
@@ -322,8 +323,8 @@ down first, and enter them again before any other device reaches the coordinator
 
    | Decision | Command |
    |---|---|
-   | Block | `codemem coordinator device revoke <group> <device>` |
-   | Removal from a group | On the coordinator's own machine, `codemem coordinator device remove <group> <device>`. For a Worker, turn the device off now as in the next row, and use **Remove device** in the Viewer after step 7 |
+   | Block, on a Worker | `codemem coordinator device revoke <group> <device>`. A coordinator that runs with `codemem coordinator serve` can't store blocks, so it has none to enter again |
+   | Removal from a group | `codemem coordinator device remove <group> <device>`, for each group |
    | Device turned off | `codemem coordinator device disable <group> <device>` |
    | Person removed from a Team | `codemem coordinator team remove-person <team> <person>` |
    | Device excluded from a Team | `codemem coordinator team exclude <team> <device>` |
@@ -341,18 +342,26 @@ down first, and enter them again before any other device reaches the coordinator
    as this person. Only the person can unlink it, on one of their own devices. Let only that person's network reach the
    coordinator, and ask them to unlink it. If that isn't possible, leave the coordinator unreachable.
 6. Compare the result with your list. Run these statements like those in step 4, so that they read the restored database
-   itself:
+   itself. Leave out a table that the database doesn't have:
 
    ```sql
    SELECT group_id, archived_at FROM groups;
    SELECT group_id, device_id, enabled FROM enrolled_devices;
    SELECT group_id, scope_id, status FROM coordinator_scopes;
    SELECT scope_id, device_id FROM coordinator_scope_memberships WHERE status = 'active';
+   SELECT subject_kind, subject_value FROM coordinator_device_revocations;
+   SELECT scope_id, kind, subject_id FROM coordinator_space_audience_entries;
+   SELECT scope_id, device_id FROM coordinator_space_device_denials;
+   SELECT team_id, device_id, decision FROM coordinator_team_device_choices;
+   SELECT team_id, identity_id FROM coordinator_team_member_removals;
    SELECT scope_id, project_name FROM coordinator_project_spaces;
    SELECT identity_id, link_id FROM coordinator_auth_account_links WHERE revoked_at_ms IS NULL;
    ```
 
-   When a decision is missing and can't be entered, leave the coordinator unreachable.
+   Check each blocked device and each unlinked account by name. A block has to be in
+   `coordinator_device_revocations`, and an unlinked account must not be in `coordinator_auth_account_links`. When a
+   decision is missing and can't be entered, or when nobody can tell which accounts were unlinked, leave the coordinator
+   unreachable.
 7. Make the coordinator reachable again.
 8. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
    the device that it's about out of the Space. To add it back is a separate decision, see
