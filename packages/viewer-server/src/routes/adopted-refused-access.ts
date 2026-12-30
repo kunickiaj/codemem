@@ -26,6 +26,7 @@ export function adoptedRefusedAccessRoutes(
 				device: entry.deviceName,
 				space: entry.spaceLabel,
 				why: refusedAccessReasonText(entry.reason),
+				through: entry.through ?? null,
 				command: entry.command,
 				instead: entry.instead,
 			})),
