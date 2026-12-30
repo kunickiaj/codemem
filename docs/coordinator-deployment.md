@@ -262,7 +262,8 @@ Which address depends on where the secret is:
 - A secret in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` goes to `CODEMEM_SYNC_COORDINATOR_URL` when that
   is set, and otherwise to the saved address.
 
-Requests to any other address are refused. To use a saved secret with the address in the variable, set
+Requests to any other address are refused. When the config and the variable hold the same secret, it goes
+to both addresses. A coordinator address with a query or a fragment gets no admin secret. To use a saved secret with the address in the variable, set
 `sync_coordinator_url` in the config to that address. Codemem then records the address as a salted hash
 of the secret in `sync_coordinator_admin_secret_bindings`: when the service starts, when codemem is
 about to change the saved address, and otherwise on the first admin request. If your coordinator moves

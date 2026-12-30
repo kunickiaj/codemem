@@ -244,7 +244,7 @@ it("sends nothing while no address is saved, and records nothing", async () => {
 	save({});
 	serviceHasSecret();
 
-	await expect(send(HOME)).rejects.toThrow("No coordinator address is saved");
+	await expect(send(HOME)).rejects.toThrow("No usable coordinator address is saved");
 
 	expect(sent()).toEqual([]);
 	expect(saved()).toEqual({});
@@ -329,6 +329,59 @@ it.each([`${HOME}/base?x=`, `${HOME}/base#x`])(
 	},
 );
 
+it("never records a secret that left the config, also for the newly saved address", async () => {
+	save({ sync_coordinator_admin_secret: SECRET });
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	coordinatorRemoteTarget();
+	// `sync connect OTHER` while the command waits, aimed at OTHER with `--remote-url`.
+	save(withCoordinatorAddress(saved(), OTHER).config);
+
+	await expect(send(OTHER)).rejects.toThrow("codemem didn't send");
+
+	expect(sent()).toEqual([]);
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toBeUndefined();
+});
+
+it("doesn't send when the secret leaves the config before it can be recorded", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	coordinatorRemoteTarget();
+	const actual =
+		await vi.importActual<typeof import("./observer-config.js")>("./observer-config.js");
+	vi.mocked(mutateCodememConfigFile).mockImplementationOnce((mutator, path, options) => {
+		save({ sync_coordinator_url: HOME });
+		return actual.mutateCodememConfigFile(mutator, path, options);
+	});
+
+	await expect(send(HOME)).rejects.toThrow("codemem didn't send");
+
+	expect(sent()).toEqual([]);
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toBeUndefined();
+});
+
+describe("one value saved for HOME and set in the environment for OTHER", () => {
+	beforeEach(() => {
+		save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+		serviceHasSecret();
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", OTHER);
+	});
+
+	it.each([
+		["a service starts", () => recordAdminSecretAddressAtStart()],
+		["codemem changes the saved address", () => setAddress("https://third.example.test")],
+		["its first request", () => send(HOME)],
+	])("works at both addresses, and no other, after %s", async (_when, first) => {
+		await first();
+		fetchMock.mockClear();
+
+		await send(HOME);
+		await send(OTHER);
+		await expect(send("https://third.example.test")).rejects.toThrow("codemem didn't send");
+
+		expect(sent()).toEqual([`${HOME}/v1/admin/groups`, `${OTHER}/v1/admin/groups`]);
+	});
+});
+
 it("checks a number that the config holds as the secret", async () => {
 	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: 12345 });
 
@@ -359,7 +412,7 @@ it.each([
 	// Another process saves an address, which removes the secret before anything recorded it.
 	save({ sync_coordinator_url: HOME });
 
-	await expect(send(OTHER, secret)).rejects.toThrow("isn't set up for this address");
+	await expect(send(OTHER, secret)).rejects.toThrow("codemem didn't send");
 
 	expect(sent()).toEqual([]);
 });

@@ -119,8 +119,9 @@ function bindingsIn(config: Config): Binding[] | null {
 	return Array.isArray(value) && value.every(isBinding) ? value : null;
 }
 
-function bindingFor(bindings: Binding[], secret: string): Binding | undefined {
-	return bindings.find((entry) => {
+/** Every entry for `secret`. There is more than one only when two settings held it at once. */
+function bindingsFor(bindings: Binding[], secret: string): Binding[] {
+	return bindings.filter((entry) => {
 		const expected = Buffer.from(entry.hash, "hex");
 		const actual = Buffer.from(hashSecret(secret, entry.salt), "hex");
 		return expected.length === actual.length && timingSafeEqual(expected, actual);
@@ -148,23 +149,34 @@ function usableAddress(value: unknown): string | null {
 }
 
 /**
- * The one address that a first record for `secret` may name, which comes from where the secret
- * comes from. A secret in the environment goes with the address there, or with the saved one. A
- * saved secret goes only with the saved one. A saved address that only an invitation named
- * doesn't count.
+ * The addresses that the current settings pair with `secret`, which a first record may name. A
+ * secret in the environment goes with the address there, or with the saved one. A saved secret
+ * goes only with the saved one. The same value in both places has both pairings. A saved address
+ * that only an invitation named doesn't count. A secret that is in neither place has none.
  */
-function firstAddressFor(
+function addressesFor(
 	config: Config,
 	secret: string,
-): { address: string | null; invited: string | null } {
-	if (secret === text(process.env[SECRET_VARIABLE])) {
-		const fromVariable = usableAddress(process.env[URL_VARIABLE]);
-		if (fromVariable) return { address: fromVariable, invited: null };
-	}
+): { paired: string[]; invited: string | null } {
 	const saved = usableAddress(config.sync_coordinator_url);
 	const mark = config[INVITED_COORDINATOR_URL_KEY];
 	const marked = mark !== undefined && (typeof mark !== "string" || mark === saved);
-	return marked ? { address: null, invited: saved } : { address: saved, invited: null };
+	const usedSaved = marked ? null : saved;
+	const paired: (string | null)[] = [];
+	let fromSaved = false;
+	if (secret === String(process.env[SECRET_VARIABLE] ?? "").trim()) {
+		const fromVariable = usableAddress(process.env[URL_VARIABLE]);
+		paired.push(fromVariable ?? usedSaved);
+		fromSaved = !fromVariable;
+	}
+	if (secret === String(config.sync_coordinator_admin_secret ?? "").trim()) {
+		paired.push(usedSaved);
+		fromSaved = true;
+	}
+	return {
+		paired: [...new Set(paired.filter((url) => url !== null))],
+		invited: fromSaved && marked ? saved : null,
+	};
 }
 
 /** Whether a request to `requestUrl` is an admin request to the coordinator at `address`. */
@@ -189,27 +201,42 @@ function readConfig(): Config {
 	return outcome.data;
 }
 
-/** Saves a first record. When the config can't be written, the next request checks again. */
-function record(secret: string, url: string): void {
+/**
+ * Saves the first records for a secret, from the settings as they are under the config lock. When
+ * the config can't be written, the next request checks again.
+ */
+function record(secret: string): void {
 	try {
 		mutateCodememConfigFile((current) => {
 			const bindings = bindingsIn(current);
-			if (!bindings || bindingFor(bindings, secret)) return undefined;
-			return { ...current, [ADMIN_SECRET_BINDINGS_KEY]: [...bindings, newBinding(secret, url)] };
+			if (!bindings || bindingsFor(bindings, secret).length > 0) return undefined;
+			const added = addressesFor(current, secret).paired.map((url) => newBinding(secret, url));
+			if (added.length === 0) return undefined;
+			return { ...current, [ADMIN_SECRET_BINDINGS_KEY]: [...bindings, ...added] };
 		}, configInUse);
 	} catch {
-		// The secret still goes only to the address the user chose.
+		// The secret still goes only to an address that the settings pair with it.
 	}
 }
 
-/** Whether the secret has a record. Throws when the record doesn't allow `requestUrl`. */
+/** Whether the secret has a record. Throws when no record allows `requestUrl`. */
 function allowedByRecord(config: Config, requestUrl: string, secret: string): boolean {
 	const bindings = bindingsIn(config);
 	if (!bindings) throw new AdminSecretAddressError("record_unreadable");
-	const bound = bindingFor(bindings, secret);
-	if (!bound) return false;
-	if (!goesTo(requestUrl, bound.url)) throw new AdminSecretAddressError("other_address");
+	const bound = bindingsFor(bindings, secret);
+	if (bound.length === 0) return false;
+	if (!bound.some((entry) => goesTo(requestUrl, entry.url)))
+		throw new AdminSecretAddressError("other_address");
 	return true;
+}
+
+/** Throws unless the settings pair `secret` with the address that `requestUrl` goes to. */
+function assertPaired(config: Config, requestUrl: string, secret: string): void {
+	const { paired, invited } = addressesFor(config, secret);
+	if (paired.some((url) => goesTo(requestUrl, url))) return;
+	if (invited && goesTo(requestUrl, invited)) throw new AdminSecretAddressError("invited_address");
+	const known = paired.length > 0 || invited !== null;
+	throw new AdminSecretAddressError(known ? "unconfirmed_address" : "no_address");
 }
 
 /**
@@ -222,25 +249,17 @@ export function assertAdminSecretAddress(requestUrl: string, secret: string): vo
 	const config = readConfig();
 	if (allowedByRecord(config, requestUrl, value)) return;
 	if (!loaded.has(loadedKey(value)) && !heldSecrets(config).includes(value)) return;
-	const { address, invited } = firstAddressFor(config, value);
-	if (address && goesTo(requestUrl, address)) {
-		record(value, address);
-		// Another process may have recorded a different address first.
-		allowedByRecord(readConfig(), requestUrl, value);
-		return;
-	}
-	if (invited && goesTo(requestUrl, invited)) throw new AdminSecretAddressError("invited_address");
-	throw new AdminSecretAddressError(address || invited ? "unconfirmed_address" : "no_address");
+	assertPaired(config, requestUrl, value);
+	record(value);
+	// The settings or the record may have changed before the lock was taken.
+	const after = readConfig();
+	if (!allowedByRecord(after, requestUrl, value)) assertPaired(after, requestUrl, value);
 }
 
 /** Records the secrets a service starts with, before anything can change the saved address. */
 export function recordAdminSecretAddressAtStart(): void {
 	try {
-		const config = readConfig();
-		for (const secret of heldSecrets(config)) {
-			const { address } = firstAddressFor(config, secret);
-			if (address) record(secret, address);
-		}
+		for (const secret of heldSecrets(readConfig())) record(secret);
 	} catch {
 		// An unreadable config is refused when a request is made.
 	}
@@ -251,11 +270,8 @@ function recordsBeforeChange(config: Config): unknown {
 	const bindings = bindingsIn(config);
 	if (!bindings) return config[ADMIN_SECRET_BINDINGS_KEY];
 	const added = heldSecrets(config)
-		.filter((secret) => !bindingFor(bindings, secret))
-		.flatMap((secret) => {
-			const { address } = firstAddressFor(config, secret);
-			return address ? [newBinding(secret, address)] : [];
-		});
+		.filter((secret) => bindingsFor(bindings, secret).length === 0)
+		.flatMap((secret) => addressesFor(config, secret).paired.map((url) => newBinding(secret, url)));
 	const all = [...bindings, ...added];
 	return all.length > 0 ? all : undefined;
 }
