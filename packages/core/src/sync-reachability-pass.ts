@@ -19,10 +19,13 @@ import {
 } from "./sync-pass.js";
 import { PeerTransportRefused, peerTransportExecutorFor } from "./sync-peer-transport.js";
 import { recordSyncTransferObservation } from "./sync-transfer-activity.js";
+import { dropUnsharedScopeErrors } from "./sync-transfer-scope-settle.js";
 
 export interface SyncReachabilityOptions {
 	/** One explicitly authorized Space for relay fallback. Direct sync retains its existing scope behavior. */
 	readonly scopeId: string;
+	/** Every Space the relay serves for this device. `scopeId` rotates through them. */
+	readonly servedScopeIds?: readonly string[];
 	readonly logicalOrigin: string;
 	readonly relay?: RelayPeerClient;
 	readonly signal?: AbortSignal;
@@ -306,6 +309,7 @@ async function relayPass(
 		db,
 		peerDeviceId,
 		scopeId: reachability.scopeId,
+		servedScopeIds: reachability.servedScopeIds,
 		logicalOrigin: reachability.logicalOrigin,
 		factory: reachability.relay.factory(peerDeviceId, peerPublicKey),
 		keysDir: options.keysDir,
@@ -421,6 +425,7 @@ export async function runReachableSyncPass(
 	addresses: string[],
 	options: SyncPassOptions,
 ): Promise<SyncResult> {
+	dropUnsharedScopeErrors(db, peerDeviceId);
 	const reachability = options.reachability;
 	if (!reachability) return syncOnce(db, peerDeviceId, addresses, options);
 	let active = activePeers.get(db);

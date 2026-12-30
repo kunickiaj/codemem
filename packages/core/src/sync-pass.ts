@@ -1019,6 +1019,9 @@ async function runScopedSync(
 		results.push(scopeResult);
 		if (!scopeResult.ok)
 			recordSyncTransferObservation(db, options.peerDeviceId, "receive", {
+				scopeId: scope.scope_id,
+				pairingInstanceId: options.pairingInstanceId,
+				pinnedFingerprint: options.pinnedFingerprint,
 				errorCode: scopeReceiveFailure(scopeResult),
 			});
 		if (scopeResult.ok) totalOpsIn += scopeResult.opsIn;
@@ -2206,7 +2209,12 @@ type PeerResetBoundary = NonNullable<ReturnType<typeof parsePeerResetBoundary>>;
 function scopedInboundOptions(options: ScopedPeerPullOptions) {
 	const { peerDeviceId, pinnedFingerprint } = options;
 	return {
-		...RECEIVE_WINDOW_OPTIONS,
+		activityOptions: {
+			preserveError: true,
+			scopeId: options.scope.scope_id,
+			pairingInstanceId: options.pairingInstanceId,
+			pinnedFingerprint,
+		},
 		activityPeerDeviceId: peerDeviceId,
 		inboundScopeValidation: { peerDeviceId, pinnedFingerprint },
 		admittedPairing: options.pairingInstanceId,

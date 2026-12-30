@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { forgetPeerScopePulls, noteScopeReceiveError } from "./sync-transfer-scope-errors.js";
 
 export type SyncTransferDirection = "send" | "receive";
 export type SyncTransferErrorCode = "exchange_failed" | "apply_failed" | "scope_rejected";
@@ -65,9 +66,15 @@ export function recordSyncTransferObservation(
 		preserveScopedError?: boolean;
 		now?: Date;
 		source?: SyncTransferObservationSource;
+		/** The Space a receive error came from, or "" when the failed apply names none. */
+		scopeId?: string;
+		pairingInstanceId?: string | null;
+		pinnedFingerprint?: string | null;
 	} = {},
 ): void {
 	ensureSyncTransferActivitySchema(db);
+	if (direction === "receive" && (options.source ?? "initiated") === "initiated")
+		recordReceiveScope(db, peerDeviceId, options);
 	const now = (options.now ?? new Date()).toISOString();
 	// Only the same request source can resolve its error. Incoming heartbeats cannot
 	// resolve a pull's failed operation, and a pull cannot resolve a failed push.
@@ -94,6 +101,23 @@ export function recordSyncTransferObservation(
 		options.preserveError ? 1 : 0,
 		options.preserveScopedError ? 1 : 0,
 	);
+}
+
+function recordReceiveScope(
+	db: Database,
+	peerDeviceId: string,
+	options: NonNullable<Parameters<typeof recordSyncTransferObservation>[3]>,
+): void {
+	const { errorCode, scopeId, pairingInstanceId, pinnedFingerprint } = options;
+	if (errorCode === "apply_failed" || errorCode === "scope_rejected") {
+		if (scopeId === undefined) return;
+		const pairing = { pairingInstanceId, pinnedFingerprint };
+		noteScopeReceiveError(db, { peerDeviceId, scopeId, errorCode, ...pairing });
+		return;
+	}
+	// A full exchange retried everything.
+	if (!errorCode && !options.preserveError && !options.preserveScopedError)
+		forgetPeerScopePulls(db, peerDeviceId);
 }
 
 /** Call inside the transaction that commits the applied mutation or its acknowledgement. */
