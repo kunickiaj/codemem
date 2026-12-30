@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BetterSqliteCoordinatorStore, createCoordinatorApp } from "@codemem/core";
@@ -16,12 +16,22 @@ vi.mock("@codemem/core", async (original) => ({
 }));
 
 const initialExitCode = process.exitCode;
+let home: string;
+
+/** The rule that ties a secret to an address reads the config file itself. */
+function save(saved: Record<string, string>): void {
+	const path = join(home, "config.json");
+	writeFileSync(path, JSON.stringify(saved));
+	vi.stubEnv("CODEMEM_CONFIG", path);
+	config.mockReturnValue(saved);
+}
+
 beforeEach(() => {
+	home = mkdtempSync(join(tmpdir(), "codemem-cli-removals-config-"));
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", undefined);
 	process.exitCode = undefined;
-	config.mockReturnValue({
-		sync_coordinator_url: origin,
-		sync_coordinator_admin_secret: secret,
-	});
+	save({ sync_coordinator_url: origin, sync_coordinator_admin_secret: secret });
 	vi.spyOn(console, "log").mockImplementation(() => {});
 	vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network forbidden")));
 });
@@ -29,6 +39,8 @@ afterEach(() => {
 	process.exitCode = initialExitCode;
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	rmSync(home, { recursive: true, force: true });
 });
 
 function run(...args: string[]) {
@@ -157,6 +169,49 @@ it("does not contact the coordinator when its saved admin secret is invalid", as
 	expect(output()).toMatchObject({ error: "list_devices_failed" });
 	expect(fetch).not.toHaveBeenCalled();
 	expect(process.exitCode).toBe(1);
+});
+
+const SECRET_VARIABLE = "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET";
+const page = () => Response.json({ version: 1, items: [], has_more: false, next_before_seq: null });
+
+it("sends the admin secret from the environment to the saved address", async () => {
+	save({ sync_coordinator_url: origin });
+	vi.stubEnv(SECRET_VARIABLE, "environment-secret");
+	vi.mocked(fetch).mockImplementation(async () => page());
+
+	await run("--removed", "--config", "fixture.json");
+
+	const [url, init] = vi.mocked(fetch).mock.calls[0] ?? [];
+	expect(String(url).startsWith(`${origin}/v1/admin/`)).toBe(true);
+	expect(JSON.stringify(init?.headers)).toContain("environment-secret");
+	expect(output()).toEqual([]);
+});
+
+it("keeps the saved admin secret from another address in the environment", async () => {
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://elsewhere.example.test");
+
+	await run("--removed", "--config", "fixture.json");
+
+	expect(JSON.stringify(output())).toContain("didn't send the coordinator admin secret");
+	expect(JSON.stringify(output())).not.toContain(secret);
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+	["no saved address", {}, "environment-secret", "sync_coordinator_url"],
+	["no admin secret", { sync_coordinator_url: origin }, "", SECRET_VARIABLE],
+	["a broken secret", { sync_coordinator_url: origin }, "broken\nsecret", "line break"],
+])("names what is wrong with %s, without the secret", async (_, saved, env, named) => {
+	config.mockReturnValue(saved);
+	vi.stubEnv(SECRET_VARIABLE, env);
+
+	await run("--removed", "--config", "fixture.json");
+
+	const printed = JSON.stringify(output());
+	expect(printed).toContain(named);
+	expect(printed).not.toContain("environment-secret");
+	expect(printed).not.toContain("broken");
+	expect(fetch).not.toHaveBeenCalled();
 });
 
 it("does not broaden an empty group filter to the whole coordinator", async () => {

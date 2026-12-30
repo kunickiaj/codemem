@@ -6,12 +6,12 @@
  */
 import * as p from "@clack/prompts";
 import {
+	AdminSecretAddressError,
 	applyConfirmedProjectRecord,
 	coordinatorListProjectSpacesAction,
 	deleteConfirmedProjectRecord,
 	listProjectSplitReview,
 	MemoryStore,
-	normalizeCoordinatorAccountLinkOrigin,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordPreview,
 	type ProjectRecordProposal,
@@ -37,6 +37,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { adminCoordinatorTarget } from "./coordinator-admin-target.js";
 import { projectRecordPreviewLines } from "./coordinator-project-preview.js";
 
 interface Options {
@@ -64,13 +65,11 @@ function adminTarget(options: Options): ProjectRecordAdminTarget {
 	const config = options.config
 		? readCodememConfigFileAtPath(options.config)
 		: readCodememConfigFile();
-	const remoteUrl = normalizeCoordinatorAccountLinkOrigin(config.sync_coordinator_url);
-	const adminSecret = String(config.sync_coordinator_admin_secret ?? "").trim();
+	const target = adminCoordinatorTarget(config);
+	if ("problem" in target) throw new UsageError(target.problem);
 	const groupId = (options.group ?? String(config.sync_coordinator_group ?? "")).trim();
-	if (!remoteUrl || !adminSecret)
-		throw new UsageError("Select a coordinator config with a URL and an admin secret.");
 	if (!groupId) throw new UsageError("Pass --group or set sync_coordinator_group in the config.");
-	return { remoteUrl, adminSecret, groupId };
+	return { ...target, groupId };
 }
 
 function failure(options: Options, code: string, message: string, exitCode = 1): void {
@@ -90,6 +89,8 @@ function errorDetail(error: unknown): string {
 function errorFailure(options: Options, error: unknown, scopeId?: string | null): void {
 	if (error instanceof UsageError) {
 		failure(options, "usage_error", error.message, 2);
+	} else if (error instanceof AdminSecretAddressError) {
+		failure(options, "admin_secret_not_sent", error.message);
 	} else if (error instanceof DatabaseUnavailableError) {
 		failure(options, "database_unavailable", error.message);
 	} else if (error instanceof Error && error.message === "project_space_scope_not_found") {
