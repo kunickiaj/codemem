@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
 	readPeerTransportPolicy,
@@ -27,6 +25,9 @@ import { createSyncApp } from "./sync-app.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { applyFromAuthor, passFixture } from "./sync-channel-pass-test-fixtures.js";
 import { createGuardedSyncServer } from "./sync-listener-guard.js";
+
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 /**
  * The main sync flows between two real stores, through the real listener and
@@ -169,28 +170,10 @@ function installFixtureHistory(
 		);
 }
 
-async function separateSyncOnce(f: Fixture) {
-	await promisify(execFile)(
-		process.execPath,
-		[
-			"--conditions=source",
-			"--import",
-			"tsx",
-			"packages/cli/src/index.ts",
-			"sync",
-			"once",
-			"--db-path",
-			f.client.dbPath,
-			"--peer",
-			f.remote.localDeviceId,
-			"--json",
-		],
-		{
-			cwd: new URL("../../../", import.meta.url),
-			env: { ...process.env, CODEMEM_KEYS_DIR: f.remote.peerKeysDir },
-			timeout: 15_000,
-		},
-	);
+/** What `codemem sync once` does. The command itself is covered in the CLI's own tests. */
+async function syncOnceAsCommand(f: Fixture) {
+	releaseSpaceMovePauses(f.client.db);
+	await f.sync();
 }
 
 it("releases an upgraded device's paused Space, which syncs once the 0.51 peer releases its own", async () => {
@@ -207,7 +190,7 @@ it("releases an upgraded device's paused Space, which syncs once the 0.51 peer r
 		remote: f.bodies("remote").some((row) => (row as { title: string }).title === "queued-client"),
 		client: f.bodies("client").some((row) => (row as { title: string }).title === "queued-remote"),
 	});
-	await separateSyncOnce(f);
+	await syncOnceAsCommand(f);
 	await runTickOnce(f.client.dbPath, f.remote.peerKeysDir);
 	// The upgraded client drops the move it can no longer confirm, and nothing holds its Space.
 	expect(legacySourceTransportScopes(f.client.db)?.size ?? 0).toBe(0);
@@ -221,12 +204,12 @@ it("releases an upgraded device's paused Space, which syncs once the 0.51 peer r
 	// An upgraded device reads no move history, so only the 0.51 peer installs the cancel.
 	installFixtureHistory(f, "cancelled", [f.remote.store]);
 	channel.requests.length = 0;
-	await separateSyncOnce(f);
+	await syncOnceAsCommand(f);
 	expect(channel.requests).toContain("POST /v1/ops 503");
 	expect(exchanged()).toEqual({ remote: false, client: false });
 	// The peer upgrades, which releases its pin, and the Space syncs both ways.
 	releaseSpaceMovePauses(f.remote.store.db);
-	await separateSyncOnce(f);
+	await syncOnceAsCommand(f);
 	expect(exchanged(), channel.requests.join(", ")).toEqual({ remote: true, client: true });
 }, 30_000);
 
@@ -234,9 +217,9 @@ it("does not apply or acknowledge a Noise snapshot admitted before the next dura
 	const f = await defaultsFixture();
 	f.seed("client", "client-own");
 	f.seed("remote", "older-generation");
-	for (const { db } of [f.client, f.remote.store])
-		pinLegacySourceTransport(db, pauseAuthority, pauseGroup, new Set([SCOPE]));
-	installFixtureHistory(f, "cancelled");
+	// The peer has released its move, so it serves the Space.
+	pinLegacySourceTransport(f.client.db, pauseAuthority, pauseGroup, new Set([SCOPE]));
+	installFixtureHistory(f, "cancelled", [f.client]);
 	const dispatched = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	channel.beforeSnapshotReply = () => {
@@ -251,7 +234,7 @@ it("does not apply or acknowledge a Noise snapshot admitted before the next dura
 				throw new Error(`Snapshot did not reach Noise: ${channel.requests.join(", ")}`);
 			}),
 		]);
-		installFixtureHistory(f, "next prepared");
+		installFixtureHistory(f, "next prepared", [f.client]);
 	} finally {
 		release.resolve();
 		await pass;

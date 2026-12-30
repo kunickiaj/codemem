@@ -33,6 +33,9 @@ import { createGuardedSyncServer, type SyncListenerLimits } from "./sync-listene
 import type { DirectNoiseGateLimits } from "./sync-noise-gate.js";
 import { observePageReplies, withdrawBeforeWrite } from "./sync-withdrawal-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();

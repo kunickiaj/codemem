@@ -1972,6 +1972,11 @@ export {
 	SpaceAccessChangeError,
 	type SpaceAccessProblem,
 } from "./space-access-entries.js";
+export {
+	readWaitingSpaces,
+	type WaitingSpaces,
+	waitingSpacesLines,
+} from "./space-hold-report.js";
 export { type SpaceLossReason, spaceLossReasons } from "./space-loss-words.js";
 export { readSpaceReturns, type SpaceReturnCandidates } from "./space-return-candidates.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";

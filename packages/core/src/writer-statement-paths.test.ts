@@ -40,6 +40,9 @@ import { initTestSchema } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import { writerContentDigest } from "./writer-statement.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const authorCheck = vi.hoisted(() => ({ enabled: false }));
 vi.mock("./memory-author-switch.js", () => ({
 	get MEMORY_AUTHOR_CHECK_ENABLED() {

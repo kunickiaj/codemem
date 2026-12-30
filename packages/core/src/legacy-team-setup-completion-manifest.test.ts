@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-legacy-team-completion.js";
 import {
@@ -44,6 +44,9 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
 import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
 import { initTestSchema } from "./test-utils.js";
+
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 const NOW = "2026-09-01T12:00:00.000Z";
 const COORDINATOR_ID = "coordinator-private";

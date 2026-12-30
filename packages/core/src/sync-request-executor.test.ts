@@ -19,6 +19,9 @@ import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test
 import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
 vi.mock("./sync-transport-policy.js", async (original) => ({

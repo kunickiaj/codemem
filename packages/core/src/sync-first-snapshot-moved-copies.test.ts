@@ -24,6 +24,9 @@ import {
 import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncResetRequired } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * codemem-2wx42: a device that has never synced bootstraps from a peer that is not the author of
  * memories which have since moved from one Space to another. These tests trace where the fresh

@@ -47,6 +47,9 @@ import {
 } from "./sync-channel-pass-test-fixtures.js";
 import { observePageReplies } from "./sync-withdrawal-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 vi.mock("../../core/src/writer-statement.js", async (original) => {
 	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
 	return watchSigningKeys(await original());

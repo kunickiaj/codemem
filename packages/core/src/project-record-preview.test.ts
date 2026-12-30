@@ -31,6 +31,9 @@ import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js"
 import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const NOW = "2026-12-19T12:00:00.000Z";
 const LATER = "2026-12-19T12:05:00.000Z";
 const EARLIER = "2026-12-19T11:00:00.000Z";

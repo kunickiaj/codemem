@@ -11,6 +11,9 @@ import { refuseDevice } from "../../../core/src/space-denial-test-fixtures.js";
 import { memoryRoutes } from "./memory.js";
 import { syncRoutes } from "./sync.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const GROUP = { coordinatorId: "server-a", groupId: "group-a" };
 const MATCHING = { kind: "discovery", project: "fixture" };
 let devices: SamePersonDevices;

@@ -50,6 +50,9 @@ import { COORDINATOR_ID, GROUP_ID, insertScope } from "./team-recovery-test-fixt
 import { insertTestPeer, insertTestSession } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 vi.unmock("./schema-bootstrap.js");
 
 // The schema a v0.51.0 store had, so each state passes through the real upgrade.

@@ -25,6 +25,9 @@ import { openFromMemory } from "./reassigned-device-test-fixtures.js";
 import { shownAuthors } from "./shown-memory-author.js";
 import { loadMemorySnapshotPageForPeer, setSyncResetState } from "./sync-replication.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * Ada's store. Her laptop is paired, and nothing here assigns it to anybody: it joined with an
  * account or an invitation, and this computer has no coordinator admin secret.

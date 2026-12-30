@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	seedEarlierMappingMove,
 	seedEarlierProjectMapping,
@@ -23,6 +23,9 @@ import {
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { initTestSchema, insertTestPeer, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 const NOW = "2026-11-27T12:00:00.000Z";
 const SOURCE = "source-device";

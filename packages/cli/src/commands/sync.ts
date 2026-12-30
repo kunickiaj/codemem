@@ -33,6 +33,7 @@ import {
 	readCoordinatorSyncConfig,
 	readUnappliedChanges,
 	readViewerPidFile,
+	readWaitingSpaces,
 	recheckRemovalFromSharing,
 	releaseSpaceMovePauses,
 	rememberPeerProjectFilterManagement,
@@ -45,6 +46,7 @@ import {
 	syncPassPreflight,
 	type UnappliedReport,
 	unappliedLines,
+	waitingSpacesLines,
 	withCoordinatorAddress,
 } from "@codemem/core";
 import { Command, Option } from "commander";
@@ -336,6 +338,22 @@ function selectSyncOncePeers(
 	return nameMatches;
 }
 
+/** With --json the whole result. Otherwise only why Spaces wait, after the line for each peer. */
+function printSyncOnceSummary(
+	store: MemoryStore,
+	outcome: { ok: boolean; results: unknown[] },
+	opts: { json?: boolean },
+) {
+	// Settings that only the background service has leave this command without a coordinator.
+	const waitingSpaces = readWaitingSpaces(store.db);
+	if (opts.json) {
+		const waiting = waitingSpaces.length > 0 ? { waiting_spaces: waitingSpaces } : {};
+		console.log(JSON.stringify({ ...outcome, ...waiting }, null, 2));
+		return;
+	}
+	for (const line of waitingSpacesLines(waitingSpaces, "command")) console.log(line);
+}
+
 const onceCmd = new Command("once")
 	.configureHelp(helpStyle)
 	.description("Run a single sync pass")
@@ -385,9 +403,7 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 				console.log(formatSyncOnceResult(row.peer_device_id, result));
 			}
 		}
-		if (opts.json) {
-			console.log(JSON.stringify({ ok: !hadFailure, results }, null, 2));
-		}
+		printSyncOnceSummary(store, { ok: !hadFailure, results }, opts);
 		if (hadFailure) {
 			process.exitCode = 1;
 		}
@@ -488,7 +504,13 @@ async function readDoctorWaiting(
 	store: MemoryStore,
 	config: ReturnType<typeof readCliConfig>,
 	issues: string[],
+	configPath: string | undefined,
 ) {
+	const waitingSpaces = readWaitingSpaces(store.db, {
+		config: readCoordinatorSyncConfig(config),
+		settingsPath: configPath,
+	});
+	if (waitingSpaces.length > 0) issues.push("changes waiting to sync");
 	const unapplied = readUnappliedChanges(store.db, {
 		visibleScopeIds: () => store.visibleScopeIds(),
 	});
@@ -511,6 +533,7 @@ async function readDoctorWaiting(
 			config: readCoordinatorSyncConfig(config),
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 		}),
+		waitingSpaces,
 		unapplied,
 		withheld,
 		stale,
@@ -524,6 +547,7 @@ function printWaiting(
 	// The verdict after these lines lists only a few issues, so each is said here.
 	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
+	for (const line of waitingSpacesLines(waiting.waitingSpaces, "command")) console.log(`- ${line}`);
 	printUnappliedChanges(waiting.unapplied);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, waiting.unapplied);
@@ -533,6 +557,7 @@ function printWaiting(
 
 function waitingJson({
 	awaiting,
+	waitingSpaces,
 	unapplied,
 	withheld,
 	stale,
@@ -541,6 +566,7 @@ function waitingJson({
 }: Awaited<ReturnType<typeof readDoctorWaiting>>) {
 	return {
 		pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
+		waiting_spaces: waitingSpaces,
 		unapplied_changes: { ...unapplied, entries: undefined },
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
@@ -642,7 +668,7 @@ doctorCmd.action(
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
-			const waiting = await readDoctorWaiting(store, config, issues);
+			const waiting = await readDoctorWaiting(store, config, issues, opts.config);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
 

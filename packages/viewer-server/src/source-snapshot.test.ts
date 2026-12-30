@@ -17,6 +17,9 @@ import { expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({

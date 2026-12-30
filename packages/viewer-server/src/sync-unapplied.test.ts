@@ -39,6 +39,7 @@ afterEach(() => {
 	store.close();
 	rmSync(directory, { recursive: true, force: true });
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 });
 
 async function read(path: string) {
@@ -50,6 +51,8 @@ async function read(path: string) {
 		peers?: Record<string, unknown>[];
 		items?: Record<string, unknown>[];
 		unapplied_note?: string;
+		unapplied_incomplete?: boolean;
+		waiting_spaces_notes?: string[];
 	};
 	const peer = (body.peers ?? body.items)?.find((item) => item.peer_device_id === "peer");
 	return { body, peer, text };
@@ -90,3 +93,25 @@ it.each(["/api/sync/status", "/api/sync/peers"])(
 			);
 	},
 );
+
+it("tells the sync status why a Space's content waits, without naming the Space", async () => {
+	vi.stubEnv("CODEMEM_CONFIG", join(directory, "missing.json"));
+	expect((await read("/api/sync/status")).body.waiting_spaces_notes).toBeUndefined();
+
+	store.db.prepare("DELETE FROM unapplied_changes").run();
+	store.db.prepare("UPDATE replication_scopes SET authority_type = 'coordinator'").run();
+	store.db
+		.prepare(`INSERT OR IGNORE INTO sync_device(device_id, public_key, fingerprint, created_at)
+			VALUES (?, 'key', 'pin', ?)`)
+		.run(store.deviceId, STAMP);
+	store.db
+		.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES ('team', ?, 'member', 'active', 0, ?)`)
+		.run(store.deviceId, STAMP);
+	const { body } = await read("/api/sync/status");
+
+	expect(body.waiting_spaces_notes).toEqual([
+		"New memories and changes in 1 Space are waiting to sync because no coordinator is configured on this device. Some deletions may be waiting too. Add the coordinator URL and group to the codemem config file on this device, or to the environment codemem starts with, and restart codemem.",
+	]);
+	expect(body.unapplied_incomplete).toBe(true);
+});

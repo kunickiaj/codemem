@@ -90,7 +90,10 @@ export function confirmedRecently(
 	return Math.abs(now - at) <= CONFIRMATION_INTERVALS * intervalS * 1000;
 }
 
-/** The rules with a coordinator configured, or null without one, where nothing here applies. */
+/**
+ * The rules with a coordinator configured. Null without one: a Space's content then doesn't go out
+ * (`loadSpaceHolds`), and arrivals are not checked against records.
+ */
 export function loadProjectSpaceRules(
 	db: Database,
 	config: CoordinatorSyncConfig = readCoordinatorSyncConfig(),

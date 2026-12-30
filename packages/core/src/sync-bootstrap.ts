@@ -14,6 +14,7 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { fromJson, toJson } from "./db.js";
 import type { DeviceAnswers } from "./device-answers.js";
@@ -90,6 +91,7 @@ import {
 import { readSnapshotItemClock } from "./snapshot-item-clock.js";
 import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import { recordRefusedUpdates } from "./snapshot-refused-updates.js";
+import { snapshotArrivalWaits } from "./space-content-hold.js";
 import { storedAuthor } from "./stored-memory-author.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
@@ -916,9 +918,13 @@ function recordedSnapshotItems(
 	items: SyncMemorySnapshotItem[],
 ): SyncMemorySnapshotItem[] {
 	const { scopeId } = target;
-	const rules = loadProjectSpaceRules(target.db);
+	const config = readCoordinatorSyncConfig();
+	const rules = loadProjectSpaceRules(target.db, config);
 	// Checked once for the Space, so a snapshot with nothing to check pauses too.
-	if (arrivalRefusal(rules, scopeId, null) === "unconfirmed")
+	if (
+		snapshotArrivalWaits(target.db, scopeId, config) ||
+		arrivalRefusal(rules, scopeId, null) === "unconfirmed"
+	)
 		throw new TransferPausedError(scopeId ?? "");
 	return items.filter(
 		(item) => item.op_type !== "upsert" || !recordsRefuseItem(rules, item, target),

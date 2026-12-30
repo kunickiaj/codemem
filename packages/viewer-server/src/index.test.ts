@@ -53,6 +53,9 @@ import {
 	type SettleableReconciliation,
 } from "./routes/team-setup-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // Invitations to specific Projects are paused. The tests here that use them cover how they work
 // without the pause, which has its own tests.
 vi.mock("../../core/src/project-share-policy.js", async (original) => ({

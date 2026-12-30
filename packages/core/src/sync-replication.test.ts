@@ -47,6 +47,9 @@ import {
 } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /** Grants a coordinator scope to the devices with retained proofs, as a trusted refresh would. */
 async function grantProvenScope(
 	db: InstanceType<typeof Database>,

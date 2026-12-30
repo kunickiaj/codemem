@@ -42,6 +42,7 @@ import * as schema from "./schema.js";
 import { type PinnedKeyBinding, pinnedKeyBinding } from "./scope-membership-cache-read.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { clearSnapshotResume, readSnapshotResume, saveSnapshotResume } from "./snapshot-resume.js";
+import { snapshotArrivalWaits } from "./space-content-hold.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import {
 	applyBootstrapSnapshot,
@@ -1679,6 +1680,39 @@ async function pullScopedWindow(
 	return { ops, payload, scanSince };
 }
 
+/** Why the Space's snapshot isn't asked for now, or null when it may be. */
+function snapshotNotStarted(
+	db: Database,
+	scope: ScopedPeerPullOptions["scope"],
+	access: ReturnType<typeof scopedSnapshotAccess>,
+): SyncScopeResult | null {
+	const scopeId = scope.scope_id;
+	const accessFailure = scopedSnapshotAccessFailure(db, access);
+	if (accessFailure) {
+		return {
+			scope_id: scopeId,
+			label: scope.label,
+			ok: false,
+			failureCategory: scopeResetFailureCategory(accessFailure),
+			opsIn: 0,
+			opsOut: 0,
+			error: `reset_required:${accessFailure}`,
+			resetRequired: {
+				reset_required: true,
+				reason: accessFailure,
+				scope_id: scopeId,
+				generation: scope.sync_reset.generation,
+				snapshot_id: scope.sync_reset.snapshot_id,
+				baseline_cursor: scope.sync_reset.baseline_cursor,
+				retained_floor_cursor: scope.sync_reset.retained_floor_cursor,
+			},
+			bootstrapped: false,
+		};
+	}
+	// Applying the snapshot would pause as well, after the download.
+	return snapshotArrivalWaits(db, scopeId) ? pausedScopeResult(scope) : null;
+}
+
 async function syncRegularScope(
 	db: Database,
 	options: ScopedPeerPullOptions,
@@ -1701,28 +1735,8 @@ async function syncRegularScope(
 	const shouldBootstrapEmptyScope =
 		lastApplied == null && !localRowsPresent && !nullBaselineBootstrapStillCurrent;
 	if (shouldMergeRecoverScope || shouldBootstrapEmptyScope) {
-		const accessFailure = scopedSnapshotAccessFailure(db, access);
-		if (accessFailure) {
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: scopeResetFailureCategory(accessFailure),
-				opsIn: 0,
-				opsOut: 0,
-				error: `reset_required:${accessFailure}`,
-				resetRequired: {
-					reset_required: true,
-					reason: accessFailure,
-					scope_id: scopeId,
-					generation: scope.sync_reset.generation,
-					snapshot_id: scope.sync_reset.snapshot_id,
-					baseline_cursor: scope.sync_reset.baseline_cursor,
-					retained_floor_cursor: scope.sync_reset.retained_floor_cursor,
-				},
-				bootstrapped: false,
-			};
-		}
+		const refused = snapshotNotStarted(db, scope, access);
+		if (refused) return refused;
 	}
 
 	// If this peer/scope has no cursor but the receiver already has rows in the

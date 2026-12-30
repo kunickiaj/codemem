@@ -28,6 +28,9 @@ import {
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const KEY = "gate-own";
 const OTHER_SPACE = "gate-other-space";
 const BASELINE = "2026-01-01T00:00:00Z|baseline";

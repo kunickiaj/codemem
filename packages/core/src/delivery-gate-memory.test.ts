@@ -40,6 +40,9 @@ import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const MONTH = 30 * 24 * 60 * 60_000;
 const BASELINE = "2026-01-01T00:00:00Z|baseline";
 const BOUNDARY = { generation: 1, snapshot_id: "gate-snapshot", baseline_cursor: BASELINE };
@@ -233,6 +236,8 @@ const SENT = { picked: "sent", rechecked: "sent", paged: "sent" };
 const NOT_PUSHED = { picked: "skipped: scope_filter", rechecked: "left out" };
 /** A snapshot page checks no membership. The gate on the whole Space does, before it. */
 const ONLY_PAGED = { ...NOT_PUSHED, paged: "sent" };
+/** Content waits, and the check before sending leaves it out. */
+const WAITS = { picked: "held", rechecked: "left out", paged: "paused" };
 const NOT_SENT = { ...NOT_PUSHED, paged: "left out" };
 
 interface StateAnswers {
@@ -285,8 +290,9 @@ const STATE_ANSWERS: Record<GateStateName, StateAnswers> = {
 		outgoing: NOT_SENT,
 	},
 	"a member of a Space with an authority this version does not know": {
-		...ALLOWED,
+		outgoing: WAITS,
 		received: both("missing_scope"),
+		bootstrapped: both("paused"),
 	},
 	"a member of a Space this device left locally": {
 		outgoing: NOT_SENT,
@@ -300,6 +306,8 @@ function expectedOutgoing(state: GateStateName, deviceId: string, opType: OpType
 	// A snapshot page applies this device's sharing rules to the peer and not to itself.
 	if (state === "a member this device's sharing rules refuse" && deviceId === GATE_PEER)
 		answers.paged = "left out";
+	// Deletions go out while content waits. Only a snapshot page waits as a whole.
+	if (opType === "delete" && answers.picked === "held") answers.picked = "sent";
 	// Once a push has picked a deletion, the check before sending lets it go.
 	return opType === "delete" ? { ...answers, rechecked: "sent" } : answers;
 }

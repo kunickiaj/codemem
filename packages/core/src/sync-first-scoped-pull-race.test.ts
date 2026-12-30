@@ -25,6 +25,9 @@ import {
 import { insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * A device's first pull of an empty Space replaces the rows stored there with the peer's snapshot.
  * Another process can commit a memory to that Space at any moment. These tests commit one from a

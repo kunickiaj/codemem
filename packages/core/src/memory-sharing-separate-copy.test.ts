@@ -17,6 +17,9 @@ import {
 } from "./memory-sharing-test-fixtures.js";
 import type { MemoryStore } from "./store.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 vi.mock("./project.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./project.js")>()),
 	resolveGitRepositoryIdentity: () => null,

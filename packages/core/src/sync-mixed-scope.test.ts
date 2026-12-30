@@ -34,6 +34,9 @@ import {
 import { initTestSchema, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // Counts admission checks without changing their answers.
 const admissionChecks = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./scope-device-admission.js", async (importOriginal) => {
@@ -313,13 +316,12 @@ function grantScope(
 ): void {
 	const now = "2026-05-03T00:00:00Z";
 	const scopeKind = scopeId.startsWith("personal:") ? "personal" : "team";
-	const authorityType = scopeId.startsWith("personal:") ? "user" : "coordinator";
 	db.prepare(
 		`INSERT INTO replication_scopes(
 			scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-		 ) VALUES (?, ?, ?, ?, 1, 'active', ?, ?)
+		 ) VALUES (?, ?, ?, 'coordinator', 1, 'active', ?, ?)
 		 ON CONFLICT(scope_id) DO UPDATE SET status = 'active', updated_at = excluded.updated_at`,
-	).run(scopeId, scopeId, scopeKind, authorityType, now, now);
+	).run(scopeId, scopeId, scopeKind, now, now);
 	for (const deviceId of deviceIds) {
 		db.prepare(
 			`INSERT INTO scope_memberships(

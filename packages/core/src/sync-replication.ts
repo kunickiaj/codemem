@@ -12,6 +12,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { coordinatorGap } from "./coordinator-settings.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { refusals, spaceDecision } from "./delivery-decision.js";
@@ -159,6 +161,7 @@ import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity
 import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
+import { loadSpaceHolds, type SpaceHolds } from "./space-content-hold.js";
 import { storedAuthor, withoutNames } from "./stored-memory-author.js";
 import { deleteScopeSyncChannelProgress } from "./sync-channel-progress.js";
 import { SyncEntryTooLargeError, syncEntryBytes, withoutStatement } from "./sync-entry-size.js";
@@ -2215,10 +2218,13 @@ interface ScopedSnapshotFill {
 /**
  * The Project records a snapshot of this Space is filtered by. A snapshot replaces what the peer
  * holds, so without confirmed records it pauses instead of leaving out what it cannot vouch for.
+ * It also pauses while the Space's content waits for another reason.
  */
 function snapshotProjectSpaces(db: Database, scopeId: string): ProjectSpaceRules | null {
-	const rules = loadProjectSpaceRules(db);
-	if (followsProjectRecords(rules, scopeId) && !rules.confirmed)
+	const config = readCoordinatorSyncConfig();
+	const rules = loadProjectSpaceRules(db, config);
+	const waits = loadSpaceHolds(db, config)(scopeId) !== null;
+	if (waits || (followsProjectRecords(rules, scopeId) && !rules.confirmed))
 		throw new TransferPausedError(scopeId);
 	return rules;
 }
@@ -3492,6 +3498,8 @@ function legacyOpRefusal(
 			reason: "scope_filter",
 			scope_id: scopeId,
 			projectMoveHeld:
+				// Whatever the reason, it ends with the pin, so nothing in the Space is passed over.
+				page.holds(scopeId) === "unfinished_move" ||
 				reason === "source_paused" ||
 				reason === "source_state_unavailable" ||
 				reason === "participant_author_unclassified",
@@ -3517,6 +3525,8 @@ interface OutboundPage {
 	authorize: PeerScopeAuthorizationLookup;
 	/** The Project records and their confirmation, with a coordinator, read once for the page. */
 	projectSpaces: ProjectSpaceRules | null;
+	/** Why the content of a Space waits here. */
+	holds: SpaceHolds;
 }
 
 /**
@@ -3546,6 +3556,7 @@ function outboundPage(
 	const copies = storedCopiesForOps(db, ops);
 	const memories = [...copies.values()].map((copy) => copy.row);
 	const lane = options.coordinatorFree;
+	const config = readCoordinatorSyncConfig();
 	return {
 		ops,
 		copies,
@@ -3553,7 +3564,8 @@ function outboundPage(
 		localDeviceId: options.localDeviceId ?? null,
 		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
 		authorize: pageAuthorizationLookup(db),
-		projectSpaces: loadProjectSpaceRules(db),
+		projectSpaces: loadProjectSpaceRules(db, config),
+		holds: loadSpaceHolds(db, config),
 	};
 }
 
@@ -3660,6 +3672,7 @@ function outboundDecision(
 		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectSpaces) ??
 		coordinatorFreeCopyRefusal(db, page, copy.row);
 	if (refusal) return { refusal };
+	if (page.holds(readable.scopeId)) return { refusal: { ...scopeRefusal, projectMoveHeld: true } };
 	const content = { ...currentOpPayload(op, payload, copy), ...sentPlacement(db, copy.row) };
 	return { op: { ...op, payload_json: toJson(content) } };
 }
@@ -3999,11 +4012,15 @@ export function prepareReply(
 
 /** Differs once anything a sending decision reads may have changed, in this process or another. */
 function sendingState(db: Database, peerDeviceId: string): string {
+	const config = readCoordinatorSyncConfig();
 	return JSON.stringify([
 		db.pragma("data_version", { simple: true }),
 		db.prepare("SELECT total_changes()").pluck().get(),
 		effectiveSyncProjectFilters(db, peerDeviceId),
-		loadProjectSpaceRules(db)?.confirmed ?? null,
+		loadProjectSpaceRules(db, config)?.confirmed ?? null,
+		coordinatorGap(config),
+		// Another coordinator or group has other records, which can be confirmed as well.
+		[config.syncCoordinatorUrl, config.syncCoordinatorGroups],
 	]);
 }
 

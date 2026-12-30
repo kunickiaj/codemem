@@ -22,6 +22,9 @@ import { initTestSchema } from "../../core/src/test-utils.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { syncProtocolRoutes, syncRoutes } from "./routes/sync.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({

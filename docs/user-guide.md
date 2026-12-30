@@ -1949,6 +1949,30 @@ When selected history may already have replicated, all participating owner devic
 
 After a coordinator removes this device from sharing, sync no longer contacts the peers that coordinator provided. `codemem sync once` and **Sync now** in the Viewer report `this device was removed from sharing` for them. Devices you paired yourself still sync. If the coordinator lets this device back in, the next manual or background sync picks that up.
 
+### Changes waiting in a Space
+
+This device sends no new memories or changes in a Space while one of these applies:
+
+| Reason | What to do |
+|---|---|
+| A coordinator manages the Space, and this device's settings name none | Add the coordinator URL and group to the codemem config file. |
+| The coordinator URL or group is missing, or the URL can't be used | Correct them in the config file. |
+| codemem can't read its config file | Check that it is valid JSON and that your user can read it. |
+| This version of codemem doesn't know how the Space is managed | Update codemem on this device. |
+| A move that started in codemem 0.51 isn't finished | Run `codemem sync once`, or wait for the next background sync. |
+
+`codemem sync once`, `codemem sync doctor` and **Devices** in the Viewer give the reason and how many Spaces wait. Nothing is lost: once the reason is gone, the next sync sends what waited.
+
+Deletions still go out while content waits, with three exceptions. They arrive after the reason is gone:
+
+- A device that is far behind gets a complete copy of the Space instead of single changes. That copy waits as a whole, with the deletions that only it carries.
+- A device that can't read its config file applies no complete copy of a Space. A device that doesn't know how a Space is managed applies nothing that arrives for it.
+- During a move from 0.51, deletions in the Space wait too.
+
+The coordinator settings can also come from the environment. A command in your shell doesn't see variables that only the background service has. If `codemem sync once` says that no coordinator is configured while background sync works, set `CODEMEM_SYNC_COORDINATOR_URL` and `CODEMEM_SYNC_COORDINATOR_GROUP` for the command too.
+
+Sync between devices that you paired without a coordinator is not affected.
+
 ### Autostart
 
 - codemem does not ship a `sync install` helper in the TS CLI.
@@ -1965,6 +1989,8 @@ After a coordinator removes this device from sharing, sync no longer contacts th
   It also counts the stored memories that this device doesn't show, by Space, with the reason.
   The lines that start with `Not extracted` count the sessions that wait for access to a Space.
   It also says which changes from paired devices weren't applied on this device.
+  It also says when new memories wait to be sent, and why. See
+  [Changes waiting in a Space](#changes-waiting-in-a-space).
 - `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
   which stored copy it's for, for example because it has two copies of the same memory, or
   because its copy is in a Space that a move doesn't name. These changes will not arrive by

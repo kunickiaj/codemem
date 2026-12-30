@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LegacySourceCutoffSelection } from "./legacy-source-cutoff.js";
 import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
 import {
@@ -29,6 +29,9 @@ import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp } from "./types.js";
+
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 const now = "2026-11-27T12:00:00.000Z";
 const source = "scope-source";

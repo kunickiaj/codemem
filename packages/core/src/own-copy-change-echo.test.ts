@@ -17,6 +17,9 @@ import {
 	loadReplicationOpsSince,
 } from "./sync-replication.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // The two devices are set up while the check is still off.
 const check = vi.hoisted(() => ({ on: false }));
 vi.mock("./memory-author-switch.js", () => ({

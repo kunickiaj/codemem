@@ -14,6 +14,9 @@ import { type AppOptions, createApp } from "./index.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 type Fixture = Awaited<ReturnType<typeof passFixture>>;
 const cleanups: (() => Promise<void>)[] = [];
 beforeEach(() => {

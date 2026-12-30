@@ -9,6 +9,9 @@ import {
 } from "../../core/src/memory-sharing-test-fixtures.js";
 import { memoryRoutes } from "./routes/memory.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 let devices: SamePersonDevices;
 
 beforeEach(async () => {

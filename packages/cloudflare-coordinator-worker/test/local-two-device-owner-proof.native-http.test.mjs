@@ -49,6 +49,7 @@ export { fingerprintPublicKey } from './sync-fingerprint.ts';
 export { syncOnce } from './sync-pass.ts';
 export { createSyncApp } from '../../viewer-server/src/index.ts';
 export { refreshTestScopeRows } from './scope-membership-cache-test-fixtures.ts';
+export { confirmTestProjectSpaces } from './project-space-test-fixtures.ts';
 export { loadReplicationOpsSince, filterReplicationOpsForSyncWithStatus, applyReplicationOps } from './sync-replication.ts';`,
 			resolveDir: join(coreDir, "src"),
 			sourcefile: "fake-only-two-device.ts",
@@ -402,7 +403,7 @@ function capture(f) {
 	const session = a.store.startSession({
 		cwd: "/synthetic/device-a/workspace", project: "synthetic-project",
 		gitRemote: "https://example.test/synthetic.git", gitBranch: "synthetic-local-branch",
-		user: "synthetic-user", toolVersion: "synthetic-test", metadata: { local_only: "synthetic-session-metadata" },
+		user: "synthetic-user", toolVersion: "synthetic-test", metadata: { local_only: "synthetic-session-metadata", project_name_source: "chosen" },
 	});
 	a.store.db.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,priority,source,created_at,updated_at)
 		VALUES (?, ?, ?, 100, 'user', ?, ?)`).run("/synthetic/device-a/workspace", "/synthetic/device-a/workspace", scopeId, new Date(f.now).toISOString(), new Date(f.now).toISOString());
@@ -897,6 +898,16 @@ async function scopedCaptureAcceptance(f) {
 	assert.equal(f.b.store.db.prepare("SELECT COUNT(*) AS n FROM memory_items").get().n, 0);
 	f.b.store.db.prepare("UPDATE scope_memberships SET status='active' WHERE device_id=?").run(f.b.deviceId);
 	await assert.rejects(globalThis.fetch("https://example.test/not-owned"), /External network forbidden/);
+	// Without a coordinator in the settings and the Project's record, this Space's content waits.
+	const coordinatorUrl = "https://coordinator.example.test";
+	await writeFile(join(f.directory, "config.json"), JSON.stringify({
+		sync_coordinator_url: coordinatorUrl, sync_coordinator_groups: ["group-a"],
+	}));
+	for (const d of [f.a, f.b]) {
+		await f.h.confirmTestProjectSpaces(d.store.db, {
+			coordinatorUrl, groupId: "group-a", records: { "synthetic-project": scopeId },
+		});
+	}
 	const result = await f.h.syncOnce(f.a.store.db, f.b.deviceId, [server.url], {
 		keysDir: f.a.keysDir, scanner: f.a.store.scanner,
 	});

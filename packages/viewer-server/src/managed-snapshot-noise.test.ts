@@ -53,6 +53,9 @@ import {
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // No case here is about this limit. The test's own limit ends a request that is stuck, so a
 // busy machine can't fail one against the in-process coordinator first.
 const COORDINATOR_TIMEOUT_S = 60;

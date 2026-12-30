@@ -11,6 +11,9 @@ import { vouchForWorkerGrant } from "./bootstrap-grant-test-fixtures.js";
 import { relaySyncCleanups, relaySyncFixture, titles } from "./relay-sync-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /**
  * Devices on different encrypted protocols, over real listeners and a real local
  * relay. All of them run this build's code. A device on another version than this

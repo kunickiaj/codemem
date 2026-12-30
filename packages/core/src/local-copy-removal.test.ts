@@ -39,6 +39,9 @@ import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { insertTestPeer, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * Someone else's memory from before Spaces can be removed from this device only. Nothing about
  * that may leave the device, and nothing old may bring the copy back.

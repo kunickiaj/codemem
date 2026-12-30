@@ -43,6 +43,9 @@ import {
 } from "./sync-replication.js";
 import type { ReplicationOp, SyncResetRequired } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * What this device sends on of a memory that it received, with the check of its author on and off.
  * Tom asks. He may read every Space here, so only the person that a memory names can hold it.
