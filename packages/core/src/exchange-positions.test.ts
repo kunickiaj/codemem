@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -522,16 +522,20 @@ it("adds its tables to an existing store once, and gives the log one lasting ide
 
 /** Sync still uses only its earlier positions. */
 it("is used by nothing but its schema step, unpairing and tests", () => {
-	const users = readdirSync(join(import.meta.dirname, "../.."), {
-		recursive: true,
-		encoding: "utf8",
-	})
-		.map((file) => file.replaceAll("\\", "/"))
-		.filter((file) => /^[^/]+\/src\/.*\.tsx?$/.test(file) && !/\.test\.|test-fixtures/.test(file))
+	const packages = join(import.meta.dirname, "../..");
+	const users = readdirSync(packages)
+		.map((name) => join(name, "src"))
+		.filter((src) => existsSync(join(packages, src)))
+		.flatMap((src) =>
+			readdirSync(join(packages, src), { recursive: true, encoding: "utf8" }).map((file) =>
+				join(src, file).replaceAll("\\", "/"),
+			),
+		)
+		.filter((file) => /\.tsx?$/.test(file) && !/\.test\.|test-fixtures/.test(file))
 		.filter((file) => !file.startsWith("core/src/exchange-"))
 		.filter((file) =>
 			/\/exchange-(log|positions|schema|sealed-position)\.js"|exchange_(log|positions)/.test(
-				readFileSync(join(import.meta.dirname, "../..", file), "utf8"),
+				readFileSync(join(packages, file), "utf8"),
 			),
 		);
 	expect(users.sort()).toEqual(["core/src/pairing-removal.ts", "core/src/schema-migrations.ts"]);
