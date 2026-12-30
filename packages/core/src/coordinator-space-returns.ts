@@ -303,11 +303,6 @@ export function withReturns<Lists extends SpaceLists>(
 		...lists,
 		gains: [...lists.gains, ...names].sort(compareCodepoints),
 		staysRemoved,
-		// An admin can add a device back unless it is removed, blocked or denied.
-		lostAccess: lists.lostAccess.map((loss) => ({
-			...loss,
-			permanent: loss.reason === "device_refused",
-		})),
 		returning,
 		canReturn: staysRemoved.flatMap((deviceId) => returnOf(deviceId) ?? []),
 	};

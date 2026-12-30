@@ -47,8 +47,6 @@ export interface OwnEntriesInSpace {
 	/** Who gets and who loses access when all of these devices are taken out. */
 	readonly gains: readonly string[];
 	readonly loses: readonly string[];
-	/** Devices whose earlier loss could be given back now, and can't be after this. */
-	readonly becomesPermanent: readonly string[];
 	/** Devices that would get access and that this device refuses. The Space can't be saved then. */
 	readonly refusedHere: readonly string[];
 	/** The Project records filed in the Space. Null from a coordinator that doesn't list them. */
@@ -191,7 +189,6 @@ export interface PersonAccess {
 const previewed = (review: AccessReview["spaces"][number] | undefined) => ({
 	gains: review?.preview.gains ?? [],
 	loses: review?.preview.loses ?? [],
-	becomesPermanent: review?.preview.becomesPermanent.map(({ deviceId }) => deviceId) ?? [],
 	refusedHere: review?.refusedHere.map(({ deviceId }) => deviceId) ?? [],
 	projects: review?.projects ?? null,
 	digest: review?.preview.digest ?? null,
@@ -311,11 +308,7 @@ async function takeOut(
 		if (
 			!space ||
 			!isWithin(space.preview.gains, reviewed.gains) ||
-			!isWithin(space.preview.loses, mayLose) ||
-			!isWithin(
-				space.preview.becomesPermanent.map(({ deviceId }) => deviceId),
-				reviewed.becomesPermanent,
-			)
+			!isWithin(space.preview.loses, mayLose)
 		)
 			return "audience_plan_changed";
 		// The save checks the list that was read just now, so it has to be the one the admin saw.

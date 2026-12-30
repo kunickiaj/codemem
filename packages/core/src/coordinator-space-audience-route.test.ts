@@ -66,7 +66,6 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		stays_removed: [],
 		without_access: [],
 		denied_for_good: [],
-		becomes_permanent: [],
 		account_changed: [],
 	};
 	const preview = await send("POST", edit, PREVIEW);

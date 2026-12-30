@@ -24,7 +24,6 @@ import type {
 	SpaceAudience,
 	SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
-import type { EndingReason } from "./coordinator-space-endings.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
 export const SPACE_AUDIENCE_PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
@@ -128,10 +127,6 @@ const audienceJson = (audience: SpaceAudience) => ({
 	},
 });
 
-/** What a Team decided when it ended a device's access. */
-const endingReasonsJson = (reasons: readonly EndingReason[]) =>
-	reasons.map(({ teamId, reason }) => ({ team_id: teamId, problem: reason }));
-
 const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	...headerJson(plan),
 	gains: plan.gains,
@@ -141,10 +136,6 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	stays_removed: plan.staysRemoved,
 	without_access: plan.withoutAccess,
 	denied_for_good: plan.deniedForGood,
-	becomes_permanent: plan.becomesPermanent.map(({ deviceId, reasons }) => ({
-		device_id: deviceId,
-		reasons: endingReasonsJson(reasons),
-	})),
 	account_changed: accountChangedJson(plan.accountChanged),
 	...returnsJson(plan),
 	digest: plan.digest,

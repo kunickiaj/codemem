@@ -187,7 +187,7 @@ function registerReads(adopted: Run) {
 				coordinatorId: scope.coordinatorId,
 				revision: 3,
 				entries: [a.entry, identity("person")],
-				members: [{ deviceId: a.deviceId, status: "active", current: true, sameSource: false }],
+				members: [{ deviceId: a.deviceId, status: "active", current: true }],
 				devices: [
 					{
 						deviceId: a.deviceId,
@@ -288,7 +288,6 @@ function registerPlans(adopted: Run) {
 				staysRemoved: [revoked.deviceId],
 				withoutAccess: [off.deviceId],
 				deniedForGood: [],
-				becomesPermanent: [],
 				teams: [],
 				accountChanged: [],
 				needsUpgradeConfirmation: true,

@@ -97,8 +97,6 @@ export {
 	coordinatorPreviewTeamRosterAction,
 	coordinatorReadSpaceAudienceAction,
 	coordinatorReadTeamRosterAction,
-	type EndedByTeam,
-	type LostSpaceDevice,
 	type SpaceAccessTarget,
 	type SpaceAudienceChange,
 	type SpaceAudienceCommit,

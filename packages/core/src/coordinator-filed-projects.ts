@@ -4,7 +4,7 @@
  * write to the one checks, in its own batch, the reviewed state of the other.
  */
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
-import { type AuthRead, snapshotGuard } from "./coordinator-auth-read-set.js";
+import { snapshotGuard } from "./coordinator-auth-read-set.js";
 
 export interface FiledProject {
 	readonly projectName: string;
@@ -58,13 +58,6 @@ export async function readFiledProjects(
 	]);
 	return rows.map(({ projectName, revision }) => ({ projectName, revision }));
 }
-
-/** The same list as one read of a snapshot, whose guard then pins it. */
-export const filedProjectsRead = ({ groupId, scopeId }: FiledSpace): AuthRead => ({
-	sql: `SELECT json_object('projectName', project_name, 'revision', revision) AS row
-	 FROM ${OF_SPACE} ORDER BY project_name`,
-	values: [groupId, scopeId],
-});
 
 /**
  * An SQL condition: the records naming the Space are exactly the reviewed ones, each at its

@@ -202,10 +202,6 @@ function reviewJson(
 		projects:
 			projects?.map(({ projectName, revision }) => ({ project_name: projectName, revision })) ??
 			null,
-		becomes_permanent: preview.becomesPermanent.map(({ deviceId, reasons }) => ({
-			device_id: deviceId,
-			reasons: reasons.map(({ teamId, reason }) => ({ team_id: teamId, problem: reason })),
-		})),
 		refused_here: refusedHere.map(({ deviceId, refusals }) => ({
 			device_id: deviceId,
 			refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),

@@ -655,28 +655,12 @@ export async function saveTeamDeviceChoices(
 }
 
 /**
- * What can be given back now and can't be after the Space's access is edited: what already could,
- * and what the roster change takes reversibly.
- */
-export function endsForGood(
-	space: OwnEntries["spaces"][number],
-	roster: TeamChoiceReview["roster"],
-): string[] {
-	const change = roster?.preview.scopes.find(({ scopeId }) => scopeId === space.scopeId);
-	const reversible = change?.lostAccess.filter(({ permanent }) => !permanent) ?? [];
-	const removed = new Set(space.devices.map(({ deviceId }) => deviceId));
-	return [...new Set([...space.becomesPermanent, ...reversible.map(({ deviceId }) => deviceId)])]
-		.filter((deviceId) => !removed.has(deviceId))
-		.sort();
-}
-
-/**
  * Takes the excluded devices out of the Spaces where they have entries of their own, as the admin
  * decided. Call it after the save. Null when there are none.
  */
 export async function takeOutExcludedEntries(
 	context: TeamChoiceContext,
-	{ team, roster, ownEntries }: TeamChoiceReview,
+	{ team, ownEntries }: TeamChoiceReview,
 	decisions: readonly OwnEntryDecision[],
 ): Promise<OwnEntriesResult | null> {
 	const all = ownEntries.flatMap(({ entries }) => entries.spaces);
@@ -687,11 +671,6 @@ export async function takeOutExcludedEntries(
 		const spaces = entries.spaces.map((space) => ({
 			...space,
 			loses: [...new Set([...space.loses, ...space.devices.map(({ deviceId }) => deviceId)])],
-			// The admin also approved it for the devices that are taken out.
-			becomesPermanent: [
-				...endsForGood(space, roster),
-				...space.devices.map(({ deviceId }) => deviceId),
-			],
 		}));
 		const result = await takeOutOwnEntries(context, {
 			...team,

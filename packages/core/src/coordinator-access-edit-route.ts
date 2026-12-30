@@ -62,10 +62,11 @@ export const needsReviewJson = (reviews: readonly MissingReview[]) =>
 export const accountChangedJson = (accounts: readonly ChangedAccount[]) =>
 	accounts.map(({ deviceId, identityId }) => ({ device_id: deviceId, identity_id: identityId }));
 
+/** For a client that can't name the devices to add back. */
 const ACCESS_LOST = {
 	code: "access_lost",
 	message:
-		"A device that loses access to a Space doesn't get it back when somebody adds it again. If a Team excluded it or didn't review it, and the preview doesn't call the loss permanent, an admin can undo that and then give the Space back, but only until the Space's access is edited again. In every other case the loss is permanent.",
+		"A device that loses access to a Space deletes the memories that it received there. This version of codemem can't add it again. An admin device with 0.55.2 or later can, unless the device is blocked, removed from the group or refused for good.",
 };
 
 /** For a client that can add the device back. */
@@ -73,11 +74,6 @@ const ACCESS_LOST_FOR_NOW = {
 	code: "access_lost",
 	message:
 		"A device that loses access to a Space deletes the memories that it received there. An admin can add it again later, unless it is blocked, removed from the group or refused for good.",
-};
-
-const BECOMES_PERMANENT = {
-	code: "becomes_permanent",
-	message: "After this change, a device that lost this Space earlier can't get it back.",
 };
 
 const ACCOUNT_CHANGED = {
@@ -91,15 +87,11 @@ export const accessWarnings = (
 	spaces: readonly {
 		readonly loses: readonly string[];
 		readonly accountChanged: readonly ChangedAccount[];
-		readonly becomesPermanent?: readonly unknown[];
 		readonly returning?: readonly unknown[];
 	}[],
 ) => [
 	...(spaces.some(({ loses }) => loses.length > 0)
 		? [spaces.some(({ returning }) => returning) ? ACCESS_LOST_FOR_NOW : ACCESS_LOST]
-		: []),
-	...(spaces.some(({ becomesPermanent = [] }) => becomesPermanent.length > 0)
-		? [BECOMES_PERMANENT]
 		: []),
 	...(spaces.some(({ accountChanged }) => accountChanged.length > 0) ? [ACCOUNT_CHANGED] : []),
 ];
