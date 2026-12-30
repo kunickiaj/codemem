@@ -32,12 +32,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import {
-	type DeliveryDecision,
-	type DeliveryDenial,
-	refusals,
-	spaceDecision,
-} from "./delivery-decision.js";
+import { type DeliveryDecision, sendingRefusals, spaceDecision } from "./delivery-decision.js";
 import { removeRevokedPeers } from "./device-retirement.js";
 import { retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { removePairingState } from "./pairing-removal.js";
@@ -563,9 +558,6 @@ export interface SharedManagedScopesQuery {
 	readonly kinds?: readonly string[];
 }
 
-/** Relay picks a path between two devices. The gates behind it refuse a Space this device left. */
-const RELAYED_TODAY: readonly DeliveryDenial[] = ["left_here"];
-
 /**
  * Every active managed Space that both devices share under one coordinator,
  * with fresh cached authorization for both keys, ordered by scope ID.
@@ -617,10 +609,10 @@ export function sharedManagedScopes(
 		const space = { scopeId, authority: { coordinatorId, groupId } };
 		const localKey = { expectedPublicKey: localPublicKey ?? "" };
 		const local = spaceDecision(db, { ...space, deviceId: localDeviceId, key: localKey });
-		if (refusals(local, RELAYED_TODAY).length > 0) continue;
+		if (sendingRefusals(local, "push").length > 0) continue;
 		const peerKey = { expectedPublicKey: peerPublicKey };
 		const peer = spaceDecision(db, { ...space, deviceId: peerDeviceId, key: peerKey });
-		if (refusals(peer, RELAYED_TODAY).length > 0) continue;
+		if (sendingRefusals(peer, "push").length > 0) continue;
 		if (recentlyConfirmed(local) && recentlyConfirmed(peer)) scopes.push({ scopeId, groupId });
 		else indeterminate = true;
 	}

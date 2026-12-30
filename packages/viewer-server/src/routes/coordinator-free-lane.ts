@@ -7,6 +7,7 @@ import {
 	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
+	coordinatorFreeOutboundRules,
 	DEFAULT_SYNC_SCOPE_ID,
 	entriesWithinLimit,
 	extractReplicationOps,
@@ -19,6 +20,8 @@ import {
 	loadReplicationOpsForPeer,
 	type MemoryStore,
 	PairingChangedError,
+	type PreparedReply,
+	prepareReply,
 	replyStatementsThatFit,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
@@ -26,6 +29,7 @@ import {
 	withAcceptedPairing,
 } from "@codemem/core";
 import type { Context } from "hono";
+import { type ReadRecheck, readChange } from "../sync-server-mode.js";
 
 /*
  * Serves sync without a coordinator. The caller reaches this only through the sync channel,
@@ -45,6 +49,8 @@ export interface CoordinatorFreeRequest {
 	bodyBytes: Buffer;
 	/** Largest single op the channel response can carry. */
 	maxEntryBytes: number | undefined;
+	/** Keeps a check for the channel to run right before it writes the response. */
+	recheckBeforeSending?: (recheck: ReadRecheck) => void;
 }
 
 function laneBoundary(store: MemoryStore) {
@@ -89,7 +95,7 @@ function prunedBeforeFirstPull(c: Context, input: CoordinatorFreeRequest): Respo
 	);
 }
 
-function pull(c: Context, input: CoordinatorFreeRequest): Response {
+function pull(c: Context, input: CoordinatorFreeRequest, reply: PreparedReply): Response {
 	const pruned = prunedBeforeFirstPull(c, input);
 	if (pruned) return pruned;
 	const query = (name: string) => c.req.query(name) ?? null;
@@ -118,17 +124,24 @@ function pull(c: Context, input: CoordinatorFreeRequest): Response {
 	});
 	let ops: typeof allowed;
 	try {
-		ops = entriesWithinLimit("op", allowed, (op) => op.op_id, input.maxEntryBytes);
+		const fitting = entriesWithinLimit("op", allowed, (op) => op.op_id, input.maxEntryBytes);
+		ops = replyStatementsThatFit(fitting, input.maxEntryBytes);
 	} catch (error) {
 		if (error instanceof SyncEntryTooLargeError) return c.json(error.toResponseBody(), 409);
 		throw error;
 	}
+	const pair = { localDeviceId: input.localDeviceId, peerDeviceId: input.peerDeviceId };
+	const coordinatorFree = coordinatorFreeOutboundRules(input.store.db, {
+		...pair,
+		keysDir: input.keysDir,
+	});
+	reply.carries({ ops, options: { coordinatorFree } });
 	return c.json({
 		scope_id: DEFAULT_SYNC_SCOPE_ID,
 		generation: result.boundary.generation,
 		snapshot_id: result.boundary.snapshot_id,
 		baseline_cursor: result.boundary.baseline_cursor,
-		ops: replyStatementsThatFit(ops, input.maxEntryBytes),
+		ops,
 		next_cursor: result.nextCursor ?? nextCursor,
 	});
 }
@@ -251,12 +264,13 @@ function receiveSnapshot(c: Context, input: CoordinatorFreeRequest): Response {
 	}
 }
 
+function eligibilityNow({ store, peerDeviceId, keysDir }: CoordinatorFreeRequest) {
+	const input = { peerDeviceId, channelAuthenticated: true, keysDir };
+	return coordinatorFreeEligibility(store.db, input);
+}
+
 export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest): Response {
-	const eligibility = coordinatorFreeEligibility(input.store.db, {
-		peerDeviceId: input.peerDeviceId,
-		channelAuthenticated: true,
-		keysDir: input.keysDir,
-	});
+	const eligibility = eligibilityNow(input);
 	const path = new URL(c.req.url).pathname;
 	if (path === "/v1/status") return status(c, input, eligibility.eligible);
 	// Content moves only when this device is eligible, its own acceptance included, and the
@@ -269,20 +283,50 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 		instanceId: input.pairingInstanceId,
 		access: c.req.method === "GET" ? "read" : "write",
 	};
+	const { db } = input.store;
+	const reply = prepareReply(db, input);
+	if (path === "/v1/ops" && pairing.access === "read")
+		input.recheckBeforeSending?.(() => pairReadChange(input, pairing, reply));
 	try {
-		return withAcceptedPairing(input.store.db, pairing, () => serveContent(c, input, path));
+		return withAcceptedPairing(db, pairing, () => serveContent(c, input, path, reply));
 	} catch (error) {
 		if (error instanceof PairingChangedError) return refused(c);
 		throw error;
 	}
 }
 
+const NOT_ALLOWED = { status: 403, error: "coordinator_free_not_allowed" } as const;
+
 function refused(c: Context): Response {
-	return c.json({ error: "coordinator_free_not_allowed" }, 403);
+	return c.json({ error: NOT_ALLOWED.error }, NOT_ALLOWED.status);
 }
 
-function serveContent(c: Context, input: CoordinatorFreeRequest, path: string): Response {
-	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input);
+/** What of the prepared changes may still go to the pair. Once the two may not sync, no memory does. */
+function pairReadChange(
+	input: CoordinatorFreeRequest,
+	pairing: AcceptedPairing,
+	reply: PreparedReply,
+): ReturnType<ReadRecheck> {
+	// Removals alone always go out, so nothing that could fail is asked for them.
+	if (reply.withoutContent() === null) return null;
+	const { db } = input.store;
+	const ended = () => readChange(reply.withoutContent(), NOT_ALLOWED);
+	if (!eligibilityNow(input).eligible) return ended();
+	try {
+		return withAcceptedPairing(db, pairing, () => readChange(reply.revision()));
+	} catch (error) {
+		if (error instanceof PairingChangedError) return ended();
+		throw error;
+	}
+}
+
+function serveContent(
+	c: Context,
+	input: CoordinatorFreeRequest,
+	path: string,
+	reply: PreparedReply,
+): Response {
+	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input, reply);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
 	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);
 	if (path === "/v1/snapshot" && c.req.method === "POST") return receiveSnapshot(c, input);

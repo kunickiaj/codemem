@@ -158,10 +158,10 @@ describe("the Project name a send is filtered by", () => {
 		expect(await sent("delete", names, NOT_GARDEN)).toEqual(EVERYWHERE);
 	});
 
-	it("is checked again under the queued change's own name when a push picks it", async () => {
+	it("is checked under the queued change's own name too, each time a push decides", async () => {
 		const names = { memory: "garden", session: "garden", change: "orchard" };
 
-		expect(await sent("upsert", names, ONLY_GARDEN)).toEqual({ ...EVERYWHERE, picked: false });
+		expect(await sent("upsert", names, ONLY_GARDEN)).toEqual({ ...NOWHERE, paged: true });
 		expect(await sent("upsert", names, NOT_GARDEN)).toEqual(NOWHERE);
 	});
 
