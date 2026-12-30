@@ -306,17 +306,25 @@ export function coordinatorRemoteTarget(config = readCodememConfigFile()): {
 	return { remoteUrl, adminSecret };
 }
 
+/** A code, with or without detail after a colon. */
+const REPLY_CODE = /^[a-z][a-z0-9_]{0,63}(?=$|:)/;
+
 export class RemoteCoordinatorRequestError extends Error {
+	/** The reply's error code. Any other text in the reply's place is left out. */
+	readonly code: string;
+
 	constructor(
 		readonly status: number,
-		readonly code: string,
+		reply: string,
 		/** What a refused turn-on answers about each Space. Absent for every other refusal. */
 		readonly refusedSpaces?: unknown,
 		/** How long the coordinator says to wait after a `rate_limited` answer. */
 		readonly retryAfterS?: unknown,
 	) {
+		const code = REPLY_CODE.exec(reply)?.[0] ?? "unrecognized_reply";
 		super(`Remote coordinator request failed (${status}): ${code}`);
 		this.name = "RemoteCoordinatorRequestError";
+		this.code = code;
 	}
 }
 
