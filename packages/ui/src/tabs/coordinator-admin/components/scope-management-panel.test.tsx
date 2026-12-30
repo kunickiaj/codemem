@@ -56,31 +56,33 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-describe("legacy Space recovery", () => {
-	beforeEach(() => {
-		vi.resetAllMocks();
-		document.body.innerHTML = "";
-		coordinatorAdminState.recovery = initialCoordinatorAdminRecovery();
-		completeSurfaceRefresh(coordinatorAdminState.recovery, "status");
-		completeSurfaceRefresh(coordinatorAdminState.recovery, "groups");
-		coordinatorAdminState.groupScopeManagementOpen.clear();
-		coordinatorAdminState.groupScopeManagementDrafts.clear();
-		coordinatorAdminState.unnamedDeviceAliases.aliases.clear();
-		coordinatorAdminState.unnamedDeviceAliases.duplicateDisplayNames.clear();
-		coordinatorAdminState.unnamedDeviceAliases.reservedDisplayNames.clear();
-		coordinatorAdminState.loadGeneration = 0;
-		mocks.openSyncConfirmDialog.mockResolvedValue(true);
-		mocks.createCoordinatorAdminScope.mockResolvedValue({});
-		mocks.loadCoordinatorAdminScopes.mockResolvedValue({
-			items: [{ scope_id: "space-a", label: "Space A", status: "active" }],
-		});
-		mocks.loadCoordinatorAdminDevices.mockResolvedValue({
-			items: [{ device_id: "device-a", group_id: "group-a", display_name: "Laptop" }],
-		});
-		mocks.loadCoordinatorAdminScopeMembers.mockResolvedValue({
-			items: [{ device_id: "device-a", role: "member", status: "active" }],
-		});
+function resetPanel() {
+	vi.resetAllMocks();
+	document.body.innerHTML = "";
+	coordinatorAdminState.recovery = initialCoordinatorAdminRecovery();
+	completeSurfaceRefresh(coordinatorAdminState.recovery, "status");
+	completeSurfaceRefresh(coordinatorAdminState.recovery, "groups");
+	coordinatorAdminState.groupScopeManagementOpen.clear();
+	coordinatorAdminState.groupScopeManagementDrafts.clear();
+	coordinatorAdminState.unnamedDeviceAliases.aliases.clear();
+	coordinatorAdminState.unnamedDeviceAliases.duplicateDisplayNames.clear();
+	coordinatorAdminState.unnamedDeviceAliases.reservedDisplayNames.clear();
+	coordinatorAdminState.loadGeneration = 0;
+	mocks.openSyncConfirmDialog.mockResolvedValue(true);
+	mocks.createCoordinatorAdminScope.mockResolvedValue({});
+	mocks.loadCoordinatorAdminScopes.mockResolvedValue({
+		items: [{ scope_id: "space-a", label: "Space A", status: "active" }],
 	});
+	mocks.loadCoordinatorAdminDevices.mockResolvedValue({
+		items: [{ device_id: "device-a", group_id: "group-a", display_name: "Laptop" }],
+	});
+	mocks.loadCoordinatorAdminScopeMembers.mockResolvedValue({
+		items: [{ device_id: "device-a", role: "member", status: "active" }],
+	});
+}
+
+describe("legacy Space recovery", () => {
+	beforeEach(resetPanel);
 
 	it("shows first-load Space failure as unavailable rather than an empty snapshot", async () => {
 		mocks.loadCoordinatorAdminScopes.mockRejectedValue(new Error("backend identifier"));
@@ -665,5 +667,55 @@ describe("legacy Space recovery", () => {
 		expect(document.getElementById("coordinatorAdminSpacesStatus-group-a")).toBe(statusNode);
 		expect(document.activeElement).toBe(statusNode);
 		expect(statusNode?.textContent).toContain("Spaces and membership details refreshed");
+	});
+});
+
+describe("a direct grant from the Space panel", () => {
+	beforeEach(resetPanel);
+
+	async function grantFromPanel() {
+		document.body.innerHTML = '<div id="spacesMount"></div>';
+		const mount = document.getElementById("spacesMount") as HTMLElement;
+		mocks.loadCoordinatorAdminScopeMembers.mockResolvedValue({ items: [] });
+		const renderShell = () => {
+			render(
+				h(renderGroupScopeManagementPanel, {
+					groupId: "group-a",
+					ready: true,
+					renderShell,
+					summary: { readiness: "ready", title: "Ready", detail: "Ready" },
+				}),
+				mount,
+			);
+		};
+		openGroupScopeManagement("group-a", renderShell);
+		await vi.waitFor(() => expect(mount.textContent).toContain("Grant access"));
+		Array.from(mount.querySelectorAll("button"))
+			.find((button) => button.textContent === "Grant access")
+			?.click();
+		return mount;
+	}
+
+	it("shows why this device's records refused a grant", async () => {
+		const refusal =
+			'Nothing was saved. This device\'s sharing records keep device out of Space "A".';
+		mocks.grantCoordinatorAdminScopeMember.mockRejectedValue(new Error(refusal));
+
+		const mount = await grantFromPanel();
+
+		await vi.waitFor(() => expect(mount.textContent).toContain(refusal));
+	});
+
+	it("says when this device couldn't check a grant", async () => {
+		mocks.grantCoordinatorAdminScopeMember.mockResolvedValue({ local_check: "no_records" });
+
+		await grantFromPanel();
+
+		await vi.waitFor(() =>
+			expect(mocks.showGlobalNotice).toHaveBeenCalledWith(
+				expect.stringContaining("couldn't check"),
+				"warning",
+			),
+		);
 	});
 });

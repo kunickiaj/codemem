@@ -308,9 +308,40 @@ async function heldPortMessage(host: string, port: number): Promise<string> {
 	const target = { pid: 0, host: WILDCARD_PROBE_HOSTS[host] ?? host, port };
 	// Another listener could redirect to a Viewer elsewhere.
 	const direct: typeof fetch = (input, init) => fetch(input, { ...init, redirect: "error" });
-	if (await respondsLikeCodememViewer(target, direct))
-		return `Viewer already running at http://${host}:${port}`;
-	return unconfirmedPortMessage(host, port);
+	if (!(await respondsLikeCodememViewer(target, direct))) return unconfirmedPortMessage(host, port);
+	const running = await runningVersionNote(target, direct);
+	return `Viewer already running at http://${host}:${port}${running}`;
+}
+
+/**
+ * Which codemem the running Viewer is. An app that still has an older codemem can
+ * start its service during an upgrade. The service is left running.
+ */
+async function runningVersionNote(
+	target: ViewerPidRecord,
+	fetchImpl: typeof fetch,
+): Promise<string> {
+	const restart = `Run "codemem service restart" to run ${VERSION} instead.`;
+	try {
+		const response = await fetchImpl(viewerUrl(target, "/api/runtime"), {
+			signal: AbortSignal.timeout(1000),
+		});
+		// Every release that lacks this route is older than this one.
+		if (response.status === 404)
+			return `, but it runs an older codemem than this command (${VERSION}). ${restart}`;
+		const version = response.ok ? readReportedVersion(await response.json()) : null;
+		if (!version) return "";
+		if (version === VERSION) return ` (codemem ${version})`;
+		return `, but it runs codemem ${version} and this command is ${VERSION}. ${restart}`;
+	} catch {
+		return "";
+	}
+}
+
+/** Printed to a terminal, so anything that isn't shaped like a version is dropped. */
+function readReportedVersion(payload: unknown): string | null {
+	const version = (payload as { version?: unknown } | null)?.version;
+	return typeof version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(version) ? version : null;
 }
 
 async function waitForProcessExit(pid: number, timeoutMs = 30000): Promise<boolean> {

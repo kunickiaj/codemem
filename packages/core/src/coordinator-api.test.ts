@@ -304,6 +304,13 @@ function sharingDomainFixture(
 	};
 }
 
+const archivedSpace = {
+	scope_id: "scope-acme",
+	group_id: "g1",
+	membership_epoch: 1,
+	status: "active",
+};
+
 function sharingGroupFixture(overrides: Partial<CoordinatorGroup> = {}): CoordinatorGroup {
 	return {
 		group_id: "g1",
@@ -3338,17 +3345,11 @@ describe("createCoordinatorApp dependency injection", () => {
 		expect(store.listScopeMemberships).toHaveBeenCalledWith("scope-acme", true);
 	});
 
-	it("rejects revokes for archived groups before mutating membership", async () => {
+	it("revokes access in an archived group, which only ends it", async () => {
 		const store = createMockStore({
-			getGroup: vi.fn(async () => ({
-				group_id: "g1",
-				display_name: "Archived",
-				archived_at: "2026-03-28T00:00:00Z",
-				created_at: "2026-03-27T00:00:00Z",
-			})),
-			revokeScopeMembership: vi.fn(async () => {
-				throw new Error("revoke must not run");
-			}),
+			getGroup: vi.fn(async () => sharingGroupFixture({ archived_at: "2026-03-28T00:00:00Z" })),
+			listScopes: vi.fn(async () => [sharingDomainFixture(archivedSpace)]),
+			revokeScopeMembership: vi.fn(async () => true),
 		});
 		const app = createSharingAdminApp(() => store);
 
@@ -3361,9 +3362,8 @@ describe("createCoordinatorApp dependency injection", () => {
 			body: JSON.stringify({ effect_id: "api:archived:revoke" }),
 		});
 
-		expect(res.status).toBe(409);
-		expect(await res.json()).toEqual({ error: "group_archived" });
-		expect(store.revokeScopeMembership).not.toHaveBeenCalled();
+		expect(res.status).toBe(200);
+		expect(store.revokeScopeMembership).toHaveBeenCalledOnce();
 	});
 
 	it("does not fail a persisted revoke when response enrichment cannot reload it", async () => {

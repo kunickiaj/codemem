@@ -47,8 +47,8 @@ Set the viewport to `1440x1050`, wait for rendering, then capture these states:
 
 - Feed in dark theme: `docs-feed-dark.png`
 - Feed in light theme: `docs-feed-light.png`
-- Feed with a memory's **Facts** button active, dark theme: `docs-memory-facts-dark.png`
-- Feed with a memory's **Facts** button active, light theme: `docs-memory-facts.png`
+- Feed with a memory expanded to show its **Key points**, dark theme: `docs-memory-facts-dark.png`
+- Feed with a memory expanded to show its **Key points**, light theme: `docs-memory-facts.png`
 
 CMux screenshots capture the viewport only; do not describe them as full-page captures. Do not capture the terminal or the full desktop.
 
@@ -62,7 +62,7 @@ pnpm exec tsx --conditions source scripts/docs-project-records-screenshots.ts "h
 
 It writes four files to `.tmp/docs-screenshots/` at `1440x1050`:
 
-- `docs-projects-dark.png` and `docs-projects.png`: Projects scrolled to the end of the page. The coordinator admin's records put `atlas-notes` in Personal and give `garden-api` no record, so its Space reads **This device only**. Each Space name is the admin's Choose Space control. **Split Projects** lists `garden-api` with memories in Personal and Workshop team, a suggested Space, **Choose Space**, and collapsed **Remote details** that count one memory without a Git remote. The fixture's local Identity suggestions sit collapsed under one line above the table.
+- `docs-projects-dark.png` and `docs-projects.png`: Projects scrolled to the end of the page. The coordinator admin's records put `atlas-notes` in Personal and give `garden-api` no record, so its Space reads **No Space chosen**. Each Space name is the admin's Choose Space control. **Split Projects** lists `garden-api` with memories in Personal and Workshop team, a suggested Space, **Choose Space**, and collapsed **Remote details** that count one memory without a Git remote. The fixture's local Identity suggestions sit collapsed under one line above the table.
 - `docs-sharing-spaces-dark.png` and `docs-sharing-spaces.png`: the Spaces list in Sharing. The Spaces are Personal (This device and Studio) and Workshop team (This device, Workshop, and Notebook), plus a **This device only** card. `atlas-notes` and `garden-api` carry the same memory counts as in the Projects images.
 
 After inspection, copy the files to `docs/images/`.
@@ -107,7 +107,7 @@ For design review, also capture the compact desktop, expanded details, tablet, a
 pnpm exec tsx --conditions source scripts/docs-sync-screenshots.ts --preview
 ```
 
-Preview overviews use a `1440x900` viewport. The additional captures show the full page for expanded details and widths of 1024px and 390px. The helper checks keyboard operation of **Sync details**, loaded local fonts, horizontal overflow, and whether all fixture devices fit in the desktop overview. Publish the reviewed detail and mobile images as `docs-devices-sync-details-dark.png` and `docs-devices-sync-mobile.png` when including those views in a PR.
+Preview overviews use a `1440x1050` viewport. The additional captures show the full page for expanded details and widths of 1024px and 390px. The helper checks keyboard operation of **Sync details**, loaded local fonts, horizontal overflow, and whether all fixture devices fit in the desktop overview. Publish the reviewed detail and mobile images as `docs-devices-sync-details-dark.png` and `docs-devices-sync-mobile.png` when including those views in a PR.
 
 To review the interactive fixture in a browser:
 

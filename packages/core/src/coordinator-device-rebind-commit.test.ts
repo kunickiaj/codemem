@@ -401,7 +401,33 @@ function registerDurableReceipt(kind: Backend) {
 	});
 }
 
+/** Admission read the signing enrollment before the write, so the write reads it again. */
+function registerSigningEnrollment(kind: Backend) {
+	const changes = [
+		["turned off", "UPDATE enrolled_devices SET enabled = 0 WHERE group_id = 'group-a'"],
+		["in an archived Team", "UPDATE groups SET archived_at = 'then' WHERE group_id = 'group-a'"],
+	];
+
+	it.each(changes)("writes nothing once the signing enrollment is %s", async (_name, change) => {
+		f = await rebindFixture(kind);
+		f.db.exec(change as string);
+		const before = f.effects();
+
+		await expect(commitDeviceRebind(f.input())).resolves.toEqual({ kind: "refused" });
+
+		expect(f.effects()).toEqual(before);
+	});
+
+	it("commits while another Team's enrollment is turned off", async () => {
+		f = await rebindFixture(kind);
+		f.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE group_id = 'group-b'");
+
+		await expect(commitDeviceRebind(f.input())).resolves.toMatchObject({ kind: "committed" });
+	});
+}
+
 describe.each(["SQLite", "D1"] as const)("%s device rebind commit", (kind) => {
+	registerSigningEnrollment(kind);
 	registerCommit(kind);
 	registerRetry(kind);
 	registerProofRefusals(kind);

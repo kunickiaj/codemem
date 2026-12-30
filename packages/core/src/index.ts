@@ -176,6 +176,7 @@ export {
 	coordinatorCreateInviteAction,
 	coordinatorCreateLegacyTeamCompletionAction,
 	coordinatorCreateScopeAction,
+	coordinatorDirectGrantAction,
 	coordinatorDisableDeviceAction,
 	coordinatorEnableDeviceAction,
 	coordinatorEnrollDeviceAction,
@@ -212,6 +213,7 @@ export {
 	readCoordinatorGroupAccess,
 	readCoordinatorRefusesJobEndings,
 	readGroupAccessForInvitations,
+	shownCoordinatorUrl,
 } from "./coordinator-actions.js";
 export {
 	ADMIN_SECRET_REMOVED_MESSAGE,
@@ -1762,6 +1764,11 @@ export {
 	repositoryIdentitiesByWorkspace,
 	repositoryIdentityForWorkspace,
 } from "./repository-mapping-aliases.js";
+export {
+	hasSharingRecords,
+	type RefusedHere,
+	RestoredAccessRefusedError,
+} from "./restored-access-local-check.js";
 export { canonicalKeyId } from "./retired-device-aliases.js";
 export * from "./retrieval-ledger.js";
 export * from "./retrieval-ledger-retention.js";
@@ -1947,7 +1954,6 @@ export {
 } from "./shown-repository-identities.js";
 export {
 	type AccessReview,
-	type RefusedHere,
 	reviewSpaceAccess,
 	type SharedTeam,
 	type SpaceAccessContext,
