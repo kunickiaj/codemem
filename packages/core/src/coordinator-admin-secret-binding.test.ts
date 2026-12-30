@@ -1,0 +1,309 @@
+import { scryptSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { coordinatorImportInviteAction } from "./coordinator-actions.js";
+import { withCoordinatorAddress } from "./coordinator-address-config.js";
+import {
+	ADMIN_SECRET_BINDINGS_KEY,
+	allowTypedAdminSecret,
+	INVITED_COORDINATOR_URL_KEY,
+	recordAdminSecretAddressAtStart,
+	useAdminSecretConfig,
+} from "./coordinator-admin-secret-binding.js";
+import { encodeInvitePayload } from "./coordinator-invites.js";
+import { requestJson } from "./sync-http-client.js";
+
+const SECRET = "test-bound-secret";
+const HOME = "https://coord.example.test";
+const OTHER = "https://other.example.test";
+
+let directory: string;
+let configPath: string;
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+	directory = mkdtempSync(join(tmpdir(), "admin-secret-address-"));
+	configPath = join(directory, "config.json");
+	vi.stubEnv("CODEMEM_CONFIG", configPath);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "");
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "");
+	fetchMock = vi.fn(async () => Response.json({ ok: true, status: "enrolled" }));
+	vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+	useAdminSecretConfig(undefined);
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+const save = (config: Record<string, unknown>) => writeFileSync(configPath, JSON.stringify(config));
+const saved = () => JSON.parse(readFileSync(configPath, "utf8"));
+const serviceHasSecret = (secret = SECRET) =>
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", secret);
+const setAddress = (address: string, opts?: { fromInvitation: boolean }) =>
+	save(withCoordinatorAddress(saved(), address, opts).config);
+
+const send = (address: string, secret = SECRET) =>
+	requestJson("GET", `${address}/v1/admin/groups`, {
+		headers: { "X-Codemem-Coordinator-Admin": secret },
+	});
+
+/** Every admin secret that reached the network, with the URL it went to. */
+const sent = () =>
+	fetchMock.mock.calls
+		.filter(([, init]) => init?.headers?.["X-Codemem-Coordinator-Admin"] !== undefined)
+		.map(([url]) => String(url));
+
+async function acceptInvitation(coordinatorUrl: string) {
+	await coordinatorImportInviteAction({
+		inviteValue: encodeInvitePayload({
+			v: 1,
+			kind: "coordinator_team_invite",
+			coordinator_url: coordinatorUrl,
+			group_id: "team-a",
+			policy: "auto_admit",
+			token: "invite-token",
+			expires_at: "2099-01-01T00:00:00.000Z",
+			team_name: "Team A",
+		}),
+		dbPath: join(directory, "mem.sqlite"),
+		keysDir: join(directory, "keys"),
+		configPath,
+		confirmCoordinatorJoin: true,
+	});
+}
+
+it("keeps a service-only secret from the address that a terminal's invitation saved", async () => {
+	// The service has the secret and no address is saved, so starting it records nothing.
+	save({});
+	serviceHasSecret();
+	recordAdminSecretAddressAtStart();
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toBeUndefined();
+
+	// A terminal without the variable accepts an invitation.
+	serviceHasSecret("");
+	await acceptInvitation(OTHER);
+	expect(saved()[INVITED_COORDINATOR_URL_KEY]).toBe(OTHER);
+
+	// The service starts again and tries an admin request.
+	serviceHasSecret();
+	recordAdminSecretAddressAtStart();
+	await expect(send(OTHER)).rejects.toThrow("came from an invitation");
+
+	expect(sent()).toEqual([]);
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toBeUndefined();
+});
+
+it("knows an invitation's address however it is written", async () => {
+	const written = "https://COORD.example.test:443";
+	save({});
+	await acceptInvitation(written);
+	serviceHasSecret();
+
+	await expect(send(written)).rejects.toThrow("came from an invitation");
+
+	expect(sent()).toEqual([]);
+});
+
+it("uses the secret once the user sets the invitation's address again", async () => {
+	save({});
+	await acceptInvitation(HOME);
+	serviceHasSecret();
+
+	// The same address, as `sync connect` and `config workspace` save it.
+	setAddress(HOME);
+	await send(HOME);
+
+	expect(saved()[INVITED_COORDINATOR_URL_KEY]).toBeUndefined();
+	expect(sent()).toEqual([`${HOME}/v1/admin/groups`]);
+});
+
+it("leaves no invitation mark when the invitation names the saved address", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+
+	await acceptInvitation(HOME);
+	await send(HOME);
+
+	expect(saved()[INVITED_COORDINATOR_URL_KEY]).toBeUndefined();
+	expect(sent()).toHaveLength(1);
+});
+
+describe("a secret with a record", () => {
+	it("isn't sent to an address the user sets later, from the config or a request", async () => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		await send(HOME);
+
+		setAddress(OTHER);
+
+		await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+		expect(sent()).toEqual([`${HOME}/v1/admin/groups`]);
+	});
+
+	it("is recorded for the old address before codemem replaces it", async () => {
+		// The terminal changes the address before the secret was ever used.
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+
+		setAddress(OTHER);
+
+		await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+		await send(HOME);
+		expect(sent()).toEqual([`${HOME}/v1/admin/groups`]);
+	});
+
+	it("is recorded when a service starts, before anything changes the address", async () => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		recordAdminSecretAddressAtStart();
+
+		// Written by hand, so codemem sees no change.
+		save({ ...saved(), sync_coordinator_url: OTHER });
+
+		await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+		expect(sent()).toEqual([]);
+	});
+
+	it("goes to the new address after the record is removed", async () => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		await send(HOME);
+		setAddress(OTHER);
+		const { [ADMIN_SECRET_BINDINGS_KEY]: _removed, ...rest } = saved();
+		save(rest);
+
+		await send(OTHER);
+
+		expect(sent().at(-1)).toBe(`${OTHER}/v1/admin/groups`);
+	});
+
+	it.each([
+		"https://COORD.example.test",
+		"https://coord.example.test:443",
+		"https://coord.example.test/",
+	])("matches the address written as %s", async (written) => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		await send(HOME);
+
+		save({ ...saved(), sync_coordinator_url: written });
+		await send(written.replace(/\/$/, ""));
+
+		expect(sent()).toHaveLength(2);
+	});
+
+	it("is stored as a scrypt hash with its own salt", async () => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		await send(HOME);
+		serviceHasSecret("second-secret");
+		await send(HOME, "second-secret");
+
+		const records = saved()[ADMIN_SECRET_BINDINGS_KEY];
+
+		expect(records).toHaveLength(2);
+		expect(records[0].salt).not.toBe(records[1].salt);
+		expect(records[0].hash).toBe(
+			scryptSync(SECRET, Buffer.from(records[0].salt, "hex"), 32).toString("hex"),
+		);
+		expect(readFileSync(configPath, "utf8")).not.toContain(SECRET);
+	});
+});
+
+it("records the saved address on first use in a config from before this change", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+
+	await send(HOME);
+
+	expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toEqual([expect.objectContaining({ url: HOME })]);
+});
+
+it("sends nothing while no address is saved, and records nothing", async () => {
+	save({});
+	serviceHasSecret();
+
+	await expect(send(HOME)).rejects.toThrow("No coordinator address is saved");
+
+	expect(sent()).toEqual([]);
+	expect(saved()).toEqual({});
+});
+
+it("accepts the address that the environment sets", async () => {
+	save({});
+	serviceHasSecret();
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", HOME);
+
+	await send(HOME);
+
+	expect(sent()).toHaveLength(1);
+});
+
+it("refuses another destination for a saved secret that has no record yet", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+
+	await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+
+	expect(sent()).toEqual([]);
+});
+
+it.each([
+	["a record that isn't a list", { [ADMIN_SECRET_BINDINGS_KEY]: "nonsense" }],
+	["an entry without an address", { [ADMIN_SECRET_BINDINGS_KEY]: [{ salt: "a", hash: "b" }] }],
+])("refuses and keeps %s", async (_name, record) => {
+	save({ sync_coordinator_url: HOME, ...record });
+	serviceHasSecret();
+
+	recordAdminSecretAddressAtStart();
+	await expect(send(HOME)).rejects.toThrow("couldn't read which address");
+	setAddress(OTHER);
+
+	expect(sent()).toEqual([]);
+	expect(saved()).toMatchObject(record);
+});
+
+it("refuses while the config can't be parsed", async () => {
+	writeFileSync(configPath, '{ "sync_coordinator_url": ');
+	serviceHasSecret();
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", HOME);
+
+	await expect(send(HOME)).rejects.toThrow("couldn't read which address");
+
+	expect(sent()).toEqual([]);
+});
+
+it("leaves a typed secret unchecked, also when it equals a saved one", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: "typed-secret" });
+
+	await send(OTHER, "another-typed-secret");
+	allowTypedAdminSecret("typed-secret");
+	await send(OTHER, "typed-secret");
+
+	expect(sent()).toHaveLength(2);
+});
+
+it("reads the address from the config file that the command was given", async () => {
+	save({});
+	const given = join(directory, "given.json");
+	writeFileSync(
+		given,
+		JSON.stringify({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET }),
+	);
+	useAdminSecretConfig(given);
+
+	await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+	await send(HOME);
+
+	expect(JSON.parse(readFileSync(given, "utf8"))[ADMIN_SECRET_BINDINGS_KEY]).toHaveLength(1);
+});
+
+it("never follows a redirect with the secret", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+
+	await send(HOME);
+
+	expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("error");
+});

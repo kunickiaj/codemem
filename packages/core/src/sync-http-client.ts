@@ -9,6 +9,7 @@ import {
 	CoordinatorAdminRefusedError,
 	coordinatorAdminRefusedHere,
 } from "./coordinator-admin-context.js";
+import { assertAdminSecretAddress } from "./coordinator-admin-secret-binding.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 
 export { buildBaseUrl, normalizedCoordinatorId } from "./sync-url.js";
@@ -108,17 +109,18 @@ function requestRedirectPolicy(
 
 /**
  * The coordinator admin secret is never sent to a URL the device refuses as a
- * coordinator, such as plain http to another host, and never for work that runs inside
- * `runWithoutCoordinatorAdmin`. Every sender goes through this request helper, so both
- * rules hold whichever code built the request.
+ * coordinator, such as plain http to another host, never to another address than the one
+ * it belongs to, and never for work that runs inside `runWithoutCoordinatorAdmin`. Every
+ * sender goes through this request helper, so the rules hold whichever code built the request.
  */
 function assertAdminSecretDestination(url: string, headers: Record<string, string>): void {
-	const carriesAdminSecret = Object.keys(headers).some(
-		(name) => name.toLowerCase() === "x-codemem-coordinator-admin",
-	);
-	if (!carriesAdminSecret) return;
+	const secret = Object.entries(headers).find(
+		([name]) => name.toLowerCase() === "x-codemem-coordinator-admin",
+	)?.[1];
+	if (secret === undefined) return;
 	if (coordinatorAdminRefusedHere()) throw new CoordinatorAdminRefusedError();
 	assertCoordinatorUrlAccepted(url);
+	assertAdminSecretAddress(url, secret);
 }
 
 function buildRequestHeaders(options: {

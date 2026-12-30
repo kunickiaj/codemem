@@ -298,3 +298,23 @@ it.each([
 		}
 	},
 );
+
+it("counts config workspace with the saved address as the user's choice of an invitation's address", async () => {
+	const tmpHome = mkdtempSync(join(tmpdir(), "codemem-config-invited-"));
+	vi.stubEnv("HOME", tmpHome);
+	const configPath = join(tmpHome, ".codemem", "workspaces", "pilot-9", "config", "codemem.json");
+	mkdirSync(dirname(configPath), { recursive: true });
+	const url = "https://coord.example.test";
+	writeFileSync(
+		configPath,
+		JSON.stringify({ sync_coordinator_url: url, sync_coordinator_url_from_invitation: url }),
+	);
+	try {
+		runWorkspaceConfigCommand({ workspaceId: "pilot-9", coordinatorUrl: url });
+
+		expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ sync_coordinator_url: url });
+	} finally {
+		vi.unstubAllEnvs();
+		rmSync(tmpHome, { recursive: true, force: true });
+	}
+});

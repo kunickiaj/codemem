@@ -19,6 +19,7 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	readViewerWriterLockOwner,
+	recordAdminSecretAddressAtStart,
 	recordConfiguredCoordinatorHistory,
 	refreshRefusedAccess,
 	releaseSpaceMovePauses,
@@ -1626,6 +1627,7 @@ async function prepareForegroundRuntime(
 	const { getStore, closeStoreAsync, createViewerRawEventInbox } = serverModule;
 	if (invocation.dbPath) process.env.CODEMEM_DB = invocation.dbPath;
 	if (invocation.configPath) process.env.CODEMEM_CONFIG = invocation.configPath;
+	recordAdminSecretAddressAtStart();
 	warnIfViewerExposed(invocation.host, invocation.port);
 	const dbPath = resolveDbPath(invocation.dbPath ?? undefined);
 	if (!(await takeOverViewerRuntime(dbPath, invocation))) return;

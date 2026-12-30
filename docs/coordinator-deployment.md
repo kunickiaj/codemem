@@ -252,6 +252,20 @@ Once the coordinator is reachable, teammates configure their codemem client:
 
 The admin secret lets you create invites and review join requests from the viewer UI or API. Only the admin needs this.
 
+An admin secret belongs to one coordinator address, and codemem sends it nowhere else. This holds for
+the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with
+`--remote-url`. A secret that you type with `--admin-secret` goes where you point it.
+
+Codemem records the address as a salted hash of the secret in
+`sync_coordinator_admin_secret_bindings`: when the service starts, when codemem is about to change
+the saved address, and otherwise on the first admin request. The address is the saved one, or
+`CODEMEM_SYNC_COORDINATOR_URL`. With neither, admin requests are refused. If your coordinator moves to
+another address and keeps its secret, remove `sync_coordinator_admin_secret_bindings` from the config.
+
+An address that only an invitation saved doesn't count. To use an admin secret with it, run
+`codemem sync connect <address>` with that address. Codemem can't tell this for an address that an
+invitation saved before this version.
+
 Set the coordinator address first, then add the admin secret. Codemem removes the saved secret when
 the address changes to another coordinator or is cleared, and tells you when it does. This applies to
 `codemem sync connect`, `codemem config workspace --coordinator-url`, accepting an invitation and
@@ -263,7 +277,8 @@ variable is set and no usable coordinator address is saved, an invitation is ref
 sent. If the saved address is removed while the invitation is being accepted, the new one isn't saved.
 Unset the variable first. `codemem sync connect` and `codemem config workspace` warn you when the
 address changes while the variable is set. Both checks see only the variable of the process that runs
-them, so also unset it for the service before you change coordinators.
+them. A service that already sent its secret keeps it to the old address; unset the variable there when
+you change coordinators.
 
 **Teammate devices:**
 

@@ -1,11 +1,12 @@
+import { adminSecretRecordFor } from "./coordinator-admin-secret-binding.js";
 import { coordinatorUrlRefusal } from "./coordinator-url-policy.js";
 import { buildBaseUrl, normalizedCoordinatorId } from "./sync-url.js";
 
 export const ADMIN_SECRET_REMOVED_MESSAGE =
-	"The saved admin secret was removed because the coordinator address changed. To manage a coordinator from this device, add its admin secret to the config as sync_coordinator_admin_secret.";
+	"The saved admin secret was removed because the coordinator address changed. To manage a coordinator from this device, add its admin secret to the config as sync_coordinator_admin_secret. If the coordinator only moved and keeps its secret, also remove sync_coordinator_admin_secret_bindings from the config.";
 
 export const ADMIN_SECRET_VARIABLE_MESSAGE =
-	"CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set, so codemem sends that secret to the new coordinator address. Unset the variable unless the secret belongs to this coordinator.";
+	"CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set. Codemem sends an admin secret only to the coordinator address it belongs to, so unset the variable unless the secret belongs to this coordinator. If the coordinator only moved, remove sync_coordinator_admin_secret_bindings from the config.";
 
 /** The refusal code for an invitation while the variable is set and no address is saved. */
 export const INVITE_ADMIN_SECRET_VARIABLE_SET = "invite_admin_secret_variable_set";
@@ -60,9 +61,12 @@ export const isSecretVariableRefusal = (error: unknown): boolean =>
 export function withCoordinatorAddress(
 	config: Record<string, unknown>,
 	address: string,
+	{ fromInvitation = false }: { fromInvitation?: boolean } = {},
 ): { config: Record<string, unknown>; adminSecretRemoved: boolean } {
-	const next: Record<string, unknown> = { ...config, sync_coordinator_url: address };
-	if (isSameCoordinator(config.sync_coordinator_url, address)) {
+	const unchanged = isSameCoordinator(config.sync_coordinator_url, address);
+	const recorded = adminSecretRecordFor(config, address, { fromInvitation, unchanged });
+	const next: Record<string, unknown> = { ...recorded, sync_coordinator_url: address };
+	if (unchanged) {
 		return { config: next, adminSecretRemoved: false };
 	}
 	const secret = String(config.sync_coordinator_admin_secret ?? "").trim();

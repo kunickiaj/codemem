@@ -227,6 +227,16 @@ export {
 	runWithoutCoordinatorAdmin,
 } from "./coordinator-admin-context.js";
 export {
+	ADMIN_SECRET_BINDINGS_KEY,
+	AdminSecretAddressError,
+	type AdminSecretRefusal,
+	allowTypedAdminSecret,
+	assertAdminSecretAddress,
+	INVITED_COORDINATOR_URL_KEY,
+	recordAdminSecretAddressAtStart,
+	useAdminSecretConfig,
+} from "./coordinator-admin-secret-binding.js";
+export {
 	type CoordinatorGroupAddress,
 	isAdoptedCoordinatorGroup,
 	rememberAdoptedCoordinatorGroup,

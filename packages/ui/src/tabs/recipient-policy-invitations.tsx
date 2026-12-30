@@ -107,7 +107,7 @@ const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, NextSteps>>> = {
 };
 
 const ADMIN_SECRET_REMOVED =
-	"The saved admin secret was removed because the coordinator address changed. To manage a coordinator from this device, add its admin secret to the config as sync_coordinator_admin_secret.";
+	"The saved admin secret was removed because the coordinator address changed. To manage a coordinator from this device, add its admin secret to the config as sync_coordinator_admin_secret. If the coordinator only moved and keeps its secret, also remove sync_coordinator_admin_secret_bindings from the config.";
 
 const CONNECTION_ONLY_NOTE =
 	"This older code only connects this device to a coordinator. It shares no Projects and adds you to no Team. Accept it only if you trust who sent it.";

@@ -25,6 +25,8 @@ beforeEach(async () => {
 	url.current = ORIGIN;
 	configured.secret = SECRET;
 	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	// The mocked config isn't on disk, so the environment names the address too.
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", ORIGIN);
 	store = new BetterSqliteCoordinatorStore(":memory:");
 	vi.spyOn(store, "close").mockResolvedValue();
 	vi.spyOn(console, "log").mockImplementation(() => {});

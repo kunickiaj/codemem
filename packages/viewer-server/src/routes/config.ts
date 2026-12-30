@@ -77,6 +77,8 @@ const SECRET_CONFIG_KEYS = new Set<string>([
 	"observer_auth_command",
 	"observer_headers",
 	"sync_coordinator_admin_secret",
+	// Which address each admin secret belongs to, with a salted hash of the secret.
+	"sync_coordinator_admin_secret_bindings",
 	// The coordinator's invitation token keys, from the config file or the environment.
 	"sync_coordinator_invite_token_key",
 	"sync_coordinator_invite_token_key_previous",

@@ -1738,8 +1738,8 @@ describe("coordinator local admin actions", () => {
 	});
 
 	it("sends remote Sharing domain admin requests with the admin secret", async () => {
-		const prevAdminSecret = process.env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET;
-		process.env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET = "secret";
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "secret");
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://coord.example.test");
 		const scope = {
 			scope_id: "scope-acme",
 			label: "Acme Work",
@@ -1822,8 +1822,7 @@ describe("coordinator local admin actions", () => {
 			).toBe(true);
 			expect(fetchMock).toHaveBeenCalledTimes(4);
 		} finally {
-			if (prevAdminSecret == null) delete process.env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET;
-			else process.env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET = prevAdminSecret;
+			vi.unstubAllEnvs();
 		}
 	});
 

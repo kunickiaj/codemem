@@ -250,7 +250,9 @@ function updateInviteConfig(opts: {
 		});
 		previous = { ...current };
 		created = outcome.status === "missing";
-		const addressed = withCoordinatorAddress(current, opts.coordinatorUrl);
+		const addressed = withCoordinatorAddress(current, opts.coordinatorUrl, {
+			fromInvitation: true,
+		});
 		adminSecretRemoved = addressed.adminSecretRemoved;
 		const next = opts.enableSync ? enableInviteSync(addressed.config) : addressed.config;
 		if (opts.identity) {

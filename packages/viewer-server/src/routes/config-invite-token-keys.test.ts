@@ -102,3 +102,17 @@ it("refuses to change an invitation token key from the viewer", async () => {
 		current,
 	);
 });
+
+it("never returns the record of which address an admin secret belongs to", async () => {
+	const hash = key();
+	const records = [{ salt: "00", hash, url: "https://coord.example.test" }];
+	writeFileSync(configPath(), JSON.stringify({ sync_coordinator_admin_secret_bindings: records }));
+
+	const read = await readConfig();
+	const saved = await (await saveConfig()).text();
+
+	for (const text of [read, saved]) expect(text).not.toContain(hash);
+	expect(JSON.parse(readFileSync(configPath(), "utf8"))).toMatchObject({
+		sync_coordinator_admin_secret_bindings: records,
+	});
+});

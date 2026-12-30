@@ -4,6 +4,7 @@ import {
 	coordinatorImportInviteAction,
 	MemoryStore,
 	readCoordinatorSyncConfig,
+	recordAdminSecretAddressAtStart,
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -223,6 +224,8 @@ function pendingShare(options: { adopted?: boolean } = {}) {
 		operation_id, canonical_project_identity, display_name, identity_source,
 		existing_memory_count, ordinal) VALUES (?, ?, 'Project', 'git_remote', 0, 0)`)
 		.run(operationId, project.canonical_identity);
+	// As a service start does, so that no request has to record the secret's address.
+	recordAdminSecretAddressAtStart();
 	expect(ledger().birth).toHaveLength(1);
 	expect(ledger().adoption).toEqual([]);
 	expect(() => fixture.store.assertPendingLocalCaptureAdoptionActors()).not.toThrow();
