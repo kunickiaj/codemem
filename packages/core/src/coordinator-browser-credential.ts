@@ -6,7 +6,12 @@ import {
 } from "./coordinator-auth-proof.js";
 import { AUTH_SESSION_TTL_MS } from "./coordinator-auth-session-contract.js";
 
-export type CookieKind = "transaction" | "session" | "start";
+export type CookieKind =
+	| "transaction"
+	| "session"
+	| "start"
+	| "invitation_transaction"
+	| "invitation_start";
 declare const browserCookieSecretBrand: unique symbol;
 export type BrowserCookieSecret = Readonly<{ [browserCookieSecretBrand]: true }>;
 
@@ -15,12 +20,31 @@ export const BROWSER_COOKIE_NAMES = Object.freeze({
 	session: "__Host-codemem-session",
 	start: "__Host-codemem-auth-start",
 });
+/** A person invitation's own pair, so that it never shares a cookie with an ordinary flow. */
+export const INVITATION_COOKIE_NAMES = Object.freeze({
+	invitation_transaction: "__Host-codemem-invitation-transaction",
+	invitation_start: "__Host-codemem-invitation-start",
+});
+const COOKIE_NAMES: Readonly<Record<CookieKind, string>> = {
+	...BROWSER_COOKIE_NAMES,
+	...INVITATION_COOKIE_NAMES,
+};
 export const BROWSER_COOKIE_HEADER_MAX_BYTES = 8192;
 const MAX_AGE_SECONDS = {
 	transaction: AUTH_BROWSER_TXN_TTL_MS / 1000,
 	session: AUTH_SESSION_TTL_MS / 1000,
 	start: AUTH_BROWSER_TXN_TTL_MS / 1000,
+	invitation_transaction: AUTH_BROWSER_TXN_TTL_MS / 1000,
+	invitation_start: AUTH_BROWSER_TXN_TTL_MS / 1000,
 };
+/**
+ * A read only checks the cookies of its own family, so that nothing in an invitation's cookies can
+ * block an ordinary sign-in or link, and nothing in theirs can block an invitation.
+ */
+const ORDINARY_KINDS = Object.keys(BROWSER_COOKIE_NAMES) as CookieKind[];
+const INVITATION_KINDS = Object.keys(INVITATION_COOKIE_NAMES) as CookieKind[];
+const familyOf = (kind: CookieKind) =>
+	INVITATION_KINDS.includes(kind) ? INVITATION_KINDS : ORDINARY_KINDS;
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const COOKIE_VALUE =
 	/^(?:[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*|"[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*")$/;
@@ -37,7 +61,7 @@ export type BrowserCookieReadResult =
 	| { kind: "present"; secret: BrowserCookieSecret; cookieHash: string };
 
 function validateKind(kind: CookieKind): void {
-	if (kind !== "transaction" && kind !== "session" && kind !== "start") {
+	if (!Object.hasOwn(COOKIE_NAMES, kind)) {
 		throw new Error("auth_browser_credential_invalid_input");
 	}
 }
@@ -57,7 +81,7 @@ function createSecret(material: CookieMaterial): BrowserCookieSecret {
 }
 
 function cookieHeader(kind: CookieKind, value: string, maxAge: number): string {
-	return `${BROWSER_COOKIE_NAMES[kind]}=${value}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+	return `${COOKIE_NAMES[kind]}=${value}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 }
 
 export async function issueBrowserCookie(
@@ -95,6 +119,15 @@ export function browserCookieValue(secret: BrowserCookieSecret, expectedKind: Co
 	return material.encoded;
 }
 
+/** The same promotion as below, for an invitation's own pair of cookies. */
+export function reissueInvitationStartCookie(secret: BrowserCookieSecret): string {
+	return cookieHeader(
+		"invitation_transaction",
+		browserCookieValue(secret, "invitation_start"),
+		MAX_AGE_SECONDS.invitation_transaction,
+	);
+}
+
 /**
  * Same-value header promotion only; the secret remains start-kind. Append only after
  * Origin/CSRF checks and durable unique-binder admission commit. No one-shot or
@@ -126,15 +159,15 @@ function isValidHeader(header: string): boolean {
 	return true;
 }
 
-function knownCookieKind(name: string): CookieKind | undefined {
+function knownCookieKind(name: string, family: readonly CookieKind[]): CookieKind | undefined {
 	const lowerName = name.toLowerCase();
-	if (lowerName === BROWSER_COOKIE_NAMES.transaction.toLowerCase()) return "transaction";
-	if (lowerName === BROWSER_COOKIE_NAMES.session.toLowerCase()) return "session";
-	if (lowerName === BROWSER_COOKIE_NAMES.start.toLowerCase()) return "start";
-	return undefined;
+	return family.find((kind) => lowerName === COOKIE_NAMES[kind].toLowerCase());
 }
 
-function parseCookies(header: string): Map<CookieKind, CookieMaterial> | InvalidCookie {
+function parseCookies(
+	header: string,
+	family: readonly CookieKind[],
+): Map<CookieKind, CookieMaterial> | InvalidCookie {
 	const cookies = new Map<CookieKind, CookieMaterial>();
 	for (const segment of header.split(";")) {
 		const pair = trimOws(segment);
@@ -145,10 +178,10 @@ function parseCookies(header: string): Map<CookieKind, CookieMaterial> | Invalid
 		if (!COOKIE_NAME.test(name) || !COOKIE_VALUE.test(encoded)) {
 			return { kind: "invalid", error: "cookie_malformed" };
 		}
-		const kind = knownCookieKind(name);
+		const kind = knownCookieKind(name, family);
 		if (!kind) continue;
 		if (cookies.has(kind)) return { kind: "invalid", error: "cookie_duplicate" };
-		if (name !== BROWSER_COOKIE_NAMES[kind]) {
+		if (name !== COOKIE_NAMES[kind]) {
 			return { kind: "invalid", error: "cookie_malformed" };
 		}
 		const bytes = decodeValue(encoded);
@@ -171,7 +204,7 @@ export async function readBrowserCookie(
 		return { kind: "invalid", error: "cookie_malformed" };
 	}
 	if (!trimOws(cookieHeader)) return { kind: "absent" };
-	const cookies = parseCookies(cookieHeader);
+	const cookies = parseCookies(cookieHeader, familyOf(kind));
 	if (!(cookies instanceof Map)) return cookies;
 	const material = cookies.get(kind);
 	if (!material) return { kind: "absent" };

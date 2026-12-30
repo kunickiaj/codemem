@@ -80,6 +80,14 @@ function validOrigin(value: unknown): value is string {
 	return url.protocol === "https:" && url.origin === value && !url.username && !url.password;
 }
 
+/** Each is signed into its tokens, so a token for one is no use to another. */
+const CSRF_PURPOSES: readonly CookieKind[] = [
+	"transaction",
+	"session",
+	"start",
+	"invitation_start",
+];
+
 function captureMessageFields(
 	key: BrowserCsrfKey,
 	secret: BrowserCookieSecret,
@@ -88,7 +96,7 @@ function captureMessageFields(
 ): { cryptoKey: CryptoKey; fields: string[] } {
 	try {
 		const cryptoKey = keys.get(key);
-		if (!cryptoKey || (purpose !== "transaction" && purpose !== "session" && purpose !== "start")) {
+		if (!cryptoKey || !CSRF_PURPOSES.includes(purpose)) {
 			throw invalidInput();
 		}
 		const publicOrigin = ownData(scope, "publicOrigin");

@@ -7,6 +7,7 @@ export type BrowserFormAction =
 	| "session_logout"
 	| "signin_start"
 	| "link_start"
+	| "invitation_start"
 	| "headless_code";
 type FormInvalid = Readonly<{ ok: false; error: "form_invalid" }>;
 type ReadResult =
@@ -17,7 +18,20 @@ type ParseResult =
 	| FormInvalid
 	| Readonly<{ ok: true; action: "session_logout"; csrf: string }>
 	| Readonly<{ ok: true; action: "signin_start"; csrf: string }>
-	| Readonly<{ ok: true; action: "link_start"; csrf: string; attemptId: string; startCode: string }>
+	| Readonly<{
+			ok: true;
+			action: "link_start";
+			csrf: string;
+			attemptId: string;
+			startCode: string;
+	  }>
+	| Readonly<{
+			ok: true;
+			action: "invitation_start";
+			csrf: string;
+			attemptId: string;
+			startCode: string;
+	  }>
 	| Readonly<{ ok: true; action: "transaction_attempt"; csrf: string; attemptId: string }>
 	| Readonly<{ ok: true; action: "headless_code"; csrf: string; userCode: string }>;
 const FORM_INVALID: FormInvalid = Object.freeze({ ok: false, error: "form_invalid" });
@@ -124,15 +138,19 @@ function decodeRawBody(bytes: Uint8Array): string {
 	return raw;
 }
 
+/** The two forms that begin a sign-in a device asked for. */
+const isStartAction = (action: BrowserFormAction): action is "link_start" | "invitation_start" =>
+	action === "link_start" || action === "invitation_start";
+
 function decodeFields(raw: string, action: BrowserFormAction): Readonly<Record<string, string>> {
 	const fields: Record<string, string> = Object.create(null);
 	for (const segment of raw.split("&")) {
 		const equals = segment.indexOf("=");
 		if (equals < 1 || equals !== segment.lastIndexOf("=")) throw FORM_INVALID;
 		const key = decodeURIComponent(segment.slice(0, equals).replaceAll("+", " "));
-		const attemptField =
-			key === "attempt_id" && (action === "transaction_attempt" || action === "link_start");
-		const startField = key === "start_code" && action === "link_start";
+		const starts = isStartAction(action);
+		const attemptField = key === "attempt_id" && (action === "transaction_attempt" || starts);
+		const startField = key === "start_code" && starts;
 		// The typed code only; a client-supplied code hash or any other field is refused.
 		const codeField = key === "user_code" && action === "headless_code";
 		if (key !== "csrf" && !attemptField && !startField && !codeField) {
@@ -152,6 +170,7 @@ export function parseBrowserFormBody(bytes: Uint8Array, action: BrowserFormActio
 			action !== "transaction_attempt" &&
 			action !== "signin_start" &&
 			action !== "link_start" &&
+			action !== "invitation_start" &&
 			action !== "headless_code"
 		)
 			return FORM_INVALID;
@@ -170,7 +189,7 @@ export function parseBrowserFormBody(bytes: Uint8Array, action: BrowserFormActio
 		}
 		const attemptId = fields.attempt_id;
 		if (!isAuthControllerId(attemptId)) return FORM_INVALID;
-		if (action === "link_start") {
+		if (isStartAction(action)) {
 			const startCode = fields.start_code;
 			if (typeof startCode !== "string" || !decodeCoordinatorAuthProof32(startCode))
 				return FORM_INVALID;

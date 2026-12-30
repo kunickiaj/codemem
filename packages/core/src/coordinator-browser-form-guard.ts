@@ -39,6 +39,13 @@ export type BrowserFormGuardResult =
 			attemptId: string;
 			startCode: string;
 	  }>
+	| Readonly<{
+			ok: true;
+			action: "invitation_start";
+			cookieHash: string;
+			attemptId: string;
+			startCode: string;
+	  }>
 	| Readonly<{ ok: true; action: "transaction_attempt"; cookieHash: string; attemptId: string }>
 	| Readonly<{ ok: true; action: "headless_code"; cookieHash: string; userCode: string }>
 	| Failure;
@@ -57,6 +64,7 @@ const ACTION_COOKIE_KINDS: Readonly<Record<BrowserFormAction, CookieKind>> = Obj
 	session_logout: "session",
 	signin_start: "start",
 	link_start: "start",
+	invitation_start: "invitation_start",
 	headless_code: "start",
 });
 const ratePolicies = new WeakMap<InMemoryRequestRateLimiter, Map<string, number>>();
@@ -201,6 +209,7 @@ function captureInput(input: BrowserFormGuardInput): Snapshot {
 			action !== "transaction_attempt" &&
 			action !== "signin_start" &&
 			action !== "link_start" &&
+			action !== "invitation_start" &&
 			action !== "headless_code")
 	) {
 		throw INVALID_INPUT;
@@ -352,7 +361,7 @@ async function verifyForm(snapshot: Snapshot): Promise<BrowserFormGuardResult> {
 			userCode: form.userCode,
 		});
 	}
-	if (form.action === "link_start") {
+	if (form.action === "link_start" || form.action === "invitation_start") {
 		return Object.freeze({
 			ok: true,
 			action: form.action,

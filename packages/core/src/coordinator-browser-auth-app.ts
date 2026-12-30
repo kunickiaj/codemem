@@ -64,11 +64,20 @@ import { createDeviceRebindBrowser } from "./coordinator-device-rebind-browser.j
 import { DEVICE_REBIND_BROWSER_PATHS } from "./coordinator-device-rebind-view.js";
 import { createDeviceRejoinBrowser } from "./coordinator-device-rejoin-browser.js";
 import { DEVICE_REJOIN_BROWSER_PATHS } from "./coordinator-device-rejoin-browser-view.js";
-import { type CoordinatorOidcOptions, createCoordinatorOidcClient } from "./coordinator-oidc.js";
+import {
+	type CoordinatorOidcClient,
+	type CoordinatorOidcOptions,
+	createCoordinatorOidcClient,
+} from "./coordinator-oidc.js";
 import {
 	checkCoordinatorOwnerEnrollmentTransport,
 	coordinatorOwnerEnrollmentHttpMethods,
 } from "./coordinator-owner-enrollment-http.js";
+import {
+	createPersonInvitationBrowser,
+	PERSON_INVITATION_BROWSER_PATH,
+} from "./coordinator-person-invitation-browser.js";
+import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { OWNER_BROWSER_ADMISSION_PATH } from "./owner-browser-admission.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
@@ -115,7 +124,8 @@ export type CoordinatorBrowserAuthStore = CoordinatorBrowserAccountInput["store"
 	CoordinatorBrowserLinkCompletionInput["store"] &
 	CoordinatorBrowserLinkStartInput["store"] &
 	CoordinatorBrowserSigninStartInput["store"] &
-	Partial<CoordinatorAuthBrowserTransactionPurposeStore & CoordinatorAuthSchemaStore>;
+	Partial<CoordinatorAuthBrowserTransactionPurposeStore & CoordinatorAuthSchemaStore> &
+	Partial<Pick<CoordinatorStore, "personInvitations">>;
 export type CoordinatorBrowserAuthClientKey = (context: Context) => string | null;
 export interface CoordinatorBrowserAuthRegisterOptions {
 	/**
@@ -162,6 +172,7 @@ const FIXED_PATHS: Readonly<Record<string, readonly string[]>> = {
 	[DEVICE_REBIND_BROWSER_PATHS.confirm]: ["POST"],
 	[DEVICE_REJOIN_BROWSER_PATHS.start]: ["GET", "POST"],
 	[DEVICE_REJOIN_BROWSER_PATHS.confirm]: ["POST"],
+	[PERSON_INVITATION_BROWSER_PATH]: ["GET", "POST"],
 	[HEADLESS_LINK_BROWSER_PATHS.code]: ["GET", "POST"],
 	[HEADLESS_LINK_BROWSER_PATHS.confirm]: ["POST"],
 };
@@ -358,6 +369,7 @@ function admitFormSetup(
 	if (url.pathname === ACCOUNT_CHANGE_BROWSER_PATHS.start) action = "link_start";
 	if (url.pathname === DEVICE_REBIND_BROWSER_PATHS.start) action = "link_start";
 	if (url.pathname === DEVICE_REJOIN_BROWSER_PATHS.start) action = "link_start";
+	if (url.pathname === PERSON_INVITATION_BROWSER_PATH) action = "link_start";
 	if (url.pathname === HEADLESS_LINK_BROWSER_PATHS.code) action = "headless_code";
 	const failure = admitBrowserFormSetup({
 		request,
@@ -451,6 +463,7 @@ function createSharedCallback(
 		| "accountChangeCallback"
 		| "deviceRebindCallback"
 		| "deviceRejoinCallback"
+		| "personInvitationCallback"
 	>,
 ) {
 	const sharesOwnerPurpose =
@@ -652,9 +665,47 @@ function createDeviceBrowserAdapters(
 ) {
 	const rebind = createRebindAdapter(payload, store, limiter);
 	const rejoin = createRejoinAdapter(payload, store, limiter);
+	const invitation = createPersonInvitationAdapter(payload, store, limiter);
 	return {
-		routes: [...rebind.routes, ...rejoin.routes],
-		callbacks: { deviceRebindCallback: rebind.callback, deviceRejoinCallback: rejoin.callback },
+		routes: [...rebind.routes, ...rejoin.routes, ...invitation.routes],
+		callbacks: {
+			deviceRebindCallback: rebind.callback,
+			deviceRejoinCallback: rejoin.callback,
+			personInvitationCallback: invitation.callback,
+		},
+	};
+}
+
+/** Each request checks the invitation storage itself, so nothing is read at setup. */
+function createPersonInvitationAdapter(
+	payload: EnabledPayload,
+	store: CoordinatorBrowserAuthStore,
+	limiter: InMemoryRequestRateLimiter,
+): { routes: Route[]; callback?: (request: Request) => Promise<Response | null> } {
+	if (!store.personInvitations) return { routes: [] };
+	const schema = storeMethod(store, "readAccountConnectionSchemaState");
+	const handlers = createPersonInvitationBrowser({
+		store,
+		client: lazyOidcClient(payload),
+		scope: payload.settings,
+		csrfKey: payload.csrfKey,
+		limiter,
+		connections: async () => {
+			const state = schema ? await schema() : "v2";
+			if (state !== "ready" && state !== "v2")
+				throw new CoordinatorAuthSchemaUpgradeRequiredError();
+			return state === "ready";
+		},
+	});
+	return {
+		routes: [
+			{
+				path: PERSON_INVITATION_BROWSER_PATH,
+				get: async (request, key) => ({ response: await handlers.startPage(request, key) }),
+				post: async (request, key) => ({ response: await handlers.start(request, key) }),
+			},
+		],
+		callback: handlers.callback,
 	};
 }
 
@@ -665,7 +716,7 @@ function createRejoinAdapter(
 ): { routes: Route[]; callback?: (request: Request) => Promise<Response | null> } {
 	const read = storeMethod(store, "readDeviceRejoinBackend");
 	if (!read) return { routes: [] };
-	const client = lazyRejoinClient(payload);
+	const client = lazyOidcClient(payload);
 	let ready: ReturnType<typeof createDeviceRejoinBrowser> | undefined;
 	const resolve = async () => {
 		if (ready) return ready;
@@ -703,14 +754,12 @@ function createRejoinAdapter(
 	};
 }
 
-function lazyRejoinClient(
-	payload: EnabledPayload,
-): Parameters<typeof createDeviceRejoinBrowser>[0]["client"] {
-	let client: Parameters<typeof createDeviceRejoinBrowser>[0]["client"] | undefined;
+function lazyOidcClient(payload: EnabledPayload): CoordinatorOidcClient {
+	let client: CoordinatorOidcClient | undefined;
 	const ready = async () => {
 		if (client) return client;
 		const result = await createCoordinatorOidcClient(payload.settings.oidc, payload.oidcOptions);
-		if (!result.ok) throw new Error("device_rejoin_oidc_unavailable");
+		if (!result.ok) throw new Error("browser_auth_oidc_unavailable");
 		client ??= result.client;
 		return client;
 	};
