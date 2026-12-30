@@ -22,8 +22,11 @@ export interface DeviceLabel {
 	shortId: string;
 }
 
-export interface SpaceAccessDevice extends DeviceLabel {
+export interface IdentifiedDevice extends DeviceLabel {
 	deviceId: string;
+}
+
+export interface SpaceAccessDevice extends IdentifiedDevice {
 	thisDevice: boolean;
 	enabled: boolean;
 	selected: boolean;
@@ -93,8 +96,10 @@ export interface SpaceAccessPreview {
 	/** This device refuses to give these access, so nothing can be saved with them. */
 	refusedHere: DeviceLabel[];
 	/** No longer listed on their own, because a new Team or person covers them. */
-	coveredNow: DeviceLabel[];
-	/** Listed on their own next to a new Team or person. */
+	coveredNow: IdentifiedDevice[];
+	/** Covered as well, and chosen to keep their direct access. */
+	keptDirect: IdentifiedDevice[];
+	/** The others that are listed on their own next to a new Team or person. */
 	stillOnTheirOwn: DeviceLabel[];
 	/** The same, and no Team or person can cover them yet. */
 	withoutOwnershipRecord: DeviceLabel[];
@@ -119,6 +124,8 @@ export interface SpaceAccessEdit {
 	addBack: string[];
 	/** Devices to take out that have an outdated entry, or none and need a review in their Team. */
 	removeOldEntries: string[];
+	/** Chosen devices whose direct access stays next to a new Team or person that covers them. */
+	keepDirect: string[];
 	teamIds: string[];
 	identityIds: string[];
 }
@@ -163,6 +170,8 @@ export const isReturning = (value: unknown): value is ReturningDevice[] =>
 			Array.isArray(device.reasons) &&
 			Array.isArray(device.teamRemovals),
 	);
+const isDevices = (value: unknown) =>
+	isLabels(value) && (value as IdentifiedDevice[]).every(({ deviceId }) => isText(deviceId));
 const isMissingReviews = (value: unknown) =>
 	isLabels(value) &&
 	(value as SpaceAccessPreview["needsReview"]).every(
@@ -186,10 +195,10 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 			value.withoutAccess,
 			value.staysRemoved,
 			value.refusedHere,
-			value.coveredNow,
 			value.stillOnTheirOwn,
 			value.withoutOwnershipRecord,
-		].every(isLabels)
+		].every(isLabels) &&
+		[value.coveredNow, value.keptDirect].every(isDevices)
 	);
 }
 

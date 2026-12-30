@@ -116,18 +116,28 @@ export async function readSubjects(
 /** What a preview says about new Teams and people, for the page to show. */
 export function describeSharing(
 	store: MemoryStore,
-	{ replacedDeviceIds, keptOwnEntries, addedTeams, needsReview }: SpaceAccessReview,
+	{
+		replacedDeviceIds,
+		keptCoveredDeviceIds,
+		keptOwnEntries,
+		addedTeams,
+		needsReview,
+	}: SpaceAccessReview,
 	device: (deviceId: string) => NamedSubject,
 ) {
 	const ids = addedTeams.flatMap(({ teamId, identityIds }) => [teamId, ...identityIds]);
 	const label = subjectLabels(store, [...ids, ...needsReview.map(({ teamId }) => teamId)]);
+	const withId = (deviceId: string) => ({ deviceId, ...device(deviceId) });
 	const kept = (hasRecord: boolean) =>
 		keptOwnEntries
 			.filter((row) => row.hasOwnershipRecord === hasRecord)
+			.filter(({ deviceId }) => !keptCoveredDeviceIds.includes(deviceId))
 			.map(({ deviceId }) => device(deviceId));
 	return {
 		/** No longer listed on their own, because a new Team or person covers them. */
-		coveredNow: replacedDeviceIds.map(device),
+		coveredNow: replacedDeviceIds.map(withId),
+		/** Covered as well, and chosen to keep their direct access. */
+		keptDirect: keptCoveredDeviceIds.map(withId),
 		stillOnTheirOwn: kept(true),
 		/** No Team or person can cover these until their owner signs in on them. */
 		withoutOwnershipRecord: kept(false),
@@ -138,9 +148,8 @@ export function describeSharing(
 		})),
 		/** Nothing is saved while a Team still has to review one of these. */
 		needsReview: needsReview.map(({ deviceId, teamId }) => ({
-			deviceId,
-			...device(deviceId),
-			team: label.team(teamId),
+			...withId(deviceId),
+			team: { teamId, ...label.team(teamId) },
 		})),
 	};
 }
@@ -185,7 +194,7 @@ export function describeReturning(
 	});
 }
 
-const withId = ({ name, shortId }: NamedSubject) => `${name} (${shortId})`;
+const nameWithId = ({ name, shortId }: NamedSubject) => `${name} (${shortId})`;
 
 /** What on the coordinator doesn't allow a change, in words, or null for anything else. */
 export function evidenceDetail(
@@ -197,11 +206,11 @@ export function evidenceDetail(
 	const label = subjectLabels(store, [subjectId]);
 	switch (problem) {
 		case "ownership_unverified":
-			return `${withId(device(subjectId))} is enrolled for one of these people, but has no matching ownership record. Its owner has to sign in with Google in the Viewer on that device.`;
+			return `${nameWithId(device(subjectId))} is enrolled for one of these people, but has no matching ownership record. Its owner has to sign in with Google in the Viewer on that device.`;
 		case "identity_unknown":
-			return `No device of ${withId(label.person(subjectId))} has an ownership record, so this Space can't be shared with them.`;
+			return `No device of ${nameWithId(label.person(subjectId))} has an ownership record, so this Space can't be shared with them.`;
 		case "team_unavailable":
-			return `The coordinator has no usable member list for ${withId(label.team(subjectId))}.`;
+			return `The coordinator has no usable member list for ${nameWithId(label.team(subjectId))}.`;
 		default:
 			return null;
 	}
