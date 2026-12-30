@@ -337,7 +337,19 @@ coordinator doesn't manage access yet.
 Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
-  removes it permanently. Repeat either one for several devices.
+  takes it out. Repeat either one for several devices.
+- `--add-device` also adds back a device that lost the Space: one that you took out, one
+  that was removed from the group and has rejoined, or one that lost access when the
+  coordinator started to manage it. Rejoining alone gives no Space back. The preview
+  shows when and how the device lost the Space, and whether its key is new. The device
+  gets the whole Space again, including earlier memories. A device that is blocked,
+  turned off, refused for good, or excluded by a Team of the Space stays out.
+- When the Space's list already admits the device through a Team, a person or its own
+  entry, adding it back leaves the list as it is.
+- Adding a Team or person also adds back the lost devices that they cover. The preview
+  lists them. Every other change leaves lost devices out.
+- These changes need a coordinator that can add devices back. An older one saves
+  nothing, and the command asks you to update it.
 - `--add-team <team>` and `--add-person <person>` share the Space with a Team or a
   person. The devices that they cover then lose their direct access, so removing
   the person from the Team ends their access. To keep a device's direct access as
@@ -346,8 +358,8 @@ Run it on an enrolled device that has the admin secret.
   checks the Team again while it saves. With an older one, the command saves nothing
   and asks you to update the coordinator.
 - `--remove-team <team>` and `--remove-person <person>` stop sharing. Devices that had
-  access only through the Team or person lose it permanently. Name those that should stay
-  with `--add-device` in the same command.
+  access only through the Team or person lose it. Name those that should stay with
+  `--add-device` in the same command.
 - A new device of a Team member gets access when its owner signs in on it, if the Team
   takes all devices of its people. If it takes reviewed devices only, an admin has to
   include the device in the Team. The first device that a group ever adds, and a new
@@ -358,26 +370,14 @@ Run it on an enrolled device that has the admin secret.
   record later. Include the device in the Team, or remove it with `--remove-device`.
 - The command shows who gets and who loses access, and the Projects in the
   Space, then asks before it saves. It saves only while the same Projects are
-  filed there. An older coordinator doesn't list them, and the command says that
-  they weren't checked.
+  filed there.
 - It saves nothing while this device's own sharing records refuse a device that
   would get access. No option skips that.
 - With `--json`, or without a terminal, it only shows the preview.
-- It names each device that lost the Space earlier and could still get it back,
-  because any change here makes that loss permanent.
 
-Use `codemem coordinator domain give-back <group> <scope-id>` when a device lost a
-Space because a Team excluded it or hadn't reviewed it. First include the device by
-name in every Team of the Space. The command then shows which devices can get the
-Space back, why others can't, and the Projects in the Space. It asks about each
-device before it saves, and saves only while the same Projects are filed there.
-
-- It has to happen before anybody changes who has access to the Space. After that,
-  the loss is permanent.
-- The device gets the Space's memories again, including those written while it was
-  out. What it recorded in the meantime stays private.
-- It doesn't offer a device that this device's own sharing records refuse.
-- With `--json`, or outside a terminal, it only shows the preview.
+Use `codemem coordinator domain give-back <group> <scope-id>` to see which enrolled
+devices lost a Space, and when and how. It saves nothing. With device IDs after the
+Space, it does the same as `domain access` with `--add-device` for each of them.
 
 Use `codemem coordinator group preview-adoption <group>` to see what would change
 if the coordinator managed who is in the group's Spaces: who keeps access, who

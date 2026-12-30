@@ -24,10 +24,12 @@ import {
 	hasSameEntries,
 	namedWithoutEntry,
 	ownEntryDevices,
+	type PlannedEntries,
 	planEntries,
 	type SpaceAccessChange,
 	SpaceAccessChangeError,
 } from "./space-access-entries.js";
+import { addsLostDevice, previewWithReturns } from "./space-access-returns.js";
 import { refreshTeamRosters } from "./team-roster-copy.js";
 
 /*
@@ -199,28 +201,58 @@ function uncheckedTeam(
 	return addTeamIds.find((teamId) => !known.has(teamId));
 }
 
+interface ReviewOptions {
+	/**
+	 * Adds devices back that had lost the Space: those that the change names, and those that an added
+	 * Team or person covers. It needs a coordinator that knows returns. Without it, they stay out.
+	 */
+	readonly addsBack?: boolean;
+}
+
+const previewPlan = async (target: AccessAdminTarget, planned: PlannedEntries) => ({
+	planned,
+	preview: await coordinatorPreviewSpaceAudienceAction(target, planned.edit),
+});
+
+/** The error for a change that would save nothing new. */
+function nothingToChange(
+	{ scopeId, addDeviceIds }: SpaceAccessChange,
+	preview: SpaceAudiencePreview,
+	{ addsBack }: ReviewOptions,
+): SpaceAccessChangeError {
+	const keptOut = addDeviceIds.find((deviceId) => !preview.unchanged.includes(deviceId));
+	if (addsBack && keptOut) return new SpaceAccessChangeError("device_kept_out", scopeId, keptOut);
+	return new SpaceAccessChangeError("nothing_to_change", scopeId);
+}
+
 async function reviewSpace(
 	{ target, db }: SpaceAccessContext,
 	change: SpaceAccessChange,
+	options: ReviewOptions,
 ): Promise<SpaceAccessReview> {
+	const { addsBack = false } = options;
 	const view = await coordinatorReadSpaceAudienceAction(target, change);
 	const addsPeople = addedPeople(change).length > 0;
 	// Finds what is wrong with the change before the coordinator is asked about it.
 	const uncovered = planEntries(view, change, new Set());
-	const planned =
-		addsPeople && !change.keepOwnEntries
-			? planEntries(view, change, await coveredDevices(target, view, change))
-			: uncovered;
+	const asksNothing = uncovered.isUnchanged && !addsPeople && change.removeDeviceIds.length === 0;
+	if (asksNothing && !(addsBack && addsLostDevice(view, change)))
+		throw new SpaceAccessChangeError("nothing_to_change", change.scopeId);
+	const covered =
+		addsBack || !change.keepOwnEntries
+			? await coveredDevices(target, view, change)
+			: new Set<string>();
+	const { planned, preview } = addsBack
+		? await previewWithReturns(target, view, change, covered)
+		: await previewPlan(target, planEntries(view, change, covered));
 	const { edit, isUnchanged, newDeviceIds, replacedDeviceIds } = planned;
-	const nothing = new SpaceAccessChangeError("nothing_to_change", change.scopeId);
-	if (isUnchanged && !addsPeople && change.removeDeviceIds.length === 0) throw nothing;
-	const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
 	const unchecked = uncheckedTeam(view, preview, change);
 	if (unchecked)
 		throw new SpaceAccessChangeError("coordinator_outdated", change.scopeId, unchecked);
 	const kept = namedWithoutEntry(view, change).find((id) => !preview.loses.includes(id));
 	if (kept) throw new SpaceAccessChangeError("device_without_entry", change.scopeId, kept);
-	if (isUnchanged && preview.gains.length === 0 && preview.loses.length === 0) throw nothing;
+	if (isUnchanged && preview.gains.length === 0 && preview.loses.length === 0)
+		throw nothingToChange(change, preview, options);
 	const teamIds = change.addTeamIds ?? [];
 	const checkedDeviceIds = [...new Set([...newDeviceIds, ...preview.gains])].sort();
 	return {
@@ -248,9 +280,10 @@ export function readLocalCheck(db: Database): AccessReview["localCheck"] {
 export async function reviewSpaceAccess(
 	context: SpaceAccessContext,
 	changes: readonly SpaceAccessChange[],
+	options: ReviewOptions = {},
 ): Promise<AccessReview> {
 	const spaces: SpaceAccessReview[] = [];
-	for (const change of changes) spaces.push(await reviewSpace(context, change));
+	for (const change of changes) spaces.push(await reviewSpace(context, change, options));
 	return { localCheck: readLocalCheck(context.db), spaces };
 }
 
@@ -311,8 +344,10 @@ async function hasReviewedProjects(
 	{ revision }: SpaceAudienceView,
 ): Promise<boolean> {
 	if (projects === null) return true;
-	// Only a preview lists them. One for the entries that are stored now changes nothing.
-	const now = await coordinatorPreviewSpaceAudienceAction(target, { ...edit, revision });
+	// Only a preview lists them. One for the entries that are stored now changes nothing. The
+	// devices that came back are members now, so it can't name them again.
+	const { returningDeviceIds: _returned, ...stored } = edit;
+	const now = await coordinatorPreviewSpaceAudienceAction(target, { ...stored, revision });
 	return isSameProjects(now.projects, projects);
 }
 

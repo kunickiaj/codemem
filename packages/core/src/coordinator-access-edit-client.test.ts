@@ -637,3 +637,45 @@ describe("requests and refusals", () => {
 		},
 	);
 });
+
+describe("devices that an edit adds back", () => {
+	it("rejects an answer that adds back another device than the edit names", async () => {
+		const { target } = adminDevice();
+		const phone = {
+			device_id: "phone",
+			identity_id: null,
+			owner_identity_id: null,
+			key_fingerprint: "key",
+			ownership_binding_id: null,
+			ended_at: "then",
+			recorded_as: null,
+			reasons: [],
+			earlier_key_fingerprint: null,
+			removal: null,
+			team_removals: [],
+		};
+		const named = { ...reviewed, returningDeviceIds: ["phone"] };
+		answer({ ...change, returning: [phone], can_return: [] });
+		await expect(coordinatorCommitSpaceAudienceAction(target, named)).resolves.toMatchObject({
+			returning: [{ deviceId: "phone" }],
+		});
+		for (const returning of [[], [phone, phone], [{ ...phone, device_id: "tablet" }], undefined]) {
+			answer({ ...change, returning, can_return: [] });
+			await expect(coordinatorCommitSpaceAudienceAction(target, named)).rejects.toMatchObject({
+				code: "coordinator_response_invalid",
+			});
+		}
+	});
+
+	it.each([
+		["a device that can't return", 409, "device_not_returnable", { subjectId: "phone" }],
+		["a wrong clock", 503, "coordinator_clock_wrong", {}],
+	])("knows that nothing was saved because of %s", async (_name, status, code, detail) => {
+		const { target } = adminDevice();
+		answer({ error: code, subject_id: "phone" }, status);
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			...{ code, mayHaveApplied: false },
+			...detail,
+		});
+	});
+});

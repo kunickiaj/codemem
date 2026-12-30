@@ -537,6 +537,7 @@ export {
 	type SpaceGiveBackInput,
 	type SpaceGiveBackPreview,
 } from "./coordinator-space-give-back-client.js";
+export type { ReturningDevice } from "./coordinator-space-returns.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
 	CoordinatorBootstrapGrantAuthorizationError,
@@ -1970,6 +1971,7 @@ export {
 	type SpaceGiveBackReview,
 	saveSpaceGiveBack,
 } from "./space-give-back.js";
+export { readSpaceReturns, type SpaceReturnCandidates } from "./space-return-candidates.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export { removeNamesFromMetadata } from "./stored-memory-author.js";

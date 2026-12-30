@@ -492,6 +492,8 @@ The rules:
 - The device receives the whole Space again. Memories that it recorded while it was out stay private.
 
 `coordinator-space-returns.ts` reads what is on record and works out the epochs.
+`space-access-returns.ts` chooses the names on an admin device: the devices that the change adds, and
+those that an added Team or person covers. Other lost devices are only shown.
 
 ## Access and filed Projects
 
