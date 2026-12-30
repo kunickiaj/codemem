@@ -83,13 +83,6 @@ export const BUSY_RETRY: BusyRetry = Object.freeze({
 	totalMs: 10_000,
 });
 
-/**
- * How long an address may take to answer for the first time in a pass. A device can wait 5 s for
- * its own database before it answers, and its listener ends a handshake after 10 s. Without this
- * limit each silent address takes the whole 60 s of a request, while other devices wait their turn.
- */
-const FIRST_ANSWER_LIMIT_MS = 10_000;
-
 /** A random wait up to baseMs doubled per attempt, never more than maxMs. */
 function busyJitterMs(retry: BusyRetry, attempt: number): number {
 	return Math.min(retry.maxMs, Math.random() * retry.baseMs * 2 ** (attempt - 1));
@@ -456,12 +449,11 @@ class PeerTransport {
 		const endpoint = endpointOf(parsed);
 		const expectedPin = statusPin ?? currentPeerPin(this.options.db, this.options.peerDeviceId);
 		if (!expectedPin) throw new Error("peer not pinned");
-		const answerByMs = firstContact ? performance.now() + FIRST_ANSWER_LIMIT_MS : undefined;
 		const factory = directNoiseConnectionFactory({
 			...this.options,
 			...endpoint,
 			expectedPin,
-			answerByMs,
+			firstContact,
 		});
 		const execute = createPeerHttpExecutor({
 			factory,

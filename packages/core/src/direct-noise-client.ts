@@ -34,16 +34,20 @@ export interface DirectNoiseEndpoint {
 	readonly dbPath?: string;
 	/** The key the handshake must prove. It must still be the current pin when dialing. */
 	readonly expectedPin: string;
-	/** When the listener must have answered the upgrade. Defaults to the exchange's own deadline. */
-	readonly answerByMs?: number;
+	/** Whether this address has yet to answer, so the limits below apply. */
+	readonly firstContact?: boolean;
 }
 
 /**
- * How long one address may take to accept a connection. The operating system accepts it even while
- * codemem is busy there, so this ends the wait for an address nobody is at. It lets the first
- * packet be lost twice.
+ * How long an address that has not answered yet may take. Without these limits each silent address
+ * takes the whole 60 s of a request, while other devices wait their turn.
+ *
+ * connectMs covers the name lookup and the connection, which the operating system accepts even
+ * while codemem is busy there. Some resolvers ask their second server only after 5 s.
+ * answerMs starts once connected. The listener ends its own part after 10 s, and a device can wait
+ * 5 s for its database more than once before it answers.
  */
-const CONNECT_LIMIT_MS = 5_000;
+const FIRST_CONTACT_LIMITS = { connectMs: 7_000, answerMs: 12_000 };
 
 function localIdentity(endpoint: DirectNoiseEndpoint) {
 	const row = endpoint.db.prepare("SELECT device_id, public_key FROM sync_device LIMIT 1").get() as
@@ -70,22 +74,29 @@ export function currentPeerPin(db: Database, peerDeviceId: string): string | nul
 function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<net.Socket> {
 	return new Promise((resolve, reject) => {
 		const socket = net.connect({ host: endpoint.host, port: endpoint.port });
-		const fail = (error: Error) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settle = () => {
 			clearTimeout(timer);
+			signal.removeEventListener("abort", onAbort);
+			socket.off("error", fail);
+		};
+		const fail = (error: Error) => {
+			settle();
+			// A destroyed socket can still report an error, which nobody else listens for.
+			socket.on("error", () => {});
 			socket.destroy();
 			// No reply at all is not a 404, so it says nothing about the peer's Noise support.
 			reject(new DirectNoiseUnreachable(error.message));
 		};
-		const timer = setTimeout(() => fail(new Error("connect timed out")), CONNECT_LIMIT_MS);
+		const onAbort = () => fail(new Error("connect timed out or was cancelled"));
+		socket.once("error", fail);
+		if (signal.aborted) return onAbort();
 		socket.once("connect", () => {
-			clearTimeout(timer);
-			socket.off("error", fail);
+			settle();
 			resolve(socket);
 		});
-		socket.once("error", fail);
-		signal.addEventListener("abort", () => fail(new Error("connect timed out or was cancelled")), {
-			once: true,
-		});
+		signal.addEventListener("abort", onAbort, { once: true });
+		if (endpoint.firstContact) timer = setTimeout(onAbort, FIRST_CONTACT_LIMITS.connectMs);
 	});
 }
 
@@ -96,7 +107,7 @@ function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<ne
 function readSwitch(
 	socket: net.Socket,
 	signal: AbortSignal,
-	answerByMs: number | undefined,
+	limitMs: number | undefined,
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -125,8 +136,7 @@ function readSwitch(
 		socket.on("data", onData);
 		socket.once("close", onClose);
 		signal.addEventListener("abort", onAbort, { once: true });
-		if (answerByMs !== undefined)
-			timer = setTimeout(onAbort, Math.max(0, answerByMs - performance.now()));
+		if (limitMs !== undefined) timer = setTimeout(onAbort, limitMs);
 	});
 }
 
@@ -173,7 +183,8 @@ async function openStream(
 		socket = await connect(endpoint, options.signal);
 		socket.on("error", () => {});
 		socket.write(upgradeRequest(endpoint, directNoiseUpgradeTarget(sessionId, digest)));
-		await readSwitch(socket, options.signal, endpoint.answerByMs);
+		const answerMs = endpoint.firstContact ? FIRST_CONTACT_LIMITS.answerMs : undefined;
+		await readSwitch(socket, options.signal, answerMs);
 		wire.pipe(socket);
 		socket.pipe(wire);
 		socket.resume();

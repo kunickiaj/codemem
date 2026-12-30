@@ -28,8 +28,8 @@ const stream = vi.hoisted(() => ({
 	pin: "",
 	opened: 0,
 	expectedPins: [] as string[],
-	/** How long each opened connection may wait for the peer's first answer. */
-	answerWaits: [] as (number | undefined)[],
+	/** Whether each connection was opened to an address that had not answered yet. */
+	firstContacts: [] as boolean[],
 	answer: (
 		_url: string,
 		_deadlineMs?: number,
@@ -38,11 +38,8 @@ const stream = vi.hoisted(() => ({
 
 vi.mock("./direct-noise-client.js", async (original) => ({
 	...(await original<typeof import("./direct-noise-client.js")>()),
-	directNoiseConnectionFactory: (endpoint: { expectedPin: string; answerByMs?: number }) => {
-		const { answerByMs } = endpoint;
-		stream.answerWaits.push(
-			answerByMs === undefined ? undefined : Math.round((answerByMs - performance.now()) / 1000),
-		);
+	directNoiseConnectionFactory: (endpoint: { expectedPin: string; firstContact: boolean }) => {
+		stream.firstContacts.push(endpoint.firstContact);
 		return {
 			open: async () => {
 				throw new Error("unused");
@@ -76,7 +73,7 @@ afterEach(() => {
 	for (const db of databases.splice(0)) db.close();
 	stream.opened = 0;
 	stream.expectedPins = [];
-	stream.answerWaits = [];
+	stream.firstContacts = [];
 });
 
 function pinned(pin: string, extra: Partial<PeerTransportOptions> = {}) {
@@ -738,7 +735,7 @@ it.each([
 	expect(directSyncRefusalCode(error)).toBe(code);
 });
 
-it("limits the wait for an address's first answer, and not for later ones", async () => {
+it("counts each address as a first contact until it has answered", async () => {
 	const p = pinned("key-a");
 	stream.pin = "key-a";
 	stream.answer = (url) => {
@@ -751,7 +748,5 @@ it("limits the wait for an address's first answer, and not for later ones", asyn
 	await statusAt(p, "127.0.0.1:9");
 	await p.execute("GET", "http://127.0.0.1:9/v1/ops?since=", { operation: "ops" });
 
-	// 10 s covers a device that waits up to 5 s for its own database. An address that answered
-	// gets the request's whole time from then on.
-	expect(stream.answerWaits).toEqual([10, 10, 10, undefined]);
+	expect(stream.firstContacts).toEqual([true, true, true, false]);
 });
