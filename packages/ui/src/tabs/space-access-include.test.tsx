@@ -2,10 +2,12 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../lib/notice", () => ({ showGlobalNotice: vi.fn() }));
 vi.mock("../components/primitives/radix-dialog", () => ({
 	RadixDialog: ({ children }: { children: preact.ComponentChildren }) => <div>{children}</div>,
 }));
 
+import { showGlobalNotice } from "../lib/notice";
 import { SpaceAccessDialog } from "./space-access-dialog";
 
 const SPACE = "/api/sync/space-access/group-a/space-1";
@@ -88,12 +90,15 @@ let answers: Record<string, () => Response | Promise<Response>>;
 /** Every request except the questions about progress, with what ends it. */
 let requests: Array<[string, AbortSignal | null | undefined]>;
 const onClose = vi.fn();
+const onSaved = vi.fn();
 
 beforeEach(async () => {
 	included = false;
 	sent = [];
 	requests = [];
 	onClose.mockReset();
+	onSaved.mockReset();
+	vi.mocked(showGlobalNotice).mockReset();
 	const devices = () => ACCESS.devices.map((row) => ({ ...row, needsReview: !included }));
 	answers = {
 		[SPACE]: () => Response.json({ ...ACCESS, devices: devices() }),
@@ -120,7 +125,7 @@ beforeEach(async () => {
 	document.body.append(mount);
 	const target = { groupId: "group-a", spaceId: "space-1", name: "Team code" };
 	await act(async () => {
-		render(<SpaceAccessDialog onClose={onClose} onSaved={vi.fn()} target={target} />, mount);
+		render(<SpaceAccessDialog onClose={onClose} onSaved={onSaved} target={target} />, mount);
 	});
 	await settle();
 	await act(async () => mount.querySelectorAll<HTMLInputElement>("fieldset input")[1]?.click());
@@ -456,6 +461,7 @@ describe("while the coordinator limits requests", () => {
 
 		await answer(late());
 		expect(last()[0]).toBe(path);
+		expect(showGlobalNotice).not.toHaveBeenCalled();
 	});
 
 	it("sends nothing after closing during the Team's save, not even the Space's review", async () => {
@@ -466,6 +472,8 @@ describe("while the coordinator limits requests", () => {
 
 		await answer(Response.json({ saved: true, ownEntriesDone: true, ownEntriesUnread: [] }));
 		expect(last()[0]).toBe(`${TEAM}/commit`);
+		expect(showGlobalNotice).toHaveBeenCalledExactlyOnceWith(UNKNOWN, "warning");
+		expect(onSaved).toHaveBeenCalledOnce();
 	});
 
 	it("stops saying that it waits once the Team is saved and the Space is under review", async () => {
@@ -533,5 +541,10 @@ describe("while the coordinator limits requests", () => {
 		await pressAndWait("Save access", `${SPACE}/commit`);
 		await closeDialog();
 		expect(last()).toMatchObject([`${SPACE}/commit`, { aborted: true }]);
+		expect(showGlobalNotice).toHaveBeenCalledExactlyOnceWith(
+			"Couldn't confirm that the change to Space Team code was saved. Check the Space on the Sharing tab.",
+			"warning",
+		);
+		expect(onSaved).toHaveBeenCalledOnce();
 	});
 });
