@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
-import { type DeliveryDenial, refusals, spaceDecision } from "./delivery-decision.js";
+import { type DeliveryDenial, sendingRefusals, spaceDecision } from "./delivery-decision.js";
 import * as schema from "./schema.js";
 import type { CachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import type { SyncCapability } from "./sync-capability.js";
@@ -110,7 +110,7 @@ export function parseSyncScopeRequest(
 		scopeId,
 		key: { expectedPublicKey: scopeSigningKey(context.localSigningPublicKey) },
 	});
-	const localReason = scopeResetReason(refusals(local, SERVED_TODAY));
+	const localReason = scopeResetReason(sendingRefusals(local, "read"));
 	if (localReason) return { ok: false, reason: localReason };
 
 	const peer = spaceDecision(db, {
@@ -118,15 +118,12 @@ export function parseSyncScopeRequest(
 		scopeId,
 		key: { expectedPublicKey: scopeSigningKey(context.authenticatedPeerSigningKey) },
 	});
-	const peerReason = scopeResetReason(refusals(peer, SERVED_TODAY));
+	const peerReason = scopeResetReason(sendingRefusals(peer, "read"));
 	if (peerReason) return { ok: false, reason: peerReason };
 	if (peer.answer === "unavailable") return { ok: false, reason: "transfer_paused" };
 
 	return { ok: true, mode: "scoped", scope_id: scopeId };
 }
-
-/** Peers may read a Space whose kind of manager this version does not know. */
-const SERVED_TODAY: readonly DeliveryDenial[] = ["unknown_authority"];
 
 /** The reset reason for a gate's refusals, or null when it has none. The first one decides. */
 export function scopeResetReason(denials: readonly DeliveryDenial[]): SyncScopeResetReason | null {
@@ -296,11 +293,11 @@ function listAuthorizedScopeMembershipsForPeer(
 		// This decision also refuses a Space this device left, so it is not advertised.
 		const localKey = { expectedPublicKey: scopeSigningKey(options.localSigningPublicKey) };
 		const localAnswer = spaceDecision(db, { deviceId: localDeviceId, scopeId, key: localKey });
-		if (refusals(localAnswer, SERVED_TODAY).length > 0) continue;
+		if (sendingRefusals(localAnswer, "read").length > 0) continue;
 
 		const peerKey = { expectedPublicKey: scopeSigningKey(options.authenticatedPeerSigningKey) };
 		const peerAnswer = spaceDecision(db, { deviceId: peerDeviceId, scopeId, key: peerKey });
-		if (peerAnswer.answer === "unavailable" || refusals(peerAnswer, SERVED_TODAY).length > 0)
+		if (peerAnswer.answer === "unavailable" || sendingRefusals(peerAnswer, "read").length > 0)
 			continue;
 		const scope = peerAnswer.space;
 		if (!scope) continue;

@@ -3696,18 +3696,17 @@ function signedEntry<T extends SyncMemorySnapshotItem>(
 function signedOp(
 	db: Database,
 	page: OutboundPage,
-	decision: OutboundDecision,
+	decided: ReplicationOp,
 	keysDir: string | undefined,
-): OutboundDecision {
-	if (decision.refusal) return decision;
+): ReplicationOp {
+	if (!opCarriesMemoryContent(decided, parsePayload(decided.payload_json))) return decided;
 	// Content is rebuilt on every call, so a statement about an earlier build never stays on it.
-	const { author_statement: _earlier, ...op } = decision.op;
+	const { author_statement: _earlier, ...op } = decided;
 	const row = currentCopyForOp(page, op)?.row;
 	const upsert = op.op_type === "upsert" || op.op_type === REASSIGN_SCOPE_OP_TYPE;
-	if (!row || !upsert || !op.payload_json) return { op };
+	if (!row || !upsert || !op.payload_json) return op;
 	const item = { ...op, op_type: "upsert" as const, payload_json: op.payload_json };
-	const signed = signedEntry(db, item, row, cleanText(op.scope_id), keysDir);
-	return { op: { ...signed, op_type: op.op_type } };
+	return { ...signedEntry(db, item, row, cleanText(op.scope_id), keysDir), op_type: op.op_type };
 }
 
 /** The placement a copy goes out with. Only the memory's creator names one. */
@@ -3835,39 +3834,187 @@ function readOpsStillSendableToPeer(
 		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff" | "keysDir"
 	>,
 ): ReplicationOp[] {
-	const page = outboundPage(db, ops, { localDeviceId, coordinatorFree: options.coordinatorFree });
+	const input = { ...options, localDeviceId, applyScopeFilter: true };
+	const page = outboundPage(db, ops, input);
+	const context: SendContext = { page, peerDeviceId, options: input, stage: "send" };
 	return ops.flatMap((op) => {
-		const decision = finalOutboundDecision(db, page, op, peerDeviceId, options);
+		const decision = decideSend(db, op, context);
 		if (decision.refusal?.projectMoveHeld) options.onProjectMoveHeld?.(op, null);
-		return decision.refusal ? [] : [decision.op];
+		return decision.refusal ? [] : [signedOp(db, page, decision.op, options.keysDir)];
 	});
 }
 
-function finalOutboundDecision(
+/** What one page or request of outgoing changes is decided with. */
+interface SendContext {
+	/** Null for changes the peer sent, which take none of the checks for sending. */
+	page: OutboundPage | null;
+	peerDeviceId: string | null;
+	options: FilterReplicationOpsForSyncOptions & { applyScopeFilter: boolean };
+	/** `pick` chooses what goes on a page. `send` decides again right before the page goes out. */
+	stage: "pick" | "send";
+}
+
+/**
+ * Whether the peer may receive this change now, and the change as it goes out. Every path that
+ * sends changes asks here, both when it picks a change and right before it sends it. Content takes
+ * every check both times. A removal takes them once, when it is picked: an access that ends in
+ * between must not keep the peer's copy alive.
+ */
+function decideSend(db: Database, op: ReplicationOp, context: SendContext): OutboundDecision {
+	const { page, peerDeviceId, options, stage } = context;
+	const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
+	const content = opCarriesMemoryContent(op, payload);
+	if (page && stage === "send" && !content) return pickedRemovalDecision(db, op, page, context);
+	const refusal = outboundWindowRefusal(db, page, op, options.legacySourceCutoff);
+	if (refusal) return { refusal };
+	if (op.entity_type !== "memory_item") return { op };
+	const scopeRefusal: OutboundRefusal = {
+		reason: "scope_filter",
+		scope_id: cleanText(op.scope_id),
+	};
+	if (op.op_type === ACCESS_CLEANUP_OP_TYPE) {
+		if (accessCleanupSendable(db, op, peerDeviceId, options)) return { op };
+		const cleanupScope = cleanText(payload?.cleanup_scope_id ?? op.scope_id);
+		return { refusal: { ...scopeRefusal, scope_id: cleanupScope } };
+	}
+	if (op.op_type === REASSIGN_SCOPE_OP_TYPE) {
+		if (stage === "pick" && options.supportsReassignScope !== true)
+			return { refusal: scopeRefusal };
+		const checks = reassignOutboundChecks(options.applyScopeFilter, options, page);
+		const move = reassignOutboundDecision(db, op, payload, peerDeviceId, checks);
+		if (move === "skip") return { refusal: scopeRefusal };
+		if (move === "send") return { op: outboundOldSideMove(db, op, peerDeviceId, options) };
+	}
+	const scopeId = cleanText(op.scope_id);
+	if (!scopeId || defaultStreamWithheld(scopeId, page)) return { refusal: scopeRefusal };
+	const decision = page ? currentDecision(db, op, payload, page, context) : { op };
+	if (decision.refusal) return decision;
+	const refused =
+		op.op_type === "delete" && payload == null
+			? contentFreeDeleteRefusal(db, op, peerDeviceId, options)
+			: opPayloadRefusal(db, op, payload, peerDeviceId);
+	return refused ? { refusal: refused } : decision;
+}
+
+/** A removal that was picked, right before it goes out: only a selected source can still hold it. */
+function pickedRemovalDecision(
 	db: Database,
-	page: OutboundPage,
 	op: ReplicationOp,
-	peerDeviceId: string,
-	{
-		legacySourceCutoff: cutoff,
-		keysDir,
-	}: Pick<FilterReplicationOpsForSyncOptions, "legacySourceCutoff" | "keysDir">,
+	page: OutboundPage,
+	{ peerDeviceId, options }: SendContext,
 ): OutboundDecision {
-	const refusal = legacyOpRefusal(db, page, op, cutoff);
+	const refusal = legacyOpRefusal(db, page, op, options.legacySourceCutoff);
 	if (refusal) return { refusal };
 	// A lane batch carries only lane ops, and none once the peer is no longer eligible.
 	if (coordinatorFreeRefusesOp(page, op))
 		return { refusal: { reason: "scope_filter", scope_id: cleanText(op.scope_id) } };
-	const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
 	// A lane deletion is decided again too: its copy must still be deleted and readable.
-	if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return { op };
-	const decision = outboundReceiptDecision(
-		db,
-		outboundDecision(db, op, payload, peerDeviceId, page),
-		page.localDeviceId,
-		{ cutoff, admitted: payload },
-	);
-	return opCarriesMemoryContent(op, payload) ? signedOp(db, page, decision, keysDir) : decision;
+	return page.coordinatorFree ? outboundDecision(db, op, null, peerDeviceId, page) : { op };
+}
+
+/** The change rebuilt from its copy as stored now, with a selected source's receipt. */
+function currentDecision(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	page: OutboundPage,
+	{ peerDeviceId, options, stage }: SendContext,
+): OutboundDecision {
+	const decision = outboundDecision(db, op, payload, peerDeviceId, page);
+	return outboundReceiptDecision(db, decision, page.localDeviceId, {
+		cutoff: options.legacySourceCutoff,
+		// What the peer was offered when the change was picked.
+		admitted: stage === "send" ? payload : undefined,
+	});
+}
+
+/** The changes in a reply that is ready but not sent, with what they were decided for. */
+interface PreparedChanges {
+	ops: readonly ReplicationOp[];
+	options: Pick<FilterReplicationOpsForSyncOptions, "coordinatorFree" | "legacySourceCutoff">;
+}
+
+/**
+ * What changes in a prepared reply before it goes out: nothing, the fields to replace in its body,
+ * or `hold` when nothing in it may go out.
+ */
+export type ReplyRevision =
+	| null
+	| "hold"
+	| { ops: ReplicationOp[]; next_cursor: null; scan_cursor: undefined };
+
+/** Decides again, right before prepared changes go out, which of them the peer may still have. */
+export interface PreparedReply {
+	/** Names the changes once they are known. A reply without any goes out as it is. */
+	carries(changes: PreparedChanges): void;
+	revision(): ReplyRevision;
+	/** The revision once the peer may have no content any more. */
+	withoutContent(): ReplyRevision;
+}
+
+/**
+ * Call it before the changes are read. A reply can wait for its connection while a memory turns
+ * private, changes Project or is forgotten here or in another process. The decisions run again
+ * only when something they read may have changed, because they can take as long as the page
+ * itself. A removal is never taken out, because the next read may no longer pick it.
+ *
+ * A snapshot page isn't decided again. Its reader goes on after the page and never asks for a
+ * memory that was taken out of it.
+ */
+export function prepareReply(
+	db: Database,
+	{ peerDeviceId, localDeviceId }: { peerDeviceId: string; localDeviceId: string },
+): PreparedReply {
+	const before = sendingState(db, peerDeviceId);
+	let changes: PreparedChanges = { ops: [], options: {} };
+	let content: ReplicationOp[] = [];
+	const refusedNow = db.transaction(() => {
+		const legacySourceCutoff = durableLegacyCutoff(db, changes.options.legacySourceCutoff);
+		const scope = { legacySourceCutoff, localDeviceId, applyScopeFilter: true };
+		const options = { ...changes.options, ...scope };
+		const page = outboundPage(db, content, options);
+		const context: SendContext = { page, peerDeviceId, options, stage: "send" };
+		return content.filter((op) => decideSend(db, op, context).refusal);
+	});
+	const withoutContent = () => withoutOps(changes.ops, content);
+	return {
+		withoutContent,
+		carries: (prepared) => {
+			changes = prepared;
+			content = prepared.ops.filter((op) =>
+				opCarriesMemoryContent(op, parsePayload(op.payload_json)),
+			);
+		},
+		revision: () => {
+			try {
+				if (content.length === 0 || sendingState(db, peerDeviceId) === before) return null;
+				return withoutOps(changes.ops, refusedNow());
+			} catch {
+				// Without an answer no memory goes out, but the removals must not wait for one.
+				return withoutContent();
+			}
+		},
+	};
+}
+
+/** Differs once anything a sending decision reads may have changed, in this process or another. */
+function sendingState(db: Database, peerDeviceId: string): string {
+	return JSON.stringify([
+		db.pragma("data_version", { simple: true }),
+		db.prepare("SELECT total_changes()").pluck().get(),
+		effectiveSyncProjectFilters(db, peerDeviceId),
+		loadProjectSpaceRules(db)?.confirmed ?? null,
+	]);
+}
+
+/**
+ * The page without these changes. The peer applies the others and keeps its position, so its next
+ * read decides about the whole page anew.
+ */
+function withoutOps(ops: readonly ReplicationOp[], refused: ReplicationOp[]): ReplyRevision {
+	if (refused.length === 0) return null;
+	const kept = ops.filter((op) => !refused.includes(op));
+	return kept.length === 0 ? "hold" : { ops: kept, next_cursor: null, scan_cursor: undefined };
 }
 
 function existingMemoryFilterContext(
@@ -4135,79 +4282,11 @@ export function filterReplicationOpsForSyncWithStatus(
 	const skipped = { count: 0, first: null as FilterReplicationSkipped | null };
 	// Outbound ops are decided with their window's copies; inbound validation skips the scope filter.
 	const page = applyScopeFilter ? outboundPage(db, ops, options) : null;
-	const reassignChecks = reassignOutboundChecks(applyScopeFilter, options, page);
+	const context: SendContext = { page, peerDeviceId, options, stage: "pick" };
 	for (const op of page?.ops ?? ops) {
-		let outbound = op;
-		const windowRefusal = outboundWindowRefusal(db, page, op, options.legacySourceCutoff);
-		if (windowRefusal) {
-			recordOutboundRefusal(skipped, op, windowRefusal, nextCursor, options);
-			nextCursor = computeCursor(op.created_at, op.op_id);
-			continue;
-		}
-		if (op.entity_type === "memory_item") {
-			const payload = parsePayload(op.payload_json);
-			if (op.op_type === REASSIGN_SCOPE_OP_TYPE && options.supportsReassignScope !== true) {
-				addSkipped(skipped, op, {
-					reason: "scope_filter",
-					scope_id: cleanText(op.scope_id),
-				});
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-			if (op.op_type === ACCESS_CLEANUP_OP_TYPE) {
-				if (!accessCleanupSendable(db, op, peerDeviceId, { applyScopeFilter })) {
-					addSkipped(skipped, op, {
-						reason: "scope_filter",
-						scope_id: cleanText(payload?.cleanup_scope_id ?? op.scope_id),
-					});
-					nextCursor = computeCursor(op.created_at, op.op_id);
-					continue;
-				}
-				allowed.push(op);
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-			if (op.op_type === REASSIGN_SCOPE_OP_TYPE) {
-				const decision = reassignOutboundDecision(db, op, payload, peerDeviceId, reassignChecks);
-				if (decision === "skip") {
-					addSkipped(skipped, op, { reason: "scope_filter", scope_id: cleanText(op.scope_id) });
-				} else if (decision === "send") {
-					allowed.push(outboundOldSideMove(db, op, peerDeviceId, { applyScopeFilter }));
-				}
-				if (decision !== "check") {
-					nextCursor = computeCursor(op.created_at, op.op_id);
-					continue;
-				}
-			}
-			const regularScopeId = cleanText(op.scope_id);
-			if (!regularScopeId || defaultStreamWithheld(regularScopeId, page)) {
-				addSkipped(skipped, op, { reason: "scope_filter", scope_id: regularScopeId });
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-			const decision = windowContentDecision(db, op, payload, peerDeviceId, page, options);
-			if (decision.refusal) {
-				recordOutboundRefusal(skipped, op, decision.refusal, nextCursor, options);
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-			outbound = decision.op;
-			if (op.op_type === "delete" && payload == null) {
-				const refusal = contentFreeDeleteRefusal(db, op, peerDeviceId, options);
-				if (refusal) addSkipped(skipped, op, refusal);
-				else allowed.push(op);
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-			const policyRefusal = opPayloadRefusal(db, op, payload, peerDeviceId);
-			if (policyRefusal) {
-				addSkipped(skipped, op, policyRefusal);
-				nextCursor = computeCursor(op.created_at, op.op_id);
-				continue;
-			}
-		}
-
-		allowed.push(outbound);
+		const decision = decideSend(db, op, context);
+		if (decision.refusal) recordOutboundRefusal(skipped, op, decision.refusal, nextCursor, options);
+		else allowed.push(page ? signedOp(db, page, decision.op, options.keysDir) : decision.op);
 		nextCursor = computeCursor(op.created_at, op.op_id);
 	}
 
@@ -4224,24 +4303,6 @@ function effectiveOutboundFilterOptions(db: Database, input: FilterReplicationOp
 		? durableLegacyCutoff(db, input.legacySourceCutoff)
 		: undefined;
 	return { applyScopeFilter, options: { ...input, applyScopeFilter, legacySourceCutoff } };
-}
-
-function windowContentDecision(
-	db: Database,
-	op: ReplicationOp,
-	payload: Record<string, unknown> | null,
-	peerDeviceId: string | null,
-	page: OutboundPage | null,
-	{ legacySourceCutoff: cutoff, keysDir }: FilterReplicationOpsForSyncOptions,
-): OutboundDecision {
-	if (!page) return { op };
-	const decision = outboundReceiptDecision(
-		db,
-		outboundDecision(db, op, payload, peerDeviceId, page),
-		page.localDeviceId,
-		{ cutoff },
-	);
-	return opCarriesMemoryContent(op, payload) ? signedOp(db, page, decision, keysDir) : decision;
 }
 
 function opPayloadRefusal(

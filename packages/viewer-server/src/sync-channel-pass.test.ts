@@ -45,6 +45,7 @@ import {
 	passFixture,
 	prepareStaleChannelPull,
 } from "./sync-channel-pass-test-fixtures.js";
+import { observePageReplies } from "./sync-withdrawal-test-fixtures.js";
 
 vi.mock("../../core/src/writer-statement.js", async (original) => {
 	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
@@ -1218,8 +1219,10 @@ it.each(["relay", "noise-direct"] as const)(
 		const op = f.seed("remote", "selected-inbound");
 		const responses: unknown[] = [];
 		f.control.afterDispatch = (request, response) => {
-			if (new URL(request.url).pathname === "/v1/ops")
-				responses.push(JSON.parse(new TextDecoder().decode(response.bodyBytes)));
+			if (new URL(request.url).pathname !== "/v1/ops") return response;
+			responses.push(JSON.parse(new TextDecoder().decode(response.bodyBytes)));
+			// Any write makes the source decide about the ready page again, with the same admission.
+			f.remote.store.db.exec("UPDATE sessions SET ended_at = started_at");
 			return response;
 		};
 		expect(await pullSelected(f)).toMatchObject({ ok: true, opsIn: 1, opsOut: 0 });
@@ -1272,6 +1275,21 @@ it("does not fall back to regular channel bootstrap if a selected scope has no c
 	expect(f.requests.map((request) => new URL(request.url).pathname)).toEqual(["/v1/status"]);
 	expect(cursor(f)[0]).toBeNull();
 	expect(selectedProgress(f)).toBeNull();
+});
+
+it("holds ready changes once their source moved to another generation", async () => {
+	const f = await selectedFixture();
+	f.seed("remote", "held-inbound");
+	const replies = observePageReplies({ path: "/v1/ops", scopeId: SCOPE });
+	f.control.afterDispatch = (request, response) => {
+		if (new URL(request.url).pathname === "/v1/ops")
+			installChannelHistory(f, "remote", "cancelled");
+		return response;
+	};
+
+	expect(await pullSelected(f)).toMatchObject({ paused: true, opsIn: 0, opsOut: 0 });
+	expect(replies).toEqual([[503, { error: "transfer_paused" }]]);
+	expect(cursor(f)[0]).toBe(INITIAL_CURSOR);
 });
 
 it.each(["missing echo", "stale echo", "other scope", "remote pause", "local change"] as const)(

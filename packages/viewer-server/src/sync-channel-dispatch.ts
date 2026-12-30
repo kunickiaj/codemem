@@ -26,7 +26,7 @@ export interface SyncChannelResponse {
 	readonly bodyBytes: Uint8Array;
 	/**
 	 * Present on ops and snapshot reads. The channel runs it immediately before its first
-	 * write and sends the refusal it returns, if any, in place of this response.
+	 * write and sends the response it returns, if any, in place of this one.
 	 */
 	readonly recheck?: () => SyncChannelResponse | null;
 }
@@ -155,12 +155,20 @@ function channelMode(
 	return { kind, ...shared, peer: (request) => peers.get(request) ?? null };
 }
 
-function recheckField(recheck: ReadRecheck | undefined): Pick<SyncChannelResponse, "recheck"> {
-	if (!recheck) return {};
+function withRecheck(
+	prepared: SyncChannelResponse,
+	recheck: ReadRecheck | undefined,
+): SyncChannelResponse {
+	if (!recheck) return prepared;
 	return {
+		...prepared,
 		recheck: () => {
-			const refusal = recheck();
-			return refusal && errorResponse(refusal.status, refusal.error);
+			const result = recheck();
+			if (!result) return null;
+			if (!("fields" in result)) return errorResponse(result.status, result.error);
+			const body = JSON.parse(new TextDecoder().decode(prepared.bodyBytes));
+			const changed = JSON.stringify({ ...body, ...result.fields });
+			return { ...prepared, bodyBytes: new TextEncoder().encode(changed) };
 		},
 	};
 }
@@ -201,12 +209,8 @@ export function createSyncChannelDispatcher(options: {
 			checkCancellation(signal);
 			const response = await app.fetch(request);
 			const bodyBytes = await collectResponse(response, signal);
-			return {
-				status: response.status,
-				headers: Object.fromEntries(response.headers),
-				bodyBytes,
-				...recheckField(rechecks.get(request)),
-			};
+			const headers = Object.fromEntries(response.headers);
+			return withRecheck({ status: response.status, headers, bodyBytes }, rechecks.get(request));
 		} finally {
 			peers.delete(request);
 			rechecks.delete(request);

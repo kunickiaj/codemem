@@ -165,6 +165,7 @@ import {
 	normalizeTeammateName,
 	PEER_FACING_SCOPE_REFUSAL,
 	PROJECT_SHARES_PAUSED_REFUSAL,
+	type PreparedReply,
 	ProjectSharesPausedError,
 	parseAcceptedProjectIntent,
 	parseBootstrapExpiry,
@@ -177,6 +178,7 @@ import {
 	persistShareOperation,
 	personalScopeGrantStatusForPeer,
 	planShareOperation,
+	prepareReply,
 	previewDeviceIdentityBindings,
 	previewRecipientPolicyEdges,
 	previewRecipientPolicyOnboarding,
@@ -297,6 +299,7 @@ import {
 	noiseActive,
 	PLAIN_DIRECT_MODE,
 	type ReadRefusal,
+	readChange,
 	requiresScope,
 	type SyncServerMode,
 } from "../sync-server-mode.js";
@@ -5823,7 +5826,7 @@ function currentReadRefusal(
 /**
  * Checks Space access for a read. A channel repeats the check, with the same peer key, local
  * identity and Space, just before it sends the response, because access can be withdrawn while
- * the response waits to be written.
+ * the response waits to be written. It also decides again about the changes in the response.
  */
 function openPeerRead(
 	c: Context,
@@ -5837,11 +5840,15 @@ function openPeerRead(
 	const context = {
 		...syncScopeAuthorizationContext(store, auth, localDeviceId),
 	};
+	const reply = prepareReply(store.db, { peerDeviceId: auth.deviceId, localDeviceId });
 	const checkScope = () => parseSyncScopeRequest(rawScopeId, provided, context);
 	const scope = checkScope();
 	if (scope.ok && mode.kind !== "plain-direct")
-		mode.recheckBeforeSending?.(c.req.raw, () => currentReadRefusal(store, auth, checkScope));
-	return { localDeviceId, scope };
+		mode.recheckBeforeSending?.(
+			c.req.raw,
+			() => currentReadRefusal(store, auth, checkScope) ?? readChange(reply.revision()),
+		);
+	return { localDeviceId, scope, reply };
 }
 
 interface DirectReadSelection {
@@ -5952,6 +5959,7 @@ function servePeerPullWindow(
 	store: MemoryStore,
 	scope: Extract<ReturnType<typeof parseSyncScopeRequest>, { ok: true }>,
 	ids: { local: string; peer: string },
+	reply: PreparedReply,
 	maxEntryBytes: number | undefined,
 	cutoff?: LegacySourceCutoffSelection,
 ) {
@@ -5991,7 +5999,8 @@ function servePeerPullWindow(
 	const { ack, scanCursor, boundary, filtered } = result;
 	let ops: ReplicationOp[];
 	try {
-		ops = opsWithinLimit(filtered.allowed, maxEntryBytes);
+		ops = replyStatementsThatFit(opsWithinLimit(filtered.allowed, maxEntryBytes), maxEntryBytes);
+		reply.carries({ ops, options: { legacySourceCutoff: cutoff } });
 	} catch (err) {
 		if (!(err instanceof SyncEntryTooLargeError)) throw err;
 		return syncReadFailureResponse(c, err, cutoff?.admission);
@@ -6005,7 +6014,7 @@ function servePeerPullWindow(
 		snapshot_id: boundary.snapshot_id,
 		baseline_cursor: boundary.baseline_cursor,
 		retained_floor_cursor: boundary.retained_floor_cursor,
-		ops: replyStatementsThatFit(ops, maxEntryBytes),
+		ops,
 		next_cursor: ack,
 		...(scanCursor ? { scan_cursor: scanCursor } : {}),
 		skipped: filtered.skipped,
@@ -6044,7 +6053,7 @@ function serveAuthenticatedPeerOps(
 	{ mode, selected, other }: DirectReadSelection & { mode: SyncServerMode },
 ) {
 	const read = () => {
-		const { localDeviceId, scope } = openPeerRead(c, store, auth, mode);
+		const { localDeviceId, scope, reply } = openPeerRead(c, store, auth, mode);
 		if (!scope.ok) return syncScopeResetResponse(c, scope.reason);
 		const cutoff = directReadCutoff(c, store.db, scope.scope_id, auth, { selected, other });
 		return servePeerPullWindow(
@@ -6052,6 +6061,7 @@ function serveAuthenticatedPeerOps(
 			store,
 			scope,
 			{ local: localDeviceId, peer: auth.deviceId },
+			reply,
 			entryByteLimit(mode),
 			cutoff,
 		);
@@ -6151,6 +6161,10 @@ async function serveChannelLane(c: Context, options: SyncChannelReadOptions): Pr
 		keysDir: syncKeysDir(),
 		bodyBytes: body,
 		maxEntryBytes: entryByteLimit(options.mode),
+		recheckBeforeSending: (recheck) => {
+			if (options.mode.kind !== "plain-direct")
+				options.mode.recheckBeforeSending?.(c.req.raw, recheck);
+		},
 	});
 }
 

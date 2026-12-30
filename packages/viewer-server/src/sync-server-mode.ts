@@ -1,4 +1,9 @@
-import { CHANNEL_MAX_ENTRY_BYTES } from "@codemem/core";
+import {
+	CHANNEL_MAX_ENTRY_BYTES,
+	type ReplyRevision,
+	TRANSFER_PAUSED_ERROR,
+	TRANSFER_PAUSED_STATUS,
+} from "@codemem/core";
 import { DIRECT_NOISE_ACTIVE } from "@codemem/core/internal/relay-runtime";
 
 /**
@@ -35,8 +40,24 @@ export interface ReadRefusal {
 	readonly error: string;
 }
 
-/** Repeats the access checks behind a prepared response. Null while they still pass. */
-export type ReadRecheck = () => ReadRefusal | null;
+/** Fields to replace in the prepared body, whose other fields stay as they are. */
+export interface ReadChange {
+	readonly fields: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Repeats the checks behind a prepared response. Null while they still pass. A response goes out
+ * changed when the peer may have only a part of it.
+ */
+export type ReadRecheck = () => ReadRefusal | ReadChange | null;
+
+/** What the channel does with a prepared reply after a second decision about its memories. */
+export function readChange(
+	revision: ReplyRevision,
+	held: ReadRefusal = { status: TRANSFER_PAUSED_STATUS, error: TRANSFER_PAUSED_ERROR },
+): ReturnType<ReadRecheck> {
+	return revision === "hold" ? held : revision && { fields: { ...revision } };
+}
 
 /** Keeps a request's recheck for the channel to run just before it writes the response. */
 export type KeepReadRecheck = (request: Request, recheck: ReadRecheck) => void;
