@@ -1384,14 +1384,7 @@ function registerUnusableHistory(run: Run) {
 		run(async (editor) => {
 			const seated = await seat(editor);
 			await record(seated);
-			// The plan of a fresh read of the Space.
-			const audit = async () => {
-				const answer = await auditSpace(editor);
-				if (!("plan" in answer)) throw new Error(answer.reason);
-				// How long the reads took isn't part of what they say.
-				return { ...answer.plan, batchMs: 0 };
-			};
-			const before = await audit();
+			expect(await auditSpace(editor)).toHaveProperty("plan");
 
 			await editor.db.query(
 				`INSERT INTO coordinator_team_membership_events (group_id, team_id, identity_id, kind,
@@ -1401,7 +1394,11 @@ function registerUnusableHistory(run: Run) {
 				seated.target.identityId,
 			);
 
-			expect(await audit()).toEqual(before);
+			// Nothing can be planned over it, so nothing can add the person again.
+			expect(await auditSpace(editor)).toEqual({
+				kind: "refused",
+				reason: "audience_unavailable",
+			});
 			expect(await record(seated)).toMatchObject({ status: "existing" });
 			expect(await activeIn(editor)).toEqual([]);
 		}));

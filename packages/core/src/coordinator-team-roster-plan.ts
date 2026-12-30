@@ -247,13 +247,18 @@ interface TeamReading extends AudienceReading {
 async function readTeam(
 	backend: AudienceReadBackend,
 	{ groupId, teamId }: TeamTarget,
-	{ returns = false, ...options }: StorageLayoutOptions & { readonly returns?: boolean },
+	{
+		returns = false,
+		viewOnly = false,
+		...options
+	}: StorageLayoutOptions & { readonly returns?: boolean; readonly viewOnly?: boolean },
 ): Promise<TeamReading | TeamRosterRefusal> {
 	if (![groupId, teamId].every(isStorableId)) return refuse("roster_invalid");
 	const target = {
 		groupId,
 		spaces: spacesNaming(teamId),
 		teams: teamsNeeded(teamId),
+		viewOnly,
 		extras: [
 			teamRead({ groupId, teamId }),
 			...(returns ? returnReads(groupId, spacesNaming(teamId)) : []),
@@ -275,7 +280,7 @@ export async function readTeamRoster(
 	target: TeamTarget,
 	options: StorageLayoutOptions = {},
 ): Promise<TeamRosterView | TeamRosterRefusal> {
-	const reading = await readTeam(backend, target, options);
+	const reading = await readTeam(backend, target, { ...options, viewOnly: true });
 	if ("kind" in reading) return reading;
 	const { team, refusals, coordinatorId, evidence, headers } = reading;
 	return {

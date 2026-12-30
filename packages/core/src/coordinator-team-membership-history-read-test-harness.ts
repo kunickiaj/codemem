@@ -64,7 +64,7 @@ async function expectUntrusted(setup: Setup, label: string) {
 const GUARDS = ["append_only", "no_update", "no_delete"].map((name) => `${EVENTS}_${name}`);
 
 /** Runs writes that the history's guards refuse, then puts the exact guards back. */
-async function rewrite(query: HistoryQuery, writes: readonly string[]) {
+export async function rewrite(query: HistoryQuery, writes: readonly string[]) {
 	const guards: string[] = [];
 	for (const name of GUARDS) {
 		const [row] = await query(`SELECT sql FROM sqlite_schema WHERE name = '${name}'`);

@@ -411,6 +411,9 @@ A preview and a commit return these lists of device IDs:
 - Missing or contradictory evidence answers `409 audience_evidence_incomplete` with the
   `problem` and the `subject_id` it is about. It is never read as no access. For example, a
   person can't be admitted while one of their enabled devices has no ownership record.
+- If the coordinator can't verify an adopted group's Team removal history, it refuses Space
+  audience and Team roster edits. The current audience and roster remain visible. Admins can still
+  remove Team members and block devices when the storage for those operations is available.
 - One edit can hold 1,000 entries, 50 of them Teams. The group can have 500 enrolled devices, and
   the edit can change 2,000 memberships. A larger one answers `413 audience_too_large`.
   Revoking, removing and blocking have no such limit.

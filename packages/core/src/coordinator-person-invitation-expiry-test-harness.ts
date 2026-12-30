@@ -80,7 +80,7 @@ function createLater({ store }: Setup, { keys = KEYS, afterCheck }: Attempt = {}
 }
 
 /** Drops every history object and returns a way to put them back. */
-async function dropHistory(query: Query) {
+export async function dropHistory(query: Query) {
 	const objects = await query(`SELECT type, name, sql FROM sqlite_schema
 	 WHERE (tbl_name = '${EVENTS}' OR name = '${EVENTS}_from_removal') AND sql IS NOT NULL
 	 ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END`);
