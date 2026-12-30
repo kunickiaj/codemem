@@ -44,10 +44,13 @@ export interface ExchangeReading {
 	/** The answers about devices when the pass began (device-answers.ts). */
 	deviceAnswers: DeviceAnswers;
 	attempt: number;
+	/** How many pages were saved when this one was asked for. */
+	savedPages: number;
 }
 
 export interface OpenedExchangeStream extends ExchangeProgress {
 	attempt: number;
+	savedPages: number;
 	/** Where an earlier release stopped, for the first contact only. The peer may refuse it. */
 	olderCursor: string | null;
 }
@@ -90,7 +93,7 @@ export function openExchangeStream(
 				WHERE pairing_instance_id <> @pairingInstanceId OR writer_log_id <> @writerLogId
 					OR accept_filter_hash <> @acceptFilterHash`).run(values);
 			return db
-				.prepare(`SELECT attempt, position, snapshot_page AS snapshotPage,
+				.prepare(`SELECT attempt, saved_pages AS savedPages, position, snapshot_page AS snapshotPage,
 						snapshot_others_page AS snapshotOthersPage, look_ahead AS lookAhead,
 						CASE continues_older WHEN 1 THEN (SELECT last_applied_cursor
 							FROM replication_cursors_v2 AS older
@@ -103,41 +106,41 @@ export function openExchangeStream(
 }
 
 /**
- * Saves how far a page got. `from` is all progress as it was when the page was asked for, and `to` is
- * what the page changes. Call it in the transaction that stores the page's changes: it throws when
- * they may not be stored, because the pairing or an answer about a device changed, the positions were
- * forgotten, another page was saved first, or an earlier codemem wrote.
+ * Saves how far a page got. `to` is only what the page changes: nothing when its first change waits.
+ * Call it in the transaction that stores the page's changes. It throws when they may not be stored,
+ * because the pairing or an answer about a device changed, the positions were forgotten, another page
+ * was saved since this one was asked for, or an earlier codemem wrote. Returns what the next page
+ * needs.
  */
 export function saveExchangeProgress(
 	db: Database,
 	reading: ExchangeReading,
-	{ from, to }: { from: ExchangeProgress; to: Partial<ExchangeProgress> },
-): void {
+	to: Partial<ExchangeProgress>,
+): ExchangeReading {
 	if (!db.inTransaction) throw new Error("exchange_position_transaction_required");
-	const all = Object.keys(COLUMNS) as Array<keyof ExchangeProgress>;
-	const keys = all.filter((key) => to[key] !== undefined && to[key] !== from[key]);
-	// Without a change, a second page from the same start couldn't be told from the first.
-	if (keys.length === 0) throw new Error("exchange_position_unchanged");
+	const keys = (Object.keys(COLUMNS) as Array<keyof ExchangeProgress>).filter(
+		(key) => to[key] !== undefined,
+	);
 	const pairing = pairingStillExists(reading.peerDeviceId, reading.pairingInstanceId);
 	const answers = sameDeviceAnswers(reading.deviceAnswers);
+	const changed = keys.map((key) => `, ${COLUMNS[key]} = ?`).join("");
 	// Reading ahead doesn't replace the position that the first contact goes on from.
-	const startsHere = keys.some((key) => key !== "lookAhead");
+	const startsHere = keys.some((key) => key !== "lookAhead") ? ", continues_older = 0" : "";
 	const { changes } = db
-		.prepare(`UPDATE exchange_positions SET ${keys.map((key) => `${COLUMNS[key]} = ?`).join(", ")}
-				${startsHere ? ", continues_older = 0" : ""}
-			WHERE peer_device_id = ? AND stream = ? AND attempt = ?
-				AND ${all.map((key) => `${COLUMNS[key]} IS ?`).join(" AND ")}
+		.prepare(`UPDATE exchange_positions SET saved_pages = saved_pages + 1${changed}${startsHere}
+			WHERE peer_device_id = ? AND stream = ? AND attempt = ? AND saved_pages = ?
 				AND ${pairing.sql} AND ${answers.sql} AND ${EXCHANGE_POSITIONS_COUNT_SQL}`)
 		.run(
 			...keys.map((key) => to[key]),
 			reading.peerDeviceId,
 			reading.stream,
 			reading.attempt,
-			...all.map((key) => from[key]),
+			reading.savedPages,
 			...pairing.params,
 			...answers.params,
 		);
 	if (changes !== 1) throw new ExchangePositionRefusedError();
+	return { ...reading, savedPages: reading.savedPages + 1 };
 }
 
 /** Lets the next pass read these streams from the start: one peer's, one Space's, or one of both. */

@@ -17,6 +17,7 @@ import {
 } from "./exchange-log.js";
 import {
 	ExchangePositionRefusedError,
+	type ExchangeProgress,
 	type ExchangeReading,
 	type ExchangeStream,
 	forgetExchangePositions,
@@ -85,18 +86,14 @@ function begin(peerDeviceId = PEER, stream: ExchangeStream = spaceStream(SPACE),
 		pairingInstanceId,
 		deviceAnswers,
 		attempt: opened.attempt,
+		savedPages: opened.savedPages,
 	};
 	return { opened, reading };
 }
 
-function save(reading: ExchangeReading, from: string | null, to: string | null): void {
-	db.transaction(() =>
-		saveExchangeProgress(db, reading, {
-			from: { ...NOTHING_READ, position: from },
-			to: { position: to },
-		}),
-	).immediate();
-}
+const savePage = (reading: ExchangeReading, to: Partial<ExchangeProgress>) =>
+	db.transaction(() => saveExchangeProgress(db, reading, to)).immediate();
+const save = (reading: ExchangeReading, position: string) => savePage(reading, { position });
 
 const refused = (run: () => unknown) => expect(run).toThrow(ExchangePositionRefusedError);
 
@@ -124,17 +121,17 @@ describe("a store that synced without the exchange", () => {
 		todaysSync(OTHER);
 		startExchange(db);
 		const { reading } = begin();
-		save(reading, null, "sealed-1");
+		const next = save(reading, "sealed-1");
 
 		todaysSync();
 		startExchange(db);
 
 		expect(mustStartOverWithEveryPeer(db)).toBe(true);
-		refused(() => save(reading, "sealed-1", "sealed-2"));
+		refused(() => save(next, "sealed-2"));
 		refused(() => begin());
 		startOverWithEveryPeer(db);
 		expect(mustStartOverWithEveryPeer(db)).toBe(false);
-		refused(() => save(reading, null, "sealed-2"));
+		refused(() => save(next, "sealed-2"));
 		// The other peer never had a position of the exchange. Its earlier one doesn't count either.
 		for (const peer of [PEER, OTHER])
 			expect(begin(peer).opened).toMatchObject({ position: null, olderCursor: null });
@@ -237,7 +234,7 @@ describe("a write by an earlier codemem after the exchange ran", () => {
 		db.exec("DROP TRIGGER exchange_sees_replication_cursors_v2_update");
 
 		expect(mustStartOverWithEveryPeer(db)).toBe(true);
-		refused(() => save(reading, null, "sealed-1"));
+		refused(() => save(reading, "sealed-1"));
 		startOverWithEveryPeer(db);
 		expect(mustStartOverWithEveryPeer(db)).toBe(false);
 		clearReplicationCursorLastApplied(db, PEER, SPACE);
@@ -348,11 +345,10 @@ describe("a saved position", () => {
 	});
 
 	it("is where the next pass goes on, and ends the use of the earlier one", () => {
-		const { reading } = begin();
-		save(reading, null, "sealed-1");
-		save(reading, "sealed-1", "sealed-2");
+		save(save(begin().reading, "sealed-1"), "sealed-2");
 		expect(begin().opened).toEqual({
 			attempt: 1,
+			savedPages: 2,
 			position: "sealed-2",
 			snapshotPage: null,
 			snapshotOthersPage: null,
@@ -362,52 +358,59 @@ describe("a saved position", () => {
 	});
 
 	it("keeps the earlier position while only removals were read ahead", () => {
-		const { reading } = begin();
-		db.transaction(() =>
-			saveExchangeProgress(db, reading, { from: NOTHING_READ, to: { lookAhead: "ahead" } }),
-		)();
+		savePage(begin().reading, { lookAhead: "ahead" });
 		expect(begin().opened).toMatchObject({ lookAhead: "ahead", olderCursor: OLDER });
 	});
 
 	it("moves with the pages of a snapshot in one step", () => {
-		const { reading } = begin();
-		const page = { ...NOTHING_READ, snapshotPage: "page-2" };
-		db.transaction(() => saveExchangeProgress(db, reading, { from: NOTHING_READ, to: page }))();
+		const page = { position: null, snapshotPage: "page-2" };
+		const next = savePage(begin().reading, page);
 		expect(begin().opened).toMatchObject({ ...page, olderCursor: null });
 		const done = { position: "sealed-1", snapshotPage: null };
-		db.transaction(() => saveExchangeProgress(db, reading, { from: page, to: done }))();
+		savePage(next, done);
 		expect(begin().opened).toMatchObject(done);
 	});
 
-	it.each(["position", "snapshotPage", "snapshotOthersPage", "lookAhead"] as const)(
-		"refuses a page of any kind when %s moved since it was asked for",
-		(moved) => {
-			const { reading } = begin();
-			const saveTo = (to: Partial<typeof NOTHING_READ>) =>
-				db.transaction(() => saveExchangeProgress(db, reading, { from: NOTHING_READ, to }))();
-			saveTo({ [moved]: "first" });
-			for (const key of Object.keys(NOTHING_READ)) refused(() => saveTo({ [key]: "late" }));
-			expect(begin().opened).toMatchObject({ ...NOTHING_READ, [moved]: "first" });
-		},
-	);
-
-	it("saves no page that changes no position, because a repeated one would look the same", () => {
+	it.each<Partial<ExchangeProgress>>([
+		{ position: "first" },
+		{ snapshotPage: "first" },
+		{ snapshotOthersPage: "first" },
+		{ lookAhead: "first" },
+		{},
+	])("refuses every other page that was asked for before %j was saved", (first) => {
 		const { reading } = begin();
-		for (const to of [{}, { position: null }])
-			expect(() =>
-				db.transaction(() => saveExchangeProgress(db, reading, { from: NOTHING_READ, to }))(),
-			).toThrow("exchange_position_unchanged");
+		savePage(reading, first);
+		for (const key of Object.keys(NOTHING_READ))
+			refused(() => savePage(reading, { [key]: "late" }));
+		refused(() => savePage(reading, {}));
+		expect(begin().opened).toMatchObject({ ...NOTHING_READ, ...first });
+	});
+
+	it("stays when the first change of a page waits, and keeps what else the page brought", () => {
+		const store = (title: string, reading: ExchangeReading) =>
+			db.transaction(() => {
+				db.prepare("INSERT INTO sessions (started_at, project) VALUES (?, ?)").run(NOW, title);
+				return saveExchangeProgress(db, reading, {});
+			})();
+		const { reading } = begin();
+
+		const next = store("later change", reading);
+
+		refused(() => store("the same page again", reading));
+		expect(db.prepare("SELECT project FROM sessions").pluck().all()).toEqual(["later change"]);
+		expect(begin().opened).toMatchObject({ ...NOTHING_READ, olderCursor: OLDER });
+		save(next, "sealed-1");
+		expect(begin().opened).toMatchObject({ position: "sealed-1", olderCursor: null });
 	});
 
 	it("needs the transaction that stores the page", () => {
-		const change = { from: NOTHING_READ, to: { position: "sealed-1" } };
-		expect(() => saveExchangeProgress(db, begin().reading, change)).toThrow(
+		expect(() => saveExchangeProgress(db, begin().reading, { position: "sealed-1" })).toThrow(
 			"exchange_position_transaction_required",
 		);
 	});
 
 	it.each<[string, (reading: ExchangeReading) => unknown]>([
-		["another process saved the same page", (reading) => save(reading, null, "sealed-1")],
+		["another process saved the same page", (reading) => save(reading, "sealed-1")],
 		[
 			"the position was forgotten",
 			() => forgetExchangePositions(db, { peerDeviceId: PEER, stream: spaceStream(SPACE) }),
@@ -435,7 +438,7 @@ describe("a saved position", () => {
 	])("is refused when %s since the pass began", (_name, change) => {
 		const { reading } = begin();
 		change(reading);
-		refused(() => save(reading, null, "sealed-late"));
+		refused(() => save(reading, "sealed-late"));
 	});
 });
 
@@ -447,8 +450,8 @@ describe("a position that doesn't count any more", () => {
 
 	it("is dropped when the peer has another log, a filter changed, or the pairing is new", () => {
 		const read = () => {
-			const { opened, reading } = begin();
-			save(reading, opened.position, "sealed");
+			const { reading } = begin();
+			save(reading, "sealed");
 		};
 		const startsOver = { position: null, olderCursor: null };
 		read();
@@ -476,7 +479,7 @@ describe("a position that doesn't count any more", () => {
 			[PEER, "notices"],
 			[OTHER, spaceStream(SPACE)],
 		] as const;
-		for (const [peer, stream] of streams) save(begin(peer, stream).reading, null, "sealed");
+		for (const [peer, stream] of streams) save(begin(peer, stream).reading, "sealed");
 		const positions = () => streams.map(([peer, stream]) => begin(peer, stream).opened.position);
 
 		forgetExchangePositions(db, { peerDeviceId: OTHER });
@@ -490,8 +493,8 @@ describe("a position that doesn't count any more", () => {
 	});
 
 	it("goes with the pairing, so pairing again starts over", () => {
-		save(begin().reading, null, "sealed-1");
-		save(begin(OTHER).reading, null, "sealed-1");
+		save(begin().reading, "sealed-1");
+		save(begin(OTHER).reading, "sealed-1");
 		asExchangeWrite(db, () =>
 			removePairingState(db, { reason: "disconnect", localDeviceId: LOCAL, deviceIds: [PEER] }),
 		);
@@ -507,7 +510,7 @@ it("adds its tables to an existing store once, and gives the log one lasting ide
 	todaysSync();
 	startExchange(db);
 	const log = readExchangeLog(db);
-	save(begin().reading, null, "sealed-1");
+	save(begin().reading, "sealed-1");
 
 	addExchangeSchema(db);
 

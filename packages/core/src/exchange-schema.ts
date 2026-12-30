@@ -77,6 +77,8 @@ export function addExchangeSchema(db: Database): void {
 			accept_filter_hash TEXT NOT NULL,
 			-- Goes up whenever the positions below are forgotten, so a late page can't be saved.
 			attempt INTEGER NOT NULL DEFAULT 1,
+			-- Goes up with every saved page, also when the first change waits and no position moves.
+			saved_pages INTEGER NOT NULL DEFAULT 0,
 			-- 1 while the first contact may go on at an earlier release's position.
 			continues_older INTEGER NOT NULL CHECK (continues_older IN (0, 1)),
 			position TEXT,
