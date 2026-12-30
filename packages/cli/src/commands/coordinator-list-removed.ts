@@ -1,9 +1,9 @@
 import * as p from "@clack/prompts";
 import {
+	AdminSecretAddressError,
 	type CoordinatorEnrollment,
 	coordinatorListDevicesAction,
 	coordinatorListRemovedDevicesAction,
-	normalizeCoordinatorAccountLinkOrigin,
 	RemoteCoordinatorRequestError,
 	readCodememConfigFileAtPath,
 } from "@codemem/core";
@@ -16,6 +16,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { adminCoordinatorTarget } from "./coordinator-admin-target.js";
 
 interface Options {
 	includeDisabled?: boolean;
@@ -26,18 +27,13 @@ interface Options {
 	json?: boolean;
 }
 
+/** The config can't name a coordinator to ask. The message says what is missing. */
+class TargetError extends Error {}
+
 function remoteTarget(path: string) {
-	const config = readCodememConfigFileAtPath(path);
-	const url = normalizeCoordinatorAccountLinkOrigin(config.sync_coordinator_url);
-	const adminSecret = config.sync_coordinator_admin_secret;
-	if (
-		!url ||
-		typeof adminSecret !== "string" ||
-		!adminSecret.trim() ||
-		/[\r\n\0]/u.test(adminSecret)
-	)
-		throw new Error("removal_list_configuration_unavailable");
-	return { url, adminSecret };
+	const target = adminCoordinatorTarget(readCodememConfigFileAtPath(path));
+	if ("problem" in target) throw new TargetError(target.problem);
+	return { url: target.remoteUrl, adminSecret: target.adminSecret };
 }
 
 function listFailure(options: Options, message: string) {
@@ -53,8 +49,8 @@ function safeLabel(value: string) {
 function removalListError(error: unknown): string {
 	if (error instanceof RemoteCoordinatorRequestError && error.status === 404)
 		return "Update the coordinator to list removed devices.";
-	if (error instanceof Error && error.message === "removal_list_configuration_unavailable")
-		return "Select a coordinator config with a URL and admin secret.";
+	if (error instanceof TargetError || error instanceof AdminSecretAddressError)
+		return error.message;
 	if (
 		(error instanceof RemoteCoordinatorRequestError &&
 			error.code === "device_removal_unavailable") ||

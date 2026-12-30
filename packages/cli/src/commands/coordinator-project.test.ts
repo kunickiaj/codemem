@@ -56,6 +56,14 @@ const setTty = (value: boolean) => {
 		Object.defineProperty(stream, "isTTY", { configurable: true, value });
 };
 
+/** The rule that ties a secret to an address reads the config file itself. */
+function save(saved: Record<string, string>): void {
+	const path = join(dir, "config.json");
+	writeFileSync(path, JSON.stringify(saved));
+	vi.stubEnv("CODEMEM_CONFIG", path);
+	mocks.readCodememConfigFile.mockReturnValue({ ...saved });
+}
+
 const reportPresence = (deviceId: string) =>
 	store.upsertPresence({
 		groupId: GROUP,
@@ -81,11 +89,13 @@ beforeEach(async () => {
 	vi.resetAllMocks();
 	process.exitCode = undefined;
 	setTty(false);
-	mocks.readCodememConfigFile.mockReturnValue({ ...config });
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", undefined);
 	mocks.isCancel.mockImplementation((value) => typeof value === "symbol");
 	vi.spyOn(console, "log").mockImplementation(() => {});
 	dir = mkdtempSync(join(tmpdir(), "codemem-coordinator-project-"));
 	dbPath = join(dir, "mem.sqlite");
+	save(config);
 	const local = new MemoryStore(dbPath);
 	local.db
 		.prepare(
@@ -133,6 +143,7 @@ afterEach(() => {
 	process.exitCode = undefined;
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
 });
 
@@ -378,6 +389,54 @@ describe("confirming who the preview said would receive the Project", () => {
 		await run("delete", "garden");
 		expect(mocks.confirm).toHaveBeenCalledTimes(1);
 		expect(await records()).toEqual([]);
+	});
+});
+
+describe("the coordinator address and admin secret", () => {
+	const SECRET_VARIABLE = "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET";
+
+	it("takes the admin secret from the environment", async () => {
+		save({ sync_coordinator_url: ORIGIN, sync_coordinator_group: GROUP });
+		vi.stubEnv(SECRET_VARIABLE, SECRET);
+
+		await run("set", "garden", "space-b", "--yes", "--json");
+
+		expect(await records()).toMatchObject([{ scope_id: "space-b" }]);
+	});
+
+	it("names what is missing", async () => {
+		mocks.readCodememConfigFile.mockReturnValue({ sync_coordinator_url: ORIGIN });
+
+		await runList("--json");
+
+		expect(JSON.stringify(lastJson())).toContain(SECRET_VARIABLE);
+		expect(requests).toEqual([]);
+	});
+
+	it("keeps the saved admin secret from another address in the environment", async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://elsewhere.example.test");
+
+		await runList("--json");
+
+		expect(lastJson().error).toBe("admin_secret_not_sent");
+		expect(JSON.stringify(lastJson())).not.toContain(SECRET);
+		expect(requests).toEqual([]);
+	});
+});
+
+describe("an admin secret whose config is rewritten while the command runs", () => {
+	it("still goes nowhere else", async () => {
+		save({});
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://elsewhere.example.test");
+		mocks.readCodememConfigFile.mockReturnValue({
+			...config,
+			sync_coordinator_admin_secret: "fixture-rewritten-secret",
+		});
+
+		await runList("--json");
+
+		expect(lastJson().error).toBe("admin_secret_not_sent");
+		expect(requests).toEqual([]);
 	});
 });
 
