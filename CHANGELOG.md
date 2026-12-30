@@ -2,10 +2,6 @@
 
 ## [Unreleased]
 
-### Added
-
-- **`codemem sync doctor` names Projects whose new memories stay on this device** although a mapping here names a Space for them, or their earlier memories are in one. It gives each Project's count, newest time and the step to take. Nothing about where memories go has changed.
-
 ### Changed
 
 - **`codemem update check` tells you when a stable release is newer than your prerelease,** and shows the command to switch to it. Before, it called an old beta up to date as long as no newer beta existed. The Viewer's **Health** page shows it too. `codemem update install` and automatic updates still stay on the installed channel.
