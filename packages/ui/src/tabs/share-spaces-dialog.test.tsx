@@ -317,7 +317,7 @@ it("says what it knows when it closes while a save waits", async () => {
 	expect(onClose).toHaveBeenCalledOnce();
 	expect(onSaved).toHaveBeenCalledOnce();
 	expect(mocks.notice).toHaveBeenCalledWith(
-		"Shared with the Team: Site. Couldn't confirm: App. Check the Space on the Sharing tab. Not started: Docs.",
+		'Shared with the Team: "Site". Couldn\'t confirm: "App". Check the Space on the Sharing tab. Not started: "Docs".',
 		"warning",
 	);
 });
@@ -349,4 +349,104 @@ it.each([
 	await act(async () => render(<SharingSpaces />, mount));
 	await settle();
 	expect(hasButton("Share Spaces with a Team")).toBe(isOffered);
+});
+
+it("does nothing more after it closed while a save waited", async () => {
+	await review("Site", "App");
+	calls.commit.mockImplementationOnce(
+		(_space, _change, { onProgress, signal }: Follow) =>
+			new Promise((_resolve, reject) => {
+				signal?.addEventListener("abort", () => reject(refusal("unconfirmed", "Unknown.")));
+				setTimeout(
+					() => onProgress?.({ step: null, done: 0, total: 0, isWaiting: true, requests: 2 }),
+					0,
+				);
+			}),
+	);
+	onClose.mockImplementation(() => render(null, mount));
+	await click("Share 2 Spaces");
+	await settle();
+	await act(async () => mocks.close());
+	await settle();
+	expect(onClose).toHaveBeenCalledOnce();
+	expect(onSaved).toHaveBeenCalledOnce();
+	expect(committed()).toEqual(["Site"]);
+});
+
+it("still names a Space that the list no longer has when it reviews the remaining ones", async () => {
+	await review("Site", "App", "Docs");
+	calls.commit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(CHANGED);
+	await click("Share 3 Spaces");
+	await open([SITE, DOCS]);
+	previews.App = refusal("space_not_found", "This Space is no longer available.");
+	await click("Review remaining Spaces");
+	expect(section("App")).toContain("This Space is no longer available.");
+	expect(hasButton("Share 1 Space")).toBe(true);
+});
+
+it.each([
+	["has no Teams", async () => ({ teams: [] })],
+	[
+		"can't be read",
+		async () => {
+			throw refusal("unavailable", "The coordinator couldn't be reached.");
+		},
+	],
+])("can still change the group when the first one %s", async (_when, answer) => {
+	calls.load.mockImplementationOnce(answer);
+	await open([SITE, space("Far", "group-2")]);
+	const select = mount.querySelector("select");
+	if (!select) throw new Error("group missing");
+	await act(async () => {
+		select.value = "group-2";
+		select.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+	await settle();
+	expect(field("Far").type).toBe("checkbox");
+});
+
+it("tells two Spaces with the same name apart, and shows no ID otherwise", async () => {
+	await open([SITE, { ...SITE, spaceId: "other-site" }, APP]);
+	const labels = [...mount.querySelectorAll("fieldset:last-of-type label")];
+	expect(labels.map((item) => item.textContent)).toEqual(["Siteid-Site", "Siteother-site", "App"]);
+	await toggle("Siteother");
+	await click("Review changes");
+	expect(mount.querySelector("h4")?.textContent).toBe("Siteother-site");
+});
+
+it("moves the focus to each new step", async () => {
+	const focused = () => document.activeElement?.textContent ?? "";
+	await review("Site");
+	expect(focused()).toBe("Share with Team Design (s-Design)");
+	await click("Back");
+	expect(document.activeElement?.getAttribute("aria-label")).toBe("Team and Spaces");
+	previews.Site = refusal("unavailable", "The coordinator couldn't be reached.");
+	await click("Review changes");
+	expect(focused()).toBe("The coordinator couldn't be reached.");
+});
+
+it("names the IDs in the notice for two Spaces with the same name", async () => {
+	await open([SITE, { ...SITE, spaceId: "other-site" }]);
+	await toggle("Siteid", "Siteother");
+	await click("Review changes");
+	calls.commit.mockImplementationOnce(
+		(_space, _change, { onProgress }: Follow) =>
+			new Promise(() => {
+				onProgress?.({ step: null, done: 0, total: 0, isWaiting: true, requests: 2 });
+			}),
+	);
+	await click("Share 2 Spaces");
+	mocks.close();
+	expect(mocks.notice).toHaveBeenCalledWith(
+		'Couldn\'t confirm: "Site" (id-Site). Check the Space on the Sharing tab. Not started: "Site" (other-site).',
+		"warning",
+	);
+});
+
+it("reviews nothing while only a Space is chosen that the list no longer has", async () => {
+	await review("App");
+	await click("Back");
+	await open([SITE, DOCS]);
+	const button = buttons().find((item) => item.textContent === "Review changes");
+	expect(button?.disabled).toBe(true);
 });

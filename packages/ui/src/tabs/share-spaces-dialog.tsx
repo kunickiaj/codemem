@@ -5,7 +5,7 @@ import { NativeSelect } from "../components/primitives/native-select";
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import { type ManagedSpace, SpaceAccessError, type TeamChoice } from "../lib/api/space-access";
 import { showGlobalNotice } from "../lib/notice";
-import { shownName } from "../lib/project-names";
+import { quotedProject, shownName } from "../lib/project-names";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
@@ -43,6 +43,7 @@ type Step =
 type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
 type Result = Extract<Step, { name: "result" }>;
+type Failed = Extract<Step, { name: "failed" }>;
 interface LeftOut {
 	readonly space: ManagedSpace;
 	readonly reason: string;
@@ -50,8 +51,19 @@ interface LeftOut {
 
 const LOSES = "A device would lose access.";
 const count = (spaces: number) => (spaces === 1 ? "1 Space" : `${spaces} Spaces`);
-const spaceNames = (spaces: readonly ManagedSpace[]) =>
-	spaces.map((space) => shownName(space.name)).join(", ");
+/** Whether only the ID tells this Space from another one in the list. */
+const needsId = (space: ManagedSpace, all: readonly ManagedSpace[]) =>
+	all.some(
+		(other) => other.spaceId !== space.spaceId && shownName(other.name) === shownName(space.name),
+	);
+/** In quotes, so that a name with a comma can't pass for two Spaces. */
+const spaceNames = (spaces: readonly ManagedSpace[], all: readonly ManagedSpace[]) =>
+	spaces
+		.map((space) => {
+			const name = quotedProject(space.name);
+			return needsId(space, all) ? `${name} (${shownName(space.spaceId)})` : name;
+		})
+		.join(", ");
 const messageFor = (error: unknown) =>
 	error instanceof SpaceAccessError ? error.message : "Couldn't finish the request. Try again.";
 
@@ -78,11 +90,40 @@ interface Working {
 	readonly index: number;
 }
 
+/** The step that the dialog shows, and the request that leads to the next one. */
+function useSteps(stop: () => void) {
+	const [step, setStep] = useState<Step>({ name: "loading" });
+	const [working, setWorking] = useState<Working | null>(null);
+	const isClosed = useRef(false);
+	useEffect(
+		() => () => {
+			isClosed.current = true;
+		},
+		[],
+	);
+	return {
+		...{ step, setStep, working, setWorking, isClosed },
+		/** What a request answers after the dialog closed changes nothing any more. */
+		work: async (chosen: Chosen, send: () => Promise<Step>) => {
+			const next = await send().catch(
+				(error): Step => ({ name: "failed", message: messageFor(error), chosen }),
+			);
+			if (isClosed.current) return;
+			setStep(next);
+			setWorking(null);
+		},
+		/** Stops what is running, for a dialog that closes. */
+		leave: () => {
+			isClosed.current = true;
+			stop();
+		},
+	};
+}
+
 function useShareSpaces(all: readonly ManagedSpace[], calls: ShareCalls, onSaved: () => void) {
 	const { run, stop, progress } = useAdminWork();
 	const [groupId, setGroupId] = useState(all[0]?.groupId ?? "");
-	const [step, setStep] = useState<Step>({ name: "loading" });
-	const [working, setWorking] = useState<Working | null>(null);
+	const { step, setStep, working, setWorking, isClosed, work, leave } = useSteps(stop);
 	const [attempt, setAttempt] = useState(0);
 	const spaces = all.filter((space) => space.groupId === groupId);
 	useEffect(() => {
@@ -104,41 +145,32 @@ function useShareSpaces(all: readonly ManagedSpace[], calls: ShareCalls, onSaved
 			stop();
 		};
 	}, [calls, groupId, attempt]);
-	const work = async (
-		{ teams, teamId, spaces: chosenSpaces }: Chosen,
-		send: (chosen: Chosen) => Promise<Step>,
+	const review = (
+		{ teams, teamId, spaces: keys }: Chosen,
+		named = spaces.filter((space) => keys.has(spaceKey(space))),
 	) => {
-		const chosen = { teams, teamId, spaces: chosenSpaces };
-		try {
-			setStep(await send(chosen));
-		} catch (error) {
-			setStep({ name: "failed", message: messageFor(error), chosen });
-		} finally {
-			setWorking(null);
-		}
-	};
-	const review = (choices: Chosen) =>
-		work(choices, async (chosen) => {
-			const named = spaces.filter((space) => chosen.spaces.has(spaceKey(space)));
+		const chosen = { teams, teamId, spaces: new Set(named.map(spaceKey)) };
+		return work(chosen, async () => {
 			const onSpace = (index: number) => setWorking({ doing: "Reviewing", spaces: named, index });
-			const shares = await reviewSpaces(
-				{ spaces: named, teamId: chosen.teamId },
-				{ calls, run, onSpace },
-			);
+			const shares = await reviewSpaces({ spaces: named, teamId }, { calls, run, onSpace });
 			return { ...chosen, name: "review", shares, selected: firstSelection(shares) };
 		});
-	const save = (reviewed: Review, adminDevicesUpgraded: boolean) =>
-		work(reviewed, async (chosen) => {
+	};
+	const save = (reviewed: Review, adminDevicesUpgraded: boolean) => {
+		const { teams, teamId, spaces: keys } = reviewed;
+		const chosen = { teams, teamId, spaces: keys };
+		return work(chosen, async () => {
 			const shares = selectedShares(reviewed.shares, reviewed.selected);
 			const named = shares.map(({ space }) => space);
 			const onSpace = (index: number) => setWorking({ doing: "Saving", spaces: named, index });
 			const outcome = await saveShares(shares, { calls, run, adminDevicesUpgraded, onSpace });
 			const isRefused = outcome.saved.length === 0 && outcome.stopped?.isRefusal;
-			if (!isRefused) onSaved();
+			if (!isRefused && !isClosed.current) onSaved();
 			return { ...chosen, name: "result", outcome, leftOut: leftOutOf(reviewed) };
 		});
+	};
 	return {
-		...{ step, setStep, working, progress, spaces, groupId, setGroupId, review, save },
+		...{ step, setStep, working, progress, spaces, groupId, setGroupId, review, save, leave },
 		/** Reads the group's Teams again. */
 		reload: () => setAttempt((last) => last + 1),
 	};
@@ -150,53 +182,73 @@ type Flow = ReturnType<typeof useShareSpaces>;
  * For a dialog that closes while a save waits. The save may be under way again by then, so the page
  * says what is known of each Space. Returns whether there was a save.
  */
-function leaveUnconfirmed({ working }: Flow): boolean {
+function leaveUnconfirmed({ working, spaces: all }: Flow): boolean {
 	if (working?.doing !== "Saving") return false;
 	const { spaces, index } = working;
 	const saved = spaces.slice(0, index);
 	const notStarted = spaces.slice(index + 1);
 	const parts = [
-		...(saved.length > 0 ? [`Shared with the Team: ${spaceNames(saved)}.`] : []),
-		`Couldn't confirm: ${spaceNames(spaces.slice(index, index + 1))}. Check the Space on the Sharing tab.`,
-		...(notStarted.length > 0 ? [`Not started: ${spaceNames(notStarted)}.`] : []),
+		...(saved.length > 0 ? [`Shared with the Team: ${spaceNames(saved, all)}.`] : []),
+		`Couldn't confirm: ${spaceNames(spaces.slice(index, index + 1), all)}. Check the Space on the Sharing tab.`,
+		...(notStarted.length > 0 ? [`Not started: ${spaceNames(notStarted, all)}.`] : []),
 	];
 	showGlobalNotice(parts.join(" "), "warning");
 	return true;
 }
 
-function ChooseStep({
-	step,
-	flow,
-	groupIds,
-}: {
-	step: Choose;
-	flow: Flow;
-	groupIds: readonly string[];
-}) {
+/** The group whose Teams and Spaces the dialog offers. */
+function GroupChoice({ flow, groupIds }: { flow: Flow; groupIds: readonly string[] }) {
+	const field = useId();
+	if (groupIds.length < 2) return null;
+	return (
+		<div className="space-access-device">
+			<label htmlFor={field}>Group</label>
+			<NativeSelect
+				disabled={flow.working !== null}
+				id={field}
+				onChange={(event) => flow.setGroupId(event.currentTarget.value)}
+				value={flow.groupId}
+			>
+				{groupIds.map((id) => (
+					<option key={id} value={id}>
+						{shownName(id)}
+					</option>
+				))}
+			</NativeSelect>
+		</div>
+	);
+}
+
+/** A Space's name, with its ID when another Space has the same name. */
+function SpaceName({ space, flow }: { space: ManagedSpace; flow: Flow }) {
+	return (
+		<>
+			<span>
+				<Name name={space.name} />
+			</span>
+			{needsId(space, flow.spaces) ? (
+				<code className="small">{shownName(space.spaceId)}</code>
+			) : null}
+		</>
+	);
+}
+
+/** Has the focus when its step appears, because the control that led here is gone. */
+function useFocusOnce<T extends HTMLElement>() {
+	const target = useRef<T>(null);
+	useEffect(() => target.current?.focus(), []);
+	return target;
+}
+
+function ChooseStep({ step, flow }: { step: Choose; flow: Flow }) {
+	const start = useFocusOnce<HTMLElement>();
 	const radio = useId();
-	const groupField = useId();
 	const busy = flow.working !== null;
+	const hasSpace = flow.spaces.some((space) => step.spaces.has(spaceKey(space)));
 	if (step.teams.length === 0)
 		return <p>No Teams are connected to this group. Set up a Team on the Sharing tab first.</p>;
 	return (
-		<>
-			{groupIds.length > 1 ? (
-				<div className="space-access-device">
-					<label htmlFor={groupField}>Group</label>
-					<NativeSelect
-						id={groupField}
-						disabled={busy}
-						onChange={(event) => flow.setGroupId(event.currentTarget.value)}
-						value={flow.groupId}
-					>
-						{groupIds.map((id) => (
-							<option key={id} value={id}>
-								{shownName(id)}
-							</option>
-						))}
-					</NativeSelect>
-				</div>
-			) : null}
+		<section aria-label="Team and Spaces" ref={start} tabIndex={-1}>
 			<fieldset disabled={busy}>
 				<legend>Team</legend>
 				{step.teams.map((team) => (
@@ -225,21 +277,19 @@ function ChooseStep({
 							}
 							type="checkbox"
 						/>
-						<span>
-							<Name name={space.name} />
-						</span>
+						<SpaceName flow={flow} space={space} />
 					</label>
 				))}
 			</fieldset>
 			<button
 				className="settings-button"
-				disabled={busy || !step.teamId || step.spaces.size === 0}
+				disabled={busy || !step.teamId || !hasSpace}
 				onClick={() => void flow.review(step)}
 				type="button"
 			>
 				{busy ? "Reviewing…" : "Review changes"}
 			</button>
-		</>
+		</section>
 	);
 }
 
@@ -297,12 +347,10 @@ function SpaceSection({ share, step, flow }: { share: SpaceShare; step: Review; 
 							onChange={() => flow.setStep({ ...step, selected: toggled(step.selected, key) })}
 							type="checkbox"
 						/>
-						<span>
-							<Name name={space.name} />
-						</span>
+						<SpaceName flow={flow} space={space} />
 					</label>
 				) : (
-					<Name name={space.name} />
+					<SpaceName flow={flow} space={space} />
 				)}
 			</h4>
 			{share.state === "already_shared" ? <p>Already shared with this Team.</p> : null}
@@ -340,8 +388,7 @@ function SharedNotes({ shares }: { shares: readonly ReadyShare[] }) {
 }
 
 function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
-	const heading = useRef<HTMLHeadingElement>(null);
-	useEffect(() => heading.current?.focus(), []);
+	const heading = useFocusOnce<HTMLHeadingElement>();
 	const [upgraded, setUpgraded] = useState(false);
 	const busy = flow.working !== null;
 	const chosen = selectedShares(step.shares, step.selected);
@@ -396,8 +443,10 @@ function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
 function SpaceList({
 	title,
 	spaces,
+	flow,
 }: {
 	title: string;
+	flow: Flow;
 	spaces: readonly { space: ManagedSpace; reason?: string }[];
 }) {
 	if (spaces.length === 0) return null;
@@ -407,7 +456,7 @@ function SpaceList({
 			<ul>
 				{spaces.map(({ space, reason }) => (
 					<li key={spaceKey(space)}>
-						<Name name={space.name} />
+						<SpaceName flow={flow} space={space} />
 						{reason ? `: ${reason}` : ""}
 					</li>
 				))}
@@ -419,32 +468,51 @@ function SpaceList({
 const named = (spaces: readonly ManagedSpace[]) => spaces.map((space) => ({ space }));
 
 function ResultStep({ step, flow }: { step: Result; flow: Flow }) {
-	const status = useRef<HTMLDivElement>(null);
-	useEffect(() => status.current?.focus(), []);
+	const status = useFocusOnce<HTMLDivElement>();
 	const { saved, stopped, notStarted } = step.outcome;
 	const stoppedAt = stopped ? [{ space: stopped.space, reason: stopped.message }] : [];
 	const rest = [...(stopped ? [stopped.space] : []), ...notStarted];
 	return (
 		<>
 			<div ref={status} role={stopped ? "alert" : "status"} tabIndex={-1}>
-				<SpaceList spaces={named(saved)} title="Shared" />
+				<SpaceList flow={flow} spaces={named(saved)} title="Shared" />
 				<SpaceList
+					flow={flow}
 					spaces={stoppedAt}
 					title={stopped?.isRefusal ? "Not shared" : "May or may not be shared"}
 				/>
-				<SpaceList spaces={named(notStarted)} title="Not started" />
-				<SpaceList spaces={step.leftOut} title="Left out" />
+				<SpaceList flow={flow} spaces={named(notStarted)} title="Not started" />
+				<SpaceList flow={flow} spaces={step.leftOut} title="Left out" />
 			</div>
 			{rest.length > 0 ? (
 				<button
 					className="settings-button"
 					disabled={flow.working !== null}
-					onClick={() => void flow.review({ ...step, spaces: new Set(rest.map(spaceKey)) })}
+					onClick={() => void flow.review(step, rest)}
 					type="button"
 				>
 					Review remaining Spaces
 				</button>
 			) : null}
+		</>
+	);
+}
+
+function FailedStep({ step, flow }: { step: Failed; flow: Flow }) {
+	const alert = useFocusOnce<HTMLParagraphElement>();
+	const { chosen, message } = step;
+	return (
+		<>
+			<p ref={alert} role="alert" tabIndex={-1}>
+				{message}
+			</p>
+			<button
+				className="settings-button"
+				onClick={() => (chosen ? flow.setStep({ ...chosen, name: "choose" }) : flow.reload())}
+				type="button"
+			>
+				{chosen ? "Back" : "Try again"}
+			</button>
 		</>
 	);
 }
@@ -461,7 +529,12 @@ function ShareSteps({
 		case "loading":
 			return <p role="status">Loading Teams…</p>;
 		case "choose":
-			return <ChooseStep flow={flow} groupIds={groupIds} step={step} />;
+			return (
+				<>
+					<GroupChoice flow={flow} groupIds={groupIds} />
+					<ChooseStep flow={flow} step={step} />
+				</>
+			);
 		case "review":
 			return <ReviewStep flow={flow} step={step} />;
 		case "result":
@@ -469,16 +542,8 @@ function ShareSteps({
 		case "failed":
 			return (
 				<>
-					<p role="alert">{step.message}</p>
-					<button
-						className="settings-button"
-						onClick={() =>
-							step.chosen ? flow.setStep({ ...step.chosen, name: "choose" }) : flow.reload()
-						}
-						type="button"
-					>
-						{step.chosen ? "Back" : "Try again"}
-					</button>
+					{step.chosen ? null : <GroupChoice flow={flow} groupIds={groupIds} />}
+					<FailedStep flow={flow} step={step} />
 				</>
 			);
 	}
@@ -504,7 +569,9 @@ export function ShareSpacesDialog({
 	const isLocked = working?.doing === "Saving" && !progress?.isWaiting;
 	const close = () => {
 		if (isLocked) return;
-		if (leaveUnconfirmed(flow)) onSaved();
+		const mayHaveSaved = leaveUnconfirmed(flow);
+		flow.leave();
+		if (mayHaveSaved) onSaved();
 		onClose();
 	};
 	return (
