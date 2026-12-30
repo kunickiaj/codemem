@@ -223,8 +223,8 @@ function confirmDisabledReason(state: {
 	dispatched: boolean;
 }): string | null {
 	const { props, preview } = state;
-	if (props.reviewAccess !== "operator")
-		return "Only the coordinator operator can confirm. Send them the request below.";
+	// The request view has no Confirm button, so this reason is never shown.
+	if (props.reviewAccess !== "operator") return "Only the coordinator operator can confirm.";
 	if (props.busy) return "Wait for the current request to finish.";
 	if (!preview || !state.matches) return "Preview account ownership first.";
 	if (state.dispatched || props.result?.preview === preview)
@@ -243,6 +243,8 @@ function RecoveryDialog(props: AccountOwnerRecoveryProps) {
 	const id = useId();
 	const cancel = useRef<HTMLButtonElement>(null);
 	const review = useRecoveryReview(props, id);
+	const operator = props.reviewAccess === "operator";
+	const submitted = Boolean(review.status.submitted || review.status.result);
 	return (
 		<RadixDialog
 			open
@@ -268,22 +270,30 @@ function RecoveryDialog(props: AccountOwnerRecoveryProps) {
 				<div className="modal-header">
 					<RadixDialogTitle id={`${id}-title`}>Review account ownership</RadixDialogTitle>
 				</div>
-				<RecoveryBody props={props} review={review} />
+				<div className="modal-body account-owner-recovery-body">
+					{operator ? (
+						<OperatorBody props={props} review={review} />
+					) : (
+						<RequestBody props={props} review={review} />
+					)}
+				</div>
 				<div className="modal-footer">
 					<button ref={cancel} type="button" className="settings-button" onClick={props.onClose}>
-						{review.status.submitted || review.status.result ? "Close" : "Cancel"}
+						{submitted || !operator ? "Close" : "Cancel"}
 					</button>
-					<button
-						type="button"
-						className="settings-save"
-						disabled={!review.canConfirm}
-						aria-describedby={review.confirmBlockerText ? `${id}-confirm-reason` : undefined}
-						onClick={review.confirm}
-					>
-						Confirm account ownership
-					</button>
+					{operator ? (
+						<button
+							type="button"
+							className="settings-save"
+							disabled={!review.canConfirm}
+							aria-describedby={review.confirmBlockerText ? `${id}-confirm-reason` : undefined}
+							onClick={review.confirm}
+						>
+							Confirm account ownership
+						</button>
+					) : null}
 				</div>
-				{review.confirmBlockerText ? (
+				{operator && review.confirmBlockerText ? (
 					<p id={`${id}-confirm-reason`} className="account-owner-recovery-confirm-reason">
 						{review.confirmBlockerText}
 					</p>
@@ -293,18 +303,56 @@ function RecoveryDialog(props: AccountOwnerRecoveryProps) {
 	);
 }
 
-function RecoveryBody({
-	props,
-	review,
-}: {
+interface BodyProps {
 	props: AccountOwnerRecoveryProps;
 	review: ReviewState;
-}) {
+}
+
+/** Without the admin secret, this Viewer can only hand the review to the operator. */
+function RequestBody({ props, review }: BodyProps) {
+	const { id, selection } = review;
+	return (
+		<>
+			<p id={`${id}-description`}>
+				Only your coordinator operator can review who owns this device, because this Viewer doesn't
+				have the coordinator admin secret.
+			</p>
+			<RecoveryAssistance
+				selection={selection}
+				busy={props.busy}
+				onCopyRequest={props.onCopyRequest}
+				onImportReply={props.onImportReply}
+			>
+				<label htmlFor={`${id}-manual`}>Owner Identity ID in the reply</label>
+				<input
+					id={`${id}-manual`}
+					className="settings-input"
+					value={review.owner}
+					disabled={props.busy}
+					autoComplete="off"
+					onInput={(event) => review.changeOwner(event.currentTarget.value.trim())}
+				/>
+				{props.profile.configuredGroups.length > 1 ? (
+					<GroupChoice
+						legend="Groups in the reply"
+						configured={props.profile.configuredGroups}
+						selected={review.groups}
+						busy={props.busy}
+						onChange={review.changeGroups}
+					/>
+				) : null}
+			</RecoveryAssistance>
+			{review.statusPreview ? <ReviewStatusDetails preview={review.statusPreview} /> : null}
+			<RecoveryProgress props={props} review={review} />
+		</>
+	);
+}
+
+function OperatorBody({ props, review }: BodyProps) {
 	const { id, preview, matches, canPreview, acknowledged, setAcknowledged, loadPreview } = review;
 	const { statusPreview } = review;
-	const statusMessage = props.busy ? busyMessage(review) : props.message;
 	return (
-		<div className="modal-body account-owner-recovery-body">
+		<>
 			<RecoveryDisclosure id={id} profile={props.profile} />
 			<OwnerChoice
 				id={id}
@@ -314,6 +362,7 @@ function RecoveryBody({
 				onChange={review.changeOwner}
 			/>
 			<GroupChoice
+				legend="Coordinator groups to review"
 				configured={props.profile.configuredGroups}
 				selected={review.groups}
 				busy={props.busy}
@@ -332,7 +381,7 @@ function RecoveryBody({
 			) : null}
 			{matches ? <PreviewDetails preview={preview} /> : null}
 			{statusPreview ? <ReviewStatusDetails preview={statusPreview} /> : null}
-			{matches && props.reviewAccess === "operator" ? (
+			{matches ? (
 				<Acknowledgement
 					id={id}
 					preview={preview}
@@ -342,6 +391,20 @@ function RecoveryBody({
 					onChange={(checked) => setAcknowledged(checked ? preview : null)}
 				/>
 			) : null}
+			<p>
+				Codemem runs one ownership request at a time. If another tab or window is confirming, this
+				one waits until it finishes.
+			</p>
+			<RecoveryProgress props={props} review={review} />
+		</>
+	);
+}
+
+/** What happened to a sent approval or reply, and how to check it. */
+function RecoveryProgress({ props, review }: BodyProps) {
+	const statusMessage = props.busy ? busyMessage(review) : props.message;
+	return (
+		<>
 			{review.status.result ? <RecoveryOutcomes result={review.status.result} /> : null}
 			{review.status.submitted && !review.status.result ? (
 				<p role="status">
@@ -354,26 +417,14 @@ function RecoveryBody({
 					type="button"
 					className="settings-button"
 					disabled={!review.status.canCheck}
-					onClick={() => loadPreview("check_status")}
+					onClick={() => review.loadPreview("check_status")}
 				>
 					Check review status
 				</button>
 			) : null}
-			{props.reviewAccess === "request" ? (
-				<RecoveryAssistance
-					selection={review.selection}
-					busy={props.busy}
-					onCopyRequest={props.onCopyRequest}
-					onImportReply={props.onImportReply}
-				/>
-			) : null}
-			<p>
-				Codemem runs one ownership request at a time. If another tab or window is confirming, this
-				one waits until it finishes.
-			</p>
 			{statusMessage ? <p role="status">{statusMessage}</p> : null}
 			{props.error ? <p role="alert">{props.error}</p> : null}
-		</div>
+		</>
 	);
 }
 
@@ -417,6 +468,7 @@ function RecoveryDisclosure({ id, profile }: { id: string; profile: RecoveryProf
 }
 
 function GroupChoice(props: {
+	legend: string;
 	configured: readonly string[];
 	selected: readonly string[];
 	busy: boolean;
@@ -424,7 +476,7 @@ function GroupChoice(props: {
 }) {
 	return (
 		<fieldset disabled={props.busy}>
-			<legend>Coordinator groups to review</legend>
+			<legend>{props.legend}</legend>
 			{props.configured.map((group) => (
 				<label
 					key={group}

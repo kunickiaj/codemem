@@ -56,8 +56,15 @@ function choose(owner = "owner-a") {
 		select.dispatchEvent(new Event("change", { bubbles: true }));
 	});
 }
+function typeOwner(value: string) {
+	const field = input("Owner Identity ID in the reply");
+	act(() => {
+		field.value = value;
+		field.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
 function typeReply(value: string) {
-	const field = textarea("Noncredential operator approval reply (JSON)");
+	const field = textarea("Operator reply (JSON)");
 	act(() => {
 		field.value = value;
 		field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -217,6 +224,48 @@ describe("ownership choices and read-only preview", () => {
 	});
 });
 
+describe("request view without the coordinator admin secret", () => {
+	it("says who can review and offers only the details to send", () => {
+		// Arrange
+		draw({ reviewAccess: "request", onCopyRequest: vi.fn(), onImportReply: vi.fn() });
+		// Assert
+		const text = document.body.textContent ?? "";
+		expect(text).toContain("Only your coordinator operator can review who owns this device");
+		for (const value of [profile.deviceId, profile.fingerprint, "group-one, group-two"])
+			expect(text).toContain(value);
+		expect(document.querySelector("select")).toBeNull();
+		const buttons = [...document.querySelectorAll('[role="dialog"] button')].map(
+			(item) => item.textContent,
+		);
+		expect(buttons).toEqual(["Copy support request", "Verify operator reply", "Close"]);
+		expect([...document.querySelectorAll("details")].map((item) => item.open)).toEqual([
+			false,
+			false,
+		]);
+	});
+	it("needs an owner and a group before it sends a reply", () => {
+		// Arrange
+		draw({ reviewAccess: "request", onImportReply: vi.fn() });
+		typeReply("{}");
+		// Assert
+		expect(button("Verify operator reply").disabled).toBe(true);
+		// Act
+		typeOwner("owner-a");
+		click(input("group-one"));
+		click(input("group-two"));
+		// Assert
+		expect(button("Verify operator reply").disabled).toBe(true);
+		// Act
+		click(input("group-two"));
+		click(button("Verify operator reply"));
+		// Assert
+		expect(props.onImportReply).toHaveBeenCalledExactlyOnceWith({
+			selection: { profile, existingOwnerId: "owner-a", groups: ["group-two"] },
+			replyText: "{}",
+		});
+	});
+});
+
 describe("approval is tied to the exact current review", () => {
 	it("requires explicit acknowledgement and dispatches only once before parent busy updates", () => {
 		// Arrange
@@ -270,7 +319,7 @@ describe("approval is tied to the exact current review", () => {
 		expect(props.onConfirm).not.toHaveBeenCalled();
 	});
 
-	it.each(["incomplete", "blocked", "no digest", "busy", "error", "request access"])(
+	it.each(["incomplete", "blocked", "no digest", "busy", "error"])(
 		"cannot approve when %s",
 		(condition) => {
 			// Arrange
@@ -288,10 +337,9 @@ describe("approval is tied to the exact current review", () => {
 				preview,
 				busy: condition === "busy",
 				error: condition === "error" ? "Review failed" : null,
-				reviewAccess: condition === "request access" ? "request" : "operator",
 			});
 			// Act
-			if (condition !== "request access") acknowledge();
+			acknowledge();
 			click(button("Confirm account ownership"));
 			// Assert
 			expect(button("Confirm account ownership").disabled).toBe(true);
@@ -732,7 +780,7 @@ describe("operator assistance without credentials or local authority", () => {
 		const extended = { ...profile, ...extras } as RecoveryProfile;
 		const onCopyRequest = vi.fn();
 		draw({ profile: extended, reviewAccess: "request", onCopyRequest });
-		choose();
+		typeOwner("owner-a");
 		// Act
 		click(button("Copy support request"));
 		// Assert
@@ -757,12 +805,8 @@ describe("operator assistance without credentials or local authority", () => {
 			expect(JSON.stringify(onCopyRequest.mock.calls)).not.toContain(secret);
 		}
 		expect(textarea("Support request (no credentials)").readOnly).toBe(true);
-		expect(document.body.textContent).toContain(
-			"Send this request directly to your coordinator operator",
-		);
-		expect(document.body.textContent).toContain(
-			"contains device and group identifiers, so do not post it publicly",
-		);
+		expect(document.body.textContent).toContain("Copy the support request and send it to them");
+		expect(document.body.textContent).toContain("so don't post it publicly");
 		expect(document.body.textContent?.toLowerCase()).not.toContain("public request");
 	});
 	it("omits an unchosen owner and provides a selectable request without a copy adapter", () => {
@@ -792,15 +836,14 @@ describe("operator assistance without credentials or local authority", () => {
 	it("rejects invalid JSON and clears its announced error when the user edits", () => {
 		// Arrange
 		draw({ reviewAccess: "request", onImportReply: vi.fn() });
+		typeOwner("owner-a");
 		// Act
 		typeReply("{broken");
 		click(button("Verify operator reply"));
 		// Assert
 		expect(props.onImportReply).not.toHaveBeenCalled();
 		expect(document.querySelector('[role="alert"]')?.textContent).toContain("not valid JSON");
-		expect(
-			textarea("Noncredential operator approval reply (JSON)").getAttribute("aria-invalid"),
-		).toBe("true");
+		expect(textarea("Operator reply (JSON)").getAttribute("aria-invalid")).toBe("true");
 		// Act
 		typeReply("{}");
 		// Assert
@@ -809,7 +852,7 @@ describe("operator assistance without credentials or local authority", () => {
 	it("forwards valid but untrusted JSON with current selection, never granting authority", () => {
 		// Arrange
 		draw({ reviewAccess: "request", onImportReply: vi.fn() });
-		choose();
+		typeOwner("owner-a");
 		const reply = JSON.stringify({
 			contextId: "attacker-context",
 			adminSecret: "pasted-synthetic-secret",
@@ -824,19 +867,17 @@ describe("operator assistance without credentials or local authority", () => {
 			replyText: reply,
 		});
 		expect(props.onConfirm).not.toHaveBeenCalled();
-		expect(button("Confirm account ownership").disabled).toBe(true);
 		expect(document.body.textContent).not.toContain("pasted-synthetic-secret");
 		expect(document.querySelector('[aria-label="Reported review outcomes"]')).toBeNull();
 		expect(document.body.textContent).toContain(
-			"The coordinator must verify it for this device before it can be used",
+			"Codemem checks the reply with the coordinator before saving the owner",
 		);
-		expect(document.body.textContent).toContain(
-			"do not post it publicly or paste admin credentials",
-		);
+		expect(document.body.textContent).toContain("Don't paste credentials");
 	});
 	it("does not import a reply while busy or without a verifier callback", () => {
 		// Arrange
 		draw({ reviewAccess: "request", onImportReply: vi.fn() });
+		typeOwner("owner-a");
 		typeReply("{}");
 		// Act
 		draw({ busy: true });
@@ -963,23 +1004,23 @@ describe("copy results cannot cross request contexts", () => {
 				.mockReturnValueOnce(old.promise)
 				.mockReturnValueOnce(current.promise);
 			draw({ reviewAccess: "request", onCopyRequest });
-			choose();
+			typeOwner("owner-a");
 			const previousText = textarea("Support request (no credentials)").value;
 			click(button("Copy support request"));
 			// Act
-			if (change === "owner") choose("owner-b");
+			if (change === "owner") typeOwner("owner-b");
 			if (change === "public profile") {
 				draw({ profile: { ...profile, deviceId: "device-new" } });
-				choose();
+				typeOwner("owner-a");
 			}
 			if (change === "context only") {
 				draw({ profile: { ...profile, contextId: "context-new" } });
-				choose();
+				typeOwner("owner-a");
 			}
 			if (change === "unmount") {
 				draw({ open: false });
 				draw({ open: true });
-				choose();
+				typeOwner("owner-a");
 			}
 			// Assert: a different context can have exactly the same serialized support request.
 			expect(button("Copy support request").disabled).toBe(false);

@@ -1284,8 +1284,9 @@ permissions. The saved owner review alone does not enable account management.
 Without an operator-configured Viewer, use the dialog's **Copy support request** and
 send the noncredential request only to a trusted coordinator operator, never a public
 issue. It includes private coordinator, device, and group identifiers but no admin
-secret or private key. Paste only that operator's noncredential JSON reply and choose
-**Verify operator reply**. The local backend checks fresh device-signed receipt and
+secret or private key. If the operator sends back a noncredential JSON reply, open
+**Enter an operator reply**, enter the owner Identity ID and groups it names, paste it,
+and choose **Verify operator reply**. The local backend checks fresh device-signed receipt and
 owner proof before retaining an association; a verified import can restore that local
 association while immutable history remains unchanged. Use the local Viewer with
 your browser for the supported requester flow; do not bypass its loopback,
@@ -1299,8 +1300,8 @@ The normal flow is **Projects → Sharing → Devices → Health**, not manual p
   - Accepting the Team invitation links the recipient's Identity and device. Team members get every current and future Project assigned to that Team, unless an admin manages access (see [When an admin manages access](#when-an-admin-manages-access)).
   - The invitation does not create Project-to-Team assignments. Manage those separately, and review the Team's Projects before sending or accepting the invitation.
   - Team invitation previews group matching Project display names into one row, combine their memory counts, and show how many distinct Project identities the row covers. This summary does not merge Project identities or change access; matching names alone do not prove that repositories are the same.
-- **Direct Project sharing** — **Share exact Projects** invites one Identity to exact Projects without adding the recipient to the Team. These invitations are [paused in 0.52](#share-exact-projects).
-- **Add device** — invite another device for an existing Identity and review the Projects it will inherit from that Identity's direct and Team access.
+- **Direct Project sharing** — **Share exact Projects** invites one Identity to exact Projects without adding the recipient to the Team. These invitations are [paused](#share-exact-projects).
+- **Add a device** — invite another device for an existing Identity and review the Projects it will inherit from that Identity's direct and Team access.
 
 Team membership organizes people and devices, but it is not permission to every Project—only Projects explicitly assigned to that Team. Project access remains explicit and uses canonical Project identity.
 
@@ -1395,7 +1396,7 @@ For each configured group, the report shows whether the coordinator has a comple
 
 ### Share exact Projects
 
-**These invitations are paused in 0.52.** codemem can't confirm yet that they share a Project's memories only with the devices you reviewed, so nobody can create, accept, resume or retry one.
+**These invitations are paused.** codemem can't confirm yet that they share a Project's memories only with the devices you reviewed, so nobody can create, accept, resume or retry one.
 
 - **Project invitations paused…** in **Projects** and **Sharing** explains the pause. It sends nothing.
 - An invitation that is still open, or that was accepted but didn't finish setup, shows **Paused**. codemem doesn't retry it in the background. If its setup already gave someone access, that access stays until you remove them in **Projects → Update sharing**.
@@ -1411,7 +1412,7 @@ The rest of this section describes how the invitations work when they aren't pau
 
 For direct sharing, including after Team onboarding:
 
-1. Choose **Create an invitation → Share exact Projects**.
+1. Choose **Sharing → Invitations → Share specific projects**.
 2. Choose an existing **Identity** or enter the teammate's Identity display name.
 3. Select the exact projects and review their existing-memory counts.
 4. Confirm that the invite shares those existing memories and future activity, then send the one expiring invite.
@@ -1451,7 +1452,7 @@ When you remove someone from a Project, their devices receive nothing more from 
 Open **Sharing → Invitations → Review an invite** and paste any code you received. Sharing reviews it and shows what accepting it does:
 
 - **Team and add-device invitations** show the Projects the invitation concerns before you accept. Accepting may not give you access right away. See [When an admin manages access](#when-an-admin-manages-access).
-- **An invitation to specific Projects** can't be accepted in 0.52. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
+- **An invitation to specific Projects** can't be accepted while they're paused. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
 - **A device pairing code** belongs in **Devices**. Choose **Review in Devices**. Devices opens its pairing form with the code already filled in, so you can check the other device before trusting it.
 - **An older connection-only code** connects this device to a coordinator. It shares no Projects and adds you to no Team. If an admin has to approve the device, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.
 
@@ -1468,7 +1469,7 @@ The change applies only on this device. The coordinator still lists the device a
 
 ### Add a device for an existing Identity
 
-Create an **Add device** invitation from the existing Identity. Before sending it, review the exact Projects the new device will receive:
+Choose **Sharing → Invitations → Add a device** and pick the existing Identity. Before sending it, review the exact Projects the new device will receive:
 
 - Direct Projects come from access granted to that Identity.
 - Team Projects come from the Identity's Team membership.
@@ -1502,7 +1503,7 @@ Use **Rename device** on a configured row in **Devices** to change its friendly 
 
 Devices is the only place to rename a device. **Advanced → Sync** has no **Save name** field and **Coordinator administration** has no **Rename**. A device that has no Identity yet keeps the name it had when it was paired or enrolled. Set up its Identity in **Devices**, then rename it.
 
-Each device name carries its overall sync state. The **Sync** column shows **Sent** and **Received** activity for the **Last 24h**, with relative freshness. Sent counts **acknowledged operations**, and Received counts **applied operations**, starting when this installation began recording activity. Retried operations count once. An acknowledgment means the remote endpoint accepted the batch without reporting apply errors. It can include operations the peer already had or intentionally skipped.
+Each device name carries its overall sync state. The **Sync** column shows **Send** and **Receive** activity for the **Last 24h**, with relative freshness. **Send** counts **acknowledged operations**, and **Receive** counts **applied operations**, starting when this installation began recording activity. Retried operations count once. An acknowledgment means the remote endpoint accepted the batch without reporting apply errors. It can include operations the peer already had or intentionally skipped.
 
 Open **Sync details** for exact timestamps, count definitions, snapshot counts, tracking coverage, queued work, and recovery guidance. Failures remain visible when details are closed. An unknown activity count appears as **—** rather than zero. See the [expanded example](images/docs-devices-sync-details-dark.png).
 
