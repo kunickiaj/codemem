@@ -8,11 +8,14 @@ const NOT_PLAIN_ASCII = /[^ -~]/u;
 
 const escaped = (character: string) => `\\u{${character.codePointAt(0)?.toString(16)}}`;
 
-/** The name of a device, a person or a Team, with its hidden characters written out. */
+/**
+ * The name of a device, a person or a Team, with its hidden characters written out. A backslash is
+ * doubled, so that a name can't pass for one with a hidden character.
+ */
 export const shownName = (name: string): string =>
-	Array.from(name, (character) => (HIDDEN.test(character) ? escaped(character) : character)).join(
-		"",
-	);
+	Array.from(name.replaceAll("\\", "\\\\"), (character) =>
+		HIDDEN.test(character) ? escaped(character) : character,
+	).join("");
 
 function visible(character: string, hidden: RegExp): string {
 	if (hidden.test(character)) return escaped(character);
