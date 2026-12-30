@@ -383,9 +383,9 @@ that has the admin secret.
   once, and then saves one Space after another. Each Space is saved only as you reviewed
   it.
 - A device that has direct access and that the Team covers keeps the Space through the
-  Team. It loses access if you stop sharing the Space with the Team. To keep its direct
-  access as well, share that Space alone, with `domain access`, `--add-team` and
-  `--add-device`.
+  Team. If you stop sharing the Space with the Team later, it loses access, unless
+  another Team or person of the Space covers it. To keep its direct access as well,
+  share that Space alone, with `domain access`, `--add-team` and `--add-device`.
 - A Space in which a device would lose access is left out. The command names the
   `domain access` command that shares it alone. A Space is also left out while a device
   needs a review in its Team, this device refuses a device that would get access, or the

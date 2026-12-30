@@ -32,7 +32,7 @@ export type LeftOut = Extract<SpaceShare, { state: "left_out" }>;
 
 const STAYS_OUT = "Lost this Space before, and stays without access:";
 const NOW_THROUGH_TEAM =
-	"Keeps access, now through the Team. It ends if the Team is removed from the Space:";
+	"Keeps access, now through the Team. If the Team is removed from the Space later, it ends unless another Team or person covers the device:";
 
 /** Devices with access whose own entry goes, because the Team covers them. */
 export const nowThroughTeam = ({ replacedDeviceIds, preview }: SpaceAccessReview): string[] =>
@@ -63,8 +63,10 @@ const withCommand = ({ reason, command }: LeftOut) =>
 
 function spaceLines(share: SpaceShare, names: ShareNames): string[] {
 	if (share.state === "already_shared") return ["Already shared with this Team."];
-	const left = share.state === "left_out" ? [`Left out: ${withCommand(share)}`] : [];
-	return [...left, ...(share.review ? changeLines(share.review, names) : [])];
+	if (share.state === "ready") return changeLines(share.review, names);
+	const { review } = share;
+	const changes = review ? ["Sharing it would change:", ...changeLines(review, names)] : [];
+	return [`Left out: ${withCommand(share)}`, ...changes];
 }
 
 /** The review of every Space, each under its own name. */

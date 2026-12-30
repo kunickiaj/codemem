@@ -68,6 +68,8 @@ const plural = (count: number) => (count === 1 ? "1 Space" : `${count} Spaces`);
 const SPACE_PROBLEMS: Record<string, string> = {
 	space_not_found: "The group has no active Space with this ID.",
 	audience_too_large: "The change is too large for the coordinator.",
+	audience_revision_conflict: "Somebody else changed this Space.",
+	audience_plan_changed: "Something about this Space changed since it was read.",
 	audience_unavailable: "The coordinator can't read this Space. Check its migrations.",
 };
 
@@ -95,7 +97,9 @@ function blockedBy(
 			reason: "First include the devices in their Team, or take them out of the Space.",
 		};
 	if (preview.loses.length === 0) return null;
-	return { code: "device_loses_access", reason: "A device would lose access.", command };
+	const reason = "A device would lose access.";
+	if (command) return { code: "device_loses_access", reason, command };
+	return { code: "device_loses_access", reason: `${reason} Use domain access for this Space.` };
 }
 
 async function reviewSpace(
@@ -209,7 +213,6 @@ function showReview(
 }
 
 const NOT_SAVED: Record<string, string> = {
-	audience_revision_conflict: "Somebody else changed this Space.",
 	audience_plan_changed: "Something changed since the preview.",
 	audience_projects_changed: "The Projects in this Space changed since the preview.",
 	device_not_returnable: "One of these devices can't have the Space back any more.",
@@ -219,17 +222,18 @@ const NOT_SAVED: Record<string, string> = {
 
 function notSavedReason(error: Error): string {
 	if (isRequestLimit(error)) return REQUEST_LIMIT;
-	const known = problemOfSpace(error);
-	if (known) return known.reason;
+	// The Space was read again after such an error, and it holds somebody else's change.
 	if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied)
-		return NOT_SAVED.audience_revision_conflict as string;
+		return SPACE_PROBLEMS.audience_revision_conflict as string;
 	const code =
 		error instanceof CoordinatorAccessEditError || error instanceof SpaceAccessChangeError
 			? error.code
 			: "";
-	return Object.hasOwn(NOT_SAVED, code)
-		? (NOT_SAVED[code] as string)
-		: "The coordinator couldn't be reached, or it refused the change.";
+	if (Object.hasOwn(NOT_SAVED, code)) return NOT_SAVED[code] as string;
+	return (
+		problemOfSpace(error)?.reason ??
+		"The coordinator couldn't be reached, or it refused the change."
+	);
 }
 
 /** Reports every Space. The command fails while one of the chosen Spaces isn't shared. */
@@ -266,6 +270,27 @@ function report(
 	throw new ExportError("share_incomplete", `${text}${next}`);
 }
 
+/**
+ * This device's records can refuse a device since the review. The save checks every Space for that
+ * before it sends the first one, so nothing was saved then.
+ */
+async function saveAll(
+	context: SpaceAccessContext,
+	access: AccessReview,
+	confirmation: { readonly adminDevicesUpgraded: boolean },
+): Promise<readonly SpaceSaveOutcome[]> {
+	try {
+		return await saveSpaceAccess(context, access, confirmation);
+	} catch (error) {
+		if (!(error instanceof SpaceAccessChangeError)) throw error;
+		return access.spaces.map(({ edit: { scopeId } }) =>
+			scopeId === error.scopeId
+				? { scopeId, state: "not_saved", error }
+				: { scopeId, state: "not_started" },
+		);
+	}
+}
+
 async function save(
 	context: SpaceAccessContext,
 	{ teamId }: Request,
@@ -285,7 +310,7 @@ async function save(
 	if (!(await confirmed(question))) return note("Nothing was saved.");
 	// The admin has read the review since, so the save counts and waits on its own.
 	const target = { ...context.target, work: waitingWork() };
-	const outcomes = await saveSpaceAccess(
+	const outcomes = await saveAll(
 		{ ...context, target },
 		{ localCheck, spaces },
 		{ adminDevicesUpgraded: needsUpgrade },
@@ -300,11 +325,11 @@ const isInTerminal = () => [process.stdin, process.stdout, process.stderr].every
 
 async function share(context: SpaceAccessContext, request: Request): Promise<void> {
 	const reviewed = await reviewSpaces(context, request);
+	if (leftOutOf(reviewed.shares).length > 0) process.exitCode = 1;
 	if (request.options.json)
 		return console.log(JSON.stringify(reviewedJson(request, reviewed), null, 2));
 	const names = await readNames(context, request);
 	showReview(context, request, { reviewed, names });
-	if (leftOutOf(reviewed.shares).length > 0) process.exitCode = 1;
 	if (readyReviews(reviewed.shares).length === 0) return note("There is nothing to save.");
 	if (!isInTerminal())
 		return note("This was a preview. Nothing was saved. Run it in a terminal to save the change.");

@@ -1,10 +1,13 @@
 import { resolveDbOpt } from "../shared-options.js";
 import type { SpaceOptions } from "./coordinator-domain-access.js";
 
-/** Shells read apostrophes and backslashes differently inside quotes, so no command has them. */
+/**
+ * Shells read apostrophes and backslashes differently inside quotes, and nobody sees a hidden
+ * character, so no command has them.
+ */
 const shellWord = (value: string) => {
 	if (/^[\w./:@=-]+$/.test(value)) return value;
-	return /['\\]/.test(value) ? null : `'${value}'`;
+	return /['\\\p{C}\p{Zl}\p{Zp}]/u.test(value) ? null : `'${value}'`;
 };
 
 /**

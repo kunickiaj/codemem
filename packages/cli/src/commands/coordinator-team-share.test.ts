@@ -154,7 +154,7 @@ it("reviews every Space on its own, asks once, and saves them all", async () => 
 it("says that a covered device now has the Space through the Team, and doesn't lose it", async () => {
 	const text = await share("site");
 	expect(text).toContain(
-		"Keeps access, now through the Team. It ends if the Team is removed from the Space:\n    laptop",
+		"Keeps access, now through the Team. If the Team is removed from the Space later, it ends unless another Team or person covers the device:\n    laptop",
 	);
 	expect(text).not.toContain("Loses access");
 	expect(text).toMatch(
@@ -243,7 +243,7 @@ it("leaves out a Space in which a device would lose access, and names its own co
 	const text = await share("site", "docs");
 
 	expect(text).toMatch(
-		/docs\n {2}Left out: A device would lose access\. To share it anyway, run: codemem coordinator domain access group-a docs --add-team team-a --db-path .+\n {2}Loses access:\n {4}phone: a Team excludes it/u,
+		/docs\n {2}Left out: A device would lose access\. To share it anyway, run: codemem coordinator domain access group-a docs --add-team team-a --db-path .+\n {2}Sharing it would change:\n {2}Loses access:\n {4}phone: a Team excludes it/u,
 	);
 	expect(text).toContain("Shared 1 Space.");
 	expect(questions()).toContain("Share 1 Space with Team team-a?");
@@ -261,7 +261,7 @@ it("leaves out a Space in which a device still needs a review in its Team", asyn
 	expect(process.exitCode).toBe(1);
 });
 
-it("leaves out a Space for which this device refuses a device", async () => {
+function refusePhoneInSite() {
 	const db = connect(coordinator.target.device.dbPath);
 	db.prepare(
 		`INSERT INTO recipient_policy_deny_overlays(canonical_project_identity, scope_id, device_id,
@@ -269,9 +269,34 @@ it("leaves out a Space for which this device refuses a device", async () => {
 		 VALUES ('https://git.example.test/acme/api.git', 'site', 'phone', 1, 'pending_revoke', 'then', 'then')`,
 	).run();
 	db.close();
+}
+
+it("leaves out a Space for which this device refuses a device", async () => {
+	refusePhoneInSite();
 	const text = await share("site", "app");
 	expect(text).toContain("Website (site)\n  Left out: This device's own sharing records refuse");
 	expect(shared()).toEqual(["app"]);
+	expect(process.exitCode).toBe(1);
+});
+
+it("names the Space when this device starts to refuse a device after the review", async () => {
+	beforeSave(refusePhoneInSite);
+	const text = await share("docs", "site", "app");
+	expect(text).toContain(
+		"Not saved:\n  Website (site): This device's own sharing records now refuse one of these devices.\nNot started:\n  docs\n  app",
+	);
+	expect(process.exitCode).toBe(1);
+	expect(shared()).toEqual([]);
+});
+
+it("leaves out a Space that somebody changes while it is reviewed", async () => {
+	answerTo(
+		(url) => url.endsWith("/app/audience/preview"),
+		async () => Response.json({ error: "audience_revision_conflict" }, { status: 409 }),
+	);
+	const text = await share("site", "app");
+	expect(text).toContain("app\n  Left out: Somebody else changed this Space.");
+	expect(shared()).toEqual(["site"]);
 	expect(process.exitCode).toBe(1);
 });
 
@@ -331,6 +356,7 @@ it("prints the preview as JSON and saves nothing", async () => {
 		],
 	});
 	expect(shared()).toEqual(["app"]);
+	expect(process.exitCode).toBe(1);
 });
 
 it("leaves out a Space whose device has another key than its entry", async () => {
