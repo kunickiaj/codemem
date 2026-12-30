@@ -6,6 +6,9 @@
  * each removal to have one exact copy with nothing else beside it. Put `teamMembershipHistoryTrusted` in the statement that acts, so
  * that it sees the same rows.
  *
+ * Migration 0070 is a second condition for readmission only. Reading the history, and everything
+ * that depends on it now, works with either delete guard.
+ *
  * Nothing may readmit anyone yet. A readmission, or a removal after one, has no removal to be the
  * copy of, so it makes the history untrusted. The change that adds readmission has to allow those
  * events here.
@@ -13,6 +16,7 @@
 import {
 	TEAM_MEMBER_REMOVAL_OBJECTS,
 	TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL,
+	TEAM_READMISSION_GUARD_PRESENT_SQL,
 } from "./coordinator-team-member-removals.js";
 import {
 	TEAM_MEMBERSHIP_HISTORY_ON_REMOVALS,
@@ -54,6 +58,13 @@ const COPIES_MATCH = `NOT EXISTS (SELECT 1 FROM ${REMOVALS} r
 /** A condition. Preparing it fails without the tables, so check that it is installed first. */
 export const teamMembershipHistoryTrusted = (checkTemp: boolean) =>
 	`(${teamMembershipHistoryInstalled(checkTemp)})\n AND ${COPIES_MATCH}`;
+
+/**
+ * What a readmission has to satisfy in the statement or batch that writes it: the history is
+ * trusted and no coordinator from before 0070 can use the removals. Nothing readmits yet.
+ */
+export const teamReadmissionGateOpen = (checkTemp: boolean) =>
+	`${teamMembershipHistoryTrusted(checkTemp)}\n AND (${TEAM_READMISSION_GUARD_PRESENT_SQL}) = 1`;
 
 /** The number an invitation is issued after: the newest event of any group and kind. */
 export const TEAM_MEMBERSHIP_HISTORY_HEAD = `(SELECT COALESCE(max(seq), 0) FROM ${EVENTS})`;

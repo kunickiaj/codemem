@@ -52,7 +52,11 @@ import {
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
-import { TEAM_MEMBER_REMOVAL_MIGRATION_NAME } from "./coordinator-team-member-removals.js";
+import {
+	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
+	TEAM_READMISSION_GATE_MIGRATION,
+	TEAM_READMISSION_GUARD_PRESENT_SQL,
+} from "./coordinator-team-member-removals.js";
 import { TEAM_ROSTER_MIGRATION_NAME } from "./coordinator-team-roster-schema.js";
 
 const migrations = new URL("../../cloudflare-coordinator-worker/migrations/", import.meta.url);
@@ -253,7 +257,12 @@ const names = (db: Database.Database) =>
 	(db.prepare("SELECT name FROM d1_migrations ORDER BY id").all() as { name: string }[]).map(
 		({ name }) => name,
 	);
-const current = () => chainThrough(numbered.at(-1) as string);
+// Every migration but the gate of 0070. Only `migrations apply` installs it, with its ledger row,
+// so a database without a ledger never has it.
+const current = () =>
+	chainThrough(numbered[numbered.indexOf(TEAM_READMISSION_GATE_MIGRATION) - 1] as string);
+const ungatedAfter = (last: string) =>
+	numbered.filter((name) => name > last && name < TEAM_READMISSION_GATE_MIGRATION);
 /** Every migration a baseline records: through 0066, without 0053, which only apply records. */
 const baselined = numbered.filter(
 	(name) => name !== TEAM_GROUP_BINDING_MIGRATION_NAME && name <= PROJECT_SPACE_MIGRATION,
@@ -584,6 +593,22 @@ describe("ledger baseline of migrations after the last auth stage", () => {
 	});
 });
 
+describe("ledger baseline behind the readmission gate", () => {
+	it("leaves 0052 for apply on a gated database without a ledger, and keeps the gate", () => {
+		const db = chainThrough(TEAM_READMISSION_GATE_MIGRATION);
+		db.exec(ledger);
+		db.exec(coordinatorAuthStageBaselineSql("current"));
+		expect(names(db)).toEqual(
+			baselined.filter((name) => name !== TEAM_MEMBER_REMOVAL_MIGRATION_NAME),
+		);
+
+		apply(db, TEAM_MEMBER_REMOVAL_MIGRATION_NAME);
+		apply(db, TEAM_READMISSION_GATE_MIGRATION);
+		const gated = db.prepare(TEAM_READMISSION_GUARD_PRESENT_SQL).pluck().get();
+		expect(gated).toBe(1);
+	});
+});
+
 describe("guarded ledger baseline", () => {
 	it("leaves at least 12,000 bytes in the frozen D1 baseline statement", () => {
 		const bytes = Buffer.byteLength(coordinatorAuthStageBaselineSql("current"), "utf8");
@@ -664,7 +689,7 @@ describe("guarded ledger baseline", () => {
 		db.exec(coordinatorAuthStageBaselineSql("current"));
 		// Assert: the baseline stops at the last stage, and the next apply runs cleanly.
 		expect(names(db)).toEqual(numbered.slice(0, numbered.indexOf(accountUnlink) + 1));
-		for (const name of numbered.filter((n) => n > accountUnlink)) apply(db, name);
+		for (const name of ungatedAfter(accountUnlink)) apply(db, name);
 		db.exec(coordinatorAuthStageBaselineSql("current"));
 		expect(names(db)).toEqual(baselined);
 	});

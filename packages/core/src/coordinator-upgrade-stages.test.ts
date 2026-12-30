@@ -9,6 +9,10 @@ import {
 	coordinatorAuthStageBaselineSql,
 	coordinatorD1ApplyOnlyMigrations,
 } from "./coordinator-auth-schema-stage.js";
+import {
+	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
+	TEAM_READMISSION_GATE_MIGRATION,
+} from "./coordinator-team-member-removals.js";
 
 const directory = new URL("../../cloudflare-coordinator-worker/migrations/", import.meta.url);
 const migrations = readdirSync(directory)
@@ -32,6 +36,13 @@ afterEach(() => {
 function apply(db: Database.Database, name: string) {
 	db.transaction(() => db.exec(readFileSync(new URL(name, directory), "utf8")))();
 }
+
+/**
+ * A baseline checks 0052 as released coordinators do, so behind the gate of 0070 it leaves 0052
+ * for apply, which changes nothing there.
+ */
+const behindGate = (last: string) =>
+	last >= TEAM_READMISSION_GATE_MIGRATION ? [TEAM_MEMBER_REMOVAL_MIGRATION_NAME] : [];
 
 /** A database file that stopped at `last`, with one Space and one member. */
 function databaseAt(last: string) {
@@ -75,7 +86,8 @@ describe.each(stages)("a coordinator database that stopped at %s", (last) => {
 		try {
 			const before = members(db);
 			const recorded = baseline(db);
-			expect(recorded).toEqual(migrations.filter((n) => n <= last && !applyOnly.includes(n)));
+			const unrecorded = [...applyOnly, ...behindGate(last)];
+			expect(recorded).toEqual(migrations.filter((n) => n <= last && !unrecorded.includes(n)));
 
 			for (const name of migrations) if (!recorded.includes(name)) apply(db, name);
 			expect(objects(db)).toEqual(completeObjects);
@@ -91,7 +103,8 @@ describe.each(stages)("a coordinator database that stopped at %s", (last) => {
 		db.close();
 		const opened = connectCoordinator(file);
 		try {
-			const absent = [...applyOnly, ...RETIRED.filter((name) => name > last)];
+			const retired = RETIRED.filter((name) => name > last);
+			const absent = [...applyOnly, ...retired, ...behindGate(last)];
 			expect(baseline(opened)).toEqual(migrations.filter((name) => !absent.includes(name)));
 			expect(members(opened)).toEqual(before);
 		} finally {

@@ -65,9 +65,8 @@ const D1_ONLY = [
 	"trigger admission_budget_bucket_update",
 ];
 
-// Translate only the known difference. All other columns and constraints on
-// these tables must still match, including their order.
-const D1_TABLE_ADJUSTMENTS = new Map([
+// Translate only the known differences. The rest of each definition must match.
+const D1_DEFINITION_ADJUSTMENTS = new Map([
 	[
 		"table coordinator_invites",
 		// SQLite appends the removal sequence after the token encryption columns.
@@ -87,6 +86,15 @@ const D1_TABLE_ADJUSTMENTS = new Map([
 		"table groups",
 		// D1 retains the group columns from the retired boundary readiness protocol.
 		(sql: string) => sql.replace(",readiness_generation TEXT,readiness_coordinator_id TEXT,", ","),
+	],
+	[
+		"trigger coordinator_team_member_removal_no_delete",
+		// D1 applies 0070. Opening a fresh SQLite coordinator installs the 0052 trigger.
+		(sql: string) =>
+			sql.replace(
+				"ON coordinator_team_member_removals FOR EACH ROW BEGIN",
+				"ON coordinator_team_member_removals BEGIN",
+			),
 	],
 ]);
 
@@ -122,19 +130,19 @@ function definitions(db: Database.Database): Map<string, string> {
 }
 
 function compareDefinitions(sqlite: Map<string, string>, d1: Map<string, string>) {
-	const differingTables: string[] = [];
+	const knownDifferences: string[] = [];
 	const unexpected: { object: string; sqlite: string; d1: string }[] = [];
 	for (const [object, sqliteSql] of sqlite) {
 		const d1Sql = d1.get(object);
 		if (d1Sql === undefined || sqliteSql === d1Sql) continue;
-		const adjust = D1_TABLE_ADJUSTMENTS.get(object);
-		if (adjust?.(d1Sql) === sqliteSql) differingTables.push(object);
+		const adjust = D1_DEFINITION_ADJUSTMENTS.get(object);
+		if (adjust?.(d1Sql) === sqliteSql) knownDifferences.push(object);
 		else unexpected.push({ object, sqlite: sqliteSql, d1: d1Sql });
 	}
 	return {
 		sqliteOnly: [...sqlite.keys()].filter((object) => !d1.has(object)),
 		d1Only: [...d1.keys()].filter((object) => !sqlite.has(object)),
-		differingTables,
+		knownDifferences,
 		unexpected,
 	};
 }
@@ -150,8 +158,8 @@ it("compares every explicit definition from fresh self-hosted and D1 coordinator
 		expect.soft(differences.d1Only, "Objects present only in D1").toEqual([...D1_ONLY].sort());
 		expect.soft(differences.unexpected, "Additional differences in shared definitions").toEqual([]);
 		expect
-			.soft(differences.differingTables, "Table differences explained by the test")
-			.toEqual([...D1_TABLE_ADJUSTMENTS.keys()]);
+			.soft(differences.knownDifferences, "Schema differences explained by the test")
+			.toEqual([...D1_DEFINITION_ADJUSTMENTS.keys()]);
 	} finally {
 		d1.close();
 		sqlite.close();
