@@ -11,6 +11,7 @@ import {
 	listRecipientPolicyReview,
 	type RecipientPolicyReviewListV1,
 } from "./recipient-policy-review.js";
+import { readSpacePlacementPanel, type SpacePlacementPanel } from "./space-placement-projection.js";
 
 interface RecipientPolicyReviewInput {
 	localActorId: string;
@@ -30,7 +31,25 @@ export function readRecipientPolicyReviewFor(
 	});
 }
 
+interface SpacePlacementInput {
+	coordinatorConfigured: boolean;
+	reader: LocalReader;
+}
+
+/** The Spaces that this device belongs to, in the transaction or thread of the caller. */
+export function readSpacePlacementFor(
+	db: Database,
+	{ reader, coordinatorConfigured }: SpacePlacementInput,
+): SpacePlacementPanel {
+	return readSpacePlacementPanel(db, {
+		coordinatorConfigured,
+		deviceId: reader.deviceId,
+		loadExpectedPublicKey: () => reader.publicKey ?? undefined,
+	});
+}
+
 export type ProjectReadRequest =
+	| { kind: "spacePlacement"; input: SpacePlacementInput }
 	| { kind: "splitReview"; input: Parameters<typeof readProjectSplitReview>[1] }
 	| { kind: "inventory"; input: ProjectInventoryReadRequest }
 	| {
@@ -39,6 +58,7 @@ export type ProjectReadRequest =
 	  };
 
 export type ProjectReadResult =
+	| { kind: "spacePlacement"; value: SpacePlacementPanel }
 	| { kind: "splitReview"; value: ProjectSplitReview }
 	| { kind: "inventory"; value: ReturnType<typeof readProjectInventory> }
 	| { kind: "recipientPolicyReview"; value: RecipientPolicyReviewListV1 };

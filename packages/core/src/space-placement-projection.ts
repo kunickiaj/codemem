@@ -29,7 +29,7 @@ interface Space extends ProjectLabel {
 	projects: readonly SpaceProject[];
 }
 
-interface SpacePlacementPanel {
+export interface SpacePlacementPanel {
 	spaces: readonly Space[];
 	/** The name users see for the device-local Space, which holds `localProjects`. */
 	localLabel: string;
@@ -145,9 +145,9 @@ function devicesFrom(rows: readonly DeviceRow[], selfId: string): Map<string, Sp
  */
 export function readSpacePlacementPanel(
 	db: Database,
-	runtime: { deviceId: string } & ScopeVisibilityOptions,
+	runtime: { deviceId: string; coordinatorConfigured?: boolean } & ScopeVisibilityOptions,
 ): SpacePlacementPanel {
-	const coordinatorConfigured = deviceCoordinatorConfigured();
+	const coordinatorConfigured = runtime.coordinatorConfigured ?? deviceCoordinatorConfigured();
 	return db
 		.transaction(() => {
 			const reader = {

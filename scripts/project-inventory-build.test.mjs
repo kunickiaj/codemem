@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { createProjectInventoryReader, createProjectReaders, MemoryStore } from "../packages/core/dist/index.js";
 import { createApp } from "../packages/viewer-server/dist/index.js";
 
+const SPACES = "/api/sync/space-placement";
 const PROJECTS = "/api/sync/projects";
 const REVIEW = "/api/sync/recipient-policy/v1/review";
 const REVIEW_UNAVAILABLE = { error: "recipient_policy_review_unavailable" };
@@ -127,11 +128,11 @@ test("the built Viewer runs file-backed Projects inventory off its connection an
 	assert.deepEqual(forbidden, []);
 });
 
-test("the built Sharing Review shares its room for six reads with Projects", async (t) => {
+test("the built Sharing Review shares its room for eight reads with Projects and Spaces", async (t) => {
 	const store = openStore(t, databasePath(t));
 	const app = createApp({ storeFactory: () => store });
-	const admitted = [REVIEW, PROJECTS, REVIEW, PROJECTS, REVIEW, REVIEW].map((path) =>
-		app.request(path),
+	const admitted = [REVIEW, PROJECTS, SPACES, REVIEW, PROJECTS, SPACES, REVIEW, REVIEW].map(
+		(path) => app.request(path),
 	);
 	const excess = await app.request(REVIEW);
 
@@ -164,7 +165,7 @@ test("the built reader refuses excess requests and cancels an admitted worker", 
 	const abort = new AbortController();
 	const keep = new AbortController();
 	const first = read(store, request, abort.signal);
-	const others = [1, 2, 3, 4, 5].map(() => read(store, request, keep.signal));
+	const others = [1, 2, 3, 4, 5, 6, 7].map(() => read(store, request, keep.signal));
 	const excess = read(store, request, keep.signal);
 	// Let the thread start on the first read before cancelling it.
 	await new Promise((resolve) => setImmediate(resolve));

@@ -4,8 +4,8 @@ import type { ProjectReadAnswer, ProjectReadWorkerJob } from "./project-inventor
 const READ_LIMIT_MS = 15_000;
 /** The Viewer's pages refresh every 5 seconds. A slow computer needs longer for one refresh. */
 const IDLE_LIMIT_MS = 30_000;
-/** A Projects page needs three reads at once, and two tabs can be open. */
-const MAX_READS = 6;
+/** The Sharing page needs four reads at once, and two tabs can be open. */
+const MAX_READS = 8;
 /** Threads that were told to stop but are still inside a native call. */
 const MAX_STOPPING = 2;
 

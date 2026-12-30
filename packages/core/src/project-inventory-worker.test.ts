@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProjectReaders } from "./project-inventory-worker.js";
+import { createProjectReaders, readSpacePlacement } from "./project-inventory-worker.js";
 import { MemoryStore } from "./store.js";
 import { insertTestSession } from "./test-utils.js";
 
@@ -30,6 +30,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await Promise.all(threads.started.splice(0).map((thread) => thread.terminate()));
+	vi.unstubAllEnvs();
 	store.close();
 	rmSync(directory, { recursive: true, force: true });
 });
@@ -41,7 +42,7 @@ function addSession(project: string, cwd: string, gitRemote: string | null): voi
 	store.db
 		.prepare("UPDATE sessions SET cwd = ?, project = ?, git_remote = ? WHERE id = ?")
 		.run(cwd, project, gitRemote, session);
-	store.remember(session, "discovery", "Title", "Body");
+	store.remember(session, "discovery", `About ${project}`, `Body of ${project}`);
 }
 
 /** Saves a session in a folder with this Git remote, and returns how to change the remote. */
@@ -79,6 +80,24 @@ it("reads the list and the review in one thread, with what changed in between", 
 
 	const review = await createProjectReaders().readRecipientPolicyReview(store, signal());
 	expect(review?.isCurrent()).toBe(true);
+	expect(threads.started).toHaveLength(1);
+});
+
+it("counts the memories of the Spaces list in the thread, not on the caller's connection", async () => {
+	addSession("known", "/tmp/known", BEFORE);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUP", "group");
+	const prepare = vi.spyOn(store.db, "prepare");
+	const read = await readSpacePlacement(store, signal());
+	const counted = prepare.mock.calls.filter(([sql]) => /COUNT\(\*\)[\s\S]*memory_items/.test(sql));
+	expect(counted).toEqual([]);
+	expect(read).toMatchObject({
+		localLabel: "This device only",
+		localProjects: [{ id: "known", label: "known", memoryCount: 1 }],
+	});
+
+	addSession("added", "/tmp/added", null);
+	const again = await readSpacePlacement(store, signal());
+	expect(again?.localProjects.map(({ id }) => id)).toEqual(["added", "known"]);
 	expect(threads.started).toHaveLength(1);
 });
 

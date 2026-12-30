@@ -10,6 +10,7 @@ import {
 	type ProjectReadResult,
 	type ProjectReadWorkerJob,
 	readRecipientPolicyReviewFor,
+	readSpacePlacementFor,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
 import { readProjectSplitReview } from "./project-split-review.js";
@@ -21,6 +22,9 @@ function readProjects(db: Database, request: ProjectReadRequest): ProjectReadRes
 	}
 	if (request.kind === "recipientPolicyReview") {
 		return { kind: request.kind, value: readRecipientPolicyReviewFor(db, request.input) };
+	}
+	if (request.kind === "spacePlacement") {
+		return { kind: request.kind, value: readSpacePlacementFor(db, request.input) };
 	}
 	return { kind: request.kind, value: readProjectInventory(db, request.input) };
 }

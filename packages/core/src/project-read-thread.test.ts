@@ -212,10 +212,10 @@ it("doesn't start a waiting read whose request was cancelled", async () => {
 	expect(jobsOf(threads[0])).toEqual(["first", "next"]);
 });
 
-it("turns a read away while six others need the thread", async () => {
-	const requests = Array.from({ length: 7 }, (_, index) => read(`${index}`));
+it("turns a read away while eight others need the thread", async () => {
+	const requests = Array.from({ length: 9 }, (_, index) => read(`${index}`));
 	await pass(0);
-	expect(requests.map(({ answer }) => answer)).toEqual([...Array(6).fill(undefined), null]);
+	expect(requests.map(({ answer }) => answer)).toEqual([...Array(8).fill(undefined), null]);
 });
 
 it("has room again at once when waiting requests are cancelled", async () => {

@@ -513,10 +513,10 @@ it("serves overlapping split reviews and releases a cancelled waiter's place", a
 		const controller = new AbortController();
 		const cancelled = review(controller.signal);
 		controller.abort();
-		const waiting = Array.from({ length: 5 }, () => review());
+		const waiting = Array.from({ length: 7 }, () => review());
 		const excess = review();
 		const responses = await Promise.all([first, cancelled, ...waiting, excess]);
-		expect(responses.map((r) => r.status)).toEqual([200, 503, 200, 200, 200, 200, 200, 503]);
+		expect(responses.map((r) => r.status)).toEqual([200, 503, ...waiting.map(() => 200), 503]);
 	} finally {
 		store.close();
 		rmSync(dir, { recursive: true, force: true });
