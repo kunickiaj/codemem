@@ -489,6 +489,17 @@ earlier ignore the list: they can still add a removed person back from an accept
 serving that person's devices until the coordinator drops them from the Team's scopes. Upgrade every admin device
 of the group before relying on Team member removal.
 
+### Team membership history (0069)
+
+Migration `0069_add_team_membership_history.sql` copies existing removals into ordered history and records new
+removals there in the same write. It leaves existing removal records and access in place. Rehearse the
+migration on a backup copy and verify that every original removal has a matching history entry.
+
+Between the D1 migration and the Worker deploy, an older Worker can return `200 existing` for a first removal
+because D1 counts the history insert too. The removal is recorded and takes effect. The updated Worker returns
+`201 created` for a first removal and `200 existing` for a repeat. If the history insert fails, the removal
+fails as a whole. Repair the history and retry the removal. This migration does not enable readmission.
+
 ### Team group bindings (0053)
 
 Each Team belongs to one coordinator group, and a Team member removal applies only in that group. Migration

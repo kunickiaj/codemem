@@ -19,5 +19,6 @@ describe("native local D1 access that a Team member removal ends", () => {
 			batch: (statements) =>
 				db.batch(statements.map(({ sql, values }) => db.prepare(sql).bind(...values))),
 		});
-	});
+		// Native D1 counts the history trigger's row too.
+	}, 2);
 });

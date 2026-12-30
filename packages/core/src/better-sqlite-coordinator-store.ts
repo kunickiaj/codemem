@@ -519,6 +519,11 @@ import {
 	TeamMemberRemovalOperations,
 } from "./coordinator-team-member-removals.js";
 import {
+	TEAM_MEMBERSHIP_HISTORY_BACKFILL_SQL,
+	TEAM_MEMBERSHIP_HISTORY_PRESENT_SQL,
+	TEAM_MEMBERSHIP_HISTORY_SCHEMA_SQL,
+} from "./coordinator-team-membership-history-schema.js";
+import {
 	TEAM_ROSTER_SCHEMA_SQL,
 	TEAM_ROSTER_STORAGE_PRESENT_SQL,
 } from "./coordinator-team-roster-schema.js";
@@ -1473,6 +1478,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 	if (db.prepare(SQLITE_SPACE_AUDIENCE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(SPACE_AUDIENCE_SCHEMA_SQL)).immediate();
 	initializePersonInvitationStorage(db);
+	initializeTeamMembershipHistory(db);
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }
@@ -1494,6 +1500,28 @@ function initializePersonInvitationStorage(db: DatabaseType): void {
 		// SQLITE_ERROR is what a statement gets from a taken name. A busy or failing disk is not.
 		const taken = (error as { code?: unknown }).code === "SQLITE_ERROR";
 		if (error !== incomplete && !taken) throw error;
+	}
+}
+
+/**
+ * The history and the copy of every removal, or neither. Where it can't be installed as written,
+ * removals are recorded as before, and whatever reads the history has to refuse.
+ */
+function initializeTeamMembershipHistory(db: DatabaseType): void {
+	const present = db.prepare(TEAM_MEMBERSHIP_HISTORY_PRESENT_SQL).pluck();
+	if (present.get() === 1) return;
+	const incomplete = new Error("team_membership_history_schema_conflict");
+	try {
+		db.transaction(() => {
+			db.exec(TEAM_MEMBERSHIP_HISTORY_SCHEMA_SQL);
+			if (present.get() !== 1) throw incomplete;
+			db.exec(TEAM_MEMBERSHIP_HISTORY_BACKFILL_SQL);
+		}).immediate();
+	} catch (error) {
+		// What a taken name or a refused copy raises. A busy or failing disk is neither.
+		const { code } = error as { code?: unknown };
+		const refused = code === "SQLITE_ERROR" || String(code).startsWith("SQLITE_CONSTRAINT");
+		if (error !== incomplete && !refused) throw error;
 	}
 }
 

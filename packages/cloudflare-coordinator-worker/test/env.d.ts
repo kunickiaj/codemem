@@ -12,6 +12,7 @@ declare module "cloudflare:workers" {
 	interface ProvidedEnv extends CloudflareCoordinatorEnv {
 		TEST_MIGRATIONS: D1Migration[];
 		TEST_FRESH_SCHEMA_QUERIES: string[];
+		TEAM_HISTORY_DB: D1Database;
 		TEAM_ROSTER_FRESH_DB: D1Database;
 		TEAM_ROSTER_UPGRADE_DB: D1Database;
 		MANAGED_SCOPE_FRESH_DB: D1Database;

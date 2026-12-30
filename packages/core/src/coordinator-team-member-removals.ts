@@ -319,7 +319,8 @@ function decodeRecord(
 		throw new Error(present === 0 ? "group_not_found" : "team_member_removal_incomplete");
 	}
 	const removal = storedRemoval(row);
-	return { status: resultChanges(results[0]) === 1 ? "created" : "existing", removal };
+	// D1 also counts the row that the history trigger of 0069 writes.
+	return { status: resultChanges(results[0]) > 0 ? "created" : "existing", removal };
 }
 
 /** Internal storage capability. The caller authenticates the admin. */

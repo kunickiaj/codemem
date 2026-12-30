@@ -77,6 +77,7 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_team_group_bindings",
 	"coordinator_team_member_removals",
 	"coordinator_team_members",
+	"coordinator_team_membership_events",
 	"coordinator_team_recovery_denials",
 	"coordinator_teams",
 	"enrolled_devices",
