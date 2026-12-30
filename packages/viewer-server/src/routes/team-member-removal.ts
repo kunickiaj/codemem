@@ -24,7 +24,7 @@ import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 
 const BASE = "/api/sync/recipient-policy/v1/teams/:teamId/member-removals";
 
-const STATUS: Record<TeamMemberRemovalRejection, 400 | 404 | 409 | 503> = {
+const STATUS: Record<TeamMemberRemovalRejection, 400 | 404 | 409 | 429 | 503> = {
 	invalid_input: 400,
 	team_not_found: 404,
 	member_not_found: 404,
@@ -36,6 +36,7 @@ const STATUS: Record<TeamMemberRemovalRejection, 400 | 404 | 409 | 503> = {
 	removal_preview_stale: 409,
 	invitations_unavailable: 503,
 	coordinator_unavailable: 503,
+	rate_limited: 429,
 };
 
 export interface TeamMemberRemovalRouteOptions {

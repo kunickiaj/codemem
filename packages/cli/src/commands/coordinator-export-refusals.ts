@@ -7,6 +7,7 @@ import {
 	coordinatorListScopesAction,
 	countSharingRecords,
 	expandUserPath,
+	isRequestLimit,
 	type RefusalExport,
 	RemoteCoordinatorRequestError,
 	readCodememConfigFile,
@@ -26,6 +27,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { REQUEST_LIMIT } from "./waiting-work.js";
 
 export interface Options extends DbOpts {
 	config?: string;
@@ -93,8 +95,11 @@ function writePrivateFile(path: string, text: string): void {
 	}
 }
 
+export const LIMITED = `${REQUEST_LIMIT} Wait about a minute, then run the command again.`;
+
 export function asExportError(error: unknown): ExportError {
 	if (error instanceof ExportError) return error;
+	if (isRequestLimit(error)) return new ExportError("rate_limited", LIMITED);
 	if (error instanceof RemoteCoordinatorRequestError) {
 		if (error.status === 401 || error.status === 403)
 			return new ExportError("unauthorized", "The coordinator refused the admin secret.");

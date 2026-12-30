@@ -29,6 +29,7 @@ import {
 	coordinatorTarget,
 	ExportError,
 	type Options as ExportOptions,
+	LIMITED,
 } from "./coordinator-export-refusals.js";
 import {
 	deviceNames,
@@ -41,6 +42,7 @@ import {
 	spaceName,
 	teamAccessText,
 } from "./team-removal-text.js";
+import { waitingWork } from "./waiting-work.js";
 
 interface Options extends ExportOptions {
 	keepSpace?: string[];
@@ -68,6 +70,7 @@ const REFUSED: Record<TeamMemberRemovalRejection, string> = {
 	removal_preview_stale: "Something changed since the preview. Nothing was changed. Run it again.",
 	coordinator_unavailable:
 		"The coordinator couldn't be reached, or it couldn't answer. Run it again to see the current state.",
+	rate_limited: LIMITED,
 };
 
 const refused = (error: TeamMemberRemovalRejection) =>
@@ -90,7 +93,11 @@ function removalContext(store: MemoryStore, options: Options): TeamMemberRemoval
 	);
 	const keysDir = options.keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
 	return {
-		coordinator: { ...coordinatorTarget(options), groupIds: config.syncCoordinatorGroups },
+		coordinator: {
+			...coordinatorTarget(options),
+			groupIds: config.syncCoordinatorGroups,
+			work: waitingWork(),
+		},
 		localIdentityId: store.actorId,
 		localDeviceId: store.deviceId,
 		signer: {

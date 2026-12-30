@@ -4,6 +4,7 @@
  * reaches diagnostics.
  */
 
+import { type AdminWork, sendWithin } from "./admin-work.js";
 import { RemoteCoordinatorRequestError } from "./coordinator-actions.js";
 import {
 	CoordinatorAdminRefusedError,
@@ -24,6 +25,8 @@ export interface AccessAdminTarget {
 		readonly keysDir?: string;
 	};
 	readonly timeoutS?: number;
+	/** Set for a change that an admin waits for, which goes on after the coordinator's limit. */
+	readonly work?: AdminWork;
 }
 
 const READ_TIMEOUT_S = 10;
@@ -187,20 +190,37 @@ function routeUrl(remoteUrl: string, path: string): string {
 	return url;
 }
 
+type SignedAnswer = Promise<{ status: number; payload: Record<string, unknown> }>;
+
 /**
  * Returns a successful answer that carries this request's nonce. Everything else throws
- * `CoordinatorAccessEditError`, except a failure to sign or a URL that is refused here.
+ * `CoordinatorAccessEditError`, except a failure to sign or a URL that is refused here. With
+ * `target.work`, a read waits for the coordinator's limit. A save doesn't, because its caller has
+ * to check it again before it is sent again.
  */
-export async function signedAdminRequest(
+export function signedAdminRequest(
 	target: AccessAdminTarget,
 	method: "GET" | "POST",
 	path: string,
 	body: Record<string, unknown> | undefined,
 	options: SignedAdminRequestOptions = {},
-): Promise<{ status: number; payload: Record<string, unknown> }> {
+): SignedAnswer {
+	const send = () => sendSigned(target, method, path, body, options);
+	return options.write ? send() : sendWithin(target.work, send);
+}
+
+/** Each time with a new signature, because the coordinator takes a signature only once. */
+async function sendSigned(
+	target: AccessAdminTarget,
+	method: "GET" | "POST",
+	path: string,
+	body: Record<string, unknown> | undefined,
+	options: SignedAdminRequestOptions,
+): SignedAnswer {
 	const url = routeUrl(target.remoteUrl, path);
 	assertMaySendAdminSecret(url, target.adminSecret);
 	const bodyBytes = Buffer.from(body ? JSON.stringify(body) : "");
+	target.work?.countRequest();
 	const signed = buildAuthHeaders({ ...target.device, method, url, bodyBytes });
 	const write = options.write ?? false;
 	const timeoutS = target.timeoutS ?? (write ? WRITE_TIMEOUT_S : READ_TIMEOUT_S);

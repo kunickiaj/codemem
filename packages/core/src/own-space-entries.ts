@@ -1,3 +1,4 @@
+import { askWithin } from "./admin-work.js";
 import {
 	coordinatorReadSpaceAudienceAction,
 	type SpaceAudienceView,
@@ -5,6 +6,7 @@ import {
 import {
 	coordinatorListDevicesAction,
 	coordinatorListScopesAction,
+	isRequestLimit,
 } from "./coordinator-actions.js";
 import type { FiledProject } from "./coordinator-filed-projects.js";
 import { CoordinatorAccessEditError } from "./coordinator-signed-admin-request.js";
@@ -145,21 +147,25 @@ export async function readSpaceMemberships(
 }
 
 const listEnrolled = ({ target }: SpaceAccessContext, groupId: string) =>
-	coordinatorListDevicesAction({
-		groupId,
-		includeDisabled: true,
-		remoteUrl: target.remoteUrl,
-		adminSecret: target.adminSecret,
-	});
+	askWithin(target.work, () =>
+		coordinatorListDevicesAction({
+			groupId,
+			includeDisabled: true,
+			remoteUrl: target.remoteUrl,
+			adminSecret: target.adminSecret,
+		}),
+	);
 
 async function listSpaces({ target }: SpaceAccessContext, groupId: string) {
-	const spaces = await coordinatorListScopesAction({
-		groupId,
-		remoteUrl: target.remoteUrl,
-		adminSecret: target.adminSecret,
-		includeInactive: true,
-		requireList: true,
-	});
+	const spaces = await askWithin(target.work, () =>
+		coordinatorListScopesAction({
+			groupId,
+			remoteUrl: target.remoteUrl,
+			adminSecret: target.adminSecret,
+			includeInactive: true,
+			requireList: true,
+		}),
+	);
 	// A Space without a status would be left out as if it were archived.
 	if (spaces.some(({ scope_id, status }) => !scope_id || !status))
 		throw new Error("coordinator_response_invalid");
@@ -220,11 +226,14 @@ export async function readPersonAccess(
 			})),
 	});
 	const spaces: OwnEntriesInSpace[] = [];
-	for (const { space, deviceIds } of read) {
+	const theirs = read.flatMap(({ space, deviceIds }) => {
 		const removeDeviceIds = deviceIds.filter(
 			(id) => owners.get(id)?.has(identityId) && isWanted(input, id),
 		);
-		if (removeDeviceIds.length === 0) continue;
+		return removeDeviceIds.length > 0 ? [{ space, removeDeviceIds }] : [];
+	});
+	context.target.work?.startStep("checking", theirs.length);
+	for (const { space, removeDeviceIds } of theirs) {
 		const scopeId = space.scope_id;
 		const change = { groupId, scopeId, addDeviceIds: [], removeDeviceIds };
 		const [review] = (await reviewSpaceAccess(context, [change])).spaces;
@@ -235,6 +244,7 @@ export async function readPersonAccess(
 			holdsTeamProjects: teamProjectsHeldInScope(db, scopeId)(teamId).length > 0,
 			...previewed(review),
 		});
+		context.target.work?.finishSpace();
 	}
 
 	const unowned = new Set(
@@ -272,10 +282,15 @@ export function decisionsMatch(
 	);
 }
 
-const problemOf = (error: unknown): string =>
-	error instanceof CoordinatorAccessEditError || error instanceof SpaceAccessChangeError
-		? error.code
-		: "save_failed";
+/** A device belongs to somebody else now than when the admin reviewed it. */
+class OwnerChangedError extends Error {}
+
+function problemOf(error: unknown): string {
+	if (error instanceof CoordinatorAccessEditError || error instanceof SpaceAccessChangeError)
+		return error.code;
+	if (error instanceof OwnerChangedError) return "device_owner_changed";
+	return isRequestLimit(error) ? "rate_limited" : "save_failed";
+}
 
 const isWithin = (now: readonly string[], reviewed: readonly string[]) =>
 	now.every((deviceId) => reviewed.includes(deviceId));
@@ -313,11 +328,18 @@ async function takeOut(
 			return "audience_plan_changed";
 		// The save checks the list that was read just now, so it has to be the one the admin saw.
 		if (!isSameProjects(space.projects, reviewed.projects)) return "audience_projects_changed";
-		const owners = ownersOf(context.db, await listEnrolled(context, groupId));
 		const leaving = reviewed.devices.filter(({ deviceId }) => removeDeviceIds.includes(deviceId));
-		if (leaving.some((device) => hasOwnerChanged(owners, identityId, device)))
-			return "device_owner_changed";
-		const [outcome] = await saveSpaceAccess(context, review, { adminDevicesUpgraded: false });
+		const checkAgain = async () => {
+			const owners = ownersOf(context.db, await listEnrolled(context, groupId));
+			if (leaving.some((device) => hasOwnerChanged(owners, identityId, device)))
+				throw new OwnerChangedError("device_owner_changed");
+		};
+		const [outcome] = await saveSpaceAccess(
+			context,
+			review,
+			{ adminDevicesUpgraded: false },
+			{ checkAgain },
+		);
 		return outcome ? problemOfOutcome(outcome) : "save_failed";
 	} catch (error) {
 		return problemOf(error);
@@ -349,11 +371,16 @@ export async function takeOutOwnEntries(
 			.map(({ scopeId, deviceId }) => ({ scopeId, deviceId }));
 	const chosen = pick("take_out");
 	const kept = pick("keep");
-	for (const space of reviewed.spaces) {
-		const deviceIds = chosen.filter((entry) => entry.scopeId === space.scopeId);
-		if (deviceIds.length === 0) continue;
-		const ids = deviceIds.map(({ deviceId }) => deviceId);
+	const spaces = reviewed.spaces.filter(({ scopeId }) =>
+		chosen.some((entry) => entry.scopeId === scopeId),
+	);
+	context.target.work?.startStep("removing", spaces.length);
+	for (const space of spaces) {
+		const ids = chosen.flatMap(({ scopeId, deviceId }) =>
+			scopeId === space.scopeId ? [deviceId] : [],
+		);
 		problems.set(space.scopeId, await takeOut(context, input, space, ids));
+		context.target.work?.finishSpace();
 	}
 	const after = await readAgain(context, input, chosen);
 	// A save that didn't work counts as left when nobody can read its Space any more.

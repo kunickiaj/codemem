@@ -1,3 +1,4 @@
+import { sendWithin } from "./admin-work.js";
 import {
 	coordinatorCommitTeamRosterAction,
 	coordinatorCommitTeamRosterWithProjectsAction,
@@ -632,7 +633,14 @@ function requireAllowedHere(
 export async function saveTeamDeviceChoices(
 	context: TeamChoiceContext,
 	review: TeamChoiceReview,
-	{ adminDevicesUpgraded }: { readonly adminDevicesUpgraded: boolean },
+	{
+		adminDevicesUpgraded,
+		checkAgain,
+	}: {
+		readonly adminDevicesUpgraded: boolean;
+		/** Runs before each time that the save is sent, and throws to stop it. */
+		readonly checkAgain?: () => Promise<void>;
+	},
 ): Promise<TeamChoiceOutcome> {
 	const { target, db } = context;
 	const { team, roster, local } = review;
@@ -641,9 +649,12 @@ export async function saveTeamDeviceChoices(
 	const [missing] = review.missingReviews;
 	if (missing) throw new TeamChoiceError("missing_review", missing.deviceId);
 	if (roster) {
-		const memberships = await membershipsFor(context, team.groupId, local);
-		requireAllowedHere(db, review, memberships, roster);
-		const outcome = await commitRoster(target, roster, adminDevicesUpgraded);
+		const outcome = await sendWithin(target.work, async () => {
+			await checkAgain?.();
+			const memberships = await membershipsFor(context, team.groupId, local);
+			requireAllowedHere(db, review, memberships, roster);
+			return commitRoster(target, roster, adminDevicesUpgraded);
+		});
 		if (outcome.state === "unknown") return outcome;
 		await refreshTeamRosters(context, team.groupId, [team.teamId]);
 	}

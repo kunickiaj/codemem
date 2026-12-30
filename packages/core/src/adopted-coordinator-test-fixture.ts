@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { type Mock, vi } from "vitest";
+import { WAITS_MS } from "./admin-work.js";
 import {
 	coordinatorCommitTeamRosterWithProjectsAction,
 	coordinatorPreviewTeamRosterAction,
@@ -11,6 +12,7 @@ import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import { connect, type Database } from "./db.js";
+import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { verifySignature } from "./sync-auth.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { initTestSchema } from "./test-utils.js";
@@ -25,6 +27,40 @@ interface AdoptedGroup {
 	readonly deviceIds: readonly string[];
 	/** The devices with access to each Space, which also have their own entry in it. */
 	readonly spaces: Readonly<Record<string, readonly string[]>>;
+	/** Counts the requests against the coordinator's own limits. Without it, they don't add up. */
+	readonly limiter?: InMemoryRequestRateLimiter;
+}
+
+/** The coordinator's limiter with a clock that only `pass` moves. */
+export function limiterWithClock() {
+	const windows = new Map<string, { start: number; count: number }>();
+	let now = 0;
+	const limiter: InMemoryRequestRateLimiter = {
+		check: (key, limit) => {
+			const last = windows.get(key);
+			const window = last && now - last.start < 60_000 ? last : { start: now, count: 0 };
+			windows.set(key, window);
+			if (window.count >= limit) return { allowed: false, retryAfterS: Math.ceil(60 / limit) };
+			window.count += 1;
+			return { allowed: true, retryAfterS: 0 };
+		},
+	};
+	return {
+		limiter,
+		pass: async (ms: number) => {
+			now += ms;
+		},
+		waitedMs: () => now,
+		/** The client's own waits end at once, and move the clock. Other timers stay as they are. */
+		skipWaits: () => {
+			const { setTimeout: real } = globalThis;
+			vi.stubGlobal("setTimeout", (end: () => void, ms = 0) => {
+				if (!WAITS_MS.includes(ms)) return real(end, ms);
+				now += ms;
+				return real(end, 0);
+			});
+		},
+	};
 }
 
 export interface AdoptedCoordinator {
@@ -41,11 +77,18 @@ type Fixture = ReturnType<typeof setupStore>;
 type Run = (sql: string, ...values: unknown[]) => Promise<unknown>;
 
 /** Makes `fetch` ask the coordinator. */
-function answerFetch({ store }: Fixture, coordinatorId: string) {
+function answerFetch(
+	{ store }: Fixture,
+	coordinatorId: string,
+	limiter: InMemoryRequestRateLimiter = {
+		check: () => ({ allowed: true, retryAfterS: 0 }),
+	},
+) {
 	vi.spyOn(store, "close").mockResolvedValue();
 	const app = createCoordinatorApp({
 		storeFactory: () => store,
 		spaceCoordinatorId: coordinatorId,
+		requestRateLimit: { limiter },
 		runtime: { adminSecret: () => SECRET, now: () => new Date().toISOString() },
 		requestVerifier: async (input) =>
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
@@ -105,7 +148,7 @@ async function storeAudiences(
 async function seedGroup(group: AdoptedGroup, coordinatorId: string) {
 	const fixture = setupStore("SQLite");
 	const { db } = fixture;
-	const fetch = answerFetch(fixture, coordinatorId);
+	const fetch = answerFetch(fixture, coordinatorId, group.limiter);
 	const { device, enrollment } = createAdminDevice(group.directory);
 	await fixture.store.createGroup(group.groupId);
 	const keys = group.deviceIds.map((deviceId) => deviceKey(deviceId));
