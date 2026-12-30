@@ -6,6 +6,8 @@ import {
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import type { ReturningDevice } from "./coordinator-space-returns.js";
 import {
+	endedIn,
+	outdatedEntries,
 	type PlannedEntries,
 	planEntries,
 	type SpaceAccessChange,
@@ -15,28 +17,6 @@ import {
  * Adding a device back to a Space that it lost. The coordinator gives access again only to the
  * devices that a save names. This names those that the admin's change is about.
  */
-
-export const endedIn = ({ members }: SpaceAudienceView) =>
-	new Set(members.flatMap(({ deviceId, status }) => (status === "revoked" ? [deviceId] : [])));
-
-/**
- * Devices whose own entry is for a key or an ownership record that they no longer have. An entry
- * without an ownership record stays good when the device gets one. The coordinator accepts no list
- * that keeps an outdated entry.
- */
-export function outdatedEntries({ entries, devices }: SpaceAudienceView): ReadonlySet<string> {
-	const now = new Map(devices.map((device) => [device.deviceId, device]));
-	return new Set(
-		entries.flatMap((entry) => {
-			const device = entry.kind === "device" ? now.get(entry.deviceId) : undefined;
-			if (entry.kind !== "device" || !device) return [];
-			const isSame =
-				entry.keyFingerprint === device.keyFingerprint &&
-				[null, device.ownershipBindingId].includes(entry.ownershipBindingId);
-			return isSame ? [] : [entry.deviceId];
-		}),
-	);
-}
 
 /** Whether the change adds a device whose access to the Space has ended. */
 export function addsLostDevice(view: SpaceAudienceView, { addDeviceIds }: SpaceAccessChange) {

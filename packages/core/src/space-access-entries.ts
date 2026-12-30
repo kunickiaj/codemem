@@ -136,14 +136,42 @@ function requireListed(view: SpaceAudienceView, change: SpaceAccessChange): void
 	}
 }
 
+/** Devices whose access to the Space has ended. */
+export const endedIn = ({ members }: SpaceAudienceView) =>
+	new Set(members.flatMap(({ deviceId, status }) => (status === "revoked" ? [deviceId] : [])));
+
+/**
+ * Devices whose own entry is for a key or an ownership record that they no longer have. An entry
+ * without an ownership record stays good when the device gets one. The coordinator accepts no list
+ * that keeps an outdated entry.
+ */
+export function outdatedEntries({ entries, devices }: SpaceAudienceView): ReadonlySet<string> {
+	const now = new Map(devices.map((device) => [device.deviceId, device]));
+	return new Set(
+		entries.flatMap((entry) => {
+			const device = entry.kind === "device" ? now.get(entry.deviceId) : undefined;
+			if (entry.kind !== "device" || !device) return [];
+			const isSame =
+				entry.keyFingerprint === device.keyFingerprint &&
+				[null, device.ownershipBindingId].includes(entry.ownershipBindingId);
+			return isSame ? [] : [entry.deviceId];
+		}),
+	);
+}
+
 /** The entries that are new, or that name another key or owner than the stored one. */
 function newDeviceEntries(view: SpaceAudienceView, change: SpaceAccessChange): DeviceEntry[] {
 	const stored = new Set(view.entries.map(entryKey));
+	const ended = endedIn(view);
+	const outdated = outdatedEntries(view);
+	/** Listed, and only without access. Naming it is about that, so its good entry stays as it is. */
+	const isOnlyOut = (deviceId: string) =>
+		ended.has(deviceId) && !outdated.has(deviceId) && view.entries.some(isEntryOf(deviceId));
 	return [...new Set(change.addDeviceIds)].flatMap((deviceId) => {
 		const device = view.devices.find((row) => row.deviceId === deviceId);
 		if (!device) throw new SpaceAccessChangeError("device_not_enrolled", change.scopeId, deviceId);
 		const entry = entryFor(device);
-		return stored.has(entryKey(entry)) ? [] : [entry];
+		return stored.has(entryKey(entry)) || isOnlyOut(deviceId) ? [] : [entry];
 	});
 }
 

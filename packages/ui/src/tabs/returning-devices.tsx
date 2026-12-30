@@ -1,32 +1,57 @@
-import type { DeviceLabel, ReturningDevice } from "../lib/api/space-access";
+import type { ReturningDevice } from "../lib/api/space-access";
 import { formatTimestamp } from "../lib/format";
+import { Name, NameWithId } from "./name-with-id";
 
 /* What a review shows about devices that lost a Space and that the change adds back. */
 
-const withId = ({ name, shortId }: DeviceLabel) => `${name} (${shortId})`;
-
-const KEY: Record<ReturningDevice["key"], string | null> = {
-	new: "It has a new key since then.",
-	same: null,
-	unknown: "Its earlier key isn't on record.",
-};
-
-const whyLost = ({ reasons }: ReturningDevice) =>
-	[...new Set(reasons.map(({ text, team }) => (team ? `${text} (${withId(team)})` : text)))].join(
-		", ",
+/** Why it lost access. The same reason twice is shown once. */
+function WhyLost({ reasons }: Pick<ReturningDevice, "reasons">) {
+	const byText = new Map(
+		reasons.map((reason) => [JSON.stringify([reason.text, reason.team?.shortId]), reason]),
 	);
+	return [...byText].map(([key, { text, team }], index) => (
+		<span key={key}>
+			{index > 0 ? ", " : ""}
+			{text}
+			{team ? (
+				<>
+					{" "}
+					(<NameWithId {...team} />)
+				</>
+			) : null}
+		</span>
+	));
+}
+
+function Keys({ keyFingerprint, earlierKeyFingerprint: earlier }: ReturningDevice) {
+	const key = <code>{keyFingerprint}</code>;
+	if (earlier === keyFingerprint) return <p className="small">Key {key}</p>;
+	if (earlier === null)
+		return <p className="small">Key {key}. The key it had before isn't on record.</p>;
+	return (
+		<p className="small">
+			New key {key}. Earlier key <code>{earlier}</code>.
+		</p>
+	);
+}
 
 function Device({ device }: { device: ReturningDevice }) {
 	const { person, removal, teamRemovals } = device;
 	return (
 		<li>
 			<div className="space-access-device">
-				<span>{device.name}</span>
+				<span>
+					<Name name={device.name} />
+				</span>
 				<code className="small">{device.shortId}</code>
-				{person ? <span className="small">{withId(person)}</span> : null}
+				{person ? (
+					<span className="small">
+						<NameWithId {...person} />
+					</span>
+				) : null}
 			</div>
 			<p className="small">
-				Lost access {formatTimestamp(device.endedAt)}: {whyLost(device)}.
+				Lost access {formatTimestamp(device.endedAt)}: <WhyLost reasons={device.reasons} />.
 			</p>
 			{removal ? (
 				<p className="small">
@@ -36,11 +61,11 @@ function Device({ device }: { device: ReturningDevice }) {
 			) : null}
 			{teamRemovals.map((row) => (
 				<p className="small" key={`${row.team.shortId} ${row.person.shortId}`}>
-					{withId(row.person)} was removed from Team {withId(row.team)}{" "}
+					<NameWithId {...row.person} /> was removed from Team <NameWithId {...row.team} />{" "}
 					{formatTimestamp(row.removedAt)}, and stays out of it.
 				</p>
 			))}
-			{KEY[device.key] ? <p className="small">{KEY[device.key]}</p> : null}
+			<Keys {...device} />
 		</li>
 	);
 }

@@ -15,6 +15,7 @@ import {
 	SpaceAccessError,
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
+import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
 interface Choices {
@@ -142,10 +143,11 @@ function toggled(ids: ReadonlySet<string>, id: string): Set<string> {
 }
 
 function Label({ device }: { device: DeviceLabel }) {
-	// The ID is an element of its own, which a name can't imitate.
 	return (
 		<>
-			<span>{device.name}</span>
+			<span>
+				<Name name={device.name} />
+			</span>
 			<code className="small">{device.shortId}</code>
 		</>
 	);
@@ -193,6 +195,7 @@ function DeviceOptions({ step, flow, device }: DeviceProps) {
 	const selected = step.selected.has(deviceId);
 	const unreviewed = isUnreviewed(step, device);
 	const canTakeOut = unreviewed && device.hasAccess && !device.selected;
+	const removeLabel = isOutdated(device) ? "Remove outdated access" : "Remove from this Space";
 	return (
 		<div className="space-access-more">
 			{device.keyChanged ? (
@@ -210,6 +213,7 @@ function DeviceOptions({ step, flow, device }: DeviceProps) {
 			{canGetBack(device) && device.selected && selected ? (
 				<label className="space-access-device">
 					<input
+						aria-label={`Give access again: ${nameWithId(device)}`}
 						checked={step.addBack.has(deviceId)}
 						onChange={() => flow.setStep({ ...step, addBack: toggled(step.addBack, deviceId) })}
 						type="checkbox"
@@ -220,11 +224,12 @@ function DeviceOptions({ step, flow, device }: DeviceProps) {
 			{!selected && (isOutdated(device) || canTakeOut) ? (
 				<label className="space-access-device">
 					<input
+						aria-label={`${removeLabel}: ${nameWithId(device)}`}
 						checked={step.removed.has(deviceId)}
 						onChange={() => flow.setStep({ ...step, removed: toggled(step.removed, deviceId) })}
 						type="checkbox"
 					/>
-					<span>{isOutdated(device) ? "Remove outdated access" : "Remove from this Space"}</span>
+					<span>{removeLabel}</span>
 				</label>
 			) : null}
 		</div>
@@ -495,7 +500,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
 			<Names
 				devices={preview.staysRemoved}
-				note="To give one access again, go back and select it."
+				note="To give one access again, go back and select it, or choose Give access again if it is already selected."
 				title="Lost access earlier, and still without access"
 			/>
 			<SharingChanges preview={preview} />

@@ -145,11 +145,6 @@ export function describeSharing(
 	};
 }
 
-const keyOf = ({ keyFingerprint, earlierKeyFingerprint: earlier }: ReturningDevice) => {
-	if (earlier === null) return "unknown" as const;
-	return earlier === keyFingerprint ? ("same" as const) : ("new" as const);
-};
-
 /** Everything on record about devices that lost a Space and that the change adds back. */
 export function describeReturning(
 	store: MemoryStore,
@@ -183,8 +178,9 @@ export function describeReturning(
 				person: label.person(identityId),
 				removedAt,
 			})),
-			/** Its key, next to the one it had access with. */
-			key: keyOf(lost),
+			keyFingerprint: lost.keyFingerprint,
+			/** The key it had access with, when that is on record. */
+			earlierKeyFingerprint: lost.earlierKeyFingerprint,
 		};
 	});
 }

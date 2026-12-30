@@ -1,4 +1,4 @@
-/* Project names as a review shows them, written the way the CLI writes them. */
+/* Names as a review shows them. Project names are written the way the CLI writes them. */
 
 /** Characters that show as nothing, as an ordinary space, or not at all as themselves. */
 const HIDDEN =
@@ -6,8 +6,16 @@ const HIDDEN =
 
 const NOT_PLAIN_ASCII = /[^ -~]/u;
 
+const escaped = (character: string) => `\\u{${character.codePointAt(0)?.toString(16)}}`;
+
+/** The name of a device, a person or a Team, with its hidden characters written out. */
+export const shownName = (name: string): string =>
+	Array.from(name, (character) => (HIDDEN.test(character) ? escaped(character) : character)).join(
+		"",
+	);
+
 function visible(character: string, hidden: RegExp): string {
-	if (hidden.test(character)) return `\\u{${character.codePointAt(0)?.toString(16)}}`;
+	if (hidden.test(character)) return escaped(character);
 	return character === '"' || character === "\\" ? `\\${character}` : character;
 }
 

@@ -12,7 +12,8 @@ import {
 	refusedHere,
 	type SpaceAccessContext,
 } from "./space-access-edit.js";
-import { endedIn, idsOf, outdatedEntries } from "./space-access-returns.js";
+import { endedIn, outdatedEntries } from "./space-access-entries.js";
+import { idsOf } from "./space-access-returns.js";
 
 export interface SpaceReturnCandidates
 	extends Pick<SpaceAudiencePreview, "projects" | "warnings">,

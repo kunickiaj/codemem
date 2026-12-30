@@ -236,7 +236,7 @@ describe("changing who has access to a Space", () => {
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
 		expect(mount.textContent).toContain(
-			"To give one access again, go back and select it.Tabletid-tablet",
+			"To give one access again, go back and select it, or choose Give access again if it is already selected.Tabletid-tablet",
 		);
 	});
 
@@ -504,7 +504,8 @@ describe("a device that lost access", () => {
 		reasons: [{ text: "a Team excluded it", team: label("Core") }],
 		removal: { removedAt: "Monday", liftedAt: "Tuesday" },
 		teamRemovals: [{ team: label("Garden"), person: label("Ada"), removedAt: "Sunday" }],
-		key: "new",
+		keyFingerprint: "key-now",
+		earlierKeyFingerprint: "key-then",
 	};
 
 	it("gets it again only when the admin says so, and the review shows what is on record", async () => {
@@ -528,8 +529,64 @@ describe("a device that lost access", () => {
 		expect(mount.textContent).toContain(
 			"Ada (id-ada) was removed from Team Garden (id-garden) Sunday, and stays out of it.",
 		);
-		expect(mount.textContent).toContain("It has a new key since then.");
+		expect(mount.textContent).toContain("New key key-now. Earlier key key-then.");
 		expect(mount.textContent).not.toContain("No access changes.");
+	});
+
+	it.each([
+		["key-now", "Key key-now"],
+		[null, "Key key-now. The key it had before isn't on record."],
+	])("shows its key when the earlier one was %s", async (earlierKeyFingerprint, text) => {
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [ended] });
+		answers[`${PATH}/preview`] = () =>
+			Response.json({ ...PREVIEW, returning: [{ ...back, earlierKeyFingerprint }] });
+		await open();
+		await click("Review changes");
+		const lines = [...mount.querySelectorAll("p")].map(({ textContent }) => textContent);
+		expect(lines).toContain(text);
+	});
+
+	it("shows hidden characters in every name, and keeps each name apart from its ID", async () => {
+		const odd = (name: string) => ({ name, shortId: "id" });
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [ended] });
+		answers[`${PATH}/preview`] = () =>
+			Response.json({
+				...PREVIEW,
+				gains: [odd("Pho\u200bne")],
+				returning: [
+					{
+						...back,
+						...odd("Lap\u200btop"),
+						person: odd("Ada\u202e"),
+						reasons: [{ text: "a Team excluded it", team: odd("Co\u00adre") }],
+						teamRemovals: [
+							{ team: odd("Gar\u2066den"), person: odd("B\u00a0b"), removedAt: "then" },
+						],
+					},
+				],
+			});
+		await open();
+		await click("Review changes");
+		const names = [...mount.querySelectorAll("bdi")].map(({ textContent }) => textContent);
+		expect(names).toEqual(
+			expect.arrayContaining([
+				"Pho\\u{200b}ne",
+				"Lap\\u{200b}top",
+				"Ada\\u{202e}",
+				"Co\\u{ad}re",
+				"Gar\\u{2066}den",
+				"B\\u{a0}b",
+			]),
+		);
+	});
+
+	it("names the device in the control that gives it access again", async () => {
+		const second = { ...ended, deviceId: "tablet", name: "Tablet", shortId: "id-tablet" };
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [ended, second] });
+		await open();
+		const labels = [...mount.querySelectorAll("input")].map((input) => input.ariaLabel);
+		expect(labels).toContain("Give access again: Laptop (id-laptop)");
+		expect(labels).toContain("Give access again: Tablet (id-tablet)");
 	});
 
 	it("isn't added back once it is unselected, and a turned off one can't be", async () => {

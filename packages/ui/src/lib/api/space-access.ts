@@ -65,8 +65,9 @@ export interface ReturningDevice extends DeviceLabel {
 	removal: { removedAt: string; liftedAt: string | null } | null;
 	/** The person stays out of these Teams. */
 	teamRemovals: Array<{ team: DeviceLabel; person: DeviceLabel; removedAt: string }>;
-	/** Whether it has another key than when it had access. */
-	key: "new" | "same" | "unknown";
+	keyFingerprint: string;
+	/** The key it had access with, or null when that isn't on record. */
+	earlierKeyFingerprint: string | null;
 }
 
 export interface SpaceAccess {
@@ -154,7 +155,8 @@ export const isReturning = (value: unknown): value is ReturningDevice[] =>
 	(value as ReturningDevice[]).every(
 		(device) =>
 			isText(device.endedAt) &&
-			isText(device.key) &&
+			isText(device.keyFingerprint) &&
+			(device.earlierKeyFingerprint === null || isText(device.earlierKeyFingerprint)) &&
 			(device.person === null || isLabels([device.person])) &&
 			Array.isArray(device.reasons) &&
 			Array.isArray(device.teamRemovals),

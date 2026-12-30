@@ -872,7 +872,8 @@ describe("devices that lost the Space", () => {
 					reasons: [{ text: "an admin changed who has access", team: null }],
 					removal: null,
 					teamRemovals: [],
-					key: "unknown",
+					keyFingerprint: laptop.fingerprint,
+					earlierKeyFingerprint: null,
 				},
 			],
 		});
@@ -896,7 +897,10 @@ describe("devices that lost the Space", () => {
 		const { revision, inventory } = space;
 		const edit = { revision, inventory, deviceIds: both, addBack: [laptop.deviceId] };
 		const { body: preview } = await call(`${ONE}/preview`, edit);
-		expect(preview).toMatchObject({ gains: [], returning: [{ name: "Laptop", key: "same" }] });
+		expect(preview).toMatchObject({
+			gains: [],
+			returning: [{ name: "Laptop", earlierKeyFingerprint: laptop.fingerprint }],
+		});
 		expect((await save({ edit, preview })).status).toBe(200);
 		expect(access()).toHaveLength(2);
 	});
