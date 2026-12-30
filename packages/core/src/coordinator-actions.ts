@@ -1578,6 +1578,16 @@ export async function coordinatorGrantScopeMembershipAction(
 	}
 }
 
+/** False when there was no access to remove. Only an older coordinator refuses an archived group. */
+function revokeFailure(error: unknown): false {
+	if (error instanceof RemoteCoordinatorRequestError && error.code === "group_archived")
+		throw new Error(
+			"Nothing was removed. This coordinator can't remove access in an archived group. Update the coordinator, then try again.",
+		);
+	if (error instanceof Error && error.message.includes("membership_not_found")) return false;
+	throw error;
+}
+
 export async function coordinatorRevokeScopeMembershipAction(
 	opts: CoordinatorRevokeScopeMembershipInput & {
 		groupId: string;
@@ -1612,8 +1622,7 @@ export async function coordinatorRevokeScopeMembershipAction(
 				opts.actorId ?? null,
 			);
 		} catch (error) {
-			if (error instanceof Error && error.message.includes("membership_not_found")) return false;
-			throw error;
+			return revokeFailure(error);
 		}
 		return true;
 	}
