@@ -44,6 +44,24 @@ export function keptLocalStep(item: KeptLocalProject, canChoose: boolean): strin
 	}
 }
 
+/**
+ * The row's step, given the listed record. The report only knows the record this device had cached,
+ * so a newer one may already cover part of the reason.
+ */
+export function keptLocalRowStep(
+	item: KeptLocalProject,
+	record: { approved_remotes: string[] } | null,
+	canChoose: boolean,
+): string {
+	const settledByRecord = item.reason === "no_record" || item.reason === "remote_not_approved";
+	if (!record || !settledByRecord) return keptLocalStep(item, canChoose);
+	if (item.remote && !record.approved_remotes.includes(item.remote))
+		return keptLocalStep({ ...item, reason: "remote_not_approved" }, canChoose);
+	if (item.name_source === "folder")
+		return keptLocalStep({ ...item, reason: "folder_name" }, canChoose);
+	return "This device applies the record at its next sync.";
+}
+
 /** Health's line for the kept-local Projects. */
 export function keptLocalSummary(items: readonly KeptLocalProject[]): string {
 	const [first, second] = items;

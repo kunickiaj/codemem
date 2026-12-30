@@ -622,17 +622,33 @@ describe("a Project whose new memories stay on this device", () => {
 	});
 
 	it.each([
-		["no_record", []],
-		["remote_not_approved", ["example.com/team/garden"]],
-	])("drops the %s step once the listed record covers it", async (reason, approved_remotes) => {
+		[
+			"a record that doesn't approve the remote",
+			{ reason: "no_record" },
+			[],
+			"Choose Space to approve example.com/team/garden.",
+		],
+		[
+			"a record that covers it",
+			{ reason: "remote_not_approved" },
+			["example.com/team/garden"],
+			"This device applies the record at its next sync.",
+		],
+		[
+			"a record and a name from a folder",
+			{ reason: "no_record", name_source: "folder", remote: null },
+			[],
+			"To share them, set CODEMEM_PROJECT to “garden” where you work on it.",
+		],
+	])("says what is still needed with %s", async (_case, item, approved_remotes, step) => {
 		const [record] = LIST.records;
 		routes[`GET ${PATH}`] = {
 			body: { ...LIST, records: [{ ...record, project_name: "garden", approved_remotes }] },
 		};
-		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, reason }] } };
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, ...item }] } };
 
 		await renderTab();
 
-		expect(cell()).not.toContain("New memories stay on this device");
+		expect(cell()).toContain(`New memories stay on this device${step}`);
 	});
 });
