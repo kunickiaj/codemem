@@ -123,13 +123,14 @@ describe("prepared changes for a pair without a coordinator", () => {
 		expect(titles).not.toContain("waiting");
 	});
 
-	it("bring a deletion even when this device can no longer check that it has no coordinator", async () => {
+	it("bring only the deletions when this device can't check whether it has a coordinator", async () => {
 		const d = pairedDevices();
 		const id = laneRemember(d.server, "forgotten");
 		expect(await laneExchange(d.server, d.client)).toMatchObject({ ok: true });
 		d.server.store.forget(id);
+		laneRemember(d.server, "waiting");
 
-		const { statuses } = await readWhile(d, "/v1/ops", () => {
+		const { pages, statuses } = await readWhile(d, "/v1/ops", () => {
 			for (const record of readdirSync(d.server.keysDir, { recursive: true, encoding: "utf8" }))
 				if (record.endsWith(".json")) {
 					rmSync(join(d.server.keysDir, record));
@@ -138,7 +139,11 @@ describe("prepared changes for a pair without a coordinator", () => {
 			expect(() => eligibility(d.server, d.client)).toThrow("EISDIR");
 		});
 
+		expect(pages[0]).toContain("waiting body");
 		expect(statuses).toEqual([200]);
+		expect(laneActiveTitles(d.client)).toEqual([]);
+		const titles = d.client.store.db.prepare("SELECT title FROM memory_items").pluck().all();
+		expect(titles).not.toContain("waiting");
 	});
 
 	it("leave a waiting snapshot page as it was, with its deletions", async () => {

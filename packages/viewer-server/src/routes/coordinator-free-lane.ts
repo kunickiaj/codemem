@@ -301,22 +301,21 @@ function refused(c: Context): Response {
 	return c.json({ error: NOT_ALLOWED.error }, NOT_ALLOWED.status);
 }
 
-/** What of the prepared changes may still go to the pair. Once the two may not sync, no memory does. */
+/**
+ * What of the prepared changes may still go to the pair. Once the two may not sync, or that can't
+ * be checked, no memory does. The removals still go, because the next read may not pick them again.
+ */
 function pairReadChange(
 	input: CoordinatorFreeRequest,
 	pairing: AcceptedPairing,
 	reply: PreparedReply,
 ): ReturnType<ReadRecheck> {
-	// Removals alone always go out, so nothing that could fail is asked for them.
-	if (reply.withoutContent() === null) return null;
-	const { db } = input.store;
-	const ended = () => readChange(reply.withoutContent(), NOT_ALLOWED);
-	if (!eligibilityNow(input).eligible) return ended();
 	try {
-		return withAcceptedPairing(db, pairing, () => readChange(reply.revision()));
+		if (!eligibilityNow(input).eligible) throw new PairingChangedError();
+		return withAcceptedPairing(input.store.db, pairing, () => readChange(reply.revision()));
 	} catch (error) {
-		if (error instanceof PairingChangedError) return ended();
-		throw error;
+		const ended = error instanceof PairingChangedError;
+		return readChange(reply.withoutContent(), ended ? NOT_ALLOWED : undefined);
 	}
 }
 

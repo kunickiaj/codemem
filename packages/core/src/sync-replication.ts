@@ -3968,7 +3968,17 @@ export function prepareReply(
 	const before = sendingState(db, peerDeviceId);
 	let changes: PreparedChanges = { ops: [], options: {} };
 	let content: ReplicationOp[] = [];
+	const refusedNow = db.transaction(() => {
+		const legacySourceCutoff = durableLegacyCutoff(db, changes.options.legacySourceCutoff);
+		const scope = { legacySourceCutoff, localDeviceId, applyScopeFilter: true };
+		const options = { ...changes.options, ...scope };
+		const page = outboundPage(db, content, options);
+		const context: SendContext = { page, peerDeviceId, options, stage: "send" };
+		return content.filter((op) => decideSend(db, op, context).refusal);
+	});
+	const withoutContent = () => withoutOps(changes.ops, content);
 	return {
+		withoutContent,
 		carries: (prepared) => {
 			changes = prepared;
 			content = prepared.ops.filter((op) =>
@@ -3976,18 +3986,14 @@ export function prepareReply(
 			);
 		},
 		revision: () => {
-			if (content.length === 0 || sendingState(db, peerDeviceId) === before) return null;
-			const refused = db.transaction(() => {
-				const legacySourceCutoff = durableLegacyCutoff(db, changes.options.legacySourceCutoff);
-				const scope = { legacySourceCutoff, localDeviceId, applyScopeFilter: true };
-				const options = { ...changes.options, ...scope };
-				const page = outboundPage(db, content, options);
-				const context: SendContext = { page, peerDeviceId, options, stage: "send" };
-				return content.filter((op) => decideSend(db, op, context).refusal);
-			})();
-			return withoutOps(changes.ops, refused);
+			try {
+				if (content.length === 0 || sendingState(db, peerDeviceId) === before) return null;
+				return withoutOps(changes.ops, refusedNow());
+			} catch {
+				// Without an answer no memory goes out, but the removals must not wait for one.
+				return withoutContent();
+			}
 		},
-		withoutContent: () => withoutOps(changes.ops, content),
 	};
 }
 

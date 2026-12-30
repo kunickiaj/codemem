@@ -234,10 +234,17 @@ it("sends a cleanup notice to a device that shares no Space any more", () => {
 });
 
 describe("a reply with a memory that may no longer go out and a deletion", () => {
-	/** The filter now excludes the Project of both, so another read would leave out the deletion too. */
 	const excludeProject = AFTER_PICKING["the peer's filter excludes its Project"];
 
-	it("keeps the deletion in a page of changes, and leaves the peer's position", () => {
+	it.each([
+		["the filter excludes them", excludeProject],
+		[
+			"nothing can be decided",
+			() =>
+				db.exec(`UPDATE sessions SET project = 'orchard';
+					ALTER TABLE memory_items RENAME TO memory_items_gone`),
+		],
+	])("keeps the deletion, and leaves the peer's position, when %s", (_name, happens) => {
 		const op = content(GATE_SPACE);
 		recordOpCopy(db, op.op_id, insertGateMemory(db));
 		insertGateMemory(db, { key: "gate-gone", deleted: true });
@@ -245,10 +252,9 @@ describe("a reply with a memory that may no longer go out and a deletion", () =>
 		const reply = prepareReply(db, PAIR);
 		reply.carries({ ops: [...pick(op), ...pick(deletion)], options: {} });
 
-		excludeProject();
+		happens();
 
 		const removalsOnly = { ops: [deletion], next_cursor: null, scan_cursor: undefined };
-		expect(pick(deletion)).toEqual([]);
 		expect(reply.revision()).toEqual(removalsOnly);
 		expect(reply.withoutContent()).toEqual(removalsOnly);
 	});
