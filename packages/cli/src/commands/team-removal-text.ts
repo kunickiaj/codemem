@@ -95,9 +95,9 @@ function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): strin
 	// A device that may keep access isn't one of the certain losses.
 	const more = ended - lost.length - spaces.flatMap(({ ends }) => ends).length;
 	return [
-		...block("Loses access permanently, because only the Team gives it:", inSpaces("ends")),
+		...block("Loses access, because only the Team gives it:", inSpaces("ends")),
 		...block(
-			"Loses access permanently, even if you keep its direct access. To keep one, fix this first:",
+			"Loses access, even if you keep its direct access. To keep one, fix this first:",
 			lost.map((loss) => `${deviceNames([loss])} in ${spaceName(loss)}: ${whyLost(loss.problems)}`),
 		),
 		...block(
@@ -108,7 +108,7 @@ function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): strin
 		),
 		...(more > 0
 			? [
-					`Access also ends permanently in ${more} more ${more === 1 ? "case" : "cases"}. The coordinator doesn't say which. A device that may keep access can be one of them.`,
+					`Access also ends in ${more} more ${more === 1 ? "case" : "cases"}. The coordinator doesn't say which. A device that may keep access can be one of them.`,
 				]
 			: []),
 		...block(

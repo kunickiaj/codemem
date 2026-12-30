@@ -108,9 +108,35 @@ it("names the next step when the coordinator doesn't manage access yet", async (
 it("shows who loses access, asks, then saves", async () => {
 	const output = await run("exclude");
 
-	expect(output).toContain("Space space-a\nLoses access. An admin can undo that");
+	expect(output).toContain("Space space-a\nLoses access:\n  Work phone");
 	expect(output).toContain("Work phone");
 	expect(coordinator.membersOf("space-a")).toEqual([]);
+});
+
+it("adds an excluded device back when it is included again", async () => {
+	await run("exclude");
+	messages.length = 0;
+
+	const json = JSON.parse(await run("include", "--json"));
+	expect(json.spaces).toMatchObject([
+		{
+			scope_id: "space-a",
+			returning: [
+				{ device_id: "phone", reasons: [{ team_id: "team-a", problem: "device_excluded" }] },
+			],
+			can_return: [],
+		},
+	]);
+	expect(coordinator.membersOf("space-a")).toEqual([]);
+	messages.length = 0;
+
+	const output = await run("include");
+	expect(output).toContain(
+		"Space space-a\nGets access again:\n  Work phone (phone), phone-person\n    Lost this Space ",
+	);
+	expect(output).toContain("It gets the whole Space, including earlier memories.");
+	expect(output).not.toContain("Gets access:");
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
 });
 
 it("saves nothing without a yes", async () => {

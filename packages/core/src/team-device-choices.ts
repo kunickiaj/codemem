@@ -181,15 +181,19 @@ function chosenDevices(
 function rosterEdit(
 	view: TeamRosterAccessView,
 	chosen: ReturnType<typeof chosenDevices>,
-	added: string | null,
+	{ added, addsBack }: { readonly added: string | null; readonly addsBack: boolean },
 ): {
 	edit: TeamRosterEditInput;
 	changes: NonNullable<TeamChoiceReview["roster"]>["changes"];
+	/** The roster stays as it is. The edit can still add devices back. */
+	isUnchanged: boolean;
 } | null {
 	const contents = requireRoster(view);
 	const changing = chosen.filter(({ listed, decision }) => listed.state !== decision);
 	const isJoining = added !== null && !contents.memberIdentityIds.includes(added);
-	if (changing.length === 0 && !isJoining) return null;
+	const isUnchanged = changing.length === 0 && !isJoining;
+	// With `addsBack`, an older coordinator is found out also when only own entries would go.
+	if (isUnchanged && !addsBack) return null;
 	const memberIdentityIds = isJoining
 		? [...contents.memberIdentityIds, added]
 		: contents.memberIdentityIds;
@@ -205,6 +209,7 @@ function rosterEdit(
 	const kept = contents.deviceChoices.filter(({ deviceId }) => !replaced.has(deviceId));
 	const { groupId, teamId, revision } = view;
 	return {
+		isUnchanged,
 		edit: {
 			groupId,
 			teamId,
@@ -313,12 +318,56 @@ const membershipsFor = async (
 	{ member, reviews }: LocalWrite,
 ) => (member || reviews.length > 0 ? readSpaceMemberships(context, groupId) : []);
 
+/** Previews the edit with each of these devices added back to every Space where it can return. */
+async function previewReturns(
+	target: AccessAdminTarget,
+	edit: TeamRosterEditInput,
+	deviceIds: ReadonlySet<string>,
+): Promise<Pick<NonNullable<TeamChoiceReview["roster"]>, "edit" | "preview">> {
+	const asked = { ...edit, returningDevices: [] };
+	const preview = await coordinatorPreviewTeamRosterAction(target, asked);
+	const returningDevices = preview.scopes.flatMap(({ scopeId, canReturn }) =>
+		canReturn
+			.filter(({ deviceId }) => deviceIds.has(deviceId))
+			.map(({ deviceId }) => ({ scopeId, deviceId })),
+	);
+	if (returningDevices.length === 0) return { edit: asked, preview };
+	const named = { ...edit, returningDevices };
+	return { edit: named, preview: await coordinatorPreviewTeamRosterAction(target, named) };
+}
+
+/** Something else about the Team or its Spaces keeps an admin from saving any roster now. */
+const isUnsettled = (error: unknown) =>
+	error instanceof CoordinatorAccessEditError &&
+	["audience_evidence_incomplete", "audience_too_large"].includes(error.code);
+
+/**
+ * Finds out whether the coordinator can add devices back, when the roster stays as it is and the
+ * change adds nobody back. Only own entries can go then, so nothing else about the Team matters.
+ */
+async function requireReturns(target: AccessAdminTarget, edit: TeamRosterEditInput): Promise<void> {
+	try {
+		await coordinatorPreviewTeamRosterAction(target, { ...edit, returningDevices: [] });
+	} catch (error) {
+		if (!isUnsettled(error)) throw error;
+	}
+}
+
+/** `returnable` are the devices that the change adds back, or null when it adds none back. */
 async function previewRoster(
 	target: AccessAdminTarget,
-	{ edit, changes }: NonNullable<ReturnType<typeof rosterEdit>>,
-): Promise<NonNullable<TeamChoiceReview["roster"]>> {
+	{ edit: planned, changes, isUnchanged }: NonNullable<ReturnType<typeof rosterEdit>>,
+	returnable: ReadonlySet<string> | null,
+): Promise<TeamChoiceReview["roster"]> {
+	if (isUnchanged && returnable?.size === 0) {
+		await requireReturns(target, planned);
+		return null;
+	}
 	const included = changes.flatMap((row) => (row.decision === "included" ? [row.deviceId] : []));
-	const preview = await coordinatorPreviewTeamRosterAction(target, edit);
+	const { edit, preview } = returnable
+		? await previewReturns(target, planned, returnable)
+		: { edit: planned, preview: await coordinatorPreviewTeamRosterAction(target, planned) };
+	if (isUnchanged && !edit.returningDevices?.length) return null;
 	const checked = preview.scopes.map(({ scopeId, gains }) => ({
 		scopeId,
 		deviceIds: [...new Set([...included, ...gains])].sort(),
@@ -399,7 +448,25 @@ function waitingDevices(
 export interface TeamChoiceOptions {
 	/** A person to add to the Team in the same save. */
 	readonly addIdentityId?: string;
+	/**
+	 * Adds the included devices, and those of an added person, back to the Team's Spaces that they
+	 * lost. It needs a coordinator that knows returns. Without it, they stay out.
+	 */
+	readonly addsBack?: boolean;
 }
+
+/** The devices that the change is about, apart from those that it leaves out. */
+const returnableDevices = (
+	{ devices }: TeamRosterAccessView,
+	chosen: ReturnType<typeof chosenDevices>,
+	added: string | null,
+): ReadonlySet<string> =>
+	new Set([
+		...chosen.flatMap(({ device, decision }) => (decision === "included" ? [device.deviceId] : [])),
+		...devices.flatMap(({ deviceId, identityId }) =>
+			added !== null && identityId === added ? [deviceId] : [],
+		),
+	]);
 
 /** Whether the Team includes the device for another key or owner than it has now. */
 const hasOutdatedInclusion = (contents: TeamRosterContents, device: Owned) =>
@@ -471,7 +538,7 @@ export async function reviewTeamDeviceChoices(
 	context: TeamChoiceContext,
 	{ groupId, teamId }: TeamAccessTarget,
 	choices: readonly TeamDeviceChoice[],
-	{ addIdentityId }: TeamChoiceOptions = {},
+	{ addIdentityId, addsBack = false }: TeamChoiceOptions = {},
 ): Promise<TeamChoiceReview> {
 	const { target, db } = context;
 	const team = { groupId, teamId };
@@ -483,8 +550,9 @@ export async function reviewTeamDeviceChoices(
 	)
 		throw new TeamChoiceError("person_removed");
 	const chosen = chosenDevices(view, choices, added);
-	const changed = rosterEdit(view, chosen, added);
-	const roster = changed && (await previewRoster(target, changed));
+	const changed = rosterEdit(view, chosen, { added, addsBack });
+	const returnable = addsBack ? returnableDevices(view, chosen, added) : null;
+	const roster = changed && (await previewRoster(target, changed, returnable));
 	const local = missingLocal(db, view, added, choices);
 	const excluded = chosen.filter(({ decision }) => decision === "excluded");
 	const memberships = await membershipsFor(context, groupId, local);

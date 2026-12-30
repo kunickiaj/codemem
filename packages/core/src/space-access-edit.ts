@@ -98,11 +98,17 @@ export interface AccessReview {
 export type SpaceSaveOutcome = { readonly scopeId: string } & (
 	| { readonly state: "saved" }
 	| { readonly state: "not_saved"; readonly error: Error }
-	/** The coordinator didn't answer, and it couldn't be asked again. */
+	/** The coordinator didn't answer and couldn't be asked again, or it answered something else. */
 	| { readonly state: "unknown"; readonly error: Error }
 	/** An earlier Space wasn't saved. */
 	| { readonly state: "not_started" }
 );
+
+interface Coverage {
+	readonly deviceIds: ReadonlySet<string>;
+	/** The added Teams as they were then. */
+	readonly teams: readonly SharedTeam[];
+}
 
 /**
  * The devices that the added Teams and people admit, as the coordinator works it out for a Space
@@ -112,16 +118,19 @@ async function coveredDevices(
 	target: AccessAdminTarget,
 	{ groupId, scopeId, revision }: SpaceAudienceView,
 	change: SpaceAccessChange,
-): Promise<ReadonlySet<string>> {
+): Promise<Coverage> {
 	const entries = addedPeople(change);
-	if (entries.length === 0) return new Set();
+	if (entries.length === 0) return { deviceIds: new Set(), teams: [] };
 	const only = await coordinatorPreviewSpaceAudienceAction(target, {
 		groupId,
 		scopeId,
 		revision,
 		entries,
 	});
-	return new Set([...only.gains, ...only.unchanged, ...only.staysRemoved]);
+	return {
+		deviceIds: new Set([...only.gains, ...only.unchanged, ...only.staysRemoved]),
+		teams: previewedTeams(only.teams ?? [], change.addTeamIds ?? []),
+	};
 }
 
 /** In a fixed order, so that two of them can be compared as text. */
@@ -214,6 +223,25 @@ const previewPlan = async (target: AccessAdminTarget, planned: PlannedEntries) =
 	preview: await coordinatorPreviewSpaceAudienceAction(target, planned.edit),
 });
 
+async function planAndPreview(
+	target: AccessAdminTarget,
+	view: SpaceAudienceView,
+	change: SpaceAccessChange,
+	addsBack: boolean,
+) {
+	if (!addsBack && change.keepOwnEntries)
+		return previewPlan(target, planEntries(view, change, new Set()));
+	const { deviceIds, teams } = await coveredDevices(target, view, change);
+	const result = addsBack
+		? await previewWithReturns(target, view, change, deviceIds)
+		: await previewPlan(target, planEntries(view, change, deviceIds));
+	// The plan depends on whom the Teams covered. With another roster, it would be another plan.
+	const now = previewedTeams(result.preview.teams ?? [], change.addTeamIds ?? []);
+	const changed = differentTeam(teams, now) ?? differentTeam(now, teams);
+	if (changed) throw new SpaceAccessChangeError("team_changed", change.scopeId, changed.teamId);
+	return result;
+}
+
 /** The error for a change that would save nothing new. */
 function nothingToChange(
 	{ scopeId, addDeviceIds }: SpaceAccessChange,
@@ -238,13 +266,7 @@ async function reviewSpace(
 	const asksNothing = uncovered.isUnchanged && !addsPeople && change.removeDeviceIds.length === 0;
 	if (asksNothing && !(addsBack && addsLostDevice(view, change)))
 		throw new SpaceAccessChangeError("nothing_to_change", change.scopeId);
-	const covered =
-		addsBack || !change.keepOwnEntries
-			? await coveredDevices(target, view, change)
-			: new Set<string>();
-	const { planned, preview } = addsBack
-		? await previewWithReturns(target, view, change, covered)
-		: await previewPlan(target, planEntries(view, change, covered));
+	const { planned, preview } = await planAndPreview(target, view, change, addsBack);
 	const { edit, isUnchanged, newDeviceIds, replacedDeviceIds } = planned;
 	const unchecked = uncheckedTeam(view, preview, change);
 	if (unchecked)
@@ -294,15 +316,19 @@ function requireAdmitted(db: Database, { edit, checkedDeviceIds }: SpaceAccessRe
 		throw new SpaceAccessChangeError("device_refused_here", edit.scopeId, refused.deviceId);
 }
 
+/** One of these Teams that isn't the same now. */
+function differentTeam(teams: readonly SharedTeam[], now: readonly SharedTeam[]) {
+	const same = new Set(now.map((team) => JSON.stringify(team)));
+	return teams.find((team) => !same.has(JSON.stringify(team)));
+}
+
 /** An added Team that isn't as the admin reviewed it any more. */
 async function changedTeam(
 	target: AccessAdminTarget,
 	{ edit, addedTeams }: SpaceAccessReview,
 ): Promise<SharedTeam | undefined> {
 	const teamIds = addedTeams.map(({ teamId }) => teamId);
-	const now = await readAddedTeams(target, edit.groupId, teamIds);
-	const same = new Set(now.map((team) => JSON.stringify(team)));
-	return addedTeams.find((team) => !same.has(JSON.stringify(team)));
+	return differentTeam(addedTeams, await readAddedTeams(target, edit.groupId, teamIds));
 }
 
 /**
@@ -412,7 +438,10 @@ async function saveSpace(
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");
 		if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied) {
-			if (answerRequired) return { scopeId, state: "unknown", error };
+			// Reading the Space can't explain an answer about other returning devices than the named ones.
+			const adds = (review.edit.returningDeviceIds ?? []).length > 0;
+			if (answerRequired || (adds && error.code === "coordinator_response_invalid"))
+				return { scopeId, state: "unknown", error };
 			return outcomeWithoutAnswer(target, review, error);
 		}
 		return { scopeId, state: "not_saved", error };

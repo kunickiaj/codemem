@@ -56,6 +56,11 @@ export interface Options extends SpaceOptions {
 
 const PREVIEW_AGAIN = "Nothing was saved. Run the command again to see the current state.";
 
+export const COORDINATOR_OUTDATED =
+	"Nothing was saved. This coordinator can't add devices back yet. Update the coordinator, then run the command again.";
+export const CLOCK_WRONG =
+	"Nothing was saved. The coordinator's clock is wrong. Correct it, then run the command again.";
+
 const COORDINATOR_ERRORS: Record<string, string> = {
 	group_not_adopted:
 		"The coordinator doesn't manage access yet. Use domain grant and domain revoke.",
@@ -65,10 +70,8 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	audience_revision_conflict: `Somebody else changed this Space. ${PREVIEW_AGAIN}`,
 	audience_plan_changed: `Something changed since the preview. ${PREVIEW_AGAIN}`,
 	device_not_returnable: `One of these devices can't have the Space back any more. ${PREVIEW_AGAIN}`,
-	coordinator_outdated:
-		"Nothing was saved. This coordinator can't add devices back yet. Update the coordinator, then run the command again.",
-	coordinator_clock_wrong:
-		"Nothing was saved. The coordinator's clock is wrong. Correct it, then run the command again.",
+	coordinator_outdated: COORDINATOR_OUTDATED,
+	coordinator_clock_wrong: CLOCK_WRONG,
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	audience_unavailable: "The coordinator can't read this Space. Check its migrations.",
 	audience_projects_changed: `The Projects in this Space changed since the preview. ${PREVIEW_AGAIN}`,

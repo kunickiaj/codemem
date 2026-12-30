@@ -104,7 +104,7 @@ it("shows the Spaces, asks about those without the Team's Projects, and removes 
 	expect(text).toContain("Devices with no known owner.");
 	expect(questions()).toEqual([
 		"family has none of this Team's Projects. Remove direct access to it for Ada's devices (laptop) too?",
-		"Remove Ada from Core and end their devices' access to these Spaces permanently? This can't be undone.",
+		"Remove Ada from Core and end their devices' access to these Spaces? The removal from the Team can't be undone.",
 	]);
 	expect(text).toContain("Ada is removed.");
 	expect(process.exitCode).toBeUndefined();
@@ -315,7 +315,7 @@ it("counts a loss that another Team doesn't prevent, and that can't be named", (
 		},
 	});
 	expect(text).toContain("May keep access");
-	expect(text).toContain("Access also ends permanently in 1 more case.");
+	expect(text).toContain("Access also ends in 1 more case.");
 });
 
 it("shows the Projects filed in each Space, without control characters", async () => {

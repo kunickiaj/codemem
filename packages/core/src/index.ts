@@ -105,6 +105,7 @@ export {
 	type SpaceAudienceEditInput,
 	type SpaceAudiencePreview,
 	type SpaceAudienceView,
+	type SpaceDeviceReturn,
 	type TeamAccessTarget,
 	type TeamRosterAccessView,
 	type TeamRosterChange,
