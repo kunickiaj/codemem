@@ -49,6 +49,7 @@ import {
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { keepSecretChecked } from "../admin-secret-options.js";
 import { helpStyle } from "../help-style.js";
 import {
 	addConfigOption,
@@ -67,7 +68,6 @@ import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { printWithheldText, readWithheldText, withheldTextJson } from "./sync-doctor-hidden.js";
 import {
-	keepSecretChecked,
 	printRefusedAccess,
 	readRefusedAccess,
 	refusedAccessJson,

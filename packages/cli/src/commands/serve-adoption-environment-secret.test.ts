@@ -9,15 +9,12 @@ import {
 	adoptedCoordinator,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { linkTeamToCoordinatorGroup } from "../../../core/src/team-member-removal-test-fixtures.js";
+import { keepSecretChecked } from "../admin-secret-options.js";
 import {
 	createServeCoordinatorMaintenanceDependencies,
 	runServeCoordinatorMaintenance,
 } from "./serve.js";
-import {
-	keepSecretChecked,
-	printRefusedAccess,
-	readRefusedAccess,
-} from "./sync-doctor-refused-access.js";
+import { printRefusedAccess, readRefusedAccess } from "./sync-doctor-refused-access.js";
 
 const GROUP = "group-a";
 const SECRET = "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET";
@@ -131,18 +128,50 @@ it("sends a saved secret without a record to no other address, and doctor says w
 	expect(readCodememConfigFile()).toEqual(config);
 });
 
-it("keeps doctor's secret from another address when the config changes after doctor read it", async () => {
-	const { remoteUrl, adminSecret } = coordinator.target;
-	const address = { sync_coordinator_url: remoteUrl, sync_coordinator_group: GROUP };
-	save({ ...address, sync_coordinator_admin_secret: adminSecret });
-	const config = keepSecretChecked(readCodememConfigFile());
-	save({ ...address, sync_coordinator_admin_secret: "rotated" });
+/** The secret in the config is replaced, and the variable names another address. */
+function rotateSecret() {
+	save({
+		sync_coordinator_url: coordinator.target.remoteUrl,
+		sync_coordinator_group: GROUP,
+		sync_coordinator_admin_secret: "rotated",
+	});
 	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://other.invalid");
-	const saved = readCodememConfigFile();
+}
+const saveSecret = () =>
+	save({
+		sync_coordinator_url: coordinator.target.remoteUrl,
+		sync_coordinator_group: GROUP,
+		sync_coordinator_admin_secret: coordinator.target.adminSecret,
+	});
+
+it("keeps doctor's secret from another address when the config changes right after the read", async () => {
+	saveSecret();
+	const read = readCodememConfigFile();
+	rotateSecret();
+	const config = keepSecretChecked(read);
 
 	const report = await readRefusedAccess({ db: store.db, dbPath: store.dbPath, config }, []);
 
 	expect(sentWithSecret()).toEqual([]);
 	expect(report).toMatchObject({ state: "secret_not_sent" });
-	expect(readCodememConfigFile()).toEqual(saved);
+	expect(readCodememConfigFile()).not.toHaveProperty("sync_coordinator_admin_secret_bindings");
+});
+
+it("keeps the service's secret from another address when the config changes right after the read", async () => {
+	saveSecret();
+	const { refreshRefusedAccess } = createServeCoordinatorMaintenanceDependencies(server);
+	const { db, dbPath } = store;
+	// The check takes the database after it has read the config.
+	const changing = {
+		dbPath,
+		get db() {
+			rotateSecret();
+			return db;
+		},
+	} as MemoryStore;
+
+	await refreshRefusedAccess?.(changing);
+
+	expect(readCodememConfigFile()).toHaveProperty("sync_coordinator_admin_secret", "rotated");
+	expect(sentWithSecret()).toEqual([]);
 });

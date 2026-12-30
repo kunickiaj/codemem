@@ -233,7 +233,7 @@ export {
 	allowTypedAdminSecret,
 	assertAdminSecretAddress,
 	INVITED_COORDINATOR_URL_KEY,
-	noteLoadedAdminSecret,
+	noteConfigAdminSecret,
 	recordAdminSecretAddressAtStart,
 	useAdminSecretConfig,
 } from "./coordinator-admin-secret-binding.js";

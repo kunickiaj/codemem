@@ -1,22 +1,11 @@
 /** The `sync doctor` lines for access that an adopted group still allows after a removal or exclusion. */
 import {
 	checkAndKeepRefusedAccess,
-	noteLoadedAdminSecret,
 	type RefusedAccessReport,
 	type RefusedAccessSource,
 	refusedAccessLine,
 	refusedAccessSummary,
 } from "@codemem/core";
-
-/**
- * Doctor waits for other checks between reading the config and using its secret. This holds the
- * secret to its address from the start, also when another process changes the config meanwhile.
- */
-export function keepSecretChecked(config: Record<string, unknown>): Record<string, unknown> {
-	const secret = config.sync_coordinator_admin_secret;
-	noteLoadedAdminSecret(typeof secret === "string" ? secret : null);
-	return config;
-}
 
 /** Doctor asks the coordinator now, and keeps the answer for status and the Viewer. */
 export async function readRefusedAccess(
