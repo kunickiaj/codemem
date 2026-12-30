@@ -45,6 +45,7 @@ export type BrowserFormGuardResult =
 			cookieHash: string;
 			attemptId: string;
 			startCode: string;
+			confirmation: string;
 	  }>
 	| Readonly<{ ok: true; action: "transaction_attempt"; cookieHash: string; attemptId: string }>
 	| Readonly<{ ok: true; action: "headless_code"; cookieHash: string; userCode: string }>
@@ -350,22 +351,40 @@ async function verifyForm(snapshot: Snapshot): Promise<BrowserFormGuardResult> {
 		))
 	)
 		return reject("csrf_invalid");
+	return acceptedForm(form, cookie.cookieHash);
+}
+
+/** What an authenticated form asks for. */
+function acceptedForm(
+	form: Extract<ReturnType<typeof parseBrowserFormBody>, { ok: true }>,
+	cookieHash: string,
+): BrowserFormGuardResult {
 	if (form.action === "session_logout" || form.action === "signin_start") {
-		return Object.freeze({ ok: true, action: form.action, cookieHash: cookie.cookieHash });
+		return Object.freeze({ ok: true, action: form.action, cookieHash });
 	}
 	if (form.action === "headless_code") {
 		return Object.freeze({
 			ok: true,
 			action: form.action,
-			cookieHash: cookie.cookieHash,
+			cookieHash,
 			userCode: form.userCode,
 		});
 	}
-	if (form.action === "link_start" || form.action === "invitation_start") {
+	if (form.action === "invitation_start") {
 		return Object.freeze({
 			ok: true,
 			action: form.action,
-			cookieHash: cookie.cookieHash,
+			cookieHash,
+			attemptId: form.attemptId,
+			startCode: form.startCode,
+			confirmation: form.confirmation,
+		});
+	}
+	if (form.action === "link_start") {
+		return Object.freeze({
+			ok: true,
+			action: form.action,
+			cookieHash,
 			attemptId: form.attemptId,
 			startCode: form.startCode,
 		});
@@ -373,7 +392,7 @@ async function verifyForm(snapshot: Snapshot): Promise<BrowserFormGuardResult> {
 	return Object.freeze({
 		ok: true,
 		action: form.action,
-		cookieHash: cookie.cookieHash,
+		cookieHash,
 		attemptId: form.attemptId,
 	});
 }

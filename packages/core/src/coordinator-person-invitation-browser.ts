@@ -30,7 +30,14 @@ import {
 	claimPersonInvitation,
 	consumePersonSignIn,
 	type PersonClaimOutcome,
+	readPendingPersonSignIn,
+	readStartedPersonSignIn,
 } from "./coordinator-person-invitation-claim.js";
+import {
+	confirmableSignIn,
+	confirmedStateHash,
+	type PersonInvitationDevice,
+} from "./coordinator-person-invitation-device.js";
 import type { PersonSignInConfig } from "./coordinator-person-invitation-sign-in.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
@@ -90,6 +97,31 @@ async function notice(kind: keyof typeof NOTICES, status?: number) {
 	return page(await buildPage(title, `<h1>${title}</h1><p>${text}</p>`), status ?? usual);
 }
 
+/** The sign-in this start code can still use, with what its recipient has to confirm. */
+async function startedSignIn(ctx: BrowserContext, signInId: string, startCode: Uint8Array) {
+	const startCodeHash = await hashCoordinatorAuthProofBytes32(startCode);
+	const signIn = await readStartedPersonSignIn(operations(ctx), config(ctx), {
+		signInId,
+		startCodeHash,
+	});
+	const shown = signIn && (await confirmableSignIn(signIn));
+	return shown ? { ...shown, startCodeHash } : null;
+}
+
+async function confirmationPage(device: PersonInvitationDevice, fields: Record<string, string>) {
+	const hidden = Object.entries(fields)
+		.map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`)
+		.join("");
+	return page(
+		await buildPage(
+			"Accept your invitation",
+			`<h1>Accept your invitation</h1><p>Check that this is the device where you opened the invitation.</p><dl><dt>Device name</dt><dd><bdi>${escapeHtml(device.deviceName)}</bdi></dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl><p>If these details don’t match your device, close this page.</p><p>Next, choose the Google account your invitation was sent to.</p><div class="actions"><form method="post" action="${PERSON_INVITATION_BROWSER_PATH}">${hidden}<button type="submit">Confirm device and continue</button></form></div>`,
+			undefined,
+			{ referrerPolicy: "same-origin" },
+		),
+	);
+}
+
 /** The start page and its form both name the sign-in `attempt_id`, as the shared form guard does. */
 async function startPage(ctx: BrowserContext, request: Request, clientKey: string) {
 	const rate = checkBrowserAuthRequestRate(
@@ -102,38 +134,31 @@ async function startPage(ctx: BrowserContext, request: Request, clientKey: strin
 	const url = new URL(request.url);
 	const attemptId = url.searchParams.get("attempt_id");
 	const startCode = url.searchParams.get("start_code");
+	const code = startCode ? decodeCoordinatorAuthProof32(startCode) : null;
 	if (
 		url.origin !== ctx.scope.publicOrigin ||
 		[...url.searchParams].length !== 2 ||
 		!isAuthControllerId(attemptId) ||
 		!startCode ||
-		!decodeCoordinatorAuthProof32(startCode)
+		!code
 	)
 		return notice("unavailable", 400);
 	const existing = await readBrowserCookie(request.headers.get("cookie"), "invitation_start");
 	if (existing.kind === "invalid") return notice("unavailable", 400);
+	const shown = await startedSignIn(ctx, attemptId, code);
+	if (!shown) return notice("unavailable");
 	const issued = existing.kind === "absent" ? await issueBrowserCookie("invitation_start") : null;
 	const secret = existing.kind === "present" ? existing.secret : issued?.secret;
 	if (!secret) return notice("unknown");
 	const csrf = await issueBrowserCsrfToken(ctx.csrfKey, secret, "invitation_start", ctx.scope);
-	const hidden = Object.entries({ attempt_id: attemptId, start_code: startCode, csrf })
-		.map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`)
-		.join("");
-	const response = page(
-		await buildPage(
-			"Accept your invitation",
-			`<h1>Accept your invitation</h1><p>Choose the Google account your invitation was sent to.</p><div class="actions"><form method="post" action="${PERSON_INVITATION_BROWSER_PATH}">${hidden}<button type="submit">Continue with Google</button></form></div>`,
-			undefined,
-			{ autoSubmit: true, referrerPolicy: "same-origin" },
-		),
-	);
+	const response = await confirmationPage(shown.device, {
+		attempt_id: attemptId,
+		start_code: startCode,
+		confirmation: shown.confirmation,
+		csrf,
+	});
 	if (issued) response.headers.append("Set-Cookie", issued.setCookie);
 	return response;
-}
-
-async function stateHash(state: string) {
-	const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state));
-	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function start(ctx: BrowserContext, request: Request, clientKey: string) {
@@ -145,13 +170,15 @@ async function start(ctx: BrowserContext, request: Request, clientKey: string) {
 	const code = decodeCoordinatorAuthProof32(checked.startCode);
 	if (cookie.kind !== "present" || cookie.cookieHash !== checked.cookieHash || !code)
 		return notice("unavailable");
+	const shown = await startedSignIn(ctx, checked.attemptId, code);
+	if (!shown || shown.confirmation !== checked.confirmation) return notice("unavailable");
 	const { authorizationUrl, material } = await ctx.client.createAuthorizationRequest();
 	const url = new URL(authorizationUrl);
 	url.searchParams.set("prompt", "select_account");
 	const bound = await beginPersonSignInBrowser(operations(ctx), config(ctx), {
 		signInId: checked.attemptId,
-		startCodeHash: await hashCoordinatorAuthProofBytes32(code),
-		stateHash: await stateHash(material.state),
+		startCodeHash: shown.startCodeHash,
+		stateHash: await confirmedStateHash(shown.confirmation, material.state),
 		binderHash: checked.cookieHash,
 		nonce: material.nonce,
 		pkceVerifier: material.pkceVerifier,
@@ -171,6 +198,19 @@ function callbackState(ctx: BrowserContext, request: Request): string | null {
 	const states = url.searchParams.getAll("state");
 	const state = states[0];
 	return states.length === 1 && state && /^[A-Za-z0-9._~-]{43,128}$/u.test(state) ? state : null;
+}
+
+/** Spends the callback only if its state was bound to the device as it is stored now. */
+async function consume(ctx: BrowserContext, state: string, binderHash: string) {
+	const pending = await readPendingPersonSignIn(operations(ctx), config(ctx), binderHash);
+	const shown = pending && (await confirmableSignIn(pending));
+	if (!shown) return null;
+	const consumed = await consumePersonSignIn(operations(ctx), config(ctx), {
+		stateHash: await confirmedStateHash(shown.confirmation, state),
+		binderHash,
+	});
+	const spent = consumed && (await confirmableSignIn(consumed));
+	return spent?.confirmation === shown.confirmation ? consumed : null;
 }
 
 type Consumed = NonNullable<Awaited<ReturnType<typeof consumePersonSignIn>>>;
@@ -207,10 +247,7 @@ async function callback(ctx: BrowserContext, request: Request): Promise<Response
 	try {
 		const cookie = await readBrowserCookie(request.headers.get("cookie"), "invitation_transaction");
 		if (cookie.kind !== "present") return null;
-		consumed = await consumePersonSignIn(operations(ctx), config(ctx), {
-			stateHash: await stateHash(state),
-			binderHash: cookie.cookieHash,
-		});
+		consumed = await consume(ctx, state, cookie.cookieHash);
 	} catch {
 		// Unreadable invitation storage: the other sign-in flows decide, and fail closed.
 		return null;

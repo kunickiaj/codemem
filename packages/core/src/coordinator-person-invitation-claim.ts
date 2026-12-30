@@ -10,6 +10,10 @@ import {
 	type PersonInvitationOperations,
 } from "./coordinator-person-invitation.js";
 import {
+	CONFIRMED_KEY_PREFIX,
+	type PersonSignInDevice,
+} from "./coordinator-person-invitation-device.js";
+import {
 	clockValues,
 	configValues,
 	INVITATIONS,
@@ -29,6 +33,50 @@ export interface PersonSignInBrowser {
 	pkceVerifier: string;
 }
 
+/** A sign-in that no browser has taken, and whose link is still usable. */
+const STARTED = `s.sign_in_id = ? AND s.browser_start_hash = ? AND s.state = 'started' AND s.expires_at_ms > ?
+  AND s.issuer = ? AND s.auth_config_revision = ? AND s.redirect_uri = ?
+  AND EXISTS (SELECT 1 FROM ${INVITATIONS} p WHERE p.invitation_id = s.invitation_id
+   AND ${PENDING} AND p.coordinator_id = ? AND p.expires_at > ? AND ${DESTINATION_ACTIVE})`;
+
+function startedValues(
+	operations: PersonInvitationOperations,
+	config: PersonSignInConfig,
+	browser: Pick<PersonSignInBrowser, "signInId" | "startCodeHash">,
+) {
+	const { now, now_ms } = clockValues(operations);
+	return [
+		browser.signInId,
+		browser.startCodeHash,
+		now_ms,
+		config.issuer,
+		config.revision,
+		config.redirectUri,
+		config.coordinatorId,
+		now,
+	];
+}
+
+const DEVICE_COLUMNS = "sign_in_id, device_id, public_key, key_fingerprint, device_display_name";
+
+/** The device of the sign-in that this start code can still take to a browser. */
+export async function readStartedPersonSignIn(
+	operations: PersonInvitationOperations,
+	config: PersonSignInConfig,
+	browser: Pick<PersonSignInBrowser, "signInId" | "startCodeHash">,
+): Promise<PersonSignInDevice | null> {
+	const { backend, ready } = operations.storage();
+	if (!(await ready())) return null;
+	const [result] = await backend.batch([
+		{
+			sql: `SELECT ${DEVICE_COLUMNS} FROM ${SIGN_INS} AS s WHERE ${STARTED}`,
+			values: startedValues(operations, config, browser),
+			read: true,
+		},
+	]);
+	return rowsOf<PersonSignInDevice>(result)[0] ?? null;
+}
+
 /** Binds a started sign-in to one browser, once. */
 export async function beginPersonSignInBrowser(
 	operations: PersonInvitationOperations,
@@ -37,29 +85,18 @@ export async function beginPersonSignInBrowser(
 ): Promise<boolean> {
 	const { backend, ready } = operations.storage();
 	if (!(await ready())) return false;
-	const { now, now_ms } = clockValues(operations);
 	const match = `sign_in_id = ? AND state_hash = ?`;
 	const results = await backend.batch([
 		{
 			sql: `UPDATE ${SIGN_INS} AS s SET state = 'pending', state_hash = ?, binder_hash = ?,
  nonce = ?, pkce_verifier = ?
-WHERE s.sign_in_id = ? AND s.browser_start_hash = ? AND s.state = 'started' AND s.expires_at_ms > ?
- AND s.issuer = ? AND s.auth_config_revision = ? AND s.redirect_uri = ?
- AND EXISTS (SELECT 1 FROM ${INVITATIONS} p WHERE p.invitation_id = s.invitation_id
-  AND ${PENDING} AND p.coordinator_id = ? AND p.expires_at > ? AND ${DESTINATION_ACTIVE})`,
+WHERE ${STARTED}`,
 			values: [
 				browser.stateHash,
 				browser.binderHash,
 				browser.nonce,
 				browser.pkceVerifier,
-				browser.signInId,
-				browser.startCodeHash,
-				now_ms,
-				config.issuer,
-				config.revision,
-				config.redirectUri,
-				config.coordinatorId,
-				now,
+				...startedValues(operations, config, browser),
 			],
 		},
 		{
@@ -71,11 +108,34 @@ WHERE s.sign_in_id = ? AND s.browser_start_hash = ? AND s.state = 'started' AND 
 	return rowsOf(results[1]).length === 1;
 }
 
-export interface ConsumedPersonSignIn {
-	sign_in_id: string;
-	public_key: string;
+export interface ConsumedPersonSignIn extends PersonSignInDevice {
 	nonce: string;
 	pkce_verifier: string;
+}
+
+/** The device of the sign-in that this browser is bound to, before its callback is spent. */
+export async function readPendingPersonSignIn(
+	operations: PersonInvitationOperations,
+	config: PersonSignInConfig,
+	binderHash: string,
+): Promise<PersonSignInDevice | null> {
+	const { backend, ready } = operations.storage();
+	if (!(await ready())) return null;
+	const [result] = await backend.batch([
+		{
+			sql: `SELECT ${DEVICE_COLUMNS} FROM ${SIGN_INS} WHERE binder_hash = ? AND state = 'pending'
+ AND expires_at_ms > ? AND issuer = ? AND auth_config_revision = ? AND redirect_uri = ?`,
+			values: [
+				binderHash,
+				clockValues(operations).now_ms,
+				config.issuer,
+				config.revision,
+				config.redirectUri,
+			],
+			read: true,
+		},
+	]);
+	return rowsOf<PersonSignInDevice>(result)[0] ?? null;
 }
 
 /** Spends a callback's state before the provider response is read. Null if it isn't ours. */
@@ -98,7 +158,7 @@ export async function consumePersonSignIn(
 	];
 	const results = await backend.batch([
 		{
-			sql: `SELECT sign_in_id, public_key, nonce, pkce_verifier FROM ${SIGN_INS} WHERE ${where}`,
+			sql: `SELECT ${DEVICE_COLUMNS}, nonce, pkce_verifier FROM ${SIGN_INS} WHERE ${where}`,
 			values,
 			read: true,
 		},
@@ -216,6 +276,11 @@ export async function claimPersonInvitation(
 		...configValues(config),
 		...clockValues(operations),
 		sign_in_id: claim.signIn.sign_in_id,
+		device_id: claim.signIn.device_id,
+		public_key: claim.signIn.public_key,
+		fingerprint: claim.signIn.key_fingerprint,
+		device_name: claim.signIn.device_display_name,
+		confirmed_prefix: CONFIRMED_KEY_PREFIX,
 		subject: claim.account.subject,
 		email: claim.account.email,
 		display_name: claim.account.displayName,
@@ -223,10 +288,13 @@ export async function claimPersonInvitation(
 		unfilled_keys: unfilledKeys,
 	});
 	const signed = `${bound.cte},
-signed AS (SELECT s.invitation_id, s.device_id, s.public_key, s.key_fingerprint,
- s.device_display_name, i.* FROM input i JOIN ${SIGN_INS} s ON s.sign_in_id = i.sign_in_id
+signed AS (SELECT s.invitation_id, s.device_display_name,
+ i.confirmed_prefix || s.key_fingerprint AS confirmed_fingerprint, i.*
+ FROM input i JOIN ${SIGN_INS} s ON s.sign_in_id = i.sign_in_id
  WHERE s.state = 'consumed' AND s.expires_at_ms > i.now_ms AND s.issuer = i.issuer
-  AND s.auth_config_revision = i.revision AND s.redirect_uri = i.redirect_uri),
+  AND s.auth_config_revision = i.revision AND s.redirect_uri = i.redirect_uri
+  AND s.device_id = i.device_id AND s.public_key = i.public_key
+  AND s.key_fingerprint = i.fingerprint AND s.device_display_name IS i.device_name),
 account AS (${accountIdentities(claim.connections)})`;
 	const current = `p.invitation_id = s.invitation_id AND p.version = 1
  AND p.coordinator_id = s.coordinator_id AND p.expires_at > s.now AND p.intended_email = s.email
@@ -237,7 +305,7 @@ account AS (${accountIdentities(claim.connections)})`;
 UPDATE ${INVITATIONS} AS p SET state = 'claimed', claimed_at = s.now, claim_issuer = s.issuer,
  claim_subject = s.subject, claim_email = s.email, claim_auth_config_revision = s.revision,
  claim_device_id = s.device_id, claim_public_key = s.public_key,
- claim_key_fingerprint = s.key_fingerprint,
+ claim_key_fingerprint = s.confirmed_fingerprint,
  claim_identity_id = (SELECT max(identity_id) FROM account),
  claim_display_name = s.display_name, claim_device_display_name = s.device_display_name
 FROM signed s
@@ -251,6 +319,8 @@ SELECT p.intended_email IS s.email AS invited,
  EXISTS (SELECT 1 FROM ${INVITATIONS} p WHERE ${current} AND p.state = 'claimed'
   AND p.claim_issuer = s.issuer AND p.claim_subject = s.subject
   AND p.claim_device_id = s.device_id AND p.claim_public_key = s.public_key
+  AND p.claim_key_fingerprint = s.confirmed_fingerprint
+  AND p.claim_device_display_name IS s.device_name
   AND p.claim_auth_config_revision = s.revision) AS claimed
 FROM signed s JOIN ${INVITATIONS} p ON p.invitation_id = s.invitation_id`,
 			values: bound.values,

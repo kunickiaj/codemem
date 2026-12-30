@@ -6,6 +6,9 @@
  * pending state. Expiry is read from `expires_at`. The sign-ins table holds a claim in progress:
  * a device starts it, then its browser verifies the account.
  *
+ * A claim that follows the recipient's confirmation of the device stores its fingerprint with a
+ * prefix. `coordinator-person-invitation-device.ts` reads it.
+ *
  * An invitation that ends, `cancelled` or `approved`, keeps only its receipt: no email, token or
  * claim field except the claim time, and no sign-ins. A later claim or approval must check
  * `expires_at` itself, because an expired row is only ended by the admin's next request.

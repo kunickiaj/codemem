@@ -45,6 +45,8 @@ export async function enroll(query: PersonInvitationQuery, row: Enrollment) {
  'fingerprint', ${identity}, 1, '2026-01-01T00:00:00.000Z', ${keyId})`);
 }
 
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
 const CONFIG: PersonSignInConfig = {
 	coordinatorId: "coordinator",
 	issuer: "https://accounts.google.com",
@@ -151,10 +153,14 @@ async function checkClaimAndReplay(context: Context) {
 async function checkUnconsumed(context: Context) {
 	const { t, operations } = context;
 	const { id, token } = await invite(t);
-	const browser = await pendingSignIn(context, token, newDevice("device-pending"));
+	const device = newDevice("device-pending");
+	const browser = await pendingSignIn(context, token, device);
 	const unspent = {
 		sign_in_id: browser.signInId,
-		public_key: newDevice("unused").publicKey,
+		device_id: device.id,
+		public_key: device.publicKey,
+		key_fingerprint: fingerprintPublicKey(device.publicKey),
+		device_display_name: "Laptop",
 		nonce: browser.nonce,
 		pkce_verifier: browser.pkceVerifier,
 	};
@@ -165,6 +171,9 @@ async function checkUnconsumed(context: Context) {
 	const signIn = await consumePersonSignIn(operations, CONFIG, browser);
 	if (!signIn) throw new Error("The sign-in was not consumed");
 	expect(await claim(context, signIn, INVITED, CHANGED)).toBe("unavailable");
+	// The claim is written only for the device as it was when the callback was spent.
+	const renamed = { ...signIn, device_display_name: "Another" };
+	expect(await claim(context, renamed)).toBe("unavailable");
 	await expectUnclaimed(context, id);
 }
 

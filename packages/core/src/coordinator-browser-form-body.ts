@@ -31,6 +31,7 @@ type ParseResult =
 			csrf: string;
 			attemptId: string;
 			startCode: string;
+			confirmation: string;
 	  }>
 	| Readonly<{ ok: true; action: "transaction_attempt"; csrf: string; attemptId: string }>
 	| Readonly<{ ok: true; action: "headless_code"; csrf: string; userCode: string }>;
@@ -153,13 +154,27 @@ function decodeFields(raw: string, action: BrowserFormAction): Readonly<Record<s
 		const startField = key === "start_code" && starts;
 		// The typed code only; a client-supplied code hash or any other field is refused.
 		const codeField = key === "user_code" && action === "headless_code";
-		if (key !== "csrf" && !attemptField && !startField && !codeField) {
+		const confirmField = key === "confirmation" && action === "invitation_start";
+		if (key !== "csrf" && !attemptField && !startField && !codeField && !confirmField) {
 			throw FORM_INVALID;
 		}
 		if (Object.hasOwn(fields, key)) throw FORM_INVALID;
 		fields[key] = decodeURIComponent(segment.slice(equals + 1).replaceAll("+", " "));
 	}
 	return Object.freeze(fields);
+}
+
+function startForm(
+	action: "link_start" | "invitation_start",
+	fields: Readonly<{ csrf: string; attemptId: string; [name: string]: string }>,
+): ParseResult {
+	const { csrf, attemptId, start_code: startCode, confirmation } = fields;
+	if (!startCode || !decodeCoordinatorAuthProof32(startCode)) return FORM_INVALID;
+	if (action === "link_start")
+		return Object.freeze({ ok: true, action, csrf, attemptId, startCode });
+	// Required, so a form that was never shown for confirmation is refused.
+	if (!confirmation || !/^[a-f0-9]{64}$/u.test(confirmation)) return FORM_INVALID;
+	return Object.freeze({ ok: true, action, csrf, attemptId, startCode, confirmation });
 }
 
 /** Grammar and field checks only; this does not authenticate CSRF or an attempt. */
@@ -189,12 +204,7 @@ export function parseBrowserFormBody(bytes: Uint8Array, action: BrowserFormActio
 		}
 		const attemptId = fields.attempt_id;
 		if (!isAuthControllerId(attemptId)) return FORM_INVALID;
-		if (isStartAction(action)) {
-			const startCode = fields.start_code;
-			if (typeof startCode !== "string" || !decodeCoordinatorAuthProof32(startCode))
-				return FORM_INVALID;
-			return Object.freeze({ ok: true, action, csrf, attemptId, startCode });
-		}
+		if (isStartAction(action)) return startForm(action, { ...fields, csrf, attemptId });
 		return Object.freeze({ ok: true, action, csrf, attemptId });
 	} catch {
 		return FORM_INVALID;
