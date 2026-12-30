@@ -5,6 +5,8 @@
 ### Fixed
 
 - **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
+- **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
+- **Coordinator setup in Devices:** a device that has a coordinator URL and group no longer shows **Complete coordinator setup** because it doesn't have the admin secret.
 
 ### Changed
 

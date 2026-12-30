@@ -91,8 +91,18 @@ export interface RelayHealthTrip {
 }
 export interface RelayHealthRuntimeOptions extends Omit<RelayHealthOptions, "publish"> {
 	readonly authorityId: string;
+	/** SSH text of the probe's public key. Device listings label the probe only when it is set. */
+	readonly probePublicKey?: string;
 	/** Receives a stopped monitor. The owner explicitly starts and stops maintenance. */
 	readonly onMonitor: (monitor: RelayHealthMonitor) => void;
+}
+
+/** The probe enrollment that device listings label, or nothing without the probe's key. */
+export function configuredProbe(
+	options: Pick<RelayHealthRuntimeOptions, "groupId" | "probeDeviceId" | "probePublicKey">,
+): { groupId: string; deviceId: string; publicKey: string }[] {
+	const { groupId, probeDeviceId, probePublicKey } = options;
+	return probePublicKey ? [{ groupId, deviceId: probeDeviceId, publicKey: probePublicKey }] : [];
 }
 
 function emptyWindow(): RelayHealthWindow {

@@ -12,6 +12,7 @@ import type { InviteTokenKeyInput } from "./coordinator-invite-token-seal.js";
 import type { CoordinatorRelayAdmissionRuntimeOptions } from "./coordinator-relay-admission-route.js";
 import { D1CoordinatorStore, type D1DatabaseLike } from "./d1-coordinator-store.js";
 import {
+	configuredProbe,
 	RelayHealthMonitor,
 	type RelayHealthRuntimeOptions,
 	type RelayHealthServerHook,
@@ -36,7 +37,7 @@ export interface CreateD1CoordinatorAppOptions {
 	 * Worker that forwards samples to a Durable Object. Ignored when `relayHealth` is enabled.
 	 */
 	relayHealthInstrumentation?: RelayHealthServerHook;
-	/** Configured relay health probe enrollments, labeled as service devices in admin listings. */
+	/** Configured relay health probe enrollments, labeled as service devices in device listings. */
 	relayHealthProbes?: readonly RelayHealthProbeEnrollment[];
 	recipientInviteCoordinatorId?: string;
 	/** Invitation token keys. A Worker passes its CODEMEM_INVITE_TOKEN_KEY bindings. */
@@ -61,7 +62,7 @@ export function createD1CoordinatorApp(
 		managedTransfers: opts.managedTransfers,
 		relayHealth: createD1HealthMonitor(opts.relayHealth, db) ?? opts.relayHealthInstrumentation,
 		relayHealthProbes: opts.relayHealth?.enabled
-			? [{ groupId: opts.relayHealth.groupId, deviceId: opts.relayHealth.probeDeviceId }]
+			? configuredProbe(opts.relayHealth)
 			: opts.relayHealthProbes,
 		storeFactory: () => new D1CoordinatorStore(db, { inviteTokenKeys: opts.inviteTokenKeys }),
 		deviceRevocation: opts.deviceRevocation,

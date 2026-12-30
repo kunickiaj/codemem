@@ -107,6 +107,19 @@ const SSH_ED25519_PREFIX = Uint8Array.from([
 /** The coordinator app serves relay info for enrolled devices at this exact path. */
 export const RELAY_INFO_PATH = "/v1/relay/info";
 
+/** The SSH wire form of an Ed25519 private key's public half, and that form as SSH text. */
+export async function ed25519PublicKeyOf(pkcs8: Uint8Array<ArrayBuffer>) {
+	const algorithm = { name: "Ed25519" };
+	const exportable = await crypto.subtle.importKey("pkcs8", pkcs8, algorithm, true, ["sign"]);
+	const jwk = (await crypto.subtle.exportKey("jwk", exportable)) as JsonWebKey;
+	const raw = decodeBase64(jwk.x ?? "");
+	if (raw.length !== 32) throw new Error("Invalid Ed25519 key");
+	const wire = new Uint8Array(SSH_ED25519_PREFIX.length + raw.length);
+	wire.set(SSH_ED25519_PREFIX);
+	wire.set(raw, SSH_ED25519_PREFIX.length);
+	return { wire, publicKey: `ssh-ed25519 ${btoa(String.fromCharCode(...wire))}` };
+}
+
 /**
  * Imports the service key with WebCrypto. The key ID hashes the SSH wire form of
  * the public key, as relayEd25519KeyId does, and `publicKey` is that wire form
@@ -115,17 +128,11 @@ export const RELAY_INFO_PATH = "/v1/relay/info";
 export async function importRelayServiceSigner(pkcs8Base64: string) {
 	const der = decodeBase64(pkcs8Base64);
 	const algorithm = { name: "Ed25519" };
-	const exportable = await crypto.subtle.importKey("pkcs8", der, algorithm, true, ["sign"]);
-	const jwk = (await crypto.subtle.exportKey("jwk", exportable)) as JsonWebKey;
-	const raw = decodeBase64(jwk.x ?? "");
-	if (raw.length !== 32) throw new Error("Invalid relay service key");
-	const wire = new Uint8Array(SSH_ED25519_PREFIX.length + raw.length);
-	wire.set(SSH_ED25519_PREFIX);
-	wire.set(raw, SSH_ED25519_PREFIX.length);
+	const { wire, publicKey } = await ed25519PublicKeyOf(der);
 	const key = await crypto.subtle.importKey("pkcs8", der, algorithm, false, ["sign"]);
 	return Object.freeze({
 		keyId: relayBodyDigest(wire),
-		publicKey: `ssh-ed25519 ${btoa(String.fromCharCode(...wire))}`,
+		publicKey,
 		sign: async (bytes: Uint8Array) =>
 			new Uint8Array(await crypto.subtle.sign(algorithm, key, new Uint8Array(bytes))),
 	});
