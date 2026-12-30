@@ -94,17 +94,7 @@ export function scopeTableExists(db: Database): boolean {
 export function bestEffort(db: Database, write: () => void): boolean {
 	const nested = db.inTransaction;
 	try {
-		db.transaction(() => {
-			db.exec(`CREATE TABLE IF NOT EXISTS ${TABLE} (
-				peer_device_id TEXT NOT NULL,
-				scope_id TEXT NOT NULL,
-				error_code TEXT,
-				completed_at TEXT,
-				pairing TEXT NOT NULL,
-				PRIMARY KEY (peer_device_id, scope_id)
-			)`);
-			write();
-		}).immediate();
+		db.transaction(write).immediate();
 		return true;
 	} catch (error) {
 		// Some SQLite failures roll back the caller's transaction too. It has to see those.

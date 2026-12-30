@@ -210,7 +210,8 @@ it("creates its table beside an older version with the database open", () => {
 });
 
 it("never fails a sync when its table can't be written", () => {
-	db.exec("CREATE TABLE sync_transfer_scope_pulls (unexpected TEXT)");
+	db.exec(`DROP TABLE sync_transfer_scope_pulls;
+		CREATE TABLE sync_transfer_scope_pulls (unexpected TEXT)`);
 	expect(() => fail("a")).not.toThrow();
 	expect(() => db.transaction(() => fail("a"))()).not.toThrow();
 	expect(() => complete("a")).not.toThrow();
@@ -240,7 +241,8 @@ it("keeps an error whose Space couldn't be written until every Space completed",
 });
 
 it("removes a device also when the table can't be written", () => {
-	db.exec("CREATE TABLE sync_transfer_scope_pulls (unexpected TEXT)");
+	db.exec(`DROP TABLE sync_transfer_scope_pulls;
+		CREATE TABLE sync_transfer_scope_pulls (unexpected TEXT)`);
 	removePairingState(db, { reason: "local", deviceIds: [PEER], localDeviceId: "local" });
 	expect(db.prepare("SELECT COUNT(*) FROM sync_peers").pluck().get()).toBe(0);
 });
@@ -277,4 +279,14 @@ it("leaves everything when deleting the rows rolls back a removal", () => {
 
 	for (const table of ["sync_peers", "replication_cursors"])
 		expect(db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()).toBe(1);
+});
+
+it("creates the table when the store opens, without keeping earlier releases out", () => {
+	expect(rowCount()).toBe(0);
+	expect(
+		db
+			.prepare("SELECT blocks_older_releases FROM schema_migrations WHERE name = ?")
+			.pluck()
+			.get("sync_transfer_scope_pulls"),
+	).toBe(0);
 });

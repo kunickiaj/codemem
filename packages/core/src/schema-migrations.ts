@@ -27,6 +27,7 @@ import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
 import { repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
+import { addSyncTransferScopeSchema } from "./sync-transfer-scope-schema.js";
 import { addUnappliedChangesSchema } from "./unapplied-changes-schema.js";
 import { addWriterStatementSchema } from "./writer-statement-schema.js";
 
@@ -1339,6 +1340,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "exchange_positions",
 		// Earlier releases ignore the tables. The triggers write only to them.
 		up: (db) => addExchangeSchema(db),
+	},
+	{
+		id: 51,
+		name: "sync_transfer_scope_pulls",
+		// Earlier releases ignore the table. It only changes which errors are shown.
+		up: (db) => addSyncTransferScopeSchema(db),
 	},
 ];
 
