@@ -36,6 +36,8 @@ export type LaneIntercept = (request: SyncChannelRequest) => SyncChannelResponse
 
 export interface LaneExchangeOptions {
 	intercept?: LaneIntercept;
+	/** Runs once the server has built its reply but has not sent any of it. */
+	prepared?: (request: SyncChannelRequest, reply: SyncChannelResponse) => void;
 	limit?: number;
 	/** Largest single entry the server's channel sends. */
 	maxEntryBytes?: number;
@@ -156,7 +158,9 @@ function channelTo(server: LaneDevice, client: LaneDevice, options: LaneExchange
 					const intercepted = options.intercept?.(request);
 					if (intercepted) return intercepted;
 					vi.stubEnv("CODEMEM_KEYS_DIR", server.keysDir);
-					return dispatch({ ...request, peerDeviceId: client.deviceId });
+					const reply = await dispatch({ ...request, peerDeviceId: client.deviceId });
+					options.prepared?.(request, reply);
+					return reply;
 				},
 			}).catch(() => {});
 			return noise.sourceOwner as OwnedPeerHttpConnection;

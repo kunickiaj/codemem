@@ -11,7 +11,12 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { MAX_PEER_ADDRESSES, mergeAddresses } from "./address-utils.js";
 import type { Database } from "./db.js";
 import { ensureAdditiveSchemaCompatibility, ensureSyncAttemptTransportColumn } from "./db.js";
-import { type DeliveryDenial, refusals, spaceDecision } from "./delivery-decision.js";
+import {
+	type DeliveryDenial,
+	refusals,
+	sendingRefusals,
+	spaceDecision,
+} from "./delivery-decision.js";
 import { type DeviceAnswers, readDeviceAnswers } from "./device-answers.js";
 import type { HeldPullWaits, PullStream } from "./held-pull-waits.js";
 import {
@@ -2923,12 +2928,6 @@ function retractedScope(op: ReplicationOp): string | null {
 }
 
 /**
- * A push accepts a Space whose kind of manager this version does not know. Content in a Space
- * this device left is dropped from the batch, and a move out of one still tells the peer.
- */
-const PUSHED_TODAY: readonly DeliveryDenial[] = ["unknown_authority", "left_here"];
-
-/**
  * Throws when a batch may no longer be sent. The peer's pin must still exist
  * and pin the same key, and the effective authorization the serving routes
  * use, with retained proofs and deny overlays, must still allow every carried
@@ -2956,7 +2955,7 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 	if (localScopeIds.size === 0) return;
 	for (const scopeId of scopeIds) {
 		const peer = { deviceId: context.peerDeviceId, scopeId, key: binding };
-		if (refusals(spaceDecision(context.db, peer), PUSHED_TODAY).length > 0)
+		if (sendingRefusals(spaceDecision(context.db, peer), "push").length > 0)
 			throw new Error("peer access ended during push");
 	}
 	const localPublicKey = context.db
@@ -2967,7 +2966,7 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		// An absent key must not match any proof, so it is passed as an empty key.
 		const key = { expectedPublicKey: localPublicKey ?? "" };
 		const local = { deviceId: context.deviceId, scopeId, key };
-		if (refusals(spaceDecision(context.db, local), PUSHED_TODAY).length > 0)
+		if (sendingRefusals(spaceDecision(context.db, local), "push").length > 0)
 			throw new Error("this device's access ended during push");
 	}
 }

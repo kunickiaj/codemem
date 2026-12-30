@@ -223,3 +223,21 @@ export function refusals(
 	if (decision.answer !== "deny") return [];
 	return decision.reasons.filter((reason) => !accepted.includes(reason));
 }
+
+/**
+ * What sending accepts of the shared decision's refusals. Every sender accepts a Space whose kind of
+ * manager this version doesn't know. A push, and the choice of a relay path, also go on when this
+ * device left the Space: `decideSend` drops its content there, and a removal must still get out.
+ */
+const ACCEPTED_WHEN_SENDING: Record<"read" | "push", readonly DeliveryDenial[]> = {
+	read: ["unknown_authority"],
+	push: ["unknown_authority", "left_here"],
+};
+
+/** Why this device may not send in the Space: in answer to a peer's `read`, or as its own `push`. */
+export function sendingRefusals(
+	decision: DeliveryDecision,
+	sending: "read" | "push",
+): readonly DeliveryDenial[] {
+	return refusals(decision, ACCEPTED_WHEN_SENDING[sending]);
+}

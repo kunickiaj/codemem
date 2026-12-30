@@ -34,6 +34,8 @@ type SpacesPanelProps = {
 export type SpaceAccessActions = {
 	spaces: readonly ManagedSpace[];
 	onChange: (space: ManagedSpace) => void;
+	/** Shares several of them with a Team. Missing when there is only one. */
+	onShareSeveral?: () => void;
 };
 
 const CHIP_LIMIT = 8;
@@ -226,6 +228,11 @@ export function SpacesPanel(props: SpacesPanelProps) {
 			<div className="recipient-policy-sharing-header">
 				<h2 id={headingId}>Spaces</h2>
 				<p className="small">Each Space's devices receive the shared memories of its Projects.</p>
+				{props.access?.onShareSeveral ? (
+					<button className="settings-button" onClick={props.access.onShareSeveral} type="button">
+						Share Spaces with a Team
+					</button>
+				) : null}
 			</div>
 			<SpacesContent {...props} />
 		</section>

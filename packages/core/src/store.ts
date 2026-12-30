@@ -170,6 +170,7 @@ import { sourceTokens, stillReadable } from "./source-tokens.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
+	effectiveSyncProjectFilters,
 	recordForgottenMemoryTombstone,
 	recordReplicationOp,
 	syncCopyAllowedByFilters,
@@ -344,21 +345,6 @@ function memoryCreatedAt(requested: string | undefined, now: string): string {
 		throw new Error("invalid memory event time");
 	}
 	return new Date(occurredAt).toISOString();
-}
-
-function parseJsonList(value: unknown): string[] {
-	if (typeof value !== "string" || !value.trim()) return [];
-	try {
-		const parsed = JSON.parse(value);
-		return Array.isArray(parsed)
-			? parsed
-					.filter((item): item is string => typeof item === "string")
-					.map((item) => item.trim())
-					.filter(Boolean)
-			: [];
-	} catch {
-		return [];
-	}
 }
 
 function projectBasename(value: string | null | undefined): string {
@@ -3958,31 +3944,6 @@ export class MemoryStore {
 			}));
 	}
 
-	private effectiveSyncProjectFilters(peerDeviceId?: string | null): {
-		include: string[];
-		exclude: string[];
-	} {
-		const config = readCodememConfigFile();
-		let include = parseJsonList(JSON.stringify(config.sync_projects_include ?? []));
-		let exclude = parseJsonList(JSON.stringify(config.sync_projects_exclude ?? []));
-		if (peerDeviceId) {
-			const row = this.d
-				.select({
-					projects_include_json: schema.syncPeers.projects_include_json,
-					projects_exclude_json: schema.syncPeers.projects_exclude_json,
-				})
-				.from(schema.syncPeers)
-				.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))
-				.limit(1)
-				.get();
-			if (row) {
-				if (row.projects_include_json != null) include = parseJsonList(row.projects_include_json);
-				if (row.projects_exclude_json != null) exclude = parseJsonList(row.projects_exclude_json);
-			}
-		}
-		return { include, exclude };
-	}
-
 	sharingReviewSummary(project?: string | null): Record<string, unknown>[] {
 		const selectedProject = cleanStr(project);
 		const claimedPeers = this.sameActorPeerIds();
@@ -4038,7 +3999,7 @@ export class MemoryStore {
 			const actorId = String(row.actor_id ?? "").trim();
 			if (!peerDeviceId || !actorId || actorId === this.actorId) continue;
 			if (selectedProject && !showsUnderProject(row, selectedProject)) continue;
-			const filters = this.effectiveSyncProjectFilters(peerDeviceId);
+			const filters = effectiveSyncProjectFilters(this.db, peerDeviceId);
 			if (!syncCopyAllowedByFilters(row, filters)) continue;
 			const current = byPeer.get(peerDeviceId) ?? {
 				peer_device_id: peerDeviceId,

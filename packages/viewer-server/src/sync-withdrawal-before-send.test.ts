@@ -1,5 +1,6 @@
 import { dirname, join } from "node:path";
 import { fingerprintPublicKey, type MemoryStore } from "@codemem/core";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "../../core/src/coordinator-api.js";
 import { setupStore } from "../../core/src/coordinator-auth-store-test-fixtures.js";
@@ -235,3 +236,67 @@ describe.each(channels)("a prepared $page page over $mode", ({ mode, page }) => 
 		expect(memories(f.client, "Other")).toEqual([]);
 	});
 });
+
+/** What a person or another codemem process can do to a memory while its page waits to go out. */
+const memoryChanges = {
+	"it is forgotten": (f: Fixture) => {
+		const id = f.remote.store.db.prepare("SELECT MAX(id) FROM memory_items WHERE scope_id = ?");
+		f.remote.store.forget(id.pluck().get(SPACES.Alpha) as number);
+	},
+	"another process turns it private": (f: Fixture) =>
+		elsewhere(f, "UPDATE memory_items SET visibility = 'private' WHERE scope_id = 'space-alpha'"),
+	"another process excludes its Project for this device": (f: Fixture) =>
+		elsewhere(f, `UPDATE sync_peers SET projects_exclude_json = '["Alpha"]'`),
+};
+
+function elsewhere(f: Fixture, sql: string) {
+	const db = new Database(f.remote.store.dbPath);
+	try {
+		expect(db.prepare(sql).run().changes).toBeGreaterThan(0);
+	} finally {
+		db.close();
+	}
+}
+
+describe.each(MODES)("a memory in prepared changes over %s", (mode) => {
+	it.each(Object.keys(memoryChanges) as (keyof typeof memoryChanges)[])(
+		"does not go out once %s, and the next pull goes on",
+		async (change) => {
+			const f = await readyToPull({ mode, page: "/v1/ops" });
+			const before = alphaProgress(f);
+			const replies = observePageReplies(alphaPage("/v1/ops"));
+			const prepared = afterPagePrepared(f, "/v1/ops", async () => memoryChanges[change](f));
+
+			const result = await pull(f, "Alpha");
+			f.control.afterDispatch = undefined;
+
+			expect(prepared).toEqual([expect.stringContaining("Alpha memory")]);
+			expect(replies).toEqual([[503, { error: "transfer_paused" }]]);
+			expect(result).toMatchObject({ ok: false, opsIn: 0 });
+			expect(alphaProgress(f)).toEqual(before);
+			expect(await pull(f, "Alpha")).toMatchObject({ ok: true });
+			expect(memories(f.client, "Alpha")).not.toContain("Alpha memory");
+		},
+	);
+});
+
+it.each(MODES)(
+	"a deletion still arrives over %s when its Project is excluded while its page waits",
+	async (mode) => {
+		const f = await readyToPull({ mode, page: "/v1/snapshot" });
+		expect(await pull(f, "Alpha")).toMatchObject({ ok: true });
+		expect(memories(f.client, "Alpha")).toEqual(["Alpha memory"]);
+		const before = alphaProgress(f);
+		memoryChanges["it is forgotten"](f);
+		capture(f.remote.store, "Alpha");
+		const exclude = memoryChanges["another process excludes its Project for this device"];
+		const prepared = afterPagePrepared(f, "/v1/ops", async () => exclude(f));
+
+		expect(await pull(f, "Alpha")).toMatchObject({ ok: true, opsIn: 1 });
+
+		expect(prepared).toEqual([expect.stringContaining("Alpha memory")]);
+		const stored = "SELECT active FROM memory_items WHERE scope_id = 'space-alpha'";
+		expect(f.client.db.prepare(stored).pluck().all()).toEqual([0]);
+		expect(alphaProgress(f)).toEqual(before);
+	},
+);

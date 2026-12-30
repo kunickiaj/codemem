@@ -375,6 +375,28 @@ Run it on an enrolled device that has the admin secret.
   would get access. No option skips that.
 - With `--json`, or without a terminal, it only shows the preview.
 
+Use `codemem coordinator team share <team> <scope-id...>` to share several Spaces with
+a Team in one step. It works when the coordinator manages access, on an enrolled device
+that has the admin secret.
+
+- The command shows for each Space who gets access and which Projects are in it, asks
+  once, and then saves one Space after another. Each Space is saved only as you reviewed
+  it.
+- A device that has direct access and that the Team covers keeps the Space through the
+  Team. If you stop sharing the Space with the Team later, it loses access, unless
+  another Team or person of the Space covers it. To keep its direct access as well,
+  share that Space alone, with `domain access`, `--add-team` and `--add-device`.
+- A Space in which a device would lose access is not included. The command names the
+  `domain access` command that shares it alone. A Space is also not included while a device
+  needs a review in its Team, this device refuses a device that would get access, or the
+  coordinator's records don't allow the change. The other Spaces can still be saved.
+- When a Space can't be saved, for example because somebody changed it after the
+  preview, the command stops. It lists which Spaces are saved, not saved and not started,
+  and those for which the coordinator didn't answer. Run the same command again to
+  review and share the rest. It skips Spaces that are already shared with the Team.
+- It exits with 1 when a Space is not included or couldn't be saved.
+- With `--json`, or without a terminal, it only shows the preview.
+
 Use `codemem coordinator domain give-back <group> <scope-id>` to see which enrolled
 devices lost a Space, and when and how. It saves nothing. With device IDs after the
 Space, it does the same as `domain access` with `--add-device` for each of them.

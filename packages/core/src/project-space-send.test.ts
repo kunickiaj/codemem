@@ -60,6 +60,7 @@ import {
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsSince,
 	opsStillSendableToPeer,
+	prepareReply,
 	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
@@ -999,6 +1000,18 @@ describe("how long a records confirmation decides sends", () => {
 		expect(sendable([op], held)).toEqual([]);
 		expect(held).toEqual([op.op_id]);
 		expect(() => snapshotKeys()).toThrow(TransferPausedError);
+	});
+
+	it("holds a reply that was ready when the confirmation ran out", async () => {
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+		const op = memory("key:waiting", { project: "garden", origin: AUTHOR });
+		await recordProjects(RECORDS);
+		const reply = prepareReply(db, { peerDeviceId: PEER, localDeviceId: LOCAL });
+		reply.carries({ ops: [op], options: {} });
+		vi.setSystemTime(Date.now() + 5 * 60_000);
+		expect(reply.revision()).toBeNull();
+		vi.setSystemTime(Date.now() + 2 * 60_000);
+		expect(reply.revision()).toBe("hold");
 	});
 
 	it("follows the configured sync interval", async () => {

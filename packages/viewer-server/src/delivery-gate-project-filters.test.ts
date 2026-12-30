@@ -3,10 +3,8 @@
  *
  * This device's own settings hold filters for every pairing, and a pairing can hold its own.
  * Sync resolves them to decide what is sent, the Sharing review to say what will be sent, and
- * the device's settings to show its filter. Each has its own reader. These tests ask all three
- * about the same filters, disagreements included, so moving them onto one reader shows every
- * answer that would change. The reader that checks a second inviter is pinned beside the rest
- * of its tests, in `share-provisioning.test.ts`.
+ * the device's settings to show its filter. All three must give the same answer. The check of a
+ * second inviter reads the same filters and is tested in `share-provisioning.test.ts`.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,48 +96,44 @@ type Allowed = readonly string[];
 const allowedBy = (allows: (project: string) => boolean): Allowed => PROJECTS.filter(allows);
 
 describe("the Projects a paired device may get", () => {
-	it.each<[string, Filters, { sync: Allowed; review: Allowed; settings: Allowed }]>([
-		["no filter is set", {}, { sync: PROJECTS, review: PROJECTS, settings: PROJECTS }],
-		[
-			"the device's settings allow one Project",
-			{ device: { include: ["garden"] } },
-			{ sync: ["garden"], review: ["garden"], settings: ["garden"] },
-		],
+	it.each<[string, Filters, Allowed]>([
+		["no filter is set", {}, PROJECTS],
+		["the device's settings allow one Project", { device: { include: ["garden"] } }, ["garden"]],
 		[
 			"the pairing sets both lists",
 			{ device: { exclude: ["garden"] }, pairing: { include: GARDEN, exclude: "[]" } },
-			{ sync: ["garden"], review: ["garden"], settings: ["garden"] },
+			["garden"],
 		],
 		// For sync, one list on the pairing replaces both of the device's lists.
 		[
 			"the pairing sets only its allowed Projects",
 			{ device: { exclude: ["garden"] }, pairing: { include: GARDEN } },
-			{ sync: ["garden"], review: [], settings: ["garden"] },
+			["garden"],
 		],
 		[
 			"the pairing sets only its blocked Projects",
 			{ device: { include: ["garden"] }, pairing: { exclude: GARDEN } },
-			{ sync: ["orchard"], review: [], settings: ["orchard"] },
+			["orchard"],
 		],
 		[
 			"the environment replaces the device's settings",
 			{ device: { include: ["garden"] }, environment: { include: "orchard" } },
-			{ sync: ["orchard"], review: ["garden"], settings: ["orchard"] },
+			["orchard"],
 		],
 		[
 			"an empty environment variable clears the device's settings",
 			{ device: { include: ["garden"] }, environment: { include: "" } },
-			{ sync: PROJECTS, review: ["garden"], settings: ["garden"] },
+			PROJECTS,
 		],
 		[
 			"the pairing blocks one Project and the environment another",
 			{ environment: { exclude: "garden" }, pairing: { exclude: ORCHARD } },
-			{ sync: ["garden"], review: ["garden"], settings: ["garden"] },
+			["garden"],
 		],
 		[
 			"the pairing's list cannot be read",
 			{ device: { include: ["garden"] }, pairing: { include: "not a list" } },
-			{ sync: PROJECTS, review: PROJECTS, settings: PROJECTS },
+			PROJECTS,
 		],
 	])("when %s", async (_label, filters, expected) => {
 		arrange(filters);
@@ -149,7 +143,7 @@ describe("the Projects a paired device may get", () => {
 			sync: allowedBy(syncAllows),
 			review: allowedBy(reviewIncludes),
 			settings: allowedBy(shown),
-		}).toEqual(expected);
+		}).toEqual({ sync: expected, review: expected, settings: expected });
 	});
 });
 
