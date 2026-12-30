@@ -623,7 +623,7 @@ describe("D1CoordinatorStore", () => {
 		}
 	});
 
-	it("reports success without a second audit row when another revoke commits first", async () => {
+	it("keeps its own record, and ends access once, when another revoke commits first", async () => {
 		const { db, cleanup } = setupStore();
 		const normalStore = new D1CoordinatorStore(new SqliteD1Database(db));
 		const racingStore = new D1CoordinatorStore(new RacingRevokeBatchD1Database(db));
@@ -656,15 +656,14 @@ describe("D1CoordinatorStore", () => {
 			).resolves.toBe(true);
 			vi.useRealTimers();
 
-			expect(await normalStore.listScopeMemberships("scope-acme", true)).toEqual([
-				expect.objectContaining({
-					device_id: "device-a",
-					status: "revoked",
-					membership_epoch: 1,
-				}),
+			expect(await normalStore.listScopeMemberships("scope-acme", true)).toMatchObject([
+				{ device_id: "device-a", status: "revoked", membership_epoch: 1 },
 			]);
-			expect(await normalStore.listScopeMembershipAuditEvents({ scopeId: "scope-acme" })).toEqual([
-				expect.objectContaining({ action: "grant", device_id: "device-a" }),
+			expect(
+				await normalStore.listScopeMembershipAuditEvents({ scopeId: "scope-acme" }),
+			).toMatchObject([
+				{ action: "grant", device_id: "device-a" },
+				{ action: "revoke", effect_id: "d1:race:revoke", status: "revoked", membership_epoch: 1 },
 			]);
 		} finally {
 			vi.useRealTimers();
