@@ -7,6 +7,8 @@ export interface RefusedAccessReport {
 		device: string;
 		space: string;
 		why: string;
+		/** The Team or person that gives the access, and what else the command ends. */
+		through?: string | null;
 		command: string | null;
 		/** Said instead of a command that can't be shown. */
 		instead?: string | null;

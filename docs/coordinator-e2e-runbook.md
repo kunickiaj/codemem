@@ -189,7 +189,8 @@ Share the encoded invitation with the teammate device.
 ## 4. Join from the teammate device
 
 On the teammate device, paste the invitation in the viewer under **Sharing**, review the Projects
-it shares, and accept it. Team invitations must be accepted in the viewer.
+it shares, and accept it. To accept in a terminal instead, see
+[Review and accept recipient invitations](user-guide.md#review-and-accept-recipient-invitations).
 
 Expected result:
 
@@ -233,7 +234,7 @@ discovered device again once the row refreshes.
 
 ## 7. Confirm Project delivery
 
-For the normal teammate workflow, assign Projects to a Team and invite the teammate in **Sharing**, then inspect **Devices** and **Health**. **Share exact Projects** is [paused in 0.52](user-guide.md#share-exact-projects). Check that:
+For the normal teammate workflow, assign Projects to a Team and invite the teammate in **Sharing**, then inspect **Devices** and **Health**. **Share exact Projects** is [paused](user-guide.md#share-exact-projects). Check that:
 
 - the device has an owning **Identity**
 - Projects shared directly appear in **Devices** under **Direct Projects**

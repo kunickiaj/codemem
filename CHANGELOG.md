@@ -2,22 +2,42 @@
 
 ## [Unreleased]
 
+## [0.55.1] - 2026-12-30
+
+This release sends a coordinator admin secret only to the coordinator it belongs to, and checks this device's sharing records before an admin action gives a device access. The Viewer is also faster on small computers.
+
+### Upgrading
+
+- **Order:** update the coordinator first, then every device that has its admin secret, then the other devices. For Cloudflare deployments, deploy the Worker. There is no new D1 migration after `0067`. For a self-hosted coordinator, update codemem and restart it.
+- **From 0.55.0:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The database doesn't change, so you can go back to 0.55.0. From an older version, also follow the upgrade steps of 0.55.0 below.
+- **Coordinator admin secret:** if `CODEMEM_SYNC_COORDINATOR_URL` names another address than the one saved with your secret, or you saved a secret without an address, see the first entry under **Changed**.
+
 ### Fixed
 
+- **Coordinator sign-in:** a device no longer finishes connecting its account if its enrollment was turned off, or its Team archived, while the last step was being saved. Deploy the Worker for this.
 - An admin device with its coordinator admin secret only in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` now notices when its group is adopted, and checks for devices that still have access after a removal. Before, the service did both only with a secret in the config. `codemem sync doctor` now also says when it didn't send the secret, and why.
 - **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
 - **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
 - **Coordinator setup in Devices:** a device that has a coordinator URL and group no longer shows **Complete coordinator setup** because it doesn't have the admin secret.
 - **Spaces in Sharing:** the list now updates about every 30 seconds while the page is open. After a failed read it keeps the last list and tries again with the next refresh. Before, it showed **Could not load Spaces.** until you clicked **Retry** or reloaded the page.
+- **Viewer on a small computer:** reading the Project list and the sharing review uses less CPU, because the Viewer keeps the thread that reads them for 30 seconds instead of starting a new one each time. The rest of the Viewer no longer waits while it counts the memories in each Space.
+- **Devices that still have access after a removal or exclusion:** `codemem sync doctor` and **Devices** now name the Team or person that gives the access, and show the command that ends it. Before, the command could leave the access in place. The preview of `codemem coordinator domain access` now names the coordinator, and says why when removing a device ends no access.
+- A device that loses a Space and later gets it back now reads that Space again from all of its peers. Before, it could miss memories whose author had left the Space in the meantime.
+- **Adopting a group** now notices a removal that was recorded after the preview by a Team that isn't connected to the group. It saves nothing and asks you to run the command again. Update the coordinator for this to work.
+- `codemem service start` now names the version of a Viewer that is already running. When it differs from the command's own version, for example after an app with an older codemem started its service during an upgrade, it recommends `codemem service restart`. It doesn't stop or replace the running Viewer.
 
 ### Changed
 
-- `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
 - Codemem now sends a coordinator admin secret only to the address it belongs to, for the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with `--remote-url`. An existing setup keeps working: the secret is recorded for the saved address. A secret typed with `--admin-secret` isn't checked. See the [deployment guide](docs/coordinator-deployment.md).
   - A saved secret goes only to the saved `sync_coordinator_url`. A secret from the environment goes to `CODEMEM_SYNC_COORDINATOR_URL` when that is set, and otherwise to the saved address. If `CODEMEM_SYNC_COORDINATOR_URL` names another address than the one saved with your secret, set `sync_coordinator_url` to it.
   - A saved secret with no saved address isn't sent. Set `sync_coordinator_url` in the config.
   - After accepting an invitation to a new address, run `codemem sync connect <address>` before using an admin secret with it. An address accepted by invitation before this version can't be told apart.
   - If your coordinator moves and keeps its secret, remove `sync_coordinator_admin_secret_bindings` from the config.
+- **A direct grant of a Space to a device checks this device's sharing records too,** in the CLI and Viewer. If they keep the device out of that Space, nothing is saved and the message says why.
+- **Turning a device on, approving a join request, enrolling a device, making a Space active and unarchiving a group now check this device's sharing records first.** If they exclude a device that would get access back, nothing is saved. The message names the device and the Space and says what to do next. A device without sharing records says that it couldn't check. Before you unarchive a group from a device that has sharing records, update the coordinator (for Cloudflare deployments, deploy the Worker).
+- **You can remove a device's access to a Space while its group is archived.** `codemem coordinator domain revoke` now works there on an updated coordinator (for Cloudflare deployments, deploy the Worker). Use it to clear a refusal before you unarchive the group. The removal is permanent.
+- `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
+- **Review account ownership** on a device without the coordinator admin secret now shows only the details to send your coordinator operator, with a **Copy support request** button. The operator reply box is under **Enter an operator reply**.
 
 ## [0.55.0] - 2026-12-29
 

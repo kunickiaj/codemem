@@ -13,6 +13,7 @@ import {
 	type SpaceAccessReview,
 	type SpaceAudienceView,
 	saveSpaceAccess,
+	shownCoordinatorUrl,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -32,6 +33,7 @@ import {
 } from "./coordinator-export-refusals.js";
 import {
 	KEEP_WITH_ADD_DEVICE,
+	keptAccessLines,
 	LOCAL_CHECK,
 	NEW_DEVICE_OF_PERSON,
 	PROJECTS_UNCHECKED,
@@ -326,7 +328,10 @@ async function changeAccess(
 	const [review] = reviewed.spaces;
 	if (!review) return;
 	if (options.json) return console.log(JSON.stringify(reviewJson(review, reviewed), null, 2));
-	showReview(review, reviewed, await readAccessNames(groupId, options));
+	const names = await readAccessNames(groupId, options);
+	console.log(`Coordinator: ${shownCoordinatorUrl(context.target.remoteUrl)}`);
+	showReview(review, reviewed, names);
+	for (const line of keptAccessLines(review, options.removeDevice ?? [], names)) console.log(line);
 	for (const advice of adviceFor(request, review)) note(advice);
 	requireSavable(review);
 	// The preview goes to stdout. The admin has to see it to confirm the change.

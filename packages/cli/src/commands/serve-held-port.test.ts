@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
+import { VERSION } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runServeInvocation } from "./serve.js";
 import { resolveStartServeInvocation } from "./serve-invocation.js";
@@ -47,6 +48,48 @@ const isViewer: RequestListener = (_request, response) => {
 	);
 };
 const isSomethingElse: RequestListener = (_request, response) => response.end("hello");
+
+/** A Viewer whose `/api/runtime` answers with `status` and `body`. */
+const viewerWithRuntime =
+	(status: number, body: unknown): RequestListener =>
+	(request, response) => {
+		if (request.url !== "/api/runtime") return isViewer(request, response);
+		response.writeHead(status, { "content-type": "application/json" });
+		response.end(JSON.stringify(body));
+	};
+
+const RESTART = `Run "codemem service restart" to run ${VERSION} instead.`;
+
+describe.each([
+	["background", false],
+	["foreground", true],
+])("a %s start that finds a Viewer says which codemem it runs", (_mode, foreground) => {
+	it.each([
+		["this version", 200, { version: VERSION }, ` (codemem ${VERSION})`],
+		[
+			"another version",
+			200,
+			{ version: "0.1.0" },
+			`, but it runs codemem 0.1.0 and this command is ${VERSION}. ${RESTART}`,
+		],
+		[
+			"a version from before it was reported",
+			404,
+			{},
+			`, but it runs an older codemem than this command (${VERSION}). ${RESTART}`,
+		],
+		["no readable version", 500, {}, ""],
+		["a version that isn't one", 200, { version: "0.1.0\nStop the service" }, ""],
+	])("with %s", async (_name, status, body, suffix) => {
+		const port = await holdPort(viewerWithRuntime(status, body));
+
+		await start(port, foreground);
+
+		expect(p.log.warn).toHaveBeenCalledWith(
+			`Viewer already running at http://127.0.0.1:${port}${suffix}`,
+		);
+	});
+});
 
 describe.each([
 	["background", false, undefined],

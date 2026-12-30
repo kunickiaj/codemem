@@ -117,6 +117,36 @@ function ownEntryLines(review: SpaceAccessReview, names: AccessNames): string[] 
 	];
 }
 
+/** Why taking out these devices' own entries ends no access, and what does. */
+export function keptAccessLines(
+	{ edit, preview }: SpaceAccessReview,
+	removeDeviceIds: readonly string[],
+	names: AccessNames,
+): string[] {
+	const staying = removeDeviceIds.filter((deviceId) => !preview.loses.includes(deviceId));
+	const [kept, without] = [true, false].map((hasAccess) =>
+		staying
+			.filter((deviceId) => preview.unchanged.includes(deviceId) === hasAccess)
+			.map((deviceId) => nameWithId(names.devices, deviceId)),
+	) as [string[], string[]];
+	const shared = edit.entries.flatMap((entry) => {
+		if (entry.kind === "device") return [];
+		if (entry.kind === "team") return `Team ${nameWithId(names.teams, entry.teamId)}`;
+		return `person ${nameWithId(names.people, entry.identityId)}`;
+	});
+	return [
+		...section("Has no access now, so only its direct access entry is removed:", without),
+		...section("Keeps access, because the Space is also shared with a Team or its owner:", kept),
+		...(kept.length > 0
+			? [
+					...section("The Space is shared with:", shared),
+					"To end access through a Team, run: codemem coordinator team exclude <team> <device>",
+					"To end access through its owner, add: --remove-person <person>",
+				]
+			: []),
+	];
+}
+
 /** What a change to one Space does. */
 export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): string {
 	const { preview, refusedHere } = review;

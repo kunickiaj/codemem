@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
-import { connect } from "@codemem/core";
+import { checkAdoptedRefusedAccess, connect, rememberAdoptedCoordinatorGroup } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
@@ -424,3 +424,107 @@ it.each([
 	expect(await access(...options)).toContain(message);
 	expect(process.exitCode).toBe(2);
 });
+
+const shareWithAda = async () => {
+	giveOwner(coordinator, "laptop", ADA);
+	coordinator.db
+		.prepare(
+			"INSERT INTO coordinator_space_audience_entries VALUES ('space-a', 'identity', ?, NULL, NULL)",
+		)
+		.run(ADA);
+};
+const shareWithTeamOfAda = async () => {
+	addTeam(coordinator, { ...team, deviceId: "laptop", scopeIds: ["space-a"] });
+	await teamOfAda("person_all_devices");
+};
+
+it.each([
+	["a Team", shareWithTeamOfAda, "Team team-a"],
+	["its owner", shareWithAda, `person ${ADA}`],
+])("says why a device keeps access through %s, and what ends it", async (_who, share, source) => {
+	await share();
+
+	const text = await access("--remove-device", "laptop");
+
+	expect(text).toContain("No access changes.");
+	expect(text).toContain(
+		`Keeps access, because the Space is also shared with a Team or its owner:\n  laptop\nThe Space is shared with:\n  ${source}\n`,
+	);
+	expect(text).toContain("codemem coordinator team exclude <team> <device>");
+	expect(text).toContain("--remove-person <person>");
+	expect(members()).toEqual(["laptop"]);
+});
+
+it("says that a device had no access before its entry was removed", async () => {
+	setTerminal(false);
+	coordinator.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'laptop'");
+	coordinator.db.exec("UPDATE coordinator_scope_memberships SET status = 'revoked'");
+
+	const text = await access("--remove-device", "laptop");
+
+	expect(text).toContain(
+		"Has no access now, so only its direct access entry is removed:\n  laptop",
+	);
+	expect(text).not.toContain("Keeps access");
+});
+
+it("explains nothing when removing the device ends its access", async () => {
+	expect(await access("--remove-device", "laptop")).not.toMatch(/Keeps access|Has no access now/);
+	expect(members()).toEqual([]);
+});
+
+it("names the coordinator before it asks to save", async () => {
+	const { remoteUrl, adminSecret } = coordinator.target;
+	mocks.readConfig.mockReturnValue({
+		sync_coordinator_url: `${remoteUrl}/`,
+		sync_coordinator_admin_secret: adminSecret,
+	});
+	mocks.confirm.mockImplementation(async () => {
+		expect(messages[0]).toBe(`Coordinator: ${remoteUrl}`);
+		return true;
+	});
+
+	await access("--add-device", "phone");
+
+	expect(mocks.confirm).toHaveBeenCalled();
+});
+
+/** Runs the command that the refused-access list prints for the laptop, and saves. */
+async function runListed() {
+	const { target } = coordinator;
+	const db = connect(target.device.dbPath);
+	rememberAdoptedCoordinatorGroup(db, { coordinatorUrl: target.remoteUrl, groupId: "group-a" });
+	db.prepare(
+		`INSERT INTO recipient_policy_deny_overlays(canonical_project_identity, scope_id, device_id,
+		 generation, reason_code, created_at, updated_at)
+		 VALUES ('https://git.example.test/acme/api.git', 'space-a', 'laptop', 1, 'pending_revoke', 'then', 'then')`,
+	).run();
+	vi.stubEnv("CODEMEM_KEYS_DIR", target.device.keysDir);
+	const { entries } = await checkAdoptedRefusedAccess(db, {
+		syncCoordinatorUrl: target.remoteUrl,
+		syncCoordinatorAdminSecret: target.adminSecret,
+	});
+	db.close();
+	const words = entries[0]?.command?.split(" ").slice(2) ?? [];
+	await buildCoordinatorCommand().parseAsync(
+		[...words, "--db-path", target.device.dbPath, "--keys-dir", target.device.keysDir ?? ""],
+		{ from: "user" },
+	);
+	return words.join(" ");
+}
+
+it.each([
+	["a Team", shareWithTeamOfAda, "team exclude team-a laptop"],
+	["its owner", shareWithAda, `--remove-person ${ADA} --remove-device laptop`],
+	["direct access only", async () => {}, "--remove-device laptop"],
+])(
+	"ends access through %s with the command from the refused-access list",
+	async (_who, share, command) => {
+		await share();
+		expect(members()).toEqual(["laptop"]);
+
+		expect(await runListed()).toContain(command);
+
+		expect(members()).toEqual([]);
+	},
+);
