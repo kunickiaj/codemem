@@ -47,8 +47,8 @@ export type RefusedAccessReport =
 	| ({
 			readonly state: "checked";
 			readonly checkedAt: string;
-			/** The service checked, and whoever asks now has no admin secret to act on it. */
-			readonly byServiceOnly?: true;
+			/** An earlier check, shown where there is no admin secret to check or act with. */
+			readonly withoutSecret?: true;
 	  } & RefusedAccessCheck);
 
 export interface RefusedAccessSource {
@@ -71,10 +71,9 @@ interface Stored extends RefusedAccessCheck {
 type Covered = Pick<Stored, "coordinatorUrl" | "groups">;
 
 /** What a check has to cover now. After a change of address or groups, an older one doesn't count. */
-function covering(db: Database, config: CoordinatorSyncConfig): Covered {
+function covering(config: CoordinatorSyncConfig, adopted: readonly string[]): Covered {
 	const { syncCoordinatorUrl: coordinatorUrl, syncCoordinatorGroups } = config;
 	const configured = [...new Set(syncCoordinatorGroups)].sort();
-	const adopted = adoptedCoordinatorGroupIds(db, coordinatorUrl);
 	return { coordinatorUrl, groups: JSON.stringify({ configured, adopted }) };
 }
 
@@ -115,11 +114,11 @@ export function readRefusedAccessReport(source: RefusedAccessSource): RefusedAcc
 	const config = readCoordinatorSyncConfig(source.config);
 	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = config;
 	if (!url) return { state: "no_adopted_group" };
-	const stored = readStored(source.dbPath, covering(source.db, config));
+	const adopted = adoptedCoordinatorGroupIds(source.db, url);
+	const stored = readStored(source.dbPath, covering(config, adopted));
 	// A group whose state couldn't be read may be adopted, so the check says that it's incomplete.
 	const mayBeAdopted = secret !== "" && stored !== null && stored.uncheckedGroups.length > 0;
-	if (!mayBeAdopted && adoptedCoordinatorGroupIds(source.db, url).length === 0)
-		return { state: "no_adopted_group" };
+	if (!mayBeAdopted && adopted.length === 0) return { state: "no_adopted_group" };
 	if (stored) {
 		const { checkedAt, entries, uncheckedGroups } = stored;
 		return { state: "checked", checkedAt, entries, uncheckedGroups };
@@ -133,17 +132,17 @@ function isYoungerThan(limitMs: number, checkedAt: string, now: Date): boolean {
 	return age >= 0 && age < limitMs;
 }
 
-/** Without the secret, only a running service that has it can have checked. */
-function checkedByService(source: RefusedAccessSource): RefusedAccessReport {
+/** Without the secret, a recent check by the service or another command is all there is. */
+function checkedElsewhere(source: RefusedAccessSource): RefusedAccessReport {
 	const known = readRefusedAccessReport(source);
 	if (known.state !== "checked") return known;
 	const isRecent = isYoungerThan(KEPT_BY_SERVICE_MS, known.checkedAt, source.now ?? new Date());
-	return isRecent ? { ...known, byServiceOnly: true } : { state: "no_admin_secret" };
+	return isRecent ? { ...known, withoutSecret: true } : { state: "no_admin_secret" };
 }
 
 /**
- * Why the secret may not go to the address, by the rule that every request follows. The reads below
- * turn a refused request into a group that wasn't checked, which wouldn't say why.
+ * Why the secret may not go to the address, by the rule that every request follows. The check turns
+ * a refused request into a group that wasn't checked, which wouldn't say why.
  */
 function whyNotSent(url: string, secret: string): RefusedAccessReport | null {
 	try {
@@ -161,15 +160,18 @@ export async function checkAndKeepRefusedAccess(
 ): Promise<RefusedAccessReport> {
 	const asked = readCoordinatorSyncConfig(source.config);
 	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = asked;
-	if (!url || !secret) return checkedByService(source);
-	const refused = whyNotSent(url, secret);
-	if (refused) return refused;
+	if (!url || !secret) return checkedElsewhere(source);
 	const isAdopted = () => adoptedCoordinatorGroupIds(source.db, url).length > 0;
 	// The time the question was asked, not the time the answer came.
 	const checkedAt = (source.now ?? new Date()).toISOString();
-	const check = await checkAdoptedRefusedAccess(source.db, asked);
+	if (asked.syncCoordinatorGroups.length === 0 && !isAdopted())
+		return { state: "no_adopted_group" };
+	const { adoptedGroups, ...check } = await checkAdoptedRefusedAccess(source.db, asked);
+	// Asked afterwards, so that a refusal that began during the check is named too.
+	const refused = whyNotSent(url, secret);
+	if (refused) return refused;
 	try {
-		store(source.dbPath, { ...covering(source.db, asked), checkedAt, ...check });
+		store(source.dbPath, { ...covering(asked, adoptedGroups), checkedAt, ...check });
 	} catch {
 		// The answer is still good when it can't be kept.
 	}

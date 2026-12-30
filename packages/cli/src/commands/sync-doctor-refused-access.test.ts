@@ -66,13 +66,13 @@ it("says why the admin secret wasn't sent, instead of nothing", () => {
 	});
 });
 
-it("says that the commands need the admin secret when only the service has it", () => {
+it("says that the commands need the admin secret when it shows an earlier check without one", () => {
 	const log = vi.spyOn(console, "log").mockImplementation(() => {});
 	const hint =
-		"  The codemem service made this check. To run these commands here, set CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET first.";
+		"  This is an earlier check. To run these commands here, set CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET first.";
 
 	printRefusedAccess(report("codemem x"), {});
 	expect(log).not.toHaveBeenCalledWith(hint);
-	printRefusedAccess({ ...report("codemem x"), byServiceOnly: true } as RefusedAccessReport, {});
+	printRefusedAccess({ ...report("codemem x"), withoutSecret: true } as RefusedAccessReport, {});
 	expect(log).toHaveBeenLastCalledWith(hint);
 });

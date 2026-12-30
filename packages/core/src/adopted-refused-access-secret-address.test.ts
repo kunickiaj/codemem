@@ -148,7 +148,7 @@ it("uses a kept check only for the configured and adopted groups that it covered
 	const asked = () => checkAndKeepRefusedAccess(source());
 	expect(await asked()).toMatchObject({
 		state: "checked",
-		byServiceOnly: true,
+		withoutSecret: true,
 		entries: [{ deviceId: "laptop" }],
 	});
 
@@ -160,4 +160,54 @@ it("uses a kept check only for the configured and adopted groups that it covered
 	expect(await asked()).toMatchObject({ state: "checked" });
 	rememberAdoptedCoordinatorGroup(db, { coordinatorUrl: url, groupId: "group-c" });
 	expect(await asked()).toEqual({ state: "no_admin_secret" });
+});
+
+it("says why when the address stops being allowed during the check", async () => {
+	const { fetch } = coordinator;
+	recordAdminSecretAddressAtStart();
+	const answer = fetch.getMockImplementation() as (
+		...sent: Parameters<typeof fetch>
+	) => ReturnType<typeof fetch>;
+	for (const allowed of [1, 3, 5]) {
+		save(configured());
+		recordAdminSecretAddressAtStart();
+		fetch.mockClear();
+		fetch.mockImplementation(async (sent, init) => {
+			if (fetch.mock.calls.length === allowed) recordForOtherAddress();
+			return answer(sent, init);
+		});
+		expect(await checkAndKeepRefusedAccess(source())).toMatchObject({ state: "secret_not_sent" });
+	}
+	save(configured());
+	expect(readRefusedAccessReport(source())).toEqual({ state: "not_checked" });
+});
+
+it("records no address for the secret when there is no group to ask about", async () => {
+	save({ sync_coordinator_url: url });
+
+	expect(await checkAndKeepRefusedAccess(source())).toEqual({ state: "no_adopted_group" });
+
+	expect(coordinator.fetch).not.toHaveBeenCalled();
+	expect(readCodememConfigFile()).toEqual({ sync_coordinator_url: url });
+});
+
+it("checks again on the next turn when a group was adopted during the check", async () => {
+	const { fetch } = coordinator;
+	const answer = fetch.getMockImplementation() as (
+		...sent: Parameters<typeof fetch>
+	) => ReturnType<typeof fetch>;
+	fetch.mockImplementation(async (sent, init) => {
+		if (String(sent).endsWith("/members"))
+			rememberAdoptedCoordinatorGroup(db, { coordinatorUrl: url, groupId: "group-c" });
+		return answer(sent, init);
+	});
+	await refreshRefusedAccess(source());
+	expect(readRefusedAccessReport(source())).toEqual({ state: "not_checked" });
+	fetch.mockClear();
+
+	await refreshRefusedAccess(source());
+
+	const asked = fetch.mock.calls.map(([sent]) => String(sent));
+	expect(asked.some((sent) => sent.includes("group-c"))).toBe(true);
+	expect(readRefusedAccessReport(source())).toMatchObject({ uncheckedGroups: ["group-c"] });
 });

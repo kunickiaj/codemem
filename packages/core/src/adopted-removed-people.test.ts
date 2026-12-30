@@ -321,7 +321,10 @@ describe.each(TEAM_KINDS)("after a person was removed from a Team %s", (kind) =>
 		await removeAda();
 		answerTo(part, body, status);
 
-		expect(await check(admins[1] as Database)).toEqual({ entries: [], uncheckedGroups: [GROUP] });
+		expect(await check(admins[1] as Database)).toMatchObject({
+			entries: [],
+			uncheckedGroups: [GROUP],
+		});
 	});
 
 	it.each([

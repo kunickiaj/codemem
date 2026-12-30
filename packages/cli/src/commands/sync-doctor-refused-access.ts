@@ -38,9 +38,9 @@ export function printRefusedAccess(
 	if (summary) console.log(`- ${summary}`);
 	if (report.state !== "checked") return;
 	for (const entry of report.entries) console.log(`  - ${refusedAccessLine(entry)}`);
-	if (report.byServiceOnly && report.entries.length > 0)
+	if (report.withoutSecret && report.entries.length > 0)
 		console.log(
-			"  The codemem service made this check. To run these commands here, set CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET first.",
+			"  This is an earlier check. To run these commands here, set CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET first.",
 		);
 	const given = [...(db || dbPath ? ["--db-path"] : []), ...(config ? ["--config"] : [])];
 	if (given.length > 0 && report.entries.some(({ command }) => command !== null))

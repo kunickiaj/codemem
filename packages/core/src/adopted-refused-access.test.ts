@@ -230,7 +230,7 @@ describe("access that this device refuses in an adopted group", () => {
 		members = [after()];
 		off = turnedOff;
 
-		expect(await check()).toEqual({ entries: [], uncheckedGroups: [] });
+		expect(await check()).toMatchObject({ entries: [], uncheckedGroups: [] });
 	});
 
 	it.each([
@@ -371,7 +371,7 @@ describe("the command for an entry", () => {
 		arrange();
 		removeUnsent();
 
-		expect(await check()).toEqual({ entries: [], uncheckedGroups: [GROUP_ID] });
+		expect(await check()).toMatchObject({ entries: [], uncheckedGroups: [GROUP_ID] });
 	});
 });
 
