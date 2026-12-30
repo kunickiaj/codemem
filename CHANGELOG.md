@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Upgrading
+
+- **Order:** update the coordinator first, then the devices that have its admin secret. For Cloudflare deployments, deploy the Worker. There is no new D1 migration. An updated command or Viewer saves no change to who has access to a Space, and includes nobody in a Team, while the coordinator is older. It asks you to update it.
+- A change that you previewed before the coordinator was updated has to be previewed again.
+
+### Added
+
+- **An admin can give a device a Space again after it lost access,** for example because it was taken out of the Space, left out of a Team, or removed from the group and then rejoined. It works for devices in a group whose coordinator manages access. A device that is blocked, removed, turned off, refused for good or excluded by a Team of the Space still stays out.
+  - Use `codemem coordinator domain access <group> <space> --add-device <device>`, or **Change access** in the Viewer.
+  - Including a device in a Team, or adding a person to one, gives their devices back the Spaces of that Team that they lost. A device that the Team already includes has **Review lost access** in the Viewer.
+  - The preview shows when and how each device lost the Space, whether its person was removed from a Team, and whether its key changed. You confirm once. The device gets the whole Space, including earlier memories. A person who was removed from a Team stays out of it.
+  - Rejoining a group alone still gives no Space.
+- The Cloudflare deployment guide now has steps for [restoring a coordinator backup](docs/cloudflare-coordinator-deployment.md#restore-a-backup). A restore undoes blocks, removals and other decisions made after the backup, so they have to be entered again before other devices connect.
+
+### Changed
+
+- `codemem coordinator domain give-back <group> <space>` now lists every enrolled device that lost the Space, and when and how. With device IDs it does the same as `domain access --add-device`. The command of 0.55.0 saves nothing on an updated coordinator and asks you to update.
+- `codemem coordinator domain access --json` no longer has `becomes_permanent`, because an admin can undo such a loss.
+- The coordinator now records every direct removal of a device's access by an admin, also when the access had already ended.
+
 ## [0.55.1] - 2026-12-30
 
 This release sends a coordinator admin secret only to the coordinator it belongs to, and checks this device's sharing records before an admin action gives a device access. The Viewer is also faster on small computers.

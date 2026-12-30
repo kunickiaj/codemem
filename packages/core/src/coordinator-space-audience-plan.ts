@@ -26,7 +26,6 @@ import {
 	sortedEntries,
 	withinLimits,
 } from "./coordinator-space-audience-read.js";
-import { type EndingReason, endingReads, giveBackEvidence } from "./coordinator-space-endings.js";
 import {
 	type ReturnEvidence,
 	returnEvidence,
@@ -110,18 +109,13 @@ export interface AudiencePlan
 	 * denial for them. Nothing lifts a Space denial, whatever the audience says later.
 	 */
 	readonly deniedForGood: readonly string[];
-	/**
-	 * Devices that lost the Space earlier because of a Team. An admin could still give it back, but
-	 * not once this edit is stored.
-	 */
-	readonly becomesPermanent: readonly LostEarlier[];
 	/** Each Team that the new or the stored audience names, as it is now. The digest covers them. */
 	readonly teams: readonly NamedTeam[];
 	/** Of the gains, those whose person's account has changed. No event would add them. */
 	readonly accountChanged: readonly ChangedAccount[];
 	/**
 	 * This would be the first edit in the group to add a device. An admin device older than 0.53
-	 * could revoke the addition, and a revoked membership can't be granted again.
+	 * could revoke the addition, and then an admin has to add the device back.
 	 */
 	readonly needsUpgradeConfirmation: boolean;
 	/** How long the batch that read the evidence took. A commit reads the same again. */
@@ -143,13 +137,6 @@ export interface NamedTeam {
 				readonly removedIdentityIds: readonly string[];
 		  })
 		| null;
-}
-
-export interface LostEarlier {
-	readonly deviceId: string;
-	readonly reasons: readonly EndingReason[];
-	/** The ending that the edit settles. The digest names it, so a later one needs another review. */
-	readonly effectId: string;
 }
 
 /** The plan, and what a write needs to check that nothing it was worked out from has changed. */
@@ -190,9 +177,9 @@ function editRefusal({ revision, entries, returning = [] }: AudienceEdit): Audie
 	return unique && areReturnNames(returning) ? null : refuse("audience_invalid");
 }
 
-export type OneSpace = AudienceReading & { readonly found: SpaceEvidence };
+type OneSpace = AudienceReading & { readonly found: SpaceEvidence };
 
-export async function readSpace(
+async function readSpace(
 	backend: AudienceReadBackend,
 	{ groupId, scopeId }: SpaceTarget,
 	{ teams, extras }: Pick<AudienceReadTarget, "teams" | "extras">,
@@ -300,18 +287,13 @@ async function planDigest(
 	const lostAccess = plan.lostAccess.map((loss) => Object.values(loss));
 	const accountChanged = plan.accountChanged.map((row) => [row.deviceId, row.identityId]);
 	const text = JSON.stringify([
-		"space-audience-plan-v3",
+		"space-audience-plan-v4",
 		[groupId, scopeId, coordinatorId, revision],
 		entries.map((entry) => Object.values(entryRow(entry))),
 		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood, lostAccess],
 		accountChanged,
 		ownersOf(space, loses),
 		keysAndOwnersOf(space, gains),
-		plan.becomesPermanent.map(({ deviceId, effectId, reasons }) => [
-			deviceId,
-			effectId,
-			reasons.map(({ teamId, reason }) => [teamId, reason]),
-		]),
 		plan.teams.map(teamFacts),
 		...(plan.returning ? [["returning", plan.returning, returnRecords]] : []),
 	]);
@@ -329,7 +311,7 @@ const teamsNeeded = (scopeId: string, entries: readonly CoordinatorAudienceEntry
 	values: [JSON.stringify(teamsIn(entries)), scopeId],
 });
 
-export const storedTeams = (scopeId: string) => teamsNeeded(scopeId, []);
+const storedTeams = (scopeId: string) => teamsNeeded(scopeId, []);
 
 function namedTeams(
 	{ snapshot, entries: stored }: SpaceEvidence,
@@ -348,26 +330,6 @@ function namedTeams(
 			roster: { deviceMode, memberIdentityIds, removedIdentityIds, deviceChoices },
 		};
 	});
-}
-
-/** What the edit makes permanent, because an ending can only be undone at its own revision. */
-function lossesToSettle(space: OneSpace): LostEarlier[] {
-	const { snapshot, entries } = space.found;
-	const { endingOf } = giveBackEvidence(space.found, space.extras);
-	const named = new Set(teamsIn(entries));
-	const refused = new Set([
-		...snapshot.refusedDeviceIds,
-		...snapshot.teams.flatMap((team) => (named.has(team.teamId) ? team.deniedDeviceIds : [])),
-	]);
-	return snapshot.enrollments
-		.filter((device) => !refused.has(device.deviceId) && device.keyRefused === 0)
-		.flatMap((device) => {
-			const ending = endingOf(device);
-			if (typeof ending === "string") return [];
-			const { effectId, reasons } = ending;
-			return [{ deviceId: device.deviceId, reasons, effectId }];
-		})
-		.sort((a, b) => compareCodepoints(a.deviceId, b.deviceId));
 }
 
 /**
@@ -442,8 +404,7 @@ export async function planSpaceAudience(
 	const { groupId, scopeId, revision, returning: names } = input;
 	const entries = sortedEntries(input.entries);
 	const target = { groupId, scopeId };
-	// Only a client that doesn't know returns still needs to hear what an edit makes permanent.
-	const extras = names ? returnReads(groupId, idList([scopeId])) : endingReads(target);
+	const extras = names && returnReads(groupId, idList([scopeId]));
 	const reads = { teams: teamsNeeded(scopeId, entries), extras };
 	const space = await readSpace(backend, target, reads, options);
 	if ("kind" in space) return space;
@@ -453,7 +414,7 @@ export async function planSpaceAudience(
 	if ("kind" in deniedForGood) return deniedForGood;
 	const derived = await membersAfter(space, entries, deniedForGood);
 	if (derived.kind === "refused") return derived;
-	const returns = returnEvidence(space.found, space, names ? space.extras : []);
+	const returns = returnEvidence(space.found, space, space.extras);
 	const lists = withReturns(derived, names, returns);
 	if ("notReturnable" in lists)
 		return refuse("device_not_returnable", { subjectId: lists.notReturnable });
@@ -474,7 +435,6 @@ export async function planSpaceAudience(
 		staysRemoved,
 		withoutAccess: withoutAccess(entries, [...gains, ...unchanged, ...staysRemoved]),
 		deniedForGood,
-		becomesPermanent: names ? [] : lossesToSettle(space),
 		teams: namedTeams(space.found, entries),
 		accountChanged: changedAccounts(space, gains),
 		needsUpgradeConfirmation: gains.length > 0 && !space.hasAdded,

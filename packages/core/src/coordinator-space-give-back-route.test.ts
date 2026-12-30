@@ -1,6 +1,5 @@
 import { expect } from "vitest";
 import {
-	ACCESS_LOST,
 	commitOf,
 	GROUP,
 	type RouteFixture,
@@ -73,33 +72,4 @@ stores("tells codemem 0.55.0 to update, and gives nothing back", async (fixture)
 	for (const request of [{ secret: "wrong" }, { signedBody: "{}" }])
 		for (const path of [GIVE_BACK, PREVIEW.path])
 			expect(await send("POST", save, { ...request, path })).toMatchObject({ status: 401 });
-});
-
-stores("says which loss an edit of the Space makes permanent", async (fixture) => {
-	const { member, candidate, send } = fixture;
-	await excluded(fixture);
-	const entries = [
-		{ kind: "team", team_id: "team" },
-		{
-			kind: "device",
-			device_id: candidate.deviceId,
-			key_fingerprint: candidate.fingerprint,
-			ownership_binding_id: null,
-		},
-	];
-	const edit = { revision: 1, entries };
-	const preview = await send("POST", edit, { path: `${SPACE_PATH}/preview` });
-	expect(preview.body).toMatchObject({
-		becomes_permanent: [
-			{
-				device_id: member.deviceId,
-				reasons: [{ team_id: "team", problem: "device_excluded" }],
-			},
-		],
-		warnings: [{ code: "becomes_permanent" }],
-	});
-	expect(preview.body.warnings).not.toContainEqual(ACCESS_LOST);
-	const save = { ...commitOf(edit, preview.body.digest), reviewed_projects: [] };
-	const commit = await send("POST", save, { path: `${SPACE_PATH}/reviewed-projects` });
-	expect(commit).toMatchObject({ status: 200 });
 });

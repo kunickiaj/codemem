@@ -445,7 +445,26 @@ const CHANGES: [string, Change][] = [
 	["lost the Space once more by a direct revocation", ({ db }, a) => endAgain(db, a)],
 	["has another ended access", ({ db }, a) => setMembership(db, a, "membership_epoch = 7")],
 	["was blocked", ({ db }, a) => revoke(db, a, "device_id")],
+	["was refused for this Space", (editor, a) => denySpace(editor, a)],
 ];
+
+/** Makes the change right before the write, which then has to write nothing. */
+async function expectRaceRefused(
+	editor: Editor,
+	request: Parameters<typeof commitSpaceAudience>[1],
+	change: () => Promise<unknown>,
+) {
+	let before: unknown;
+	const batch = async (statements: AuthLinkStatement[]) => {
+		await change();
+		before = await snapshot(editor.db);
+		return editor.backend.batch(statements);
+	};
+	expect(await commitSpaceAudience({ ...editor.backend, batch }, request)).toEqual(
+		refused("audience_plan_changed"),
+	);
+	expect(await snapshot(editor.db)).toEqual(before);
+}
 
 function registerStale(run: EditorRun) {
 	const name = "writes nothing when the device %s between the preview and the save";
@@ -464,18 +483,18 @@ function registerStale(run: EditorRun) {
 		run(async (editor) => {
 			const a = await takenOut(editor);
 			const request = await reviewed(editor, [a.entry], [a.deviceId]);
-			let before: unknown;
-			const batch = async (statements: AuthLinkStatement[]) => {
-				await change(editor, a);
-				before = await snapshot(editor.db);
-				return editor.backend.batch(statements);
-			};
-			expect(await commitSpaceAudience({ ...editor.backend, batch }, request)).toEqual(
-				refused("audience_plan_changed"),
-			);
-			expect(await snapshot(editor.db)).toEqual(before);
+			await expectRaceRefused(editor, request, () => change(editor, a));
 		}),
 	);
+
+	it("writes nothing when a Team of the Space refuses the device right before the write", () =>
+		run(async (editor) => {
+			const a = await takenOut(editor);
+			const teamId = await editor.team(a);
+			await storeEntry(editor, team(teamId));
+			const request = await reviewed(editor, [a.entry, team(teamId)], [a.deviceId]);
+			await expectRaceRefused(editor, request, () => deny(editor.db, editor.scope, teamId, a));
+		}));
 
 	it("writes nothing when the preview showed another earlier key", () =>
 		run(async (editor) => {

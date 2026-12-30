@@ -56,7 +56,7 @@ export interface SpaceDeviceReturn {
 	readonly deviceId: string;
 }
 
-export interface ReviewedInput {
+interface ReviewedInput {
 	/** The digest of the preview that the admin confirmed. */
 	readonly digest: string;
 	/** The admin confirmed that every admin device is updated. Needed for the first added device. */
@@ -74,7 +74,7 @@ export interface SpaceAudienceView extends SpaceAccessTarget {
 	readonly coordinatorId: string;
 	readonly revision: number;
 	readonly entries: readonly CoordinatorAudienceEntry[];
-	readonly members: readonly Omit<AudienceMember, "sameSource">[];
+	readonly members: readonly AudienceMember[];
 	readonly devices: readonly AccessDevice[];
 	/** Null when the stored audience can't be worked out. `needsReviewProblem` then says why. */
 	readonly needsReview: readonly MissingReview[] | null;
@@ -108,24 +108,11 @@ interface AccessChanges {
 	readonly accountChanged: readonly ChangedAccount[];
 }
 
-/** Why a Team kept a device out. An admin can undo both. */
-export interface EndedByTeam {
-	readonly teamId: string;
-	readonly reason: "device_excluded" | "device_not_reviewed";
-}
-
-export interface LostSpaceDevice {
-	readonly deviceId: string;
-	readonly reasons: readonly EndedByTeam[];
-}
-
 export interface SpaceAudienceChange extends SpaceAccessTarget, AccessChanges {
 	readonly revision: number;
 	readonly entries: readonly CoordinatorAudienceEntry[];
 	readonly withoutAccess: readonly string[];
 	readonly deniedForGood: readonly string[];
-	/** Devices that an admin could still have given the Space back, and can't after this edit. */
-	readonly becomesPermanent: readonly LostSpaceDevice[];
 	/** Exactly the devices that the edit adds back. They are in `gains` too. */
 	readonly returning: readonly ReturningDevice[];
 	/** Of `staysRemoved`, those that an edit can add back. Empty when the edit didn't ask. */
@@ -290,18 +277,6 @@ const accessLoss = (value: unknown): AccessLoss => {
 	};
 };
 
-export const lostSpaceDevice = (value: unknown): LostSpaceDevice => {
-	const lost = object(value);
-	return {
-		deviceId: text(lost.device_id),
-		reasons: list(lost.reasons, (item) => {
-			const ended = object(item);
-			const reason = oneOf(ended.problem, ["device_excluded", "device_not_reviewed"]);
-			return { teamId: text(ended.team_id), reason };
-		}),
-	};
-};
-
 const changedAccount = (value: unknown): ChangedAccount => {
 	const account = object(value);
 	return { deviceId: text(account.device_id), identityId: text(account.identity_id) };
@@ -360,7 +335,7 @@ const accessChanges = (fields: Fields): AccessChanges => ({
 	accountChanged: list(fields.account_changed, changedAccount),
 });
 
-export const filedProject = (value: unknown): FiledProject => {
+const filedProject = (value: unknown): FiledProject => {
 	const project = object(value);
 	return { projectName: text(project.project_name), revision: count(project.revision) };
 };
@@ -439,8 +414,6 @@ function audienceChange(fields: Fields, target: SpaceAudienceEditInput): SpaceAu
 		entries: list(fields.entries, audienceEntry),
 		withoutAccess: texts(fields.without_access),
 		deniedForGood: texts(fields.denied_for_good),
-		// An older coordinator can't give a Space back, so there every loss is permanent already.
-		becomesPermanent: list(fields.becomes_permanent ?? [], lostSpaceDevice),
 		...returnLists(fields, target.returningDeviceIds),
 		digest: text(fields.digest),
 	};
@@ -490,7 +463,7 @@ function rosterChange(fields: Fields, target: TeamRosterEditInput): TeamRosterCh
 	};
 }
 
-export const SPACE_ERRORS = [
+const SPACE_ERRORS = [
 	"audience_invalid",
 	"audience_unavailable",
 	"space_not_found",
@@ -544,7 +517,7 @@ export async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<
 }
 
 export const groupPath = (groupId: string) => `/v1/admin/groups/${encodeURIComponent(groupId)}`;
-export const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
+const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
 	`${groupPath(groupId)}/scopes/${encodeURIComponent(scopeId)}/audience`;
 const rosterPath = ({ groupId, teamId }: TeamAccessTarget) =>
 	`${groupPath(groupId)}/teams/${encodeURIComponent(teamId)}/roster`;
@@ -568,7 +541,7 @@ const projectBody = ({ projectName, revision }: FiledProject) => ({
 	project_name: projectName,
 	revision,
 });
-export const reviewedBody = ({ digest, adminDevicesUpgraded }: ReviewedInput): Fields => ({
+const reviewedBody = ({ digest, adminDevicesUpgraded }: ReviewedInput): Fields => ({
 	digest,
 	admin_devices_upgraded: adminDevicesUpgraded,
 });

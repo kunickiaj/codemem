@@ -313,7 +313,6 @@ const change = {
 	stays_removed: [],
 	without_access: [],
 	denied_for_good: [],
-	becomes_permanent: [],
 	account_changed: [],
 	digest: "digest",
 	commit_id: "commit",
@@ -509,19 +508,6 @@ describe("roster answers that can't be trusted", () => {
 });
 
 describe("previews from an older coordinator", () => {
-	it("takes a preview without permanent losses as coming from an older coordinator", async () => {
-		const { target } = adminDevice();
-		const notes = { warnings: [], needs_upgrade_confirmation: false };
-		answer({ ...change, ...notes, becomes_permanent: undefined });
-		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).resolves.toMatchObject({
-			becomesPermanent: [],
-		});
-		answer({ ...change, ...notes, becomes_permanent: "phone" });
-		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
-			code: "coordinator_response_invalid",
-		});
-	});
-
 	it("takes a preview without Teams as coming from an older coordinator", async () => {
 		const { target } = adminDevice();
 		const notes = { warnings: [], needs_upgrade_confirmation: false };

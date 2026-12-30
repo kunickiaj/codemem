@@ -58,7 +58,6 @@ function enrollment(deviceId: string, change: Partial<AudienceEnrollment> = {}) 
 		ownerKeyId: keyId,
 		ownershipBindingId: `${deviceId}-record`,
 		keyRefused: 0,
-		removedBefore: 0,
 		...change,
 	} satisfies AudienceEnrollment;
 }
@@ -116,9 +115,7 @@ propTest(
 			),
 			refusedDeviceIds: all.filter(({ refused }) => refused === "space").map(({ id }) => id),
 			members: all.flatMap(({ id, membership }) =>
-				membership === "none"
-					? []
-					: [{ deviceId: id, status: membership, current: true, sameSource: true }],
+				membership === "none" ? [] : [{ deviceId: id, status: membership, current: true }],
 			),
 			teams: [
 				{
@@ -174,8 +171,7 @@ propTest(
 				entryKind,
 				entryId,
 				reason: why,
-				permanent:
-					why === "device_refused" || (shape.team && shape.teamPersonRemoved && spec.person === 1),
+				permanent: true,
 			});
 			const naming = [
 				...(spec.named ? [["device", spec.id] as const] : []),
@@ -241,9 +237,7 @@ propTest(
 				),
 				refusedDeviceIds: all.filter(({ refused }) => refused).map(({ id }) => id),
 				members: all.flatMap(({ id, membership }) =>
-					membership === "none"
-						? []
-						: [{ deviceId: id, status: membership, current: true, sameSource: true }],
+					membership === "none" ? [] : [{ deviceId: id, status: membership, current: true }],
 				),
 				teams: shapes.map((shape, index) => ({
 					teamId: `team-${index}`,
@@ -307,7 +301,7 @@ propTest(
 );
 
 const twice = <Item>(item: Item) => [item, item];
-const member = { deviceId: "device-0", status: "active", current: true, sameSource: true } as const;
+const member = { deviceId: "device-0", status: "active", current: true } as const;
 const team = {
 	teamId: TEAM,
 	revision: 1,

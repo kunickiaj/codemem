@@ -48,7 +48,6 @@ it("lists every statement that writes a Space membership", () => {
 		// Sets only the coordinator ID. It refuses a managed or frozen group, and a member who would become current.
 		"core/src/coordinator-space-coordinator-id.ts": ["UPDATE"],
 		// Makes an ended membership active again. Only the first UPDATE of the next file does that too.
-		"core/src/coordinator-space-give-back.ts": ["UPDATE"],
 		// The first UPDATE is for the devices that an admin's save names. The second ends memberships.
 		"core/src/coordinator-space-membership-write.ts": ["UPDATE", "UPDATE", "INSERT INTO"],
 		"core/src/d1-coordinator-store.ts": ["UPDATE"],
@@ -74,7 +73,6 @@ it("lists every statement that records why a membership ended", () => {
 		"core/src/coordinator-device-removal-dependents.ts": ["INSERT INTO"],
 		"core/src/coordinator-group-adoption-write.ts": ["INSERT INTO"],
 		// Records only that a membership is active again.
-		"core/src/coordinator-space-give-back.ts": ["INSERT INTO"],
 		"core/src/coordinator-space-membership-write.ts": ["INSERT INTO"],
 		"core/src/coordinator-team-member-removal-access.ts": ["INSERT INTO"],
 		"core/src/d1-coordinator-store.ts": ["INSERT INTO", "INSERT INTO", "INSERT INTO"],

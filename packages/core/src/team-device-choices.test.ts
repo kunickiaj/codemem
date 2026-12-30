@@ -11,7 +11,6 @@ import {
 } from "./adopted-coordinator-test-fixture.js";
 import { coordinatorReadTeamRosterAction } from "./coordinator-access-edit-client.js";
 import {
-	endsForGood,
 	readTeamDevices,
 	reviewTeamDeviceChoices,
 	saveTeamDeviceChoices,
@@ -88,7 +87,9 @@ describe("a Team's devices in an adopted group", () => {
 	});
 
 	it("previews an exclusion as a loss that can be undone, then saves it", async () => {
-		const reviewed = await review(exclude("phone"));
+		const reviewed = await reviewTeamDeviceChoices(context, TEAM, [exclude("phone")], {
+			addsBack: true,
+		});
 		expect(reviewed.roster?.preview.scopes).toMatchObject([
 			{ scopeId: SPACE, loses: ["phone"], lostAccess: [{ permanent: false }] },
 		]);
@@ -246,22 +247,6 @@ it("removes the own entry that was approved in a Space that names the Team", asy
 		remaining: [],
 	});
 	expect(coordinator.membersOf(SPACE)).toEqual(["laptop"]);
-});
-
-it("counts what the roster change takes reversibly as ending for good after an own removal", () => {
-	const space = {
-		scopeId: SPACE,
-		becomesPermanent: ["spare"],
-		devices: [{ deviceId: "phone" }],
-	} as Parameters<typeof endsForGood>[0];
-	const lost = (deviceId: string, permanent: boolean) => ({ deviceId, permanent });
-	const lostAccess = [lost("laptop", false), lost("phone", false), lost("tablet", true)];
-	const roster = { preview: { scopes: [{ scopeId: SPACE, lostAccess }] } };
-
-	expect(endsForGood(space, roster as unknown as Parameters<typeof endsForGood>[1])).toEqual([
-		"laptop",
-		"spare",
-	]);
 });
 
 it("doesn't end an unreviewed device's own access by including another one", async () => {

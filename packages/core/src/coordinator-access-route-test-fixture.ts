@@ -17,7 +17,7 @@ export const GROUP = "group a/1";
 export const ACCESS_LOST = {
 	code: "access_lost",
 	message:
-		"A device that loses access to a Space doesn't get it back when somebody adds it again. If a Team excluded it or didn't review it, and the preview doesn't call the loss permanent, an admin can undo that and then give the Space back, but only until the Space's access is edited again. In every other case the loss is permanent.",
+		"A device that loses access to a Space deletes the memories that it received there. This version of codemem can't add it again. An admin device with 0.55.2 or later can, unless the device is blocked, removed from the group or refused for good.",
 };
 /** What a preview says about an edit that adds a device of a person with another account. */
 export const ACCOUNT_CHANGED = {

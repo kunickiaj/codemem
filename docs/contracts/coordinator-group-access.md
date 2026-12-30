@@ -309,7 +309,6 @@ A preview and a commit return these lists of device IDs:
 | `without_access` | Has its own entry, but is removed, blocked, denied for this Space, refused by a Team that the Space names, or turned off |
 | `account_changed` | A device in `gains` whose person has been linked to more than one account. See below |
 | `denied_for_good` | Will never be admitted to this Space again, because the edit takes out a Team that has a denial for it. Nothing lifts this |
-| `becomes_permanent` | Lost this Space earlier because of a Team, and can't get it back after this edit. Each has the `device_id` and its `reasons`, with `team_id` and `problem`. Only an audience edit returns this list |
 
 - A device that is turned off keeps a membership that the audience still allows. It never gets
   a new one.
@@ -323,10 +322,9 @@ A preview and a commit return these lists of device IDs:
   reviewing the device later doesn't give the membership back by itself. An admin then has to
   [add the device back](#add-a-device-back). The preview and the commit list each such device in
   `lost_access`, with `device_id`, `entry_kind`, `entry_id`, `permanent` and a `problem`.
-  `permanent` is `true` when no give-back can undo the loss: always for `device_refused`, and
-  otherwise when the device or its key was removed from the group before, when its person was
-  removed from a Team that the Space names, or when its membership doesn't name the Space's exact
-  source:
+  With `returning_devices` in the request, `permanent` is `true` for `device_refused` only, because
+  an admin can add a device back in the other two cases. Without the field it is always `true`,
+  because an earlier client can't add a device back:
   - `device_excluded` or `device_not_reviewed`: the entry is the Team that excludes the device, or
     hasn't reviewed it.
   - `device_refused`: the device is removed, blocked, or denied for the Space or a Team. Each entry
@@ -350,33 +348,34 @@ A preview and a commit return these lists of device IDs:
   not the Team's. While the Space's revision is still the same, nobody has edited its audience
   since the ending. A changed Team roster doesn't show there. A Team member removal, a block, a
   direct revoke and the removal of a device don't store it, and an edit from before it was
-  stored doesn't have it either. Without it, nobody can tell whether the audience was edited
-  since, so treat the ending as permanent.
-- Whoever reads a stored ending later has to follow these rules:
+  stored doesn't have it either. Codemem 0.55.0 used it to decide whether a Space can be given
+  back. No decision depends on it now.
+- Whether a device can come back doesn't depend on how its access ended. What counts is
+  [what holds when an admin adds it back](#add-a-device-back). A preview shows the stored endings,
+  and whoever reads them has to follow these rules:
   - No `reasons` means that the reason is unknown. That goes for a direct revoke, the removal of a
-    device, and every edit from before reasons were stored. Never treat it as something an admin
-    has undone.
+    device, and every edit from before reasons were stored.
   - An empty list means that the device was taken out.
-  - `device_excluded` and `device_not_reviewed` are the only reasons that an admin can undo. An
-    edit never stores them for a device that was also removed, blocked or denied at the time.
+  - An edit never stores `device_excluded` or `device_not_reviewed` for a device that was also
+    removed, blocked or denied at the time.
   - The record of a Team member removal names the Team and the person. It can have one of these two
-    reasons for another Team, and the removal is still permanent.
-  - The record of a block has `blockedDeviceId`, the device that was blocked. It is permanent, also
-    when its list is empty.
+    reasons for another Team. The person's removal from the Team stays, also when the device comes
+    back.
+  - The record of a block has `blockedDeviceId`, the device that was blocked, also when its list is
+    empty. Nothing lifts a block.
   - A block, a denial or a removal can come later, so check what holds now as well.
   - A direct revoke can also come later. It gets its own receipt and audit row, with the epoch of
     the ended membership, and the membership itself doesn't change. So read every receipt of a
-    revoke at the membership's current epoch. When any of them has no `reasons`, the ending is
-    permanent. A later revoke by the background sharing job is stored only when the ending has
-    `reasons`.
+    revoke at the membership's current epoch. A later revoke by the background sharing job is
+    stored only when the ending has `reasons`.
 - `account_changed` lists the `device_id` and the `identity_id`. The edit adds these devices like
   any other, but [an event doesn't](#give-a-device-access-after-an-event). A person counts as soon
   as their links, past and present, name more than one account. Linking the same account again
   doesn't count. The list can include a device whose ownership record names another key than its
   enrollment does, while an event adds a device only when the two keys match.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
-  the admin commits. `access_lost` comes with every edit that ends a membership,
-  `becomes_permanent` and `account_changed` with every edit that lists a device there.
+  the admin commits. `access_lost` comes with every edit that ends a membership, and
+  `account_changed` with every edit that lists a device there.
 - A device that the Team includes keeps what other entries give it after its person is removed
   from the Team.
 - An edit that takes a Team out of a Space stores a Space denial for each device with a denial for
@@ -487,8 +486,6 @@ The rules:
   accept the group's grants. Later losses add 1 to it, and other devices of the Space keep their epochs.
 - When the coordinator's clock is past the year 2099, the save answers `503 coordinator_clock_wrong`
   and writes nothing, so that no such epoch is stored for good.
-- `becomes_permanent` is always empty with the field, and `permanent` in `lost_access` is `true` only
-  for `device_refused`.
 - The device receives the whole Space again. Memories that it recorded while it was out stay private.
 
 `coordinator-space-returns.ts` reads what is on record and works out the epochs.
