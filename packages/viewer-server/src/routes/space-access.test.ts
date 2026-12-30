@@ -711,6 +711,49 @@ describe("a device that its Team hasn't reviewed", () => {
 	});
 });
 
+describe("including a device in its Team during a change to a Space", () => {
+	const TEAM = "/api/sync/team-access/team-a";
+	const choices = (deviceId: string) => ({ choices: [{ deviceId, decision: "included" }] });
+
+	/** The review of a new Team that hasn't reviewed the phone, which has direct access. */
+	async function reviewedSpace() {
+		const real = await withTeam("reviewed_allowlist");
+		giveOwner(real.adopted, real.phone.deviceId, "laptop-person");
+		const both = [real.laptop.deviceId, real.phone.deviceId];
+		expect((await call(`${ONE}/commit`, confirmed(await review(both)))).status).toBe(200);
+		return { ...real, both, space: await share({ teamIds: ["team-a"] }) };
+	}
+
+	it("lets the same change be reviewed and saved after the Team is saved", async () => {
+		const { phone, both, space, access, saveNow } = await reviewedSpace();
+		expect(space.preview.needsReview).toMatchObject([
+			{ deviceId: phone.deviceId, team: { teamId: "team-a", name: "Core" } },
+		]);
+		expect(await saveNow(space)).toBe(409);
+
+		const change = choices(phone.deviceId);
+		const { digest } = (await call(`${TEAM}/preview`, change)).body;
+		expect((await call(`${TEAM}/commit`, { ...change, digest })).status).toBe(200);
+
+		const { status, body: preview } = await call(`${ONE}/preview`, space.edit);
+		expect([status, preview.needsReview]).toEqual([200, []]);
+		expect(await saveNow({ ...space, preview })).toBe(200);
+		expect(access()).toEqual(both.sort());
+	});
+
+	it("refuses the change when somebody else saved the Space meanwhile", async () => {
+		const { laptop, phone, space, access } = await reviewedSpace();
+		const change = choices(phone.deviceId);
+		const { digest } = (await call(`${TEAM}/preview`, change)).body;
+		expect((await call(`${TEAM}/commit`, { ...change, digest })).status).toBe(200);
+		const other = await review([laptop.deviceId]);
+		expect((await call(`${ONE}/commit`, confirmed(other))).status).toBe(200);
+
+		expect(await errorOf(`${ONE}/preview`, space.edit)).toEqual([409, "space_access_changed"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+});
+
 describe("the Projects filed in a Space", () => {
 	it("are in the preview, by name, and the save takes them as reviewed", async () => {
 		const { phone, file, access } = await coordinator();

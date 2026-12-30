@@ -516,7 +516,9 @@ describe("sharing a Space with a Team or a person", () => {
 		answers[`${PATH}/preview`] = () =>
 			Response.json({
 				...PREVIEW,
-				needsReview: [{ ...label("Laptop"), deviceId: "laptop", team: label("Core") }],
+				needsReview: [
+					{ ...label("Laptop"), deviceId: "laptop", team: { ...label("Core"), teamId: "core" } },
+				],
 			});
 		await choosePhoneInsteadOfLaptop();
 		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
@@ -545,7 +547,11 @@ describe("a device that a newly added Team hasn't reviewed", () => {
 		answers[`${PATH}/preview`] = () => {
 			const edit = sent.at(-1)?.[1] as { removeOldEntries: string[] };
 			const isTakenOut = edit.removeOldEntries.includes("laptop");
-			const waiting = { ...label("Laptop"), deviceId: "laptop", team: label("Core") };
+			const waiting = {
+				...label("Laptop"),
+				deviceId: "laptop",
+				team: { ...label("Core"), teamId: "core" },
+			};
 			return Response.json({ ...PREVIEW, needsReview: isTakenOut ? [] : [waiting] });
 		};
 	});

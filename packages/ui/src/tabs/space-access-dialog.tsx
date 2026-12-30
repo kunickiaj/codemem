@@ -16,6 +16,12 @@ import {
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
 import { AddPeoplePicker } from "./add-people-picker";
+import {
+	IncludeInTeam,
+	outcomeText,
+	type TeamOutcome,
+	type UnreviewedDevice,
+} from "./include-in-team";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
@@ -32,18 +38,27 @@ interface Choices {
 	keepDirect: ReadonlySet<string>;
 	teamIds: ReadonlySet<string>;
 	identityIds: ReadonlySet<string>;
+	/**
+	 * The Team saves made from this dialog, which hold whatever happens to the Space's change. No
+	 * review of the Space settles an unknown one, because the lost save can still arrive later.
+	 */
+	teamOutcomes: readonly TeamOutcome[];
 }
 
 type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
-	| { name: "saved" }
-	| { name: "failed"; message: string; projects?: readonly string[]; code?: string };
+	| ({ name: "saved" } & Pick<Choices, "teamOutcomes">)
+	| ({ name: "failed"; message: string; projects?: readonly string[]; code?: string } & Pick<
+			Choices,
+			"teamOutcomes"
+	  >);
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
+type Failed = Extract<Step, { name: "failed" }>;
 
 const messageFor = (error: unknown) =>
 	error instanceof SpaceAccessError
@@ -57,18 +72,26 @@ export interface AccessCalls {
 	commit(change: SpaceAccessCommit): Promise<void>;
 }
 
-const failed = (error: unknown): Step => ({
+/** What the Team saves came to, before anything that is said about the Space's change. */
+const withOutcomes = (outcomes: readonly TeamOutcome[], text: string) =>
+	[...outcomes.map(outcomeText), text].join(" ");
+
+const failed = (error: unknown, outcomes: readonly TeamOutcome[]): Step => ({
 	name: "failed",
-	message: messageFor(error),
+	message: withOutcomes(
+		outcomes,
+		outcomes.length > 0 ? `For this Space: ${messageFor(error)}` : messageFor(error),
+	),
 	projects: error instanceof SpaceAccessError ? error.projects : undefined,
 	code: error instanceof SpaceAccessError ? error.code : undefined,
+	teamOutcomes: outcomes,
 });
 
 const idsOf = <T extends { selected: boolean }>(items: readonly T[], id: (item: T) => string) =>
 	new Set(items.filter((item) => item.selected).map(id));
 
 /** The choices as the Space has them now. */
-const firstChoice = (space: SpaceAccess): Choose => ({
+const firstChoice = (space: SpaceAccess, teamOutcomes: readonly TeamOutcome[]): Choose => ({
 	name: "choose",
 	space,
 	selected: idsOf(space.devices, (device) => device.deviceId),
@@ -78,38 +101,66 @@ const firstChoice = (space: SpaceAccess): Choose => ({
 	keepDirect: new Set(),
 	teamIds: idsOf(space.teams, (team) => team.teamId),
 	identityIds: idsOf(space.people, (person) => person.identityId),
+	teamOutcomes,
 });
 
-/** The step, which starts with reading who has access. `reload` starts again. */
+/**
+ * The step, which starts with reading who has access. `reload` starts again. What the Team saves
+ * came to stays, because reading the Space doesn't settle it.
+ */
 function useSteps(calls: AccessCalls) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
-	const [attempt, setAttempt] = useState(0);
+	const [start, setStart] = useState<Pick<Choices, "teamOutcomes">>({ teamOutcomes: [] });
 	useEffect(() => {
 		const read = new AbortController();
 		setStep({ name: "loading" });
 		void calls.load(read.signal).then(
 			(space) => {
 				if (read.signal.aborted) return;
-				setStep(firstChoice(space));
+				setStep(firstChoice(space, start.teamOutcomes));
 			},
 			(error) => {
-				if (!read.signal.aborted) setStep(failed(error));
+				if (!read.signal.aborted) setStep(failed(error, start.teamOutcomes));
 			},
 		);
 		return () => read.abort();
-	}, [calls, attempt]);
-	return { step, setStep, reload: () => setAttempt((previous) => previous + 1) };
+	}, [calls, start]);
+	const reload = ({ teamOutcomes }: Failed) => setStart({ teamOutcomes });
+	return { step, setStep, reload };
+}
+
+/**
+ * The same choices after a Team save. The Space isn't read again: the change keeps the revision it
+ * started from, so the server refuses it if somebody else changed the Space.
+ */
+function afterTeamSave(step: Review, outcome: TeamOutcome): Review {
+	const { deviceId, team } = outcome.device;
+	const others = step.teamOutcomes.filter(
+		({ device }) => device.deviceId !== deviceId || device.team.teamId !== team.teamId,
+	);
+	const teamOutcomes = [...others, outcome];
+	if (!outcome.isKnown) return { ...step, teamOutcomes };
+	const devices = step.space.devices.map((device) =>
+		device.deviceId === deviceId ? { ...device, needsReview: false } : device,
+	);
+	const unreviewed = new Set([...step.unreviewed].filter((id) => id !== deviceId));
+	return { ...step, space: { ...step.space, devices }, unreviewed, teamOutcomes };
 }
 
 export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const { step, setStep, reload } = useSteps(calls);
 	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
-	const run = async (doing: "reviewing" | "saving", work: () => Promise<Step>) => {
+	const [savingTeam, setSavingTeam] = useState(false);
+	const run = async (
+		doing: "reviewing" | "saving",
+		{ teamOutcomes }: Choices,
+		work: () => Promise<Step>,
+	) => {
 		setBusy(doing);
 		try {
 			setStep(await work());
 		} catch (error) {
-			setStep(failed(error));
+			setStep(failed(error, teamOutcomes));
 		} finally {
 			setBusy(false);
 		}
@@ -125,30 +176,31 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		identityIds: [...chosen.identityIds],
 	});
 	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
-		run("reviewing", async () => {
+		run("reviewing", choices, async () => {
 			const preview = await calls.preview(editOf(choices));
 			return { ...choices, name: "review", preview, addedPerson };
 		});
+	/** Another version of the change in the review. Only its own review allows a save. */
+	const reviewAgain = (next: Review) => {
+		setStep(next);
+		return review(next, next.addedPerson);
+	};
 	return {
 		step,
 		setStep,
-		busy: busy !== false,
+		busy: busy !== false || savingTeam,
+		setSavingTeam,
 		saving: busy === "saving",
 		reload,
 		review,
-		/** Another choice in the review itself. Nothing can be saved until it is reviewed as well. */
-		reviewAgain: (step: Review, changed: Pick<Choices, "keepDirect">) => {
-			const next = { ...step, ...changed };
-			setStep(next);
-			return review(next, step.addedPerson);
-		},
+		reviewAgain,
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
-			run("saving", async () => {
+			run("saving", review, async () => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
 				await calls.commit({ ...editOf(review), ...reviewed });
 				onSaved();
-				return { name: "saved" };
+				return { name: "saved", teamOutcomes: review.teamOutcomes };
 			}),
 	};
 }
@@ -193,7 +245,7 @@ function withSubjects(step: Choose, chosen: Partial<Pick<Choose, "teamIds" | "id
 }
 
 /** Back to the choices, where the devices that the review named can be taken out. */
-const backToChoices = ({ preview, addedPerson: _addedPerson, ...step }: Review): Choose => ({
+const backToChoices = ({ preview, addedPerson: _person, ...step }: Review): Choose => ({
 	...step,
 	name: "choose",
 	unreviewed: new Set([
@@ -225,8 +277,8 @@ function DeviceOptions({ step, flow, device }: DeviceProps) {
 			) : null}
 			{unreviewed ? (
 				<p className="small">
-					Not reviewed in its Team. Before you change this Space, include the device in the Team or
-					remove it here.
+					Not reviewed in its Team. Before you save, include the device in the Team or remove it
+					here. You can include it from the review.
 				</p>
 			) : null}
 			{canGetBack(device) && device.selected && selected ? (
@@ -513,7 +565,7 @@ function CoveredDevices({ step, flow }: { step: Review; flow: Flow }) {
 	);
 	if (devices.length === 0) return null;
 	const toggle = (deviceId: string) => {
-		if (!flow.busy) void flow.reviewAgain(step, { keepDirect: toggled(keepDirect, deviceId) });
+		if (!flow.busy) void flow.reviewAgain({ ...step, keepDirect: toggled(keepDirect, deviceId) });
 	};
 	return (
 		<fieldset>
@@ -562,7 +614,15 @@ function SharingChanges({ step, flow }: { step: Review; flow: Flow }) {
 }
 
 /** Losing access only for a missing review is never saved. */
-function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"] }) {
+function MissingReviews({
+	devices,
+	busy,
+	onInclude,
+}: {
+	devices: readonly UnreviewedDevice[];
+	busy: boolean;
+	onInclude: (device: UnreviewedDevice) => void;
+}) {
 	if (devices.length === 0) return null;
 	return (
 		<div role="alert">
@@ -577,6 +637,15 @@ function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"
 						<Label device={device} />
 						<span className="small">Team</span>
 						<Label device={device.team} />
+						<button
+							aria-label={`Include ${nameWithId(device)} in Team ${nameWithId(device.team)}`}
+							className="settings-button"
+							disabled={busy}
+							onClick={() => onInclude(device)}
+							type="button"
+						>
+							Include in Team
+						</button>
 					</li>
 				))}
 			</ul>
@@ -596,10 +665,40 @@ function saveLabel({ busy, saving }: Flow) {
 	return busy ? "Reviewing…" : "Save access";
 }
 
-function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
+/** The Space's review, or the Team's while the admin includes a device from here. */
+function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
+	const [including, setIncluding] = useState<UnreviewedDevice | null>(null);
+	if (!including) return <ReviewChanges flow={flow} onInclude={setIncluding} step={step} />;
+	return (
+		<IncludeInTeam
+			device={including}
+			onBack={(triedSave, outcome) => {
+				setIncluding(null);
+				if (triedSave) void flow.reviewAgain(outcome ? afterTeamSave(step, outcome) : step);
+			}}
+			onIncluded={(outcome) => {
+				setIncluding(null);
+				void flow.reviewAgain(afterTeamSave(step, outcome));
+			}}
+			onSaving={flow.setSavingTeam}
+		/>
+	);
+}
+
+function ReviewChanges({
+	step,
+	flow,
+	onInclude,
+}: {
+	step: Review;
+	flow: Flow;
+	onInclude: (device: UnreviewedDevice) => void;
+}) {
 	const { addedPerson, preview } = step;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => heading.current?.focus(), []);
+	const notice = useRef<HTMLParagraphElement>(null);
+	useEffect(() => notice.current?.focus(), [step.teamOutcomes.length]);
 	const [upgraded, setUpgraded] = useState(false);
 	const { gains, returning, needsReview } = preview;
 	const loses = exceptUnreviewed(preview, preview.loses);
@@ -617,7 +716,12 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
-			<MissingReviews devices={needsReview} />
+			{step.teamOutcomes.length > 0 ? (
+				<p ref={notice} role="status" tabIndex={-1}>
+					{withOutcomes(step.teamOutcomes, "The change to this Space isn't saved yet.")}
+				</p>
+			) : null}
+			<MissingReviews busy={flow.busy} devices={needsReview} onInclude={onInclude} />
 			<Names devices={preview.gains} title="Gets access" />
 			<ReturningDevices devices={returning} />
 			<Names devices={loses} title="Loses access" />
@@ -684,11 +788,14 @@ export function AccessSteps({
 		case "choose":
 			return <ChooseDevices flow={flow} onInvite={onInvite} step={step} />;
 		case "review":
-			return <ReviewChanges flow={flow} step={step} />;
+			return <ReviewStep flow={flow} step={step} />;
 		case "saved":
 			return (
 				<p ref={saved} role="status" tabIndex={-1}>
-					Access saved.
+					{withOutcomes(
+						step.teamOutcomes.filter(({ isKnown }) => !isKnown),
+						"Access saved.",
+					)}
 				</p>
 			);
 		case "failed":
@@ -696,7 +803,7 @@ export function AccessSteps({
 				<>
 					<p role="alert">{step.message}</p>
 					{step.projects ? <FiledProjects projects={step.projects} /> : null}
-					<button className="settings-button" onClick={flow.reload} type="button">
+					<button className="settings-button" onClick={() => flow.reload(step)} type="button">
 						Start again
 					</button>
 				</>
