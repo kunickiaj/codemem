@@ -1,114 +1,91 @@
-import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProjectReaders } from "./project-inventory-worker.js";
 import { MemoryStore } from "./store.js";
+import { insertTestSession } from "./test-utils.js";
 
-/** A thread that does only what a test tells it to. */
-class FakeWorker extends EventEmitter {
-	terminate = vi.fn(async () => {
-		this.emit("exit", 1);
-		return 1;
-	});
-}
+const threads = vi.hoisted(() => ({ started: [] as Worker[] }));
+vi.mock("node:worker_threads", async (original) => {
+	const actual = await original<typeof import("node:worker_threads")>();
+	return {
+		...actual,
+		Worker: function StartedWorker(...args: ConstructorParameters<typeof Worker>) {
+			const worker = new actual.Worker(...args);
+			threads.started.push(worker);
+			return worker;
+		},
+	};
+});
 
-const threads = vi.hoisted(() => ({ started: [] as unknown[] }));
-vi.mock("node:worker_threads", async (original) => ({
-	...(await original<typeof import("node:worker_threads")>()),
-	Worker: function StartedWorker() {
-		const worker = new FakeWorker();
-		threads.started.push(worker);
-		return worker;
-	},
-}));
-
-const LIMIT_MS = 15_000;
 let directory: string;
 let store: MemoryStore;
 
 beforeEach(() => {
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-	threads.started.length = 0;
 	directory = mkdtempSync(join(tmpdir(), "inventory-worker-"));
 	store = new MemoryStore(join(directory, "db.sqlite"));
 });
 
-afterEach(() => {
-	vi.useRealTimers();
+afterEach(async () => {
+	await Promise.all(threads.started.splice(0).map((thread) => thread.terminate()));
 	store.close();
 	rmSync(directory, { recursive: true, force: true });
 });
 
-/** Starts a read, and returns its thread and what the read has come to so far. */
-async function startRead(signal = new AbortController().signal) {
-	const { readRecipientPolicyReview } = createProjectReaders();
-	const outcome = { settled: false, value: undefined as unknown };
-	void readRecipientPolicyReview(store, signal).then((review) => {
-		outcome.settled = true;
-		outcome.value = review?.value;
-	});
-	await vi.advanceTimersByTimeAsync(0);
-	return { worker: threads.started[0] as FakeWorker, outcome };
+const signal = () => new AbortController().signal;
+
+function addSession(project: string, cwd: string, gitRemote: string | null): void {
+	const session = insertTestSession(store.db);
+	store.db
+		.prepare("UPDATE sessions SET cwd = ?, project = ?, git_remote = ? WHERE id = ?")
+		.run(cwd, project, gitRemote, session);
+	store.remember(session, "discovery", "Title", "Body");
 }
 
-const review = { items: [] };
-const answer = () => ({
-	kind: "recipientPolicyReview",
-	value: review,
-	readableSpaces: store.visibleScopeIds(),
+/** Saves a session in a folder with this Git remote, and returns how to change the remote. */
+function addWorkspace(remote: string): (remote: string) => void {
+	const workspace = join(directory, "workspace");
+	mkdirSync(join(workspace, ".git"), { recursive: true });
+	writeFileSync(join(workspace, ".git", "HEAD"), "ref: refs/heads/main\n");
+	const setRemote = (url: string) =>
+		writeFileSync(join(workspace, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
+	setRemote(remote);
+	addSession("workspace", workspace, null);
+	return setRemote;
+}
+
+/** The repository that the list shows for each Project name. */
+async function listedRepositories() {
+	const read = await createProjectReaders().readInventory(store, { filters: {} }, signal());
+	if (!read) throw new Error("The Project list is unavailable");
+	const { projects } = read.listing.inventory;
+	return Object.fromEntries(projects.map((row) => [row.display_project, row.repository_identity]));
+}
+
+const BEFORE = "https://example.test/team/before.git";
+const AFTER = "https://example.test/team/after.git";
+
+it("reads the list and the review in one thread, with what changed in between", async () => {
+	addSession("copy-before", "/tmp/copy-before", BEFORE);
+	addSession("copy-after", "/tmp/copy-after", AFTER);
+	const setRemote = addWorkspace(BEFORE);
+	expect((await listedRepositories()).workspace).toBe(BEFORE);
+
+	setRemote(AFTER);
+	addSession("added", "/tmp/added", null);
+	expect(await listedRepositories()).toMatchObject({ added: null, workspace: AFTER });
+
+	const review = await createProjectReaders().readRecipientPolicyReview(store, signal());
+	expect(review?.isCurrent()).toBe(true);
+	expect(threads.started).toHaveLength(1);
 });
 
-it("lets a thread end by itself after its answer", async () => {
-	const { worker, outcome } = await startRead();
-
-	worker.emit("message", answer());
-	await vi.advanceTimersByTimeAsync(100);
-	expect(outcome.settled).toBe(false);
-	worker.emit("exit", 0);
-	await vi.advanceTimersByTimeAsync(0);
-
-	expect(outcome).toEqual({ settled: true, value: review });
-	expect(worker.terminate).not.toHaveBeenCalled();
-});
-
-it("stops a thread that has answered but doesn't end, and keeps the answer", async () => {
-	const { worker, outcome } = await startRead();
-
-	worker.emit("message", answer());
-	await vi.advanceTimersByTimeAsync(LIMIT_MS);
-
-	expect(worker.terminate).toHaveBeenCalledOnce();
-	expect(outcome).toEqual({ settled: true, value: review });
-});
-
-it("stops a thread that doesn't answer in time", async () => {
-	const { worker, outcome } = await startRead();
-
-	await vi.advanceTimersByTimeAsync(LIMIT_MS);
-
-	expect(worker.terminate).toHaveBeenCalledOnce();
-	expect(outcome).toEqual({ settled: true, value: undefined });
-});
-
-it("stops a thread whose request was cancelled, also after its answer", async () => {
-	const request = new AbortController();
-	const { worker, outcome } = await startRead(request.signal);
-
-	worker.emit("message", answer());
-	request.abort();
-	await vi.advanceTimersByTimeAsync(0);
-
-	expect(worker.terminate).toHaveBeenCalledOnce();
-	expect(outcome).toEqual({ settled: true, value: undefined });
-});
-
-it("has no answer from a thread that fails", async () => {
-	const { worker, outcome } = await startRead();
-
-	worker.emit("error", new Error("project_inventory_file_changed"));
-	await vi.advanceTimersByTimeAsync(0);
-
-	expect(outcome).toEqual({ settled: true, value: undefined });
+it("answers the next read after the thread has died", async () => {
+	addSession("known", "/tmp/known", BEFORE);
+	const listed = await listedRepositories();
+	await threads.started[0]?.terminate();
+	expect(await listedRepositories()).toEqual(listed);
+	expect(threads.started).toHaveLength(2);
 });
