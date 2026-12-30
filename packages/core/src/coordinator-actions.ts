@@ -1819,7 +1819,16 @@ export async function coordinatorDirectGrantAction(
 		deviceDb: Database | null;
 	},
 ): Promise<CoordinatorScopeMembership> {
-	const { deviceDb, ...grant } = opts;
+	const { deviceDb, ...request } = opts;
+	// Resolved once, so that the check and the grant go to the same coordinator. "" means this
+	// device's own, which a null would resolve again.
+	const configured = coordinatorRemoteTarget();
+	const fallback = request.dbPath ? null : configured.remoteUrl;
+	const grant = {
+		...request,
+		remoteUrl: request.remoteUrl ?? fallback ?? "",
+		adminSecret: request.adminSecret ?? configured.adminSecret ?? "",
+	};
 	await checkDirectGrant(deviceDb, grant);
 	return coordinatorGrantScopeMembershipAction(grant);
 }
@@ -1833,10 +1842,7 @@ async function checkDirectGrant(
 	const [groupId = "", scopeId = "", deviceId = ""] = ids;
 	// The grant itself says that one of these is missing.
 	if (ids.includes("")) return;
-	const configured = coordinatorRemoteTarget();
-	const remote = grant.remoteUrl ?? (grant.dbPath ? null : configured.remoteUrl);
-	const adminSecret = grant.adminSecret ?? configured.adminSecret;
-	const target = actionTarget(remote, adminSecret, grant.dbPath);
+	const target = actionTarget(grant.remoteUrl ?? "", grant.adminSecret ?? "", grant.dbPath);
 	const readers = restoredAccessReaders(deviceDb, target, groupId);
 	const access = { scopeId, deviceId };
 	await requireGrantAdmitted(deviceDb, readers, access).catch(rethrowArchivedGroup);

@@ -219,10 +219,12 @@ export async function requireGrantAdmitted(
 	readers: RestoredAccessReaders,
 	{ scopeId, deviceId }: { scopeId: string; deviceId: string },
 ): Promise<void> {
-	const spaces = await readSpaces(readers);
+	const space = (await readSpaces(readers)).find((entry) => entry.scope_id === scopeId);
+	// A list without the Space can't vouch for it.
+	if (!space) throw new Error("scope_not_found");
 	// Asked after the Space list is accepted, as above.
 	const inAdoptedGroup = await readers.isAdopted();
-	const spaceLabel = spaces.find((space) => space.scope_id === scopeId)?.label ?? scopeId;
+	const spaceLabel = space.label ?? scopeId;
 	const refused = refusedHere(db, { scopeId, inAdoptedGroup }, [deviceId]).map(
 		(entry): RefusedRestoredAccess => ({ ...entry, scopeId, spaceLabel }),
 	);

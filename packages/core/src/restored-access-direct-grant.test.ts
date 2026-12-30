@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -166,5 +166,49 @@ describe("a hosted coordinator", () => {
 		await expect(remoteGrant("device-a")).rejects.toThrow("unavailable");
 
 		expect(hosted.membersOf(SPACE)).toEqual([]);
+	});
+
+	it("saves nothing when the Space list leaves the Space out", async () => {
+		const send = hosted.fetch.getMockImplementation();
+		hosted.fetch.mockImplementation(async (url, init) =>
+			url.includes("/scopes?")
+				? Response.json({ items: [] })
+				: ((await send?.(url, init)) as Response),
+		);
+
+		await expect(remoteGrant("device-a")).rejects.toThrow("scope_not_found");
+
+		expect(hosted.membersOf(SPACE)).toEqual([]);
+	});
+
+	it("grants on the coordinator that it checked, when the settings change meanwhile", async () => {
+		const config = join(directory, "config.json");
+		const configure = (url: string) =>
+			writeFileSync(
+				config,
+				JSON.stringify({
+					sync_coordinator_url: url,
+					sync_coordinator_admin_secret: hosted.target.adminSecret,
+				}),
+			);
+		configure(hosted.target.remoteUrl);
+		vi.stubEnv("CODEMEM_CONFIG", config);
+		const send = hosted.fetch.getMockImplementation();
+		hosted.fetch.mockImplementation(async (url, init) => {
+			if (url.includes("/scopes?")) configure("https://other.example.invalid");
+			return (await send?.(url, init)) as Response;
+		});
+
+		await coordinatorDirectGrantAction({
+			deviceDb,
+			effectId: "grant-device-a",
+			groupId: GROUP,
+			scopeId: SPACE,
+			deviceId: "device-a",
+		});
+
+		const urls = hosted.fetch.mock.calls.map(([url]) => String(url));
+		expect(urls.filter((url) => !url.startsWith(hosted.target.remoteUrl))).toEqual([]);
+		expect(hosted.membersOf(SPACE)).toEqual(["device-a"]);
 	});
 });
