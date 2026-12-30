@@ -1,0 +1,432 @@
+/**
+ * The admin's invitations that name a person by email, and their opaque links. An invitation
+ * gives no access and admits no device. A link holds only a random token, so it names no
+ * account, device or destination.
+ *
+ * Only the token's digest and a sealed copy for re-copying are stored, under the invitation token
+ * keys but apart from `coordinator_invites`.
+ */
+import type { Context, Hono } from "hono";
+import type { DeviceAuthLinkDeps } from "./coordinator-device-auth-link.js";
+import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import {
+	base64UrlEncode,
+	type InviteTokenKeyInput,
+	InviteTokenKeyring,
+} from "./coordinator-invite-token-seal.js";
+import {
+	PERSON_INVITATION_ENDED_COLUMNS,
+	PERSON_INVITATION_PRESENT_SQL,
+	SQLITE_PERSON_INVITATION_PRESENT_SQL,
+} from "./coordinator-person-invitation-schema.js";
+import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
+
+export const PERSON_INVITATION_VERSION = 1;
+export const PERSON_INVITATIONS_PATH = "/v1/admin/person-invitations";
+export const PERSON_INVITATION_INSPECT_PATH = "/v1/person-invitations/inspect";
+/** The path of a link. The token follows in the fragment, which no server receives. */
+export const PERSON_INVITATION_LINK_PATH = "/person-invitations/v1";
+
+export interface PersonInvitationInput {
+	groupId: string;
+	destinationKind: "team" | "space";
+	destinationId: string;
+	intendedEmail: string;
+	expiresAt: string;
+}
+
+export interface PersonInvitation {
+	invitation_id: string;
+	group_id: string;
+	destination_kind: string;
+	destination_id: string;
+	/** Null once the invitation has ended. */
+	intended_email: string | null;
+	state: "invited" | "claimed" | "approved" | "cancelled";
+	created_at: string;
+	expires_at: string;
+	cancelled_at: string | null;
+}
+
+export type PersonInvitationRefusal =
+	| "person_invitations_unavailable"
+	| "destination_unavailable"
+	| "invalid_expires_at"
+	| "invitation_not_found"
+	| "invitation_approved"
+	| "invitation_link_unavailable";
+
+interface Refused {
+	kind: "refused";
+	reason: PersonInvitationRefusal;
+}
+const refuse = (reason: PersonInvitationRefusal): Refused => ({ kind: "refused", reason });
+
+const PENDING = "state IN ('invited', 'claimed')";
+const TABLE = "main.coordinator_person_invitations";
+
+const SELECT_SQL = `SELECT invitation_id, group_id, destination_kind, destination_id, intended_email,
+ state, created_at, expires_at, cancelled_at FROM ${TABLE}
+ WHERE version = ${PERSON_INVITATION_VERSION} AND group_id = ?`;
+
+/** Ends pending invitations, keeping nothing about the person. Takes the current time first. */
+const END_SQL = `UPDATE ${TABLE} SET state = 'cancelled', cancelled_at = ?,
+ ${PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`).join(", ")}
+ WHERE version = ${PERSON_INVITATION_VERSION} AND group_id = ? AND ${PENDING}`;
+const CANCEL_SQL = `${END_SQL} AND invitation_id = ?`;
+/** Runs first in every admin list, create and cancel of a group. */
+const EXPIRE_SQL = `${END_SQL} AND expires_at <= ?`;
+
+const ADOPTED_GROUP = `main.groups g JOIN main.coordinator_group_access a
+  ON a.group_id = g.group_id AND a.state = 'adopted' AND g.archived_at IS NULL`;
+
+/**
+ * The revision of a destination that the group `g`, adopted as `a`, can share, and null for any
+ * other. A Team needs a finished roster: the audience readers treat revision 0 as unfinished. A
+ * Space needs an active coordinator Space with a managed audience.
+ */
+const shareableRevision = (kind: string, destinationId: string) => `CASE ${kind}
+  WHEN 'team' THEN (SELECT t.revision FROM main.coordinator_team_group_bindings b
+   JOIN main.coordinator_teams t ON t.team_id = b.team_id AND t.revision > 0
+   WHERE b.team_id = ${destinationId} AND b.group_id = g.group_id)
+  ELSE (SELECT m.revision FROM main.coordinator_managed_scopes m
+   JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id AND s.group_id = m.group_id
+    AND s.coordinator_id = m.coordinator_id
+   WHERE m.scope_id = ${destinationId} AND m.group_id = g.group_id
+    AND m.coordinator_id = a.coordinator_id
+    AND s.status = 'active' AND s.authority_type = 'coordinator')
+ END`;
+
+/** Whether the destination of the invitation `p` can still be shared. */
+const DESTINATION_ACTIVE = `EXISTS (SELECT 1 FROM ${ADOPTED_GROUP}
+ WHERE g.group_id = p.group_id AND a.coordinator_id = p.coordinator_id
+ AND ${shareableRevision("p.destination_kind", "p.destination_id")} IS NOT NULL)`;
+
+// Writes only while the destination can be shared. The `issued_` values order the invitation
+// against later removals and edits, in the same statement that issues it.
+const INSERT_SQL = `INSERT INTO ${TABLE} (invitation_id, version, group_id, destination_kind,
+ destination_id, coordinator_id, intended_email, token_digest, token_ciphertext, token_key_id,
+ state, issued_after_removal_seq, issued_after_membership_event_id, issued_destination_revision,
+ created_at, expires_at)
+ SELECT i.invitation_id, ${PERSON_INVITATION_VERSION}, g.group_id, i.kind, i.destination_id,
+  a.coordinator_id, i.email, i.token_digest, i.ciphertext, i.key_id, 'invited',
+  (SELECT COALESCE(max(removal_seq), 0) FROM main.coordinator_team_member_removals),
+  (SELECT COALESCE(max(event_id), 0) FROM main.coordinator_scope_membership_audit_log),
+  ${shareableRevision("i.kind", "i.destination_id")}, i.created_at, i.expires_at
+ FROM (SELECT json_extract(value, '$[0]') AS invitation_id, json_extract(value, '$[1]') AS group_id,
+   json_extract(value, '$[2]') AS kind, json_extract(value, '$[3]') AS destination_id,
+   json_extract(value, '$[4]') AS email, json_extract(value, '$[5]') AS token_digest,
+   json_extract(value, '$[6]') AS ciphertext, json_extract(value, '$[7]') AS key_id,
+   json_extract(value, '$[8]') AS created_at, json_extract(value, '$[9]') AS expires_at
+   FROM json_each(?)) i
+ JOIN ${ADOPTED_GROUP} AND g.group_id = i.group_id
+ WHERE ${shareableRevision("i.kind", "i.destination_id")} IS NOT NULL`;
+
+const hex = (bytes: ArrayBuffer) =>
+	Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** Its own digest domain, so no lookup of another kind of invitation can match this token. */
+async function personTokenDigest(token: string): Promise<string> {
+	const input = new TextEncoder().encode(`codemem-person-invitation-v1:${token}`);
+	return hex(await crypto.subtle.digest("SHA-256", input));
+}
+
+const sealContext = (invitationId: string) => `person-invitation:${invitationId}`;
+
+const randomText = () => base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+
+const rowsOf = <T>(result: unknown) => (result as { results: T[] }).results;
+
+/** Internal storage capability. The caller authenticates the admin. */
+export class PersonInvitationOperations {
+	constructor(
+		private readonly backend: DeviceRemovalBackend,
+		private readonly keys: () => InviteTokenKeyInput,
+		private readonly options: { checkTemp?: true; clock?: () => number } = {},
+	) {}
+
+	private now(): string {
+		return new Date((this.options.clock ?? Date.now)()).toISOString();
+	}
+
+	/** False before migration 0068, or while its storage isn't exactly as shipped. */
+	private async ready(): Promise<boolean> {
+		const sql = this.options.checkTemp
+			? SQLITE_PERSON_INVITATION_PRESENT_SQL
+			: PERSON_INVITATION_PRESENT_SQL;
+		const [row] = rowsOf<{ present: number }>(await this.backend.all({ sql, values: [] }));
+		return row?.present === 1;
+	}
+
+	private expire(groupId: string, now: string) {
+		return { sql: EXPIRE_SQL, values: [now, groupId, now] };
+	}
+
+	async create(input: PersonInvitationInput) {
+		const createdAt = this.now();
+		const expires = new Date(input.expiresAt);
+		// Only the stored format: 24 characters, as `Date.toISOString` writes a four-digit year.
+		const canonical =
+			input.expiresAt.length === 24 &&
+			!Number.isNaN(expires.getTime()) &&
+			expires.toISOString() === input.expiresAt;
+		if (!canonical || input.expiresAt <= createdAt) return refuse("invalid_expires_at");
+		if (!(await this.ready())) return refuse("person_invitations_unavailable");
+		const invitationId = randomText();
+		const token = randomText();
+		let sealed: Awaited<ReturnType<InviteTokenKeyring["seal"]>>;
+		try {
+			const keyring = await InviteTokenKeyring.from(this.keys());
+			sealed = await keyring.seal(token, sealContext(invitationId));
+		} catch (error) {
+			// Nothing can be issued, but what has expired still ends.
+			await this.backend.batch([this.expire(input.groupId, createdAt)]);
+			throw error;
+		}
+		const row = JSON.stringify([
+			[
+				invitationId,
+				input.groupId,
+				input.destinationKind,
+				input.destinationId,
+				input.intendedEmail,
+				await personTokenDigest(token),
+				sealed.ciphertext,
+				sealed.keyId,
+				createdAt,
+				input.expiresAt,
+			],
+		]);
+		const results = await this.backend.batch([
+			this.expire(input.groupId, createdAt),
+			{ sql: INSERT_SQL, values: [row] },
+			{
+				sql: `${SELECT_SQL} AND invitation_id = ?`,
+				values: [input.groupId, invitationId],
+				read: true,
+			},
+		]);
+		const [invitation] = rowsOf<PersonInvitation>(results[2]);
+		if (!invitation) return refuse("destination_unavailable");
+		return { kind: "created" as const, invitation, token };
+	}
+
+	async list(groupId: string) {
+		if (!(await this.ready())) return refuse("person_invitations_unavailable");
+		const results = await this.backend.batch([
+			this.expire(groupId, this.now()),
+			{
+				sql: `${SELECT_SQL} ORDER BY created_at DESC, invitation_id`,
+				values: [groupId],
+				read: true,
+			},
+		]);
+		return { kind: "listed" as const, items: rowsOf<PersonInvitation>(results[1]) };
+	}
+
+	/** The token of a pending, unexpired invitation, for its link. */
+	async copy(groupId: string, invitationId: string) {
+		if (!(await this.ready())) return refuse("person_invitations_unavailable");
+		const result = await this.backend.all({
+			sql: `SELECT CASE WHEN ${PENDING} AND expires_at > ? AND ${DESTINATION_ACTIVE}
+			 THEN token_ciphertext END AS ciphertext, token_key_id AS keyId FROM ${TABLE} p
+			 WHERE version = ${PERSON_INVITATION_VERSION} AND invitation_id = ? AND group_id = ?`,
+			values: [this.now(), invitationId, groupId],
+		});
+		const [row] = rowsOf<{ ciphertext: string | null; keyId: string | null }>(result);
+		if (!row) return refuse("invitation_not_found");
+		if (!row.ciphertext || !row.keyId) return refuse("invitation_link_unavailable");
+		const keyring = await InviteTokenKeyring.from(this.keys());
+		const sealed = { ciphertext: row.ciphertext, keyId: row.keyId };
+		return {
+			kind: "copied" as const,
+			token: await keyring.open(sealed, sealContext(invitationId)),
+		};
+	}
+
+	/** Cancels a pending invitation and drops its personal data in the same statement. */
+	async cancel(groupId: string, invitationId: string) {
+		if (!(await this.ready())) return refuse("person_invitations_unavailable");
+		const now = this.now();
+		const results = await this.backend.batch([
+			this.expire(groupId, now),
+			{ sql: CANCEL_SQL, values: [now, groupId, invitationId] },
+			{ sql: `${SELECT_SQL} AND invitation_id = ?`, values: [groupId, invitationId], read: true },
+		]);
+		const [invitation] = rowsOf<PersonInvitation>(results[2]);
+		if (!invitation) return refuse("invitation_not_found");
+		if (invitation.state === "approved") return refuse("invitation_approved");
+		return { kind: "cancelled" as const, invitation };
+	}
+
+	/** Whether a link can still be signed in with. It tells nothing else about the invitation. */
+	async isOpen(token: string): Promise<boolean> {
+		if (!(await this.ready())) return false;
+		const result = await this.backend.all({
+			sql: `SELECT 1 AS open FROM ${TABLE} p WHERE version = ${PERSON_INVITATION_VERSION}
+			 AND token_digest = ? AND ${PENDING} AND expires_at > ? AND ${DESTINATION_ACTIVE}`,
+			values: [await personTokenDigest(token), this.now()],
+		});
+		return rowsOf(result).length === 1;
+	}
+}
+
+interface PersonInvitationRouteDeps
+	extends Pick<DeviceAuthLinkDeps, "rateLimitedResponse" | "parseJsonObject"> {
+	storeFactory(): CoordinatorStore;
+	authorizeAdmin(secret: string | undefined): { ok: boolean; error: string };
+	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
+}
+
+const REFUSAL_STATUS = {
+	person_invitations_unavailable: 503,
+	destination_unavailable: 409,
+	invalid_expires_at: 400,
+	invitation_not_found: 404,
+	invitation_approved: 409,
+	invitation_link_unavailable: 409,
+} as const satisfies Record<PersonInvitationRefusal, number>;
+
+type Fields = Record<string, unknown>;
+
+/**
+ * The fields of a request of this protocol version: exactly `version` and `names`. Any other
+ * version is refused, and nothing falls back to another kind of invitation.
+ */
+async function versionedBody(
+	c: Context,
+	deps: PersonInvitationRouteDeps,
+	names: readonly string[],
+): Promise<Fields | Response> {
+	const raw = await deps.readRequestBytes(c, 4096);
+	if (raw == null) return c.json({ error: "body_too_large" }, 413);
+	const data = deps.parseJsonObject(raw);
+	if (!data) return c.json({ error: "invalid_json" }, 400);
+	if (data.version !== PERSON_INVITATION_VERSION)
+		return c.json({ error: "unsupported_version" }, 400);
+	const exact =
+		Object.keys(data).length === names.length + 1 &&
+		names.every((name) => typeof data[name] === "string");
+	return exact ? data : c.json({ error: "invalid_input" }, 400);
+}
+
+function inputFrom(data: Fields): PersonInvitationInput | null {
+	const { group_id: groupId, destination_kind: destinationKind } = data;
+	const { destination_id: destinationId, expires_at: expiresAt } = data;
+	const intendedEmail = String(data.intended_email).trim().toLowerCase();
+	if (!isStrictRecipientPolicyId(groupId) || !isStrictRecipientPolicyId(destinationId)) return null;
+	if (destinationKind !== "team" && destinationKind !== "space") return null;
+	if (
+		intendedEmail.length > 320 ||
+		!/^[^\s@\p{Cc}\p{Cf}]+@[^\s@\p{Cc}\p{Cf}]+$/u.test(intendedEmail)
+	)
+		return null;
+	return {
+		groupId,
+		destinationKind,
+		destinationId,
+		intendedEmail,
+		expiresAt: String(expiresAt),
+	};
+}
+
+const linkFor = (c: Context, token: string) =>
+	`${new URL(c.req.url).origin}${PERSON_INVITATION_LINK_PATH}#${token}`;
+
+const refused = (c: Context, { reason }: Refused) =>
+	c.json({ error: reason }, REFUSAL_STATUS[reason]);
+
+type Answer = (c: Context, operations: PersonInvitationOperations) => Promise<Response>;
+
+async function withOperations(c: Context, deps: PersonInvitationRouteDeps, answer: Answer) {
+	c.header("Cache-Control", "no-store");
+	const store = deps.storeFactory();
+	try {
+		const operations = store.personInvitations;
+		if (!operations) return refused(c, refuse("person_invitations_unavailable"));
+		return await answer(c, operations);
+	} finally {
+		await store.close();
+	}
+}
+
+async function serveAdmin(c: Context, deps: PersonInvitationRouteDeps, answer: Answer) {
+	const auth = deps.authorizeAdmin(c.req.header("X-Codemem-Coordinator-Admin"));
+	if (!auth.ok)
+		return (
+			deps.rateLimitedResponse(c, c.req.path, { authenticated: false }) ??
+			c.json({ error: auth.error }, 401)
+		);
+	const limited = deps.rateLimitedResponse(c, "admin", { authenticated: true });
+	return limited ?? withOperations(c, deps, answer);
+}
+
+function registerCreateAndList(app: Hono, deps: PersonInvitationRouteDeps): void {
+	const names = ["group_id", "destination_kind", "destination_id", "intended_email", "expires_at"];
+	app.post(PERSON_INVITATIONS_PATH, (c) =>
+		serveAdmin(c, deps, async (_c, operations) => {
+			const data = await versionedBody(c, deps, names);
+			if (data instanceof Response) return data;
+			const input = inputFrom(data);
+			if (!input) return c.json({ error: "invalid_input" }, 400);
+			const result = await operations.create(input);
+			if (result.kind === "refused") return refused(c, result);
+			const { invitation, token } = result;
+			return c.json({ version: 1, invitation, link: linkFor(c, token) });
+		}),
+	);
+	app.get(PERSON_INVITATIONS_PATH, (c) =>
+		serveAdmin(c, deps, async (_c, operations) => {
+			if (c.req.query("version") !== String(PERSON_INVITATION_VERSION))
+				return c.json({ error: "unsupported_version" }, 400);
+			const groupId = c.req.query("group_id");
+			if (!isStrictRecipientPolicyId(groupId)) return c.json({ error: "invalid_input" }, 400);
+			const result = await operations.list(groupId);
+			if (result.kind === "refused") return refused(c, result);
+			return c.json({ version: 1, items: result.items });
+		}),
+	);
+}
+
+/** `copy` and `cancel` name one invitation of one group. */
+function registerOneInvitation(
+	app: Hono,
+	deps: PersonInvitationRouteDeps,
+	action: "copy" | "cancel",
+): void {
+	app.post(`${PERSON_INVITATIONS_PATH}/${action}`, (c) =>
+		serveAdmin(c, deps, async (_c, operations) => {
+			const data = await versionedBody(c, deps, ["group_id", "invitation_id"]);
+			if (data instanceof Response) return data;
+			const { group_id: groupId, invitation_id: invitationId } = data;
+			if (!isStrictRecipientPolicyId(groupId) || !isStrictRecipientPolicyId(invitationId))
+				return c.json({ error: "invalid_input" }, 400);
+			const result = await operations[action](groupId, invitationId);
+			if (result.kind === "refused") return refused(c, result);
+			if (result.kind === "cancelled") return c.json({ version: 1, invitation: result.invitation });
+			return c.json({ version: 1, link: linkFor(c, result.token) });
+		}),
+	);
+}
+
+/** The admin's create, list, copy and cancel routes, and the redacted look at a link. */
+export function registerCoordinatorPersonInvitationRoutes(
+	app: Hono,
+	deps: PersonInvitationRouteDeps,
+): void {
+	registerCreateAndList(app, deps);
+	registerOneInvitation(app, deps, "copy");
+	registerOneInvitation(app, deps, "cancel");
+	app.post(PERSON_INVITATION_INSPECT_PATH, async (c) => {
+		const limited = deps.rateLimitedResponse(c, c.req.path, { authenticated: false });
+		if (limited) return limited;
+		return withOperations(c, deps, async (_c, operations) => {
+			const data = await versionedBody(c, deps, ["token"]);
+			if (data instanceof Response) return data;
+			return (await operations.isOpen(String(data.token)))
+				? c.json({ version: 1, status: "sign_in_required" })
+				: c.json({ error: "invitation_unavailable" }, 404);
+		});
+	});
+}

@@ -394,6 +394,7 @@ import {
 	READ_CURRENT_PEERS_SQL,
 	requirePeerDiscoveryRows,
 } from "./coordinator-peer-discovery.js";
+import { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
 	PERSON_INVITATION_SCHEMA_SQL,
 	SQLITE_PERSON_INVITATION_PRESENT_SQL,
@@ -1633,6 +1634,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	/** The raw backend, without the auth schema wrapper. */
 	private readonly schemaBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
+	readonly personInvitations: PersonInvitationOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
 	readonly groupAdoption: GroupAdoptionOperations;
 	readonly teamRosters: TeamRosterEditOperations;
@@ -1693,11 +1695,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.groupAdoption = groupAdoptionOperations(rawAuthBackend, { checkTemp: true });
 		this.teamRosters = teamRosterEditOperations(rawAuthBackend, { checkTemp: true });
 		const inviteTokenKeys = options.inviteTokenKeys;
-		this.inviteTokens = new InviteTokenStorage(
-			rawAuthBackend,
-			() => inviteTokenKeys ?? sqliteInviteTokenKeys(this.path, { create: !options.existingOnly }),
-			tokenDigest,
-		);
+		const tokenKeys = () =>
+			inviteTokenKeys ?? sqliteInviteTokenKeys(this.path, { create: !options.existingOnly });
+		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys, {
+			checkTemp: true,
+		});
+		this.inviteTokens = new InviteTokenStorage(rawAuthBackend, tokenKeys, tokenDigest);
 		const authBackend = withCoordinatorAuthSchema(rawAuthBackend);
 		this.accountChangeBackend = withCoordinatorAuthSchema(rawAuthBackend, { connections: true });
 		this.accountChangesCapability = new AccountChangeOperations(

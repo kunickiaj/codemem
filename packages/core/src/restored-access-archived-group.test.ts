@@ -103,6 +103,28 @@ const WRITES: ReadonlyArray<readonly [route: string, body: object, answer: strin
 		},
 		REFUSED,
 	],
+	[
+		"POST /v1/admin/person-invitations",
+		{
+			version: 1,
+			group_id: GROUP,
+			destination_kind: "space",
+			destination_id: SPACE,
+			intended_email: "invitee@example.test",
+			expires_at: "2099-01-01T00:00:00.000Z",
+		},
+		"409 destination_unavailable",
+	],
+	[
+		"POST /v1/admin/person-invitations/copy",
+		{ version: 1, group_id: GROUP, invitation_id: "missing-invitation" },
+		"404 invitation_not_found",
+	],
+	[
+		"POST /v1/admin/person-invitations/cancel",
+		{ version: 1, group_id: GROUP, invitation_id: "missing-invitation" },
+		"404 invitation_not_found",
+	],
 	[`POST ${AT_SPACE}/audience/preview`, edit, REFUSED],
 	[`POST ${AT_SPACE}/audience`, { ...edit, ...commit }, REFUSED],
 	[
