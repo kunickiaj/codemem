@@ -279,7 +279,7 @@ async function group() {
 				],
 			};
 			const edit = { groupId: GROUP, teamId: TEAM, revision, contents };
-			const { teamRosters } = coordinator;
+			const { teamRosters } = host.store;
 			const plan = await teamRosters.preview(edit);
 			if (plan.kind === "refused") throw new Error(plan.reason);
 			const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
@@ -288,7 +288,7 @@ async function group() {
 		},
 		/** Adds `x` back to the Space that the Team gives it. The entries stay as they are. */
 		async giveBack() {
-			const audience = await coordinator.spaceAudiences.read(target);
+			const audience = await host.store.spaceAudiences.read(target);
 			if (audience.kind === "refused") throw new Error(audience.reason);
 			await save(audience, audience.entries, [x]);
 		},
@@ -502,3 +502,24 @@ it.each([
 	},
 	60_000,
 );
+
+it("keeps a refused device out after a restore, also when the Space lists its Team and not the device", async () => {
+	// Arrange: the refusal is newer than the backup, and no command enters it again.
+	const opened = await group();
+	const { p, x, y, refresh, decide, endAccess, host } = opened;
+	await decide("included", x);
+	expect(await refresh(p)).toBe("refreshed");
+	const restore = await host.backUp();
+	await refuseForGood(opened);
+	expect(await refresh(p)).toBe("refreshed");
+	expect(sees(p, x)).toBe("revoked");
+	restore();
+
+	// Act
+	await endAccess(x);
+
+	// Assert: a later change to the Team doesn't bring it back either.
+	await decide("included", x, y);
+	expect(await refresh(p)).toBe("refreshed");
+	expect([sees(p, x), sees(p, y)]).toEqual(["revoked", "authorized"]);
+}, 60_000);

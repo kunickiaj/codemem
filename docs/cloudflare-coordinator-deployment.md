@@ -265,26 +265,40 @@ migrations; do not replay from `0001` or reset the database to make the migratio
 
 ### Restore a backup
 
-A restore erases every access decision made after the backup. A device that was blocked, removed from a group,
-refused for good, or taken out of a Space or Team since then has access again. Nothing on the coordinator shows that
-afterwards, so write the later decisions down first, and enter them again before any other device reaches the
-coordinator.
+A restore erases every access decision made after the backup. A device that was blocked, turned off, removed from a
+group, refused for good, or taken out of a Space or Team since then has access again. An invitation that was used or
+cancelled since then can be used again. Nothing on the coordinator shows that afterwards, so write the later decisions
+down first, and enter them again before any other device reaches the coordinator.
 
-1. Tell every admin to change no access until step 6 is done.
-2. [Back up](#back-up-the-database) the current database too. Compare it with the backup that you want to restore, and
-   list what was decided since: blocks, devices removed from a group, people removed from a Team, devices excluded from
-   a Team or refused for good, and devices taken out of a Space. When the current database can't be trusted or read,
-   use other records, such as the admins' notes.
-3. Make the coordinator unreachable for other devices.
+1. Make the coordinator unreachable for other devices, and tell every admin to change no access until step 7 is done.
+   Do this before you compare anything, because a person can accept an invitation without an admin.
    - On Cloudflare, take out the Worker's routes and set `workers_dev = false` and `preview_urls = false`, then deploy.
      Check from another network that its address no longer answers.
    - A self-hosted coordinator: stop it, and stop the tunnel or proxy in front of it.
-4. Restore the database.
+2. [Back up](#back-up-the-database) the current database too. Compare it with the backup that you want to restore, and
+   list every decision since then that the table in step 5 names. When the current database can't be trusted or read, use
+   other records, such as the admins' notes.
+3. Restore the database.
    - On Cloudflare, `wrangler d1 time-travel restore codemem-coordinator --timestamp=<time>` overwrites the database in
      place. It reaches back 30 days on the paid plan and 7 days on the free plan. It prints a bookmark that undoes the
      restore. Keep it.
    - A self-hosted coordinator: put the copy in place of the database file, and remove the old file's `-wal` and `-shm`
      files.
+4. Cancel every open invitation and bootstrap grant, and end every browser session. Save these statements as
+   `close-restored.sql` and run them with `wrangler d1 execute codemem-coordinator --remote --file close-restored.sql`, or
+   with `sqlite3` on a self-hosted coordinator's file. Leave out the last one when that file has no
+   `coordinator_auth_sessions` table.
+
+   ```sql
+   UPDATE coordinator_invites SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE revoked_at IS NULL AND consumed_at IS NULL;
+   UPDATE coordinator_bootstrap_grants SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE revoked_at IS NULL;
+   UPDATE coordinator_auth_sessions SET revoked_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE revoked_at_ms IS NULL;
+   ```
+
+   People who hadn't accepted yet need a new invitation, and so does every device that joined after the backup.
 5. Enter the later decisions again, from an admin device that is the only one to reach the coordinator. On Cloudflare,
    run the Worker with `wrangler dev` from a copy of its config whose D1 binding has `remote = true`. It
    needs the Worker's secrets in a `.dev.vars` file that only you can read. Delete that file afterwards. Start a
@@ -295,20 +309,34 @@ coordinator.
    |---|---|
    | Block | `codemem coordinator device revoke <group> <device>` |
    | Removal from a group | On the coordinator's own machine, `codemem coordinator device remove <group> <device>`. For a Worker, **Remove device** in the Viewer |
+   | Device turned off | `codemem coordinator device disable <group> <device>` |
    | Person removed from a Team | `codemem coordinator team remove-person <team> <person>` |
    | Device excluded from a Team | `codemem coordinator team exclude <team> <device>` |
-   | Device taken out of a Space | `codemem coordinator domain access <group> <space> --remove-device <device>` |
+   | Device, person or Team taken out of a Space | `codemem coordinator domain access <group> <space>` with `--remove-device`, `--remove-person` or `--remove-team` |
+   | Project moved to another Space | `codemem coordinator project set <project> <space>` |
+   | Space whose status was changed | `codemem coordinator domain update <group> <space> --status <status>` |
+   | Archived group | The statement `UPDATE groups SET archived_at = '<time>' WHERE group_id = '<group>'`, run like those in step 4 |
 
-   No command enters a permanent refusal again. Take that device out of the Space, or exclude it from the Team. Do the
-   same with every device whose status you aren't sure about.
-6. Read who has access with `codemem coordinator domain access <group> <space>` for each Space, and compare it with your
-   list. Only then make the coordinator reachable again.
-7. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
+   No command enters a permanent refusal again. End the device's access to each Space instead, and do the same with every
+   device whose status you aren't sure about:
+   `codemem coordinator domain revoke <group> <space> <device> --effect-id <new-id>`. This also works when the Space
+   lists the device's person or Team and not the device. The device then stays out until an admin adds it back.
+
+   A Google account that a person unlinked since the backup is linked again, and only that person can unlink it. Ask them
+   to do that right after step 7. When somebody else may have that account, let only this person's network reach the
+   coordinator first, and open it for everybody once the account is unlinked.
+6. Compare the result with your list. Read who has access with `codemem coordinator domain access <group> <space>` for
+   each Space, the devices and whether they are turned on with
+   `codemem coordinator device list <group> --include-disabled`, the groups with `codemem coordinator group list`, and the
+   Spaces' status with `codemem coordinator domain list <group> --include-inactive`. When a decision is missing and can't
+   be entered, leave the coordinator unreachable.
+7. Make the coordinator reachable again.
+8. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
    the device that it's about out of the Space. To add it back is a separate decision, see
    [Add a device back](contracts/coordinator-group-access.md#add-a-device-back).
 
-Tests restore a SQLite coordinator and enter a block, a removal and a refusal again. The Cloudflare steps haven't been
-rehearsed on a hosted database.
+Tests restore a SQLite coordinator, run the statements of step 4, and enter a block, a removal and a refusal
+again. The Cloudflare steps haven't been rehearsed on a hosted database.
 
 ### Team member removals (0052)
 
