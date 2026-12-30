@@ -83,6 +83,13 @@ export const BUSY_RETRY: BusyRetry = Object.freeze({
 	totalMs: 10_000,
 });
 
+/**
+ * How long an address may take to answer for the first time in a pass. A device can wait 5 s for
+ * its own database before it answers, and its listener ends a handshake after 10 s. Without this
+ * limit each silent address takes the whole 60 s of a request, while other devices wait their turn.
+ */
+const FIRST_ANSWER_LIMIT_MS = 10_000;
+
 /** A random wait up to baseMs doubled per attempt, never more than maxMs. */
 function busyJitterMs(retry: BusyRetry, attempt: number): number {
 	return Math.min(retry.maxMs, Math.random() * retry.baseMs * 2 ** (attempt - 1));
@@ -219,6 +226,12 @@ const ROUTE_SUFFIX = /\/v1\/(?:status|snapshot|ops)$/;
 type ExecutorArgs = Parameters<RequestJsonExecutor>;
 type ExecutorResult = Awaited<ReturnType<RequestJsonExecutor>>;
 type Sent = { result: ExecutorResult; pin: string };
+type Opening = {
+	/** The pin a snapshot's handshake must prove, or null for the current one. */
+	statusPin: string | null;
+	/** Whether this address has yet to answer in this pass. */
+	firstContact: boolean;
+};
 
 class PeerTransport {
 	private readonly states = new Map<string, AddressState>();
@@ -309,7 +322,10 @@ class PeerTransport {
 		const statusPin = snapshot ? this.requireStatusPin(state) : null;
 		if (this.policy() === "noise_required") await this.pinWithGrant(state, request);
 		try {
-			const sent = await this.overNoiseWhenFree(request, statusPin);
+			const sent = await this.overNoiseWhenFree(request, {
+				statusPin,
+				firstContact: !state.usedNoise,
+			});
 			state.usedNoise = true;
 			return sent;
 		} catch (error) {
@@ -326,7 +342,7 @@ class PeerTransport {
 	 * busy budget, then fail the request with the reason. Once any attempt in
 	 * this request was busy, no later answer counts as one either.
 	 */
-	private async overNoiseWhenFree(request: ExecutorArgs, statusPin: string | null): Promise<Sent> {
+	private async overNoiseWhenFree(request: ExecutorArgs, opening: Opening): Promise<Sent> {
 		const retry = { ...BUSY_RETRY, ...this.options.busyRetry };
 		const timeoutS = request[2]?.timeoutS;
 		const requestEnd = timeoutS === undefined ? Infinity : performance.now() + timeoutS * 1000;
@@ -334,7 +350,7 @@ class PeerTransport {
 		for (let attempt = 1; ; attempt++) {
 			const end = this.attemptEnd(requestEnd, busy);
 			try {
-				const sent = await this.overNoise(request, statusPin, end);
+				const sent = await this.overNoise(request, opening, end);
 				this.busyBudget.open = false;
 				return sent;
 			} catch (error) {
@@ -433,14 +449,20 @@ class PeerTransport {
 	/** One attempt over Noise. A retry's attempt must also end by retryEnd. */
 	private async overNoise(
 		[method, url, requestOptions = {}]: ExecutorArgs,
-		statusPin: string | null,
+		{ statusPin, firstContact }: Opening,
 		retryEnd?: number,
 	): Promise<Sent> {
 		const parsed = new URL(url);
 		const endpoint = endpointOf(parsed);
 		const expectedPin = statusPin ?? currentPeerPin(this.options.db, this.options.peerDeviceId);
 		if (!expectedPin) throw new Error("peer not pinned");
-		const factory = directNoiseConnectionFactory({ ...this.options, ...endpoint, expectedPin });
+		const answerByMs = firstContact ? performance.now() + FIRST_ANSWER_LIMIT_MS : undefined;
+		const factory = directNoiseConnectionFactory({
+			...this.options,
+			...endpoint,
+			expectedPin,
+			answerByMs,
+		});
 		const execute = createPeerHttpExecutor({
 			factory,
 			signal: requestOptions.signal,

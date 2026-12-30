@@ -34,7 +34,16 @@ export interface DirectNoiseEndpoint {
 	readonly dbPath?: string;
 	/** The key the handshake must prove. It must still be the current pin when dialing. */
 	readonly expectedPin: string;
+	/** When the listener must have answered the upgrade. Defaults to the exchange's own deadline. */
+	readonly answerByMs?: number;
 }
+
+/**
+ * How long one address may take to accept a connection. The operating system accepts it even while
+ * codemem is busy there, so this ends the wait for an address nobody is at. It lets the first
+ * packet be lost twice.
+ */
+const CONNECT_LIMIT_MS = 5_000;
 
 function localIdentity(endpoint: DirectNoiseEndpoint) {
 	const row = endpoint.db.prepare("SELECT device_id, public_key FROM sync_device LIMIT 1").get() as
@@ -62,11 +71,14 @@ function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<ne
 	return new Promise((resolve, reject) => {
 		const socket = net.connect({ host: endpoint.host, port: endpoint.port });
 		const fail = (error: Error) => {
+			clearTimeout(timer);
 			socket.destroy();
 			// No reply at all is not a 404, so it says nothing about the peer's Noise support.
 			reject(new DirectNoiseUnreachable(error.message));
 		};
+		const timer = setTimeout(() => fail(new Error("connect timed out")), CONNECT_LIMIT_MS);
 		socket.once("connect", () => {
+			clearTimeout(timer);
 			socket.off("error", fail);
 			resolve(socket);
 		});
@@ -81,10 +93,16 @@ function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<ne
  * Reads the listener's answer until it switches or refuses. A 404 counts as
  * "no Noise" only once it is complete, so the reply is read to its end.
  */
-function readSwitch(socket: net.Socket, signal: AbortSignal): Promise<void> {
+function readSwitch(
+	socket: net.Socket,
+	signal: AbortSignal,
+	answerByMs: number | undefined,
+): Promise<void> {
 	return new Promise((resolve, reject) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		const reader = new SwitchReader();
 		const finish = (error?: Error) => {
+			clearTimeout(timer);
 			socket.off("data", onData);
 			socket.off("close", onClose);
 			signal.removeEventListener("abort", onAbort);
@@ -107,6 +125,8 @@ function readSwitch(socket: net.Socket, signal: AbortSignal): Promise<void> {
 		socket.on("data", onData);
 		socket.once("close", onClose);
 		signal.addEventListener("abort", onAbort, { once: true });
+		if (answerByMs !== undefined)
+			timer = setTimeout(onAbort, Math.max(0, answerByMs - performance.now()));
 	});
 }
 
@@ -153,7 +173,7 @@ async function openStream(
 		socket = await connect(endpoint, options.signal);
 		socket.on("error", () => {});
 		socket.write(upgradeRequest(endpoint, directNoiseUpgradeTarget(sessionId, digest)));
-		await readSwitch(socket, options.signal);
+		await readSwitch(socket, options.signal, endpoint.answerByMs);
 		wire.pipe(socket);
 		socket.pipe(wire);
 		socket.resume();

@@ -3,7 +3,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
 	DirectNoiseBusy,
 	DirectNoiseNotOffered,
@@ -106,8 +106,11 @@ it("closes the socket when a listener never answers the upgrade before the deadl
 	await clientClosed;
 });
 
-/** A listener that answers every upgrade with one fixed response head, or closes at once. */
-async function answering(head: string | string[] | "close at once") {
+/** A listener that answers every upgrade with one fixed response head, closes at once, or stays silent. */
+async function answering(
+	head: string | string[] | "close at once" | "never",
+	extra: { answerByMs?: number } = {},
+) {
 	const db = new Database(":memory:");
 	cleanups.push(() => db.close());
 	initTestSchema(db);
@@ -123,6 +126,7 @@ async function answering(head: string | string[] | "close at once") {
 	).run(fingerprintPublicKey(peerKey), peerKey);
 	const server = net.createServer((socket) => {
 		if (head === "close at once") socket.destroy();
+		else if (head === "never") socket.resume();
 		else if (Array.isArray(head)) socket.once("data", () => void writeFragments(socket, head));
 		else socket.once("data", () => socket.end(head));
 	});
@@ -136,6 +140,7 @@ async function answering(head: string | string[] | "close at once") {
 		peerDeviceId: "peer",
 		keysDir,
 		expectedPin: peerKey,
+		...extra,
 	});
 }
 
@@ -168,6 +173,42 @@ it.each([
 		expect(failure).toMatchObject({ status, retryAfterS });
 	},
 );
+
+it("gives up on an address whose network never answers after 5 s, with a minute left", async () => {
+	const factory = await answering("close at once");
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	cleanups.push(() => vi.useRealTimers());
+	const socket = new net.Socket();
+	const dial = vi.spyOn(net, "connect").mockReturnValue(socket);
+	cleanups.push(() => dial.mockRestore());
+
+	const settled = vi.fn();
+	const opening = factory.open({
+		signal: new AbortController().signal,
+		deadlineMs: performance.now() + 60_000,
+	});
+	opening.catch(settled);
+	await vi.waitFor(() => expect(dial).toHaveBeenCalled(), { interval: 0 });
+	await vi.advanceTimersByTimeAsync(4_999);
+	expect(settled).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(1);
+
+	await expect(opening).rejects.toBeInstanceOf(DirectNoiseUnreachable);
+	// The daemon reads this text as an offline device and tries it less often.
+	await expect(opening).rejects.toThrow("connect timed out");
+	expect(socket.destroyed).toBe(true);
+});
+
+it("gives up on a listener that hasn't answered the upgrade by the given time", async () => {
+	const factory = await answering("never", { answerByMs: performance.now() + 150 });
+	const started = performance.now();
+
+	await expect(open(factory)).rejects.toThrow(
+		"peer unreachable (the encrypted connection upgrade got no answer in time)",
+	);
+
+	expect(performance.now() - started).toBeLessThan(2_000);
+});
 
 it("still reports a 404 answer to the upgrade as Noise not offered", async () => {
 	const failure = await open(
