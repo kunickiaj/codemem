@@ -294,7 +294,7 @@ function ChooseStep({ step, flow }: { step: Choose; flow: Flow }) {
 				))}
 			</fieldset>
 			<button
-				className="settings-button"
+				className="settings-button sync-dialog-confirm"
 				disabled={busy || !step.teamId || !hasSpace}
 				onClick={() => void flow.review(step)}
 				type="button"

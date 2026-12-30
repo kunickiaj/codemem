@@ -154,7 +154,7 @@ export function DuplicatePersonDialogContent({
 					Back
 				</button>
 				<button
-					className="settings-button"
+					className="settings-button sync-dialog-confirm danger"
 					data-primary-action="true"
 					disabled={!mergeReady}
 					onClick={submitMerge}

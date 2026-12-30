@@ -371,7 +371,7 @@ function ManagementActions({
 						</button>
 						<button
 							type="button"
-							className="settings-save"
+							className="settings-save danger"
 							onClick={() => {
 								const captured = confirmation;
 								close();

@@ -509,7 +509,7 @@ function ReviewStep({
 					Back
 				</button>
 				<button
-					className="settings-button sync-dialog-confirm"
+					className="settings-button sync-dialog-confirm danger"
 					disabled={busy || undecided}
 					onClick={() => onRemove(step)}
 					type="button"

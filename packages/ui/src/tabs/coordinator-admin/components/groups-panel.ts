@@ -691,7 +691,7 @@ export function renderGroupsPanel(deps: GroupsPanelDeps) {
 						h(
 							"button",
 							{
-								class: "settings-button",
+								class: "settings-save",
 								disabled: createGroupDisabled,
 								type: "submit",
 							},

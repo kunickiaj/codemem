@@ -2425,7 +2425,7 @@ function PairingPanel({
 			<div className="devices-pairing-command">
 				<code>codemem sync pair --payload-only</code>
 				<button
-					className="settings-save"
+					className="settings-button"
 					onClick={(event) =>
 						copyToClipboard(
 							"codemem sync pair --payload-only",

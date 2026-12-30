@@ -1296,7 +1296,7 @@ function InvitationDialogMessages({
 						The code is already filled in.
 					</p>
 					<button
-						className="settings-button"
+						className="settings-button sync-dialog-confirm"
 						onClick={() => {
 							const code = state.invite.trim();
 							// Close first so the dialog does not cover Devices.

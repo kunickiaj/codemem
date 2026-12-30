@@ -414,7 +414,7 @@ export function LegacyTeamSetupReview({
 			<button
 				aria-describedby={finishBlockedDescription || undefined}
 				aria-disabled={finishBlocked ? "true" : undefined}
-				className="settings-button legacy-team-setup-target"
+				className="settings-button legacy-team-setup-target sync-dialog-confirm"
 				onClick={() => {
 					if (!finishBlocked) onFinish(detail);
 				}}

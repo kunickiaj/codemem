@@ -182,7 +182,7 @@ function BlockRemovedDevice({
 		<div className="removed-devices-action">
 			<button
 				aria-label={`Block ${displayName} permanently`}
-				className="settings-button"
+				className="settings-button danger"
 				disabled={busy}
 				onClick={() => void block()}
 				type="button"

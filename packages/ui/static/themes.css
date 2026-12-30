@@ -73,7 +73,11 @@
   --control-border:       rgba(15, 138, 104, 0.22);
   --control-hover-bg:     rgba(15, 138, 104, 0.14);
   --control-hover-border: rgba(15, 138, 104, 0.4);
-  --control-text:         var(--accent);
+  --control-text:         var(--accent-hover);
+  /* White on --accent is below 4.5:1, so light fills use the darker step. */
+  --primary-bg:           var(--accent-hover);
+  --primary-hover-bg:     color-mix(in srgb, var(--accent-hover) 82%, black);
+  --danger-text:          color-mix(in srgb, var(--accent-warm) 65%, black);
 
   /* Toggles */
   --toggle-active-bg:   var(--accent-subtle);
@@ -138,7 +142,11 @@
     --control-border:       rgba(15, 138, 104, 0.22);
     --control-hover-bg:     rgba(15, 138, 104, 0.14);
     --control-hover-border: rgba(15, 138, 104, 0.4);
-    --control-text:         var(--accent);
+    --control-text:         var(--accent-hover);
+    /* White on --accent is below 4.5:1, so light fills use the darker step. */
+    --primary-bg:           var(--accent-hover);
+    --primary-hover-bg:     color-mix(in srgb, var(--accent-hover) 82%, black);
+    --danger-text:          color-mix(in srgb, var(--accent-warm) 65%, black);
 
     --toggle-active-bg:   var(--accent-subtle);
     --toggle-active-text: var(--accent);
