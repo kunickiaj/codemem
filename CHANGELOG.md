@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
+
 ### Changed
 
 - `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
