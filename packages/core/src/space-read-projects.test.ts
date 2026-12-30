@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
-import { createProjectReaders, createSplitReviewReader } from "./project-inventory-worker.js";
+import {
+	createProjectReaders,
+	createSplitReviewReader,
+	readSpacePlacement,
+} from "./project-inventory-worker.js";
 import { listProjectScopeCandidates, listProjectScopeInventory } from "./project-scope-settings.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import { listProjectSplitReview } from "./project-split-review.js";
@@ -369,14 +373,18 @@ it("drops a list whose access changed after the worker read it", async () => {
 	expect(store.visibleScopeIds()).not.toContain(spaces.unauthorizedScopeId);
 });
 
-it("answers no split review that was read before access ended", async () => {
+it.each([
+	["split review", () => createSplitReviewReader()(fixture.store, config, signal())],
+	["Spaces list", () => readSpacePlacement(fixture.store, signal())],
+])("answers no %s that was read before access ended", async (_name, read) => {
+	expect(await read()).not.toBeNull();
 	const { store, deny } = fixture;
 	const current = store.visibleScopeIds.bind(store);
 	vi.spyOn(store, "visibleScopeIds").mockImplementation(() => {
 		deny();
 		return current();
 	});
-	expect(await createSplitReviewReader()(store, config, signal())).toBeNull();
+	expect(await read()).toBeNull();
 });
 
 function saveRecipient(project: string, status: "active" | "revoked"): void {

@@ -16,12 +16,14 @@ import {
 	type ProjectReadAnswer,
 	type ProjectReadRequest,
 	readRecipientPolicyReviewFor,
+	readSpacePlacementFor,
 	sameInventoryIdentityGeneration,
 	sameReadableSpaces,
 } from "./project-inventory-worker-proof.js";
 import { ProjectReadThread } from "./project-read-thread.js";
 import { readProjectSplitReview, splitReviewInput } from "./project-split-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
+import { deviceCoordinatorConfigured } from "./space-display-label.js";
 import type { MemoryStore } from "./store.js";
 
 type Inventory = ReturnType<typeof readProjectInventory>;
@@ -176,6 +178,19 @@ export function createSplitReviewReader() {
 		if (read?.result.kind !== "splitReview") return null;
 		return { value: read.result.value, isCurrent: read.isCurrent };
 	};
+}
+
+/** The Spaces list of the Sharing page, which counts every memory that this device shows. */
+export async function readSpacePlacement(store: MemoryStore, signal: AbortSignal) {
+	if (signal.aborted) return null;
+	// The worker can't read this process's environment, where the coordinator may be configured.
+	const input = {
+		coordinatorConfigured: deviceCoordinatorConfigured(),
+		reader: store.localReader(),
+	};
+	if (store.db.memory) return readSpacePlacementFor(store.db, input);
+	const read = await readFromFile(store, { kind: "spacePlacement", input }, signal);
+	return read?.result.kind === "spacePlacement" ? read.result.value : null;
 }
 
 export function createProjectInventoryReader() {
