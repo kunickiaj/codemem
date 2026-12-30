@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -69,9 +69,16 @@ it.each([
 /** The next version stays unused until every device moves to it at once. */
 it("lets only tests use version 3", () => {
 	const packages = join(import.meta.dirname, "../..");
-	const users = readdirSync(packages, { recursive: true, encoding: "utf8" })
-		.map((path) => path.replaceAll("\\", "/"))
-		.filter((path) => /^[^/]+\/src\/.*\.tsx?$/.test(path) && !/\.test\.|test-fixtures/.test(path))
+	// Only the sources: installed dependencies hold too many files to list within the time limit.
+	const users = readdirSync(packages)
+		.map((name) => join(name, "src"))
+		.filter((src) => existsSync(join(packages, src)))
+		.flatMap((src) =>
+			readdirSync(join(packages, src), { recursive: true, encoding: "utf8" }).map((file) =>
+				join(src, file).replaceAll("\\", "/"),
+			),
+		)
+		.filter((path) => /\.tsx?$/.test(path) && !/\.test\.|test-fixtures/.test(path))
 		.filter((path) => /NEXT_PEER_STREAM|peer-stream\/3|\/v3\//.test(readSource(path)));
 	expect(users).toEqual(["core/src/direct-noise-upgrade.ts"]);
 
