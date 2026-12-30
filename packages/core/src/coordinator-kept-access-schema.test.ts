@@ -181,9 +181,14 @@ it("is named only by the files that store and list what an admin kept", () => {
 		"core/src/coordinator-store-contract.ts",
 		"core/src/coordinator-team-roster-commit.ts",
 		"core/src/d1-coordinator-store.ts",
+		"core/src/kept-access-client.ts",
 	]);
 	expect(naming(/\bkeptAccess\??\.(read|keep)\b|\boperations\.(read|keep)\(/u)).toContain(
 		"core/src/coordinator-kept-access-route.ts",
 	);
 	expect(naming(/\bkeptAccess\??\.(read|keep)\b/u)).toEqual([]);
+	expect(naming(/coordinatorReadKeptAccessAction\(/u)).toEqual([
+		"core/src/adopted-refused-access.ts",
+		"core/src/kept-access-client.ts",
+	]);
 });

@@ -444,7 +444,10 @@ When the coordinator manages access, it also ends the direct access that
 the person's devices have. Spaces with the Team's Projects are included,
 and it asks about each other Space, and about each device that is also recorded as
 somebody else's. Use `--keep-space <scope-id>` to keep their devices' direct access to
-a Space.
+a Space. The coordinator remembers that, so `codemem sync doctor` doesn't list this access
+as left over. It lists the access again if the person is later removed from another Team. An
+older coordinator can't remember it, and the command then says that the access is still listed.
+To keep access that is listed, run the command again for the person with `--keep-space`.
 
 When a Space is shared with the Team, the coordinator ends the access that the Team
 gave as part of the removal. The preview names those devices, and those that lose

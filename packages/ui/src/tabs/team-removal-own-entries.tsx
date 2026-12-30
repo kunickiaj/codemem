@@ -281,9 +281,11 @@ export const problemText = (problem: string) => PROBLEMS[problem] ?? "the change
 export function OwnEntriesOutcome({
 	result,
 	reviewed,
+	stillListed,
 }: {
 	result: OwnEntriesResult;
 	reviewed: OwnEntries;
+	stillListed: readonly SpaceDevice[];
 }) {
 	const label = deviceLabels(reviewed);
 	const spaceName = spaceNames(reviewed);
@@ -318,6 +320,19 @@ export function OwnEntriesOutcome({
 						))}
 					</ul>
 				</>
+			) : null}
+			{stillListed.length > 0 ? (
+				<div role="alert">
+					<p className="small">
+						The coordinator couldn't save that you kept this access, so it's still listed under
+						Devices:
+					</p>
+					<ul>
+						{stillListed.map((entry) => (
+							<li key={choiceKey(entry)}>{where(entry)}</li>
+						))}
+					</ul>
+				</div>
 			) : null}
 		</>
 	);

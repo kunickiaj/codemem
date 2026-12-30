@@ -98,8 +98,10 @@ export interface AccessReview {
 	readonly spaces: readonly SpaceAccessReview[];
 }
 
-export type SpaceSaveOutcome = { readonly scopeId: string } & (
-	| { readonly state: "saved" }
+export type SpaceSaveOutcome = {
+	readonly scopeId: string;
+} /** `withoutAnswer`: the Space is as reviewed, but another admin can have saved that. */ & (
+	| { readonly state: "saved"; readonly withoutAnswer?: true }
 	| { readonly state: "not_saved"; readonly error: Error }
 	/** The coordinator didn't answer and couldn't be asked again, or it answered something else. */
 	| { readonly state: "unknown"; readonly error: Error }
@@ -403,7 +405,7 @@ async function outcomeWithoutAnswer(
 			return { scopeId, state: "unknown", error };
 		// Another admin can have added the same Team with other people on it.
 		if (await changedTeam(target, review)) return { scopeId, state: "unknown", error };
-		return { scopeId, state: "saved" };
+		return { scopeId, state: "saved", withoutAnswer: true };
 	} catch {
 		return { scopeId, state: "unknown", error };
 	}

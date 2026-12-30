@@ -101,3 +101,6 @@ export function isOwnEntriesResult(value: unknown): value is OwnEntriesResult {
 		listOf(value.remaining, isRemaining)
 	);
 }
+
+export const isSpaceDevices = (value: unknown): value is SpaceDevice[] =>
+	listOf(value, isSpaceDevice);

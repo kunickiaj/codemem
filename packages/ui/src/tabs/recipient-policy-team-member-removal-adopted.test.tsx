@@ -145,6 +145,30 @@ describe("removing a person in an adopted group", () => {
 		expect(mount.textContent).not.toContain("isn't finished");
 	});
 
+	it("sends the review of kept access back, and names what the coordinator didn't save", async () => {
+		const kept = [{ scopeId: "space-Personal", deviceId: "device-casey" }];
+		const outcome = { ...COMMIT, ownEntries: { ...COMMIT.ownEntries, kept } };
+		await reviewRemoval({ ...PREVIEW, keepReview: "review-1" });
+		act(() => radio("Personal", "Keep direct access").click());
+		answers.commit?.push(Response.json({ ...outcome, stillListed: kept }));
+		await press("Remove Casey");
+
+		expect(sent.at(-1)?.keepReview).toBe("review-1");
+		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(
+			"The coordinator couldn't save that you kept this access, so it's still listed under Devices:Casey's laptop (device-c) in Personal",
+		);
+	});
+
+	it("says nothing about the list when the coordinator saved what was kept", async () => {
+		await reviewRemoval();
+		act(() => radio("Personal", "Keep direct access").click());
+		answers.commit?.push(Response.json({ ...COMMIT, stillListed: [] }));
+		await press("Remove Casey");
+
+		expect(sent.at(-1)).not.toHaveProperty("keepReview");
+		expect(mount.textContent).not.toContain("still listed");
+	});
+
 	it("asks about a device that a record gives another owner", async () => {
 		const spaces = [space("Team notes", true, ["Bea"])];
 		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });

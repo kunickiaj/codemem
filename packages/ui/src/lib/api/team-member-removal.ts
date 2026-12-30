@@ -7,9 +7,11 @@ import { fetchJson, readJsonPayload } from "./internal";
 import {
 	isOwnEntries,
 	isOwnEntriesResult,
+	isSpaceDevices,
 	type OwnEntries,
 	type OwnEntriesResult,
 	type OwnEntryDecision,
+	type SpaceDevice,
 } from "./team-member-removal-own-entries";
 import {
 	type EndedTeamAccess,
@@ -64,6 +66,8 @@ export interface TeamMemberRemovalPreview {
 	ownEntries?: OwnEntries;
 	/** What the coordinator ends when it records the removal. Only in such a group. */
 	teamAccess?: TeamAccess;
+	/** Sent back with the decisions, so that the coordinator can remember what is kept. */
+	keepReview?: string;
 }
 
 /** What happened to one invitation. `unknown`: the revoke failed and can be retried. */
@@ -92,6 +96,8 @@ export interface TeamMemberRemovalCommit {
 	incomplete?: boolean;
 	/** Only in a group whose Spaces the coordinator manages. Null when nobody could check. */
 	ownEntries?: OwnEntriesResult | null;
+	/** Kept access that the coordinator didn't remember, so admin devices still list it. */
+	stillListed?: SpaceDevice[];
 	/** What the coordinator says it ended. Null when that couldn't be read. */
 	teamAccess?: EndedTeamAccess | null;
 }
@@ -189,6 +195,7 @@ export async function previewTeamMemberRemoval(
 	return {
 		...(ownEntries ? { ownEntries } : {}),
 		...(teamAccess ? { teamAccess } : {}),
+		...(isText(payload.keepReview) ? { keepReview: payload.keepReview } : {}),
 		...(payload.alreadyRemoved === true ? { alreadyRemoved: true } : {}),
 		teamName: payload.teamName,
 		identityId: input.identityId,
@@ -209,8 +216,10 @@ function parseCommit(payload: unknown): TeamMemberRemovalCommit {
 		payload.ownEntries === null ? null : optional(payload.ownEntries, isOwnEntriesResult);
 	const teamAccess =
 		payload.teamAccess === null ? null : optional(payload.teamAccess, isEndedTeamAccess);
+	const stillListed = optional(payload.stillListed, isSpaceDevices);
 	return {
 		invitations,
+		...(stillListed ? { stillListed } : {}),
 		appliedHere: payload.appliedHere,
 		...(payload.state === "incomplete" ? { incomplete: true } : {}),
 		...(ownEntries === undefined ? {} : { ownEntries }),
@@ -226,6 +235,7 @@ export async function commitTeamMemberRemoval(
 		expectedDigest: string;
 		revokeInvitationIds: string[];
 		ownEntryDecisions?: OwnEntryDecision[];
+		keepReview?: string;
 	},
 	follow?: Follow,
 ): Promise<TeamMemberRemovalCommit> {
@@ -234,6 +244,7 @@ export async function commitTeamMemberRemoval(
 		expectedDigest: input.expectedDigest,
 		revokeInvitationIds: input.revokeInvitationIds,
 		...(input.ownEntryDecisions ? { ownEntryDecisions: input.ownEntryDecisions } : {}),
+		...(input.keepReview ? { keepReview: input.keepReview } : {}),
 	};
 	const payload = await post(`${teamPath(input.teamId)}/member-removals/commit`, body, follow);
 	return parseCommit(payload);

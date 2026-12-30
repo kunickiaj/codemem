@@ -121,6 +121,25 @@ it("leaves the devices in a Space that the admin keeps, and says so", async () =
 	expect(text).toContain("Direct access kept, as you chose:\n  laptop in family");
 	expect(text).toContain("Access that ended through the Team: 0");
 	expect(text).not.toContain("Kept access");
+	expect(text).not.toContain("still lists it");
+	expect(access()).toEqual([["other"], ["laptop"]]);
+});
+
+it("says when the coordinator didn't save what the admin kept", async () => {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) =>
+		url.endsWith("/kept-access")
+			? new Response("404 Not Found", { status: 404 })
+			: ((await send?.(url, init)) as Response),
+	);
+
+	const text = await removePerson("--keep-space", "family");
+
+	expect(text).toContain(
+		"The coordinator couldn't save that you kept this access, so codemem sync doctor still lists it:\n  laptop in family",
+	);
+	expect(text).toContain("Ada is removed.");
+	expect(process.exitCode).toBeUndefined();
 	expect(access()).toEqual([["other"], ["laptop"]]);
 });
 

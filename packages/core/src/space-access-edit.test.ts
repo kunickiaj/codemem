@@ -304,7 +304,7 @@ it("finds out that a save without an answer took effect", async () => {
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	loseAnswer({ arrives: true });
 	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toEqual([
-		{ scopeId: SPACE, state: "saved" },
+		{ scopeId: SPACE, state: "saved", withoutAnswer: true },
 	]);
 });
 
@@ -313,7 +313,7 @@ it("finds out about a save without an answer when the same Projects are still fi
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	loseAnswer({ arrives: true });
 	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toEqual([
-		{ scopeId: SPACE, state: "saved" },
+		{ scopeId: SPACE, state: "saved", withoutAnswer: true },
 	]);
 });
 
