@@ -326,7 +326,7 @@ down first, and enter them again before any other device reaches the coordinator
    | Block, on a Worker | `codemem coordinator device revoke <group> <device>`. A coordinator that runs with `codemem coordinator serve` can't store blocks, so it has none to enter again |
    | Removal from a group | `codemem coordinator device remove <group> <device>`, for each group |
    | Device turned off | `codemem coordinator device disable <group> <device>` |
-   | Person removed from a Team | `codemem coordinator team remove-person <team> <person>` |
+   | Person removed from a Team | Not yet. This command refuses the local address, so it comes first in step 7 |
    | Device excluded from a Team | `codemem coordinator team exclude <team> <device>` |
    | Device, person or Team taken out of a Space | `codemem coordinator domain access <group> <space>` with `--remove-device`, `--remove-person` or `--remove-team` |
    | Project moved to another Space | `codemem coordinator project set <project> <space>` |
@@ -339,8 +339,7 @@ down first, and enter them again before any other device reaches the coordinator
    lists the device's person or Team and not the device. The device then stays out until an admin adds it back.
 
    A Google account that a person unlinked since the backup is linked again, and somebody with that account could sign in
-   as this person. Only the person can unlink it, on one of their own devices. Let only that person's network reach the
-   coordinator, and ask them to unlink it. If that isn't possible, leave the coordinator unreachable.
+   as this person. Step 7 says how to unlink it.
 6. Compare the result with your list. Run these statements like those in step 4, so that they read the restored database
    itself. Leave out a table that the database doesn't have:
 
@@ -358,17 +357,27 @@ down first, and enter them again before any other device reaches the coordinator
    SELECT identity_id, link_id FROM coordinator_auth_account_links WHERE revoked_at_ms IS NULL;
    ```
 
-   Check each blocked device and each unlinked account by name. A block has to be in
-   `coordinator_device_revocations`, and an unlinked account must not be in `coordinator_auth_account_links`. When a
+   Check each blocked device by name in `coordinator_device_revocations`. Only two kinds of decisions may still be
+   missing here, because step 7 enters them: a person's removal from a Team, and an unlinked account. When any other
    decision is missing and can't be entered, or when nobody can tell which accounts were unlinked, leave the coordinator
    unreachable.
-7. Make the coordinator reachable again.
+7. Make the coordinator reachable again at its normal address. When a person was removed from a Team or unlinked an
+   account since the backup, do it in this order, and leave it unreachable if you can't limit who reaches it:
+   1. Open it only to this admin device's network. Run `codemem coordinator team remove-person <team> <person>` with the
+      device's own config. Don't exclude the person's devices from the Team before that. If none of them has access, the
+      command says that the person is already removed, and doesn't record it on the coordinator. Then exclude every
+      device of theirs from the Team, also one that joins later.
+   2. Open it also to the network of each person who had unlinked an account. Ask them to unlink it again, on one of
+      their own devices. Nobody else can.
+   3. Run the statements of step 6 again. An unlinked account must not be in `coordinator_auth_account_links`.
+   4. Open it to everybody.
 8. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
    the device that it's about out of the Space. To add it back is a separate decision, see
    [Add a device back](contracts/coordinator-group-access.md#add-a-device-back).
 
-Tests restore a SQLite coordinator, run the statements of step 4, and enter a block, a removal and a refusal
-again. The Cloudflare steps haven't been rehearsed on a hosted database.
+Steps 3 to 7 were rehearsed on a self-hosted coordinator and on a local Worker with a local D1 database, with one decision
+of each kind in the table. The local database was replaced by a copy, because Time Travel exists only on Cloudflare.
+Unlinking an account and the steps on a hosted database haven't been rehearsed.
 
 ### Team member removals (0052)
 
