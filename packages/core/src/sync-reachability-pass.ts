@@ -23,6 +23,8 @@ import { recordSyncTransferObservation } from "./sync-transfer-activity.js";
 export interface SyncReachabilityOptions {
 	/** One explicitly authorized Space for relay fallback. Direct sync retains its existing scope behavior. */
 	readonly scopeId: string;
+	/** Every Space the relay serves for this device. `scopeId` rotates through them. */
+	readonly servedScopeIds?: readonly string[];
 	readonly logicalOrigin: string;
 	readonly relay?: RelayPeerClient;
 	readonly signal?: AbortSignal;
@@ -306,6 +308,7 @@ async function relayPass(
 		db,
 		peerDeviceId,
 		scopeId: reachability.scopeId,
+		servedScopeIds: reachability.servedScopeIds,
 		logicalOrigin: reachability.logicalOrigin,
 		factory: reachability.relay.factory(peerDeviceId, peerPublicKey),
 		keysDir: options.keysDir,

@@ -186,7 +186,8 @@ export function receive(
 }
 
 /** What a refusal writes, and the bookkeeping of every receive. */
-const NOT_COMPARED = /^(refused_memory_text|unapplied_|sync_transfer_observations|sqlite_|.*_fts)/;
+const NOT_COMPARED =
+	/^(refused_memory_text|unapplied_|sync_transfer_observations|sync_transfer_scope_pulls|sqlite_|.*_fts)/;
 
 /** Every row this device stores, so that a write nobody thought of shows up too. */
 export function everything(db: Db): Record<string, unknown[]> {

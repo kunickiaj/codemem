@@ -274,6 +274,22 @@ function selectedPost(f: Fixture) {
 	return syncScopedChannelOnce({ ...f.options, ...sourceSelection, ...postSelection });
 }
 
+it("records the send check of an empty stream on a selected POST too", async () => {
+	const f = await selectedPostFixture();
+	const peerId = f.remote.localDeviceId;
+	const old = new Date(Date.now() - 3_600_000);
+	recordSyncTransferObservation(f.client.db, peerId, "send", {
+		errorCode: "exchange_failed",
+		now: old,
+	});
+
+	expect(await selectedPost(f)).toMatchObject({ ok: true, opsOut: 0 });
+
+	const send = readPeerSyncActivity(f.client.db, [peerId]).get(peerId)?.send;
+	expect(send).toMatchObject({ errorCode: "exchange_failed" });
+	expect(Date.parse(send?.lastSuccessAt ?? "")).toBeGreaterThan(old.getTime());
+});
+
 function channelSendReceipts(f: Fixture) {
 	const table = f.client.db
 		.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sync_transfer_receipts'")

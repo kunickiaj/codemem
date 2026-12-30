@@ -148,6 +148,13 @@ describe("relay peer reachability", () => {
 		).toEqual([]);
 	});
 
+	/** A route, which also names every Space the rotation covers. */
+	const route = (
+		scopeId: string,
+		relay: unknown,
+		servedScopeIds: string[] = ["space-a", "space-b"],
+	) => ({ scopeId, servedScopeIds, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay });
+
 	it("rotates shared Spaces across ticks and routes each through its group's client", () => {
 		// Arrange.
 		const resolver = createRelayPeerReachability({
@@ -159,9 +166,9 @@ describe("relay peer reachability", () => {
 		const routes = [0, 1, 2].map(() => resolver.forPeer(db, "peer"));
 		// Assert.
 		expect(routes).toEqual([
-			{ scopeId: "space-a", logicalOrigin: RELAY_LOGICAL_ORIGIN, relay: groupOne },
-			{ scopeId: "space-b", logicalOrigin: RELAY_LOGICAL_ORIGIN, relay: groupTwo },
-			{ scopeId: "space-a", logicalOrigin: RELAY_LOGICAL_ORIGIN, relay: groupOne },
+			route("space-a", groupOne),
+			route("space-b", groupTwo),
+			route("space-a", groupOne),
 		]);
 		expect(resolver.clients()).toEqual([groupOne, groupTwo]);
 	});
@@ -176,8 +183,8 @@ describe("relay peer reachability", () => {
 		expect(resolver.forPeer(db, "unknown")).toBeUndefined();
 		// Only the Space whose group has a client rotates.
 		expect([resolver.forPeer(db, "peer"), resolver.forPeer(db, "peer")]).toEqual([
-			{ scopeId: "space-b", logicalOrigin: RELAY_LOGICAL_ORIGIN, relay: groupTwo },
-			{ scopeId: "space-b", logicalOrigin: RELAY_LOGICAL_ORIGIN, relay: groupTwo },
+			route("space-b", groupTwo, ["space-b"]),
+			route("space-b", groupTwo, ["space-b"]),
 		]);
 	});
 });

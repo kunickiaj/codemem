@@ -4927,7 +4927,12 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	activityPeerDeviceId?: string;
 	/** Keep incoming requests from resolving failures owned by local cursor retries. */
 	activitySource?: SyncTransferObservationSource;
-	activityOptions?: { preserveError?: boolean };
+	activityOptions?: {
+		preserveError?: boolean;
+		scopeId?: string;
+		pairingInstanceId?: string | null;
+		pinnedFingerprint?: string | null;
+	};
 	inboundScopeValidation?: InboundScopeValidationOptions | null;
 	/** The Space the request was for, kept with a change that could not be applied. */
 	unappliedStream?: string | null;
@@ -7351,6 +7356,8 @@ function applyReplicationOpsWithActivity(
 			if (result.rejected > 0) errorCode = "scope_rejected";
 			else if (result.errors.length > 0) errorCode = "apply_failed";
 			recordSyncTransferObservation(db, peer, "receive", {
+				scopeId: "",
+				pairingInstanceId: options.admittedPairing,
 				...options.activityOptions,
 				errorCode,
 				source: options.activitySource,

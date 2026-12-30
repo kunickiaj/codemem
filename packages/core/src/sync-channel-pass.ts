@@ -89,6 +89,7 @@ import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
+import { completeScopePull } from "./sync-transfer-scope-settle.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
@@ -97,6 +98,8 @@ export interface ScopedChannelSyncOptions {
 	db: Database;
 	peerDeviceId: string;
 	scopeId: string;
+	/** Every Space the relay serves for this device, of which this pass pulls `scopeId`. */
+	servedScopeIds?: readonly string[];
 	logicalOrigin: string;
 	/** Relay factories report their first route failure, which the result records locally. */
 	factory: PeerHttpConnectionFactory & { failureReason?: () => RelayFailureReason | undefined };
@@ -821,6 +824,10 @@ async function pushFencedOutboundPage(
 	return { sent, held: post.held, next };
 }
 
+function fencedAck({ db, peerDeviceId, scopeId }: Context) {
+	return getSyncChannelProgress(db, peerDeviceId, scopeId)?.last_acked_cursor ?? null;
+}
+
 async function pushFencedOutbound(
 	context: Context,
 	execute: RequestJsonExecutor,
@@ -844,7 +851,10 @@ async function pushFencedOutbound(
 		});
 		sent += page.sent;
 		held ||= page.held;
-		if (!page.next) return { sent, held };
+		if (!page.next) {
+			if (!sent && !held) recordNothingToSend(context, fencedAck(context));
+			return { sent, held };
+		}
 		// Scan beyond the held row without using that volatile cursor as an ACK.
 		scanAfter = page.next;
 	}
@@ -962,6 +972,24 @@ async function pushOutboundPages(
  * A pass that runs out of time first is continued by the next, up to where the stream ended then.
  * The pass after that starts from the ACK again, so new writes can't put off the held ops for good.
  */
+/**
+ * With nothing left in this Space's stream to send, the send check succeeded. A stored
+ * error may belong to another Space, so it is kept.
+ */
+function recordNothingToSend(context: Context, acked: string | null) {
+	context.db
+		.transaction(() => {
+			const end = outboundEnd(context);
+			if (end && (!acked || laterCursor(acked, end) !== acked)) return;
+			// A device paired again meanwhile hasn't had this check.
+			checkAuthorization(context);
+			recordSyncTransferObservation(context.db, context.peerDeviceId, "send", {
+				preserveError: true,
+			});
+		})
+		.immediate();
+}
+
 async function pushOutbound(
 	context: Context,
 	execute: RequestJsonExecutor,
@@ -985,7 +1013,9 @@ async function pushOutbound(
 		delivered,
 	};
 	try {
-		return await pushOutboundPages(context, execute, features, boundary, scan);
+		const sent = await pushOutboundPages(context, execute, features, boundary, scan);
+		if (sent === 0) recordNothingToSend(context, scan.acked);
+		return sent;
 	} finally {
 		const next = outboundResume(context, scan);
 		const basis = outboundScanBasis(context, boundary, scan.acked);
@@ -1053,18 +1083,20 @@ function failedResult(
 	return { ...result, ok: false, error: `${error}: ${reason}`, relayFailureReason: reason };
 }
 
-function failedPullResult(
-	options: ScopedChannelSyncOptions,
-	result: SyncScopeResult,
-): SyncScopeResult {
+function failedPullResult(context: Context, result: SyncScopeResult): SyncScopeResult {
 	const errorCode =
 		result.receiveFailureCode ??
 		(result.failureCategory === "scope" ? "scope_rejected" : "exchange_failed");
-	recordSyncTransferObservation(options.db, options.peerDeviceId, "receive", { errorCode });
+	recordSyncTransferObservation(context.db, context.peerDeviceId, "receive", {
+		errorCode,
+		scopeId: context.scopeId,
+		pairingInstanceId: context.pairingInstanceId,
+		pinnedFingerprint: context.peer.pinned_fingerprint,
+	});
 	// Only guidance composed here from a checked refusal is kept. Peer text never is.
 	const guidance = result.entryTooLarge ? syncEntryTooLargeMessage(result.entryTooLarge) : null;
 	const error = guidance ? `channel pull failed: ${guidance}` : "channel pull failed";
-	return failedResult({ ...result, peerAnswered: true }, options.factory, error);
+	return failedResult({ ...result, peerAnswered: true }, context.factory, error);
 }
 
 function completeChannelPull(context: Context, boundary: SyncChannelBoundary): void {
@@ -1073,6 +1105,13 @@ function completeChannelPull(context: Context, boundary: SyncChannelBoundary): v
 		preserveScopedError: true,
 	});
 	checkAuthorization(context);
+	completeScopePull(context.db, {
+		peerDeviceId: context.peerDeviceId,
+		scopeId: context.scopeId,
+		pairingInstanceId: context.pairingInstanceId,
+		pinnedFingerprint: context.peer.pinned_fingerprint,
+		servedScopeIds: context.servedScopeIds ?? [],
+	});
 	saveSyncChannelCompletedBoundary(context.db, {
 		peerDeviceId: context.peerDeviceId,
 		scopeId: context.scopeId,
@@ -1167,7 +1206,7 @@ export async function syncScopedChannelOnce(
 		checkAuthorization(context);
 		result = await pullChannelScope(context, status.scope, execute);
 		if (result.paused && selectedRead) return result;
-		if (!result.ok) return failedPullResult(options, result);
+		if (!result.ok) return failedPullResult(context, result);
 		// Selected reads cannot fall back to an unpaired v1 write.
 		if (selectedRead && !postScopes?.has(context.scopeId)) return result;
 		if (!selectedRead) completeChannelPull(context, status.scope.sync_reset);

@@ -10,6 +10,7 @@ import {
 import * as schema from "./schema.js";
 import { recordSyncAttempt, type SyncPassOptions, type SyncResult, syncOnce } from "./sync-pass.js";
 import { runReachableSyncPass } from "./sync-reachability-pass.js";
+import { dropUnsharedScopeErrors } from "./sync-transfer-scope-settle.js";
 
 /**
  * Run a sync pass with a peer, resolving addresses from the database.
@@ -53,6 +54,8 @@ export async function runSyncPass(
 		}
 	}
 
+	// Here, because a device with no Space left on the relay has no route to clean up from.
+	dropUnsharedScopeErrors(db, peerDeviceId);
 	if (!options?.reachability) return syncOnce(db, peerDeviceId, addresses, options);
 	let directRecord: Parameters<typeof recordSyncAttempt>[2] | undefined;
 	const result = await runReachableSyncPass(db, peerDeviceId, addresses, {

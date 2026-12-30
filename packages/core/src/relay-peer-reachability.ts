@@ -81,7 +81,8 @@ export function createRelayPeerReachability(
 		const scope = rotate(peerDeviceId, scopes);
 		const relay = scope && options.clientForGroup(scope.groupId);
 		if (!scope || !relay) return undefined;
-		return { scopeId: scope.scopeId, logicalOrigin, relay };
+		const servedScopeIds = scopes.map(({ scopeId }) => scopeId);
+		return { scopeId: scope.scopeId, servedScopeIds, logicalOrigin, relay };
 	}
 
 	return {
