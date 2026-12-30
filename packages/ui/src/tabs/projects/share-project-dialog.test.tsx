@@ -9,7 +9,7 @@ vi.mock("../../components/primitives/radix-dialog", () => ({
 
 import { PROJECT_SHARES_PAUSED_ACTION } from "../project-share-refusals";
 import { ProjectRowDetails } from "./ProjectRowDetails";
-import { projectRecordsState, splitReviewState } from "./project-record-state";
+import { projectRecordsState, recordDialog, splitReviewState } from "./project-record-state";
 
 const BASE = "/api/sync/new-project";
 const SPACE_PATH = "/api/sync/space-access/group-a/shared";
@@ -81,7 +81,16 @@ beforeEach(() => {
 	sent = [];
 	answers = {
 		"/api/sync/adopted-groups": () => Response.json({ groups: ["group-a"], all: true }),
-		[BASE]: () => Response.json({ setup: { id: "s1", name: "garden" }, access: ACCESS }),
+		[BASE]: () =>
+			Response.json({
+				setup: {
+					id: "s1",
+					name: "garden",
+					space: { groupId: "group-a", spaceId: "shared", name: "garden" },
+				},
+				access: ACCESS,
+			}),
+		[SPACE_PATH]: () => Response.json(ACCESS),
 		[`${BASE}/s1/preview`]: () => Response.json(ACCESS_PREVIEW),
 		[`${BASE}/s1/access`]: () => Response.json({ revision: 2 }),
 		[`${BASE}/s1/record/preview`]: () => Response.json({ preview: RECORD_PREVIEW }),
@@ -310,9 +319,28 @@ describe("a record that an earlier, unanswered save made with other remotes", ()
 		expect(text()).toContain("Your earlier save added garden to garden");
 		expect(text()).toContain("example.com/team/garden");
 		expect(text()).toContain("The remotes you just chose weren't saved.");
-		expect(text()).toContain("select garden in the Space column for garden");
-		expect(text()).toContain("Approved remotes");
+		expect(text()).toContain("To change the approved remotes, choose Edit approved remotes.");
 		expect(button("Preview change")).toBeUndefined();
+	});
+
+	it("opens Choose Space for the Project from the message", async () => {
+		answers[`${BASE}/s1/record/preview`] = earlier;
+		answers["/api/sync/project-records/v1"] = () =>
+			Response.json({ coordinator: true, admin: true, records: [], scopes: [] });
+		await share();
+		await giveLaptopAccess();
+		await click("Preview change");
+
+		await click("Edit approved remotes");
+
+		expect(document.querySelector("#shareProjectDialog")).toBeNull();
+		await vi.waitFor(() =>
+			expect(recordDialog.value).toMatchObject({
+				kind: "choose",
+				draft: { projectName: "garden" },
+			}),
+		);
+		recordDialog.value = null;
 	});
 
 	it("says so when the record has no approved remotes", async () => {
@@ -324,6 +352,39 @@ describe("a record that an earlier, unanswered save made with other remotes", ()
 
 		expect(text()).toContain("with no approved remotes.");
 		expect(text()).toContain("The remotes you just chose weren't saved.");
+	});
+});
+
+describe("a refusal that only the Space's access dialog can settle", () => {
+	const refused = (code: string) => () =>
+		Response.json(
+			{ error: `space_access_${code}`, detail: "Check who has access." },
+			{ status: 409 },
+		);
+
+	it.each([
+		["destination_changed", `${BASE}/s1/record/preview`, ["Preview change"]],
+		["access_unconfirmed", `${BASE}/s1/access`, []],
+	])("opens that dialog after %s", async (code, path, clicks) => {
+		answers[path] = refused(code);
+		await share();
+		await giveLaptopAccess().catch(() => {});
+		for (const label of clicks) await click(label);
+
+		await click("Check who has access");
+
+		expect(document.querySelector("#shareProjectDialog")).toBeNull();
+		expect(text()).toContain("Access to garden");
+		expect(button("Review changes")).toBeDefined();
+	});
+
+	it("offers no such button after another refusal", async () => {
+		answers[`${BASE}/s1/record/preview`] = refused("record_conflict");
+		await share();
+		await giveLaptopAccess();
+		await click("Preview change");
+
+		expect(button("Check who has access")).toBeUndefined();
 	});
 });
 
