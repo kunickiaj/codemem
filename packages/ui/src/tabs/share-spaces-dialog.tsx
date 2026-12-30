@@ -317,6 +317,7 @@ function SpaceChange({ share }: { share: ReadyShare }) {
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			<Names devices={preview.needsReview} title="Not reviewed in their Team" />
 			{changes || blocked ? null : <p>No device gets or loses access now.</p>}
+			{blocked && (changes || throughTeam.length > 0) ? <p>Sharing it would change:</p> : null}
 			<Names devices={preview.gains} title="Gets access" />
 			<ReturningDevices devices={preview.returning} />
 			<Names devices={loses} title="Loses access" />

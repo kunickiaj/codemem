@@ -219,6 +219,8 @@ it.each([
 	await review("Site", "App");
 	expect(section("App")).toContain("Can't share this Space:");
 	expect(section("App")).not.toContain("Loses access");
+	expect(section("App")).toContain("Sharing it would change:Gets access");
+	expect(section("Site")).not.toContain("Sharing it would change:");
 	expect(() => field("App")).toThrow("field missing");
 	await click("Share 1 Space");
 	expect(committed()).toEqual(["Site"]);
