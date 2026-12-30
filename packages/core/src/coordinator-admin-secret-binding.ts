@@ -35,9 +35,13 @@ const REFUSAL_MESSAGES: Record<AdminSecretRefusal, string> = {
 };
 
 export class AdminSecretAddressError extends Error {
-	constructor(readonly reason: AdminSecretRefusal) {
+	// Declared, because the semantic worker loads this source with Node's type stripping.
+	readonly reason: AdminSecretRefusal;
+
+	constructor(reason: AdminSecretRefusal) {
 		super(REFUSAL_MESSAGES[reason]);
 		this.name = "AdminSecretAddressError";
+		this.reason = reason;
 	}
 }
 

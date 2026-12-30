@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => {
 		initDatabase: vi.fn(),
 		readAtPath: vi.fn(),
 		readConfig: vi.fn(),
+		recordAdminSecretAddress: vi.fn(),
 		syncConfig: vi.fn(),
 		reconcilePolicies:
 			vi.fn<
@@ -88,6 +89,8 @@ vi.mock("@codemem/core", async (original) => ({
 	// The fixture database path is not writable; the Viewer lock has its own tests.
 	acquireViewerWriterLock: () => ({ path: "", release() {} }),
 	readCodememConfigFile: mocks.readConfig,
+	// Reads the real config file, which this suite doesn't have.
+	recordAdminSecretAddressAtStart: mocks.recordAdminSecretAddress,
 	readCodememConfigFileAtPath: mocks.readAtPath,
 	readCoordinatorSyncConfig: mocks.syncConfig,
 	// The fixture store has no database for the startup pause release.
@@ -291,6 +294,7 @@ describe("foreground account profile and listener wiring", () => {
 			await startForegroundViewer(invocation()); // Act
 			const f = options();
 			expect(f.context.configPath).toBe(expectedPath); // Assert
+			expect(mocks.recordAdminSecretAddress).toHaveBeenCalled();
 			expect(f.context.keysDir).toBe(join(HOME, ".config/codemem/keys"));
 			expect(f.context.getProfile()).toEqual({
 				dbPath: DB,
