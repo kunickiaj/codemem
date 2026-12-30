@@ -460,6 +460,7 @@ async function share(chosen: {
 	teamIds?: string[];
 	identityIds?: string[];
 	removeOldEntries?: string[];
+	keepDirect?: string[];
 }) {
 	const { body: space } = await call(ONE);
 	const devices = space.devices as { deviceId: string; selected: boolean }[];
@@ -588,6 +589,65 @@ describe("sharing a Space with a Team or a person", () => {
 		const { status, preview } = await share({ teamIds: ["team-a"] });
 		expect(status).toBe(409);
 		expect(preview.detail).toContain(`Phone (${phone.deviceId.slice(0, 8)}) is enrolled`);
+	});
+});
+
+describe("choosing which devices keep direct access", () => {
+	it("keeps the direct access that the person chooses, in the same save", async () => {
+		const { adopted, laptop, phone, access, saveNow } = await withTeam("person_all_devices");
+		giveOwner(adopted, phone.deviceId, "laptop-person");
+		const { deviceId } = laptop;
+
+		const shared = await share({ teamIds: ["team-a"], keepDirect: [deviceId] });
+
+		expect(shared.preview).toMatchObject({
+			gains: [{ name: "Phone" }],
+			coveredNow: [],
+			stillOnTheirOwn: [{ deviceId, name: "Laptop" }],
+		});
+		expect(await saveNow(shared)).toBe(200);
+		expect(access()).toEqual([deviceId, phone.deviceId].sort());
+		const { body } = await call(ONE);
+		expect(body.teams).toMatchObject([{ selected: true }]);
+		expect(body.devices).toContainEqual(expect.objectContaining({ deviceId, selected: true }));
+		expect(body.devices).toContainEqual(
+			expect.objectContaining({ deviceId: phone.deviceId, selected: false }),
+		);
+	});
+
+	it("saves nothing when the save keeps other direct access than the review showed", async () => {
+		const { laptop, saveNow } = await withTeam("person_all_devices");
+		const { deviceId } = laptop;
+		const replaced = await share({ teamIds: ["team-a"] });
+		const kept = await share({ teamIds: ["team-a"], keepDirect: [deviceId] });
+		expect(replaced.preview.coveredNow).toMatchObject([{ deviceId, name: "Laptop" }]);
+
+		expect(await saveNow({ ...replaced, edit: kept.edit })).toBe(409);
+		expect(await saveNow({ ...kept, edit: replaced.edit })).toBe(409);
+		expect((await call(ONE)).body.teams).toMatchObject([{ selected: false }]);
+	});
+
+	it.each([
+		["isn't a list", () => "laptop"],
+		["names a device that the same change takes out", (deviceId: string) => [deviceId]],
+	])("refuses a choice of direct access that %s", async (_what, keepDirect) => {
+		const { laptop } = await withTeam("person_all_devices");
+		const choice = keepDirect(laptop.deviceId) as string[];
+		const { body: space } = await call(ONE);
+		const { revision, inventory } = space;
+		const edit = { revision, inventory, deviceIds: [], teamIds: ["team-a"], keepDirect: choice };
+		expect(await call(`${ONE}/preview`, edit)).toMatchObject({
+			status: 400,
+			body: { error: "space_access_invalid_input" },
+		});
+	});
+
+	it("only gives waiting devices access when a choice of direct access is all there is", async () => {
+		const { adopted, laptop, phone, saveNow } = await withTeam("person_all_devices");
+		expect(await saveNow(await share({ identityIds: ["laptop-person"] }))).toBe(200);
+		giveOwner(adopted, phone.deviceId, "laptop-person");
+		const { preview } = await share({ keepDirect: [laptop.deviceId] });
+		expect(preview).toMatchObject({ gains: [{ name: "Phone" }], loses: [], stillOnTheirOwn: [] });
 	});
 });
 

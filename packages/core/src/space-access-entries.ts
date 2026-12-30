@@ -30,6 +30,11 @@ export interface SpaceAccessChange extends SpaceAccessTarget {
 	 * that lost access stay out.
 	 */
 	readonly keepOwnEntries?: true;
+	/**
+	 * These keep the entry they have, also next to a new Team or person that covers them. It gives
+	 * no device an entry or access.
+	 */
+	readonly keepOwnDeviceIds?: readonly string[];
 }
 
 export type SpaceAccessProblem =
@@ -118,11 +123,12 @@ export const namedWithoutEntry = (
 ): string[] => removeDeviceIds.filter((deviceId) => !entries.some(isEntryOf(deviceId)));
 
 function requireListed(view: SpaceAudienceView, change: SpaceAccessChange): void {
-	const { scopeId, addDeviceIds, removeDeviceIds } = change;
+	const { scopeId, addDeviceIds, removeDeviceIds, keepOwnDeviceIds = [] } = change;
 	const problem = (code: SpaceAccessProblem, subjectId: string) =>
 		new SpaceAccessChangeError(code, scopeId, subjectId);
 	for (const deviceId of removeDeviceIds) {
-		if (addDeviceIds.includes(deviceId)) throw problem("added_and_removed", deviceId);
+		if ([...addDeviceIds, ...keepOwnDeviceIds].includes(deviceId))
+			throw problem("added_and_removed", deviceId);
 	}
 	const added = new Set(addedPeople(change).map(entryKey));
 	const listed = new Set(view.entries.map(entryKey));
@@ -177,7 +183,7 @@ function newDeviceEntries(view: SpaceAudienceView, change: SpaceAccessChange): D
 
 /**
  * The Space's new entries. `covered` are the devices that the added Teams and people admit. Their
- * own entries go, unless the change names the device as well.
+ * own entries go, unless the change names the device to add it or to keep its entry.
  */
 export function planEntries(
 	view: SpaceAudienceView,
@@ -186,7 +192,7 @@ export function planEntries(
 ): PlannedEntries {
 	requireListed(view, change);
 	const added = newDeviceEntries(view, change);
-	const named = new Set(change.addDeviceIds);
+	const named = new Set([...change.addDeviceIds, ...(change.keepOwnDeviceIds ?? [])]);
 	const taken = new Set([...change.removeDeviceIds, ...added.map(({ deviceId }) => deviceId)]);
 	const replacedDeviceIds = view.entries
 		.filter(isDevice)

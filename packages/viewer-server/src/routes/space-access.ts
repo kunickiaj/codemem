@@ -382,6 +382,8 @@ interface Edit {
 	readonly addBack: ReadonlySet<string>;
 	/** Devices to take out that have an outdated entry, or none and need a review in their Team. */
 	readonly removeOldEntries: ReadonlySet<string>;
+	/** Chosen devices whose direct access stays next to a new Team or person that covers them. */
+	readonly keepDirect: readonly string[];
 	/** The Teams and people to share with. Null keeps those that are listed. */
 	readonly teamIds: ReadonlySet<string> | null;
 	readonly identityIds: ReadonlySet<string> | null;
@@ -398,6 +400,7 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 	const inventory = body?.inventory;
 	const back = body?.addBack ?? [];
 	const old = body?.removeOldEntries ?? [];
+	const keepDirect = body?.keepDirect ?? [];
 	const teams = body?.teamIds ?? null;
 	const people = body?.identityIds ?? null;
 	if (
@@ -407,6 +410,7 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 		!isIdList(ids) ||
 		!isIdList(back) ||
 		!isIdList(old) ||
+		!isIdList(keepDirect) ||
 		!(teams === null || isIdList(teams)) ||
 		!(people === null || isIdList(people))
 	)
@@ -417,6 +421,7 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 		deviceIds: new Set(ids),
 		addBack: new Set(back),
 		removeOldEntries: new Set(old),
+		keepDirect,
 		teamIds: teams && new Set(teams),
 		identityIds: people && new Set(people),
 	};
@@ -470,7 +475,8 @@ function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 		removeIdentityIds: people.remove,
 	};
 	const { groupId: _group, scopeId: _scope, ...lists } = change;
-	if (Object.values(lists).some((ids) => ids.length > 0)) return change;
+	if (Object.values(lists).some((ids) => ids.length > 0))
+		return { ...change, keepOwnDeviceIds: edit.keepDirect };
 	return {
 		...change,
 		keepOwnEntries: true,

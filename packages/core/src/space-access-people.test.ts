@@ -191,6 +191,45 @@ describe("adding a Team", () => {
 	});
 });
 
+describe("choosing which devices keep direct access", () => {
+	it("keeps the direct access that the admin chooses, exactly as it is stored", async () => {
+		await wholeTeam();
+		const stored = () =>
+			coordinator.db
+				.prepare("SELECT * FROM coordinator_space_audience_entries WHERE subject_id = 'phone'")
+				.all();
+		const before = stored();
+		const active = members();
+
+		const space = await save({ addTeamIds: [TEAM.teamId], keepOwnDeviceIds: ["phone"] });
+
+		expect(space).toMatchObject({
+			preview: { gains: [], loses: [], unchanged: active },
+			replacedDeviceIds: ["laptop"],
+			checkedDeviceIds: [],
+		});
+		expect(space.keptOwnEntries).toContainEqual({ deviceId: "phone", hasOwnershipRecord: true });
+		expect(before).toHaveLength(1);
+		expect(stored()).toEqual(before);
+	});
+
+	it("gives no direct access to a device that has none and is only named to keep it", async () => {
+		giveOwner(coordinator, "tablet", ADA);
+		await wholeTeam();
+		await save({ addTeamIds: [TEAM.teamId], keepOwnDeviceIds: ["tablet"] });
+		expect(entries()).toEqual(["device bob", "device old", "team team-a"]);
+	});
+
+	it("refuses to keep and take out the direct access of one device", async () => {
+		await wholeTeam();
+		const change = { addTeamIds: [TEAM.teamId], removeDeviceIds: ["phone"] };
+		await expect(review({ ...change, keepOwnDeviceIds: ["phone"] })).rejects.toMatchObject({
+			code: "added_and_removed",
+			subjectId: "phone",
+		});
+	});
+});
+
 describe("a Team that another admin edits after the review", () => {
 	it.each([
 		["another person", { people: [ADA, "cy-person"] }],
