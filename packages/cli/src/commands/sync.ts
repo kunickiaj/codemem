@@ -67,6 +67,7 @@ import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { printWithheldText, readWithheldText, withheldTextJson } from "./sync-doctor-hidden.js";
 import {
+	keepSecretChecked,
 	printRefusedAccess,
 	readRefusedAccess,
 	refusedAccessJson,
@@ -579,7 +580,7 @@ addConfigOption(doctorCmd);
 addJsonOption(doctorCmd);
 doctorCmd.action(
 	async (opts: { db?: string; dbPath?: string; config?: string; json?: boolean }) => {
-		const config = readCliConfig(opts.config);
+		const config = keepSecretChecked(readCliConfig(opts.config));
 		const dbPath = resolveDbPath(resolveDbOpt(opts));
 		const store = new MemoryStore(dbPath);
 		try {

@@ -13,7 +13,11 @@ import {
 	createServeCoordinatorMaintenanceDependencies,
 	runServeCoordinatorMaintenance,
 } from "./serve.js";
-import { printRefusedAccess, readRefusedAccess } from "./sync-doctor-refused-access.js";
+import {
+	keepSecretChecked,
+	printRefusedAccess,
+	readRefusedAccess,
+} from "./sync-doctor-refused-access.js";
 
 const GROUP = "group-a";
 const SECRET = "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET";
@@ -125,4 +129,20 @@ it("sends a saved secret without a record to no other address, and doctor says w
 		"didn't check whether removed or excluded devices still have access. Codemem didn't send the coordinator admin secret, because",
 	);
 	expect(readCodememConfigFile()).toEqual(config);
+});
+
+it("keeps doctor's secret from another address when the config changes after doctor read it", async () => {
+	const { remoteUrl, adminSecret } = coordinator.target;
+	const address = { sync_coordinator_url: remoteUrl, sync_coordinator_group: GROUP };
+	save({ ...address, sync_coordinator_admin_secret: adminSecret });
+	const config = keepSecretChecked(readCodememConfigFile());
+	save({ ...address, sync_coordinator_admin_secret: "rotated" });
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://other.invalid");
+	const saved = readCodememConfigFile();
+
+	const report = await readRefusedAccess({ db: store.db, dbPath: store.dbPath, config }, []);
+
+	expect(sentWithSecret()).toEqual([]);
+	expect(report).toMatchObject({ state: "secret_not_sent" });
+	expect(readCodememConfigFile()).toEqual(saved);
 });
