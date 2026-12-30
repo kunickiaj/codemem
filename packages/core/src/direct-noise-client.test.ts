@@ -212,7 +212,7 @@ it("gives up after 7 s on an address that never accepts the connection", async (
 	expect(socket.destroyed).toBe(true);
 });
 
-it("gives a listener 12 s to answer, however long the connection took", async () => {
+it("gives a listener 16 s to answer, however long the connection took", async () => {
 	const { opening, settled, socket, connect, upgrade } = await controlledOpening({
 		firstContact: true,
 	});
@@ -220,7 +220,10 @@ it("gives a listener 12 s to answer, however long the connection took", async ()
 	connect();
 	await upgrade.promise;
 
-	await vi.advanceTimersByTimeAsync(11_999);
+	// 5 s behind other work on that device, then the 10 s its listener allows itself.
+	await vi.advanceTimersByTimeAsync(15_000);
+	expect(settled).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(999);
 	expect(settled).not.toHaveBeenCalled();
 	await vi.advanceTimersByTimeAsync(1);
 

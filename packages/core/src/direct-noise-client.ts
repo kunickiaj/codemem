@@ -44,10 +44,10 @@ export interface DirectNoiseEndpoint {
  *
  * connectMs covers the name lookup and the connection, which the operating system accepts even
  * while codemem is busy there. Some resolvers ask their second server only after 5 s.
- * answerMs starts once connected. The listener ends its own part after 10 s, and a device can wait
- * 5 s for its database more than once before it answers.
+ * answerMs starts once connected. A device can wait 5 s for its database before it sees the
+ * request, and its listener then allows itself 10 s. One second is left for the network.
  */
-const FIRST_CONTACT_LIMITS = { connectMs: 7_000, answerMs: 12_000 };
+const FIRST_CONTACT_LIMITS = { connectMs: 7_000, answerMs: 16_000 };
 
 function localIdentity(endpoint: DirectNoiseEndpoint) {
 	const row = endpoint.db.prepare("SELECT device_id, public_key FROM sync_device LIMIT 1").get() as

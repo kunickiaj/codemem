@@ -40,7 +40,7 @@ await runSyncPass(db, peerDeviceId, {
 
 Direct sync keeps its legacy full-scope behavior. With a relay route, the selector gives each direct address up to 3 seconds, and all of them together up to 10 seconds, to return a status response. Once direct commits, each request gets up to 60 seconds, so a large direct bootstrap can finish beyond 60 seconds. An explicit one-shot caller deadline still limits it. If direct is unreachable before commitment, the relay attempt gets up to 60 seconds of its own, limited by the same caller deadline.
 
-Without a relay route, an address that has not answered yet has 7 seconds to accept the connection and then 12 seconds to answer the request for an encrypted connection. These limits keep a device that can't be reached from holding up the other devices in the same daemon tick. A device that answers slowly still gets up to 60 seconds for the status itself and for each later request.
+Without a relay route, an address that has not answered yet has 7 seconds to accept the connection and then 16 seconds to answer the request for an encrypted connection. These limits keep a device that can't be reached from holding up the other devices in the same daemon tick. Once an address has answered in time, its first status exchange may take up to 60 seconds in total, including the connection, and so may each later request.
 
 The intended order remains direct, approved traversal when a runtime capability exists, relay, then wait. The current runtime has no approved RTC factory, so it uses direct, relay, then wait.
 
