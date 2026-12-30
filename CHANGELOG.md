@@ -10,7 +10,6 @@
 - **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
 - **Coordinator setup in Devices:** a device that has a coordinator URL and group no longer shows **Complete coordinator setup** because it doesn't have the admin secret.
 - **Spaces in Sharing:** the list now updates about every 30 seconds while the page is open. After a failed read it keeps the last list and tries again with the next refresh. Before, it showed **Could not load Spaces.** until you clicked **Retry** or reloaded the page.
-- **Viewer on a small computer:** reading the Project list and the sharing review uses less CPU, because the Viewer keeps the thread that reads them for 30 seconds instead of starting a new one each time.
 
 ### Changed
 
