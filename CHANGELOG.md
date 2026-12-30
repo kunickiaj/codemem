@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `codemem service start` now names the version of a Viewer that is already running. When it differs from the command's own version, for example after an app with an older codemem started its service during an upgrade, it recommends `codemem service restart`. It doesn't stop or replace the running Viewer.
 - An admin device with its coordinator admin secret only in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` now notices when its group is adopted, and checks for devices that still have access after a removal. Before, the service did both only with a secret in the config. `codemem sync doctor` now also says when it didn't send the secret, and why.
 - **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
 - **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
