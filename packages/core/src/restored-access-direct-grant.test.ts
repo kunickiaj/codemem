@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -183,20 +183,22 @@ describe("a hosted coordinator", () => {
 
 	it("grants on the coordinator that it checked, when the settings change meanwhile", async () => {
 		const config = join(directory, "config.json");
-		const configure = (url: string) =>
+		// Keeps what else is in the file, such as the address that each secret belongs to.
+		const configure = (url: string, secret: string) =>
 			writeFileSync(
 				config,
 				JSON.stringify({
+					...(existsSync(config) ? JSON.parse(readFileSync(config, "utf8")) : {}),
 					sync_coordinator_url: url,
-					sync_coordinator_admin_secret: hosted.target.adminSecret,
+					sync_coordinator_admin_secret: secret,
 				}),
 			);
-		configure(hosted.target.remoteUrl);
+		configure(hosted.target.remoteUrl, hosted.target.adminSecret);
 		vi.stubEnv("CODEMEM_CONFIG", config);
 		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
 		const send = hosted.fetch.getMockImplementation();
 		hosted.fetch.mockImplementation(async (url, init) => {
-			if (url.includes("/scopes?")) configure("https://other.example.invalid");
+			if (url.includes("/scopes?")) configure("https://other.example.invalid", "other-admin");
 			return (await send?.(url, init)) as Response;
 		});
 
