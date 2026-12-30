@@ -1419,6 +1419,10 @@ it.each([true, false])(
 		const notes = dialog.querySelector('[role="note"]')?.parentElement?.firstElementChild;
 		expect(notes?.getAttribute("role") === "note").toBe(adminAddsAccess);
 		expect(dialog.textContent?.includes("No other Projects will be shared")).toBe(!adminAddsAccess);
+		// The list holds only direct Projects, so an adopted group's Spaces are named as missing.
+		expect(dialog.textContent?.includes("Projects in Spaces shared with this Team")).toBe(
+			adminAddsAccess,
+		);
 		const status = dialog.querySelector('[role="status"]');
 		expect([status?.textContent, status?.className]).toEqual(["Review ready.", "sr-only"]);
 		expect(dialog.textContent).not.toContain("If an admin manages access");

@@ -95,6 +95,27 @@ describe("codemem coordinator invitation create", () => {
 		expect(deps.create).not.toHaveBeenCalled();
 	});
 
+	it.each([true, false])(
+		"says the reviewed list leaves out shared Spaces only where an admin adds access: %s",
+		async (adminAddsAccess) => {
+			// Arrange
+			deps.preview.mockResolvedValue({
+				httpStatus: 200,
+				body: { kind: "team_member", preview: PREVIEW, admin_adds_access: adminAddsAccess },
+			});
+			const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+			// Act
+			await buildCoordinatorInvitationCreateCommand(deps).parseAsync(
+				["--team", "platform", "--review"],
+				{ from: "user" },
+			);
+			// Assert: the prompt library wraps lines, so match a phrase that fits on one.
+			const printed = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+			expect(printed).toContain("codemem");
+			expect(printed.includes("Spaces")).toBe(adminAddsAccess);
+		},
+	);
+
 	it("creates the reviewed invitation when given its digest", async () => {
 		const output = await run([
 			"--team",

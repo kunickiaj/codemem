@@ -2465,6 +2465,11 @@ ID and key fingerprint, Team membership, included/excluded Projects, and whether
 future memories or Team Projects are shared. It returns
 `reviewed_onboarding_digest` without the invitation token or signing key.
 
+The Project list in a Team review holds only the Projects shared with the Team
+directly. Where an admin manages access, Team members also get Projects in Spaces
+shared with the Team. The review says the list may be incomplete, and
+`projects_may_be_incomplete` is `true` in the output.
+
 After checking those details, accept explicitly:
 
 ```fish
