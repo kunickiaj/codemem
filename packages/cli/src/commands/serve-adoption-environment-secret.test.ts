@@ -13,6 +13,7 @@ import {
 	createServeCoordinatorMaintenanceDependencies,
 	runServeCoordinatorMaintenance,
 } from "./serve.js";
+import { printRefusedAccess, readRefusedAccess } from "./sync-doctor-refused-access.js";
 
 const GROUP = "group-a";
 const SECRET = "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET";
@@ -54,6 +55,11 @@ const turn = () =>
 const adopted = () =>
 	store.db.prepare("SELECT group_id FROM adopted_coordinator_groups").pluck().all();
 
+const sentWithSecret = () =>
+	coordinator.fetch.mock.calls.filter(([, init]) =>
+		new Headers(init.headers).has("X-Codemem-Coordinator-Admin"),
+	);
+
 it("records an adoption on the first turn with the secret only in the environment and no invitation", async () => {
 	vi.stubEnv(SECRET, coordinator.target.adminSecret);
 	const invitations = coordinator.db.prepare("SELECT count(*) FROM coordinator_invites").pluck();
@@ -76,10 +82,7 @@ it("asks nothing in a turn when an invitation wrote the address", async () => {
 
 	await turn().catch(() => null);
 
-	const sent = coordinator.fetch.mock.calls.filter(([, init]) =>
-		new Headers(init.headers).has("X-Codemem-Coordinator-Admin"),
-	);
-	expect(sent).toEqual([]);
+	expect(sentWithSecret()).toEqual([]);
 	expect(adopted()).toEqual([]);
 });
 
@@ -97,4 +100,29 @@ it("doesn't send the environment's secret to an address that it doesn't belong t
 	await turn().catch(() => null);
 
 	expect(coordinator.fetch).not.toHaveBeenCalled();
+});
+
+it("sends a saved secret without a record to no other address, and doctor says why", async () => {
+	const { remoteUrl, adminSecret } = coordinator.target;
+	save({
+		sync_coordinator_url: remoteUrl,
+		sync_coordinator_group: GROUP,
+		sync_coordinator_admin_secret: adminSecret,
+	});
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://other.invalid");
+	const config = readCodememConfigFile();
+	const issues: string[] = [];
+
+	const report = await readRefusedAccess({ db: store.db, dbPath: store.dbPath, config }, issues);
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+	printRefusedAccess(report, {});
+	await turn().catch(() => null);
+
+	expect(sentWithSecret()).toEqual([]);
+	expect(report).toMatchObject({ state: "secret_not_sent", reason: "unconfirmed_address" });
+	expect(issues).toEqual(["coordinator admin secret not sent"]);
+	expect(log.mock.calls[0]?.[0]).toContain(
+		"didn't check whether removed or excluded devices still have access. Codemem didn't send the coordinator admin secret, because",
+	);
+	expect(readCodememConfigFile()).toEqual(config);
 });
