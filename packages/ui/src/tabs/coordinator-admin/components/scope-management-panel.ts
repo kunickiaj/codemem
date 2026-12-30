@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact";
 import { Fragment, h } from "preact";
 import { RadixSwitch } from "../../../components/primitives/radix-switch";
 import { TextInput } from "../../../components/primitives/text-input";
+import { accessRefusal, noteUncheckedAccess } from "../../../lib/access-check";
 import { ADOPTED_GRANT, loadAdoptedGroups } from "../../../lib/adopted-group";
 import * as api from "../../../lib/api";
 import { showGlobalNotice } from "../../../lib/notice";
@@ -460,10 +461,12 @@ async function grantMember(
 	setDraft(groupId, { ...draft, actionPendingKey: key, actionPendingKind: "grant", error: "" });
 	renderShell();
 	try {
-		await api.grantCoordinatorAdminScopeMember(groupId, scopeId, {
-			device_id: deviceId,
-			role: "member",
-		});
+		await noteUncheckedAccess(
+			api.grantCoordinatorAdminScopeMember(groupId, scopeId, {
+				device_id: deviceId,
+				role: "member",
+			}),
+		);
 		const latest = draftFor(groupId);
 		setDraft(groupId, { ...latest, actionPendingKey: "", actionPendingKind: "" });
 		showGlobalNotice("Device granted access to the Space.");
@@ -473,10 +476,12 @@ async function grantMember(
 			...draftFor(groupId),
 			actionPendingKey: "",
 			actionPendingKind: "",
-			error: safeSpaceOperationError(
-				cause,
-				"Could not grant legacy Space transport access. Sharing policy is unchanged; retry after coordinator recovery.",
-			),
+			error:
+				accessRefusal(cause) ??
+				safeSpaceOperationError(
+					cause,
+					"Could not grant legacy Space transport access. Sharing policy is unchanged; retry after coordinator recovery.",
+				),
 		});
 		renderShell();
 	}

@@ -33,6 +33,7 @@ export function RefusedAccess({
 				{(report.items ?? []).map((item) => (
 					<li key={`${item.device} ${item.space} ${item.command}`}>
 						{item.device} still has access to "{item.space}" {item.why}.{" "}
+						{item.through ? `${item.through} ` : null}
 						{item.command ? (
 							<>
 								To end the access, run <code>{item.command}</code>

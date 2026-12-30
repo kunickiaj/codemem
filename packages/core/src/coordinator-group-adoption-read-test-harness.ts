@@ -290,6 +290,11 @@ export const GROUP_CHANGES: readonly [
 		({ db, scope, teamId, a }) => removePerson(db, scope.groupId, teamId, a.identityId),
 	],
 	["a denial for the Team", ({ db, scope, teamId, c }) => deny(db, scope, teamId, c)],
+	[
+		"a removal from a Team that isn't connected to the group",
+		({ db, scope, teamId, b }) =>
+			removePerson(db, scope.groupId, `${teamId}-unconnected`, b.identityId),
+	],
 ];
 
 function registerDigest(run: AudienceRun) {
@@ -360,6 +365,20 @@ function registerRefusals(run: AudienceRun) {
 	);
 }
 
+function registerManyRemovals(run: AudienceRun) {
+	it("previews a group with more removals than one value can hold", () =>
+		run(async (context) => {
+			const { db, scope } = context;
+			await db.query(
+				`INSERT INTO coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)
+				 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9000)
+				 SELECT ?, 'unconnected', printf('person-%0200d', i), 'then' FROM n`,
+				scope.groupId,
+			);
+			expect(await preview(context)).toMatchObject({ kind: "preview" });
+		}));
+}
+
 function registerUnusableSpaces(run: AudienceRun) {
 	it.each([
 		["gets its members from somewhere else", "authority_type = 'local'"],
@@ -382,4 +401,5 @@ export function registerGroupAdoptionReadTests(run: AudienceRun) {
 	registerDigest(run);
 	registerRefusals(run);
 	registerUnusableSpaces(run);
+	registerManyRemovals(run);
 }

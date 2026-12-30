@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { accessRefusal, noteUncheckedAccess } from "../lib/access-check";
 import {
 	loadCoordinatorAdminGroupsFiltered,
 	loadCoordinatorAdminJoinRequests,
@@ -116,9 +117,8 @@ async function loadFromViewer(signal: AbortSignal) {
 
 export const defaultDeviceJoinRequestsApi: DeviceJoinRequestsApi = {
 	load: loadFromViewer,
-	review: async (requestId, action) => {
-		await reviewCoordinatorAdminJoinRequest(requestId, action);
-	},
+	review: (requestId, action) =>
+		noteUncheckedAccess(reviewCoordinatorAdminJoinRequest(requestId, action)),
 };
 
 function isMissingRequest(error: unknown): boolean {
@@ -136,7 +136,10 @@ function failureMessage(request: DeviceJoinRequest, action: "approve" | "deny", 
 		return `The join request from ${name} no longer exists. The list was refreshed.`;
 	if (error instanceof Error && error.message.includes("device_disabled"))
 		return `${name} is turned off in this coordinator group. Turn it on first, then approve the request.`;
-	return `Could not ${action} ${name}. Check the coordinator connection and try again.`;
+	return (
+		accessRefusal(error) ??
+		`Could not ${action} ${name}. Check the coordinator connection and try again.`
+	);
 }
 
 type Listing =
