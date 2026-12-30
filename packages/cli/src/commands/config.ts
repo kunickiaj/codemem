@@ -33,6 +33,7 @@ type WorkspaceConfigResult = {
 	workspace_id: string;
 	config_path: string;
 	updated_keys: string[];
+	/** The settings this command wrote. The rest of the saved config isn't reported. */
 	config: Record<string, unknown>;
 	/** Present when the coordinator address changed and the config held an admin secret. */
 	admin_secret_removed?: true;
@@ -114,13 +115,11 @@ function runWorkspaceConfigCommand(
 		configPath,
 		{ fallbackReadPath: getCodememConfigPath() },
 	);
-	const nextConfig = result.data;
-	const savedPath = result.path;
 	return {
 		workspace_id: workspaceId,
-		config_path: savedPath,
+		config_path: result.path,
 		updated_keys: Object.keys(patch).sort(),
-		config: nextConfig,
+		config: patch,
 		...(adminSecretRemoved ? { admin_secret_removed: true } : {}),
 		...(secretVariableMoved ? { admin_secret_variable_set: true } : {}),
 	};

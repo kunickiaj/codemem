@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
+
 ## [0.55.0] - 2026-12-29
 
 With codemem 0.55 an admin can let the coordinator manage who has access to a group's Spaces. Today, admin devices decide this from their own sharing records. Moving a group to the coordinator is called adopting it. Once it's adopted, you can share a Space with a whole Team or person, add people to a Team, and choose which of their devices the Team includes. Nothing changes for a group until an admin runs `codemem coordinator group adopt`.
