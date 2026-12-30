@@ -223,6 +223,18 @@ describe("devices that stay out", () => {
 		expect(members()).toEqual(["laptop", "tablet"]);
 	});
 
+	it("leaves it out when the listed Teams are named again", async () => {
+		await phoneThroughTeam([SPACE.scopeId]);
+		endAccess("phone");
+		giveOwner(coordinator, "tablet", "phone-person");
+		const { spaces } = await review({ addTeamIds: ["team-a"], keepOwnEntries: true });
+		expect(spaces[0]?.preview).toMatchObject({
+			gains: ["tablet"],
+			returning: [],
+			canReturn: [{ deviceId: "phone" }],
+		});
+	});
+
 	it("says that a listed device is kept out, and saves nothing", async () => {
 		endAccess("phone");
 		coordinator.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'phone'");

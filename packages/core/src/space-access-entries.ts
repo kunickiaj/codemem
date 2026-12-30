@@ -26,7 +26,8 @@ export interface SpaceAccessChange extends SpaceAccessTarget {
 	readonly removeIdentityIds?: readonly string[];
 	/**
 	 * Every device keeps the entry it has, also next to a Team or person that covers it. For naming
-	 * the listed ones again, so that waiting devices get access and nothing else changes.
+	 * the listed ones again, so that waiting devices get access and nothing else changes. Devices
+	 * that lost access stay out.
 	 */
 	readonly keepOwnEntries?: true;
 }

@@ -4,7 +4,9 @@ import {
 	coordinatorReadTeamGroupBindingsAction,
 	isStrictRecipientPolicyId,
 	type MemoryStore,
+	type ReturningDevice,
 	type SpaceAccessReview,
+	spaceLossReasons,
 } from "@codemem/core";
 
 /*
@@ -141,6 +143,50 @@ export function describeSharing(
 			team: label.team(teamId),
 		})),
 	};
+}
+
+const keyOf = ({ keyFingerprint, earlierKeyFingerprint: earlier }: ReturningDevice) => {
+	if (earlier === null) return "unknown" as const;
+	return earlier === keyFingerprint ? ("same" as const) : ("new" as const);
+};
+
+/** Everything on record about devices that lost a Space and that the change adds back. */
+export function describeReturning(
+	store: MemoryStore,
+	returning: readonly ReturningDevice[],
+	device: (deviceId: string) => NamedSubject,
+) {
+	const teamIds = returning.flatMap((lost) => [
+		...lost.teamRemovals.map(({ teamId }) => teamId),
+		...lost.reasons.flatMap(({ entryId }) => entryId ?? []),
+	]);
+	const people = returning.flatMap((lost) => [
+		...lost.teamRemovals.map(({ identityId }) => identityId),
+		...[lost.ownerIdentityId, lost.identityId].flatMap((id) => id ?? []),
+	]);
+	const label = subjectLabels(store, [...teamIds, ...people]);
+	return returning.map((lost) => {
+		const person = lost.ownerIdentityId ?? lost.identityId;
+		return {
+			...device(lost.deviceId),
+			person: person === null ? null : label.person(person),
+			endedAt: lost.endedAt,
+			reasons: spaceLossReasons(lost).map(({ text, teamId }) => ({
+				text,
+				team: teamId === null ? null : label.team(teamId),
+			})),
+			/** Its latest removal from the group. */
+			removal: lost.removal,
+			/** The person stays out of these Teams. */
+			teamRemovals: lost.teamRemovals.map(({ teamId, identityId, removedAt }) => ({
+				team: label.team(teamId),
+				person: label.person(identityId),
+				removedAt,
+			})),
+			/** Its key, next to the one it had access with. */
+			key: keyOf(lost),
+		};
+	});
 }
 
 const withId = ({ name, shortId }: NamedSubject) => `${name} (${shortId})`;

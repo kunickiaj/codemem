@@ -79,7 +79,9 @@ export async function previewWithReturns(
 		preview = await ask(planned, []);
 	}
 
-	const wanted = new Set([...change.addDeviceIds, ...covered]);
+	// Naming the listed Teams and people again adds nobody back by itself.
+	const added = change.keepOwnEntries ? [] : covered;
+	const wanted = new Set([...change.addDeviceIds, ...added]);
 	for (const deviceId of change.removeDeviceIds) wanted.delete(deviceId);
 	const returningDeviceIds = idsOf(preview.canReturn).filter((id) => wanted.has(id));
 	if (returningDeviceIds.length > 0) preview = await ask(planned, returningDeviceIds);

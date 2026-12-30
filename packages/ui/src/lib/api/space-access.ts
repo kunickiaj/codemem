@@ -32,6 +32,8 @@ export interface SpaceAccessDevice extends DeviceLabel {
 	/** It got access under an ownership record that has since changed. */
 	ownershipChanged: boolean;
 	hasAccess: boolean;
+	/** It had access before, and gets it again only when an admin adds it back. */
+	lostAccess: boolean;
 	/** The next change would end its access, because nobody has reviewed it in its Team. */
 	needsReview: boolean;
 }
@@ -54,6 +56,19 @@ export interface AddedTeam extends DeviceLabel {
 	takesReviewedOnly: boolean;
 }
 
+/** A device that lost a Space and that a change adds back, with what is on record about it. */
+export interface ReturningDevice extends DeviceLabel {
+	person: DeviceLabel | null;
+	endedAt: string;
+	reasons: Array<{ text: string; team: DeviceLabel | null }>;
+	/** Its latest removal from the group. */
+	removal: { removedAt: string; liftedAt: string | null } | null;
+	/** The person stays out of these Teams. */
+	teamRemovals: Array<{ team: DeviceLabel; person: DeviceLabel; removedAt: string }>;
+	/** Whether it has another key than when it had access. */
+	key: "new" | "same" | "unknown";
+}
+
 export interface SpaceAccess {
 	revision: number;
 	/** What the devices' keys were when this was read, sent back with a change. */
@@ -66,16 +81,13 @@ export interface SpaceAccess {
 export interface SpaceAccessPreview {
 	revision: number;
 	digest: string;
+	/** Without those that are added back. */
 	gains: DeviceLabel[];
-	/** Lose access for good. */
+	returning: ReturningDevice[];
 	loses: DeviceLabel[];
-	/** Lose access because of a Team, which an admin can still undo. */
-	losesForNow: DeviceLabel[];
-	/** Lost access earlier, and can't be given it back after this change. */
-	becomesPermanent: DeviceLabel[];
 	deniedForGood: DeviceLabel[];
 	withoutAccess: DeviceLabel[];
-	/** Removed from the Space earlier, and without access whatever is chosen. */
+	/** Lost access earlier, and this change doesn't add them back. */
 	staysRemoved: DeviceLabel[];
 	/** This device refuses to give these access, so nothing can be saved with them. */
 	refusedHere: DeviceLabel[];
@@ -102,6 +114,8 @@ export interface SpaceAccessEdit {
 	revision: number;
 	inventory: string;
 	deviceIds: string[];
+	/** Chosen devices that are listed already and lost access. */
+	addBack: string[];
 	/** Devices to take out that have an outdated entry, or none and need a review in their Team. */
 	removeOldEntries: string[];
 	teamIds: string[];
@@ -135,6 +149,16 @@ const isAddedTeams = (value: unknown) =>
 	(value as AddedTeam[]).every(
 		(team) => isLabels(team.people) && typeof team.takesReviewedOnly === "boolean",
 	);
+export const isReturning = (value: unknown): value is ReturningDevice[] =>
+	isLabels(value) &&
+	(value as ReturningDevice[]).every(
+		(device) =>
+			isText(device.endedAt) &&
+			isText(device.key) &&
+			(device.person === null || isLabels([device.person])) &&
+			Array.isArray(device.reasons) &&
+			Array.isArray(device.teamRemovals),
+	);
 const isMissingReviews = (value: unknown) =>
 	isLabels(value) &&
 	(value as SpaceAccessPreview["needsReview"]).every(
@@ -149,12 +173,11 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 		(value.projects === null || isTexts(value.projects)) &&
 		isTexts(value.warnings) &&
 		isAddedTeams(value.addedTeams) &&
+		isReturning(value.returning) &&
 		isMissingReviews(value.needsReview) &&
 		[
 			value.gains,
 			value.loses,
-			value.losesForNow,
-			value.becomesPermanent,
 			value.deniedForGood,
 			value.withoutAccess,
 			value.staysRemoved,

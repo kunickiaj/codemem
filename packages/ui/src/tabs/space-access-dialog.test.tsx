@@ -20,6 +20,7 @@ const device = (deviceId: string, name: string, selected: boolean) => ({
 	keyChanged: false,
 	ownershipChanged: false,
 	hasAccess: selected,
+	lostAccess: false,
 	needsReview: false,
 });
 const ACCESS = {
@@ -29,16 +30,15 @@ const ACCESS = {
 	teams: [],
 	people: [],
 };
-/** No Team or person is chosen. */
-const NOBODY = { teamIds: [], identityIds: [] };
+/** No Team or person is chosen, and no lost device is added back. */
+const NOBODY = { teamIds: [], identityIds: [], addBack: [] };
 const label = (name: string) => ({ name, shortId: `id-${name.toLowerCase()}` });
 const PREVIEW = {
 	revision: 3,
 	digest: "digest-1",
 	gains: [label("Phone")],
 	loses: [label("Laptop")],
-	losesForNow: [],
-	becomesPermanent: [],
+	returning: [],
 	deniedForGood: [label("Laptop")],
 	withoutAccess: [],
 	staysRemoved: [],
@@ -146,12 +146,10 @@ describe("changing who has access to a Space", () => {
 		expect([checkbox("Laptop").checked, checkbox("Phone").checked]).toEqual([true, false]);
 	});
 
-	it("reviews the chosen devices, says what is permanent, and saves the reviewed change", async () => {
+	it("reviews the chosen devices and saves the reviewed change", async () => {
 		await choosePhoneInsteadOfLaptop();
 		expect(mount.textContent).toContain("Gets accessPhoneid-phone");
-		expect(mount.textContent).toContain(
-			"Loses access permanentlySelecting a device again won't restore its access.Laptopid-laptop",
-		);
+		expect(mount.textContent).toContain("Loses accessLaptopid-laptop");
 		expect(mount.textContent).toContain("Can't be given access to this Space againLaptopid-laptop");
 		expect(sent).toEqual([
 			[
@@ -237,7 +235,9 @@ describe("changing who has access to a Space", () => {
 		});
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
-		expect(mount.textContent).toContain("Removed earlier, and still without accessTabletid-tablet");
+		expect(mount.textContent).toContain(
+			"To give one access again, go back and select it.Tabletid-tablet",
+		);
 	});
 
 	it.each([
@@ -441,7 +441,7 @@ describe("sharing a Space with a Team or a person", () => {
 		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
 			"Laptopid-laptopTeamCoreid-core",
 		);
-		expect(mount.textContent).not.toContain("Loses access permanently");
+		expect(mount.textContent).not.toContain("Loses access");
 		expect(button("Save access")?.disabled).toBe(true);
 	});
 
@@ -495,20 +495,51 @@ describe("a device that a newly added Team hasn't reviewed", () => {
 	});
 });
 
-describe("what a change to access takes away", () => {
-	it("lists losses for good, losses a Team can undo, and earlier losses apart", async () => {
+describe("a device that lost access", () => {
+	const ended = { ...device("laptop", "Laptop", true), hasAccess: false, lostAccess: true };
+	const back = {
+		...label("Laptop"),
+		person: label("Ada"),
+		endedAt: "then",
+		reasons: [{ text: "a Team excluded it", team: label("Core") }],
+		removal: { removedAt: "Monday", liftedAt: "Tuesday" },
+		teamRemovals: [{ team: label("Garden"), person: label("Ada"), removedAt: "Sunday" }],
+		key: "new",
+	};
+
+	it("gets it again only when the admin says so, and the review shows what is on record", async () => {
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [ended] });
 		answers[`${PATH}/preview`] = () =>
-			Response.json({
-				...PREVIEW,
-				losesForNow: [label("Tablet")],
-				becomesPermanent: [label("Desktop")],
-			});
-		await choosePhoneInsteadOfLaptop();
-		const under = (title: string) =>
-			[...mount.querySelectorAll("strong")].find((node) => node.textContent === title)
-				?.parentElement?.textContent;
-		expect(under("Loses access permanently")).toContain("Laptop");
-		expect(under("Loses access because of a Team")).toContain("Tablet");
-		expect(under("Can't get this Space back after saving")).toContain("Desktop");
+			Response.json({ ...PREVIEW, gains: [], loses: [], returning: [back] });
+		await open();
+		expect(mount.textContent).toContain("Lost access");
+		await click("Review changes");
+		expect(sent[0]?.[1]).toMatchObject({ deviceIds: ["laptop"], addBack: [] });
+		await click("Back");
+		await act(async () => checkbox("Give access again").click());
+		await click("Review changes");
+		expect(sent[1]?.[1]).toMatchObject({ deviceIds: ["laptop"], addBack: ["laptop"] });
+
+		expect(mount.textContent).toContain(
+			"Gets access againThey get the whole Space, including earlier memories.Laptopid-laptopAda (id-ada)",
+		);
+		expect(mount.textContent).toContain("Lost access then: a Team excluded it (Core (id-core)).");
+		expect(mount.textContent).toContain("Removed from the group Monday, back since Tuesday.");
+		expect(mount.textContent).toContain(
+			"Ada (id-ada) was removed from Team Garden (id-garden) Sunday, and stays out of it.",
+		);
+		expect(mount.textContent).toContain("It has a new key since then.");
+		expect(mount.textContent).not.toContain("No access changes.");
+	});
+
+	it("isn't added back once it is unselected, and a turned off one can't be", async () => {
+		const off = { ...ended, deviceId: "tablet", name: "Tablet", enabled: false };
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [ended, off] });
+		await open();
+		await act(async () => checkbox("Give access again").click());
+		await act(async () => checkbox("Laptop").click());
+		expect(mount.textContent).not.toContain("Give access again");
+		await click("Review changes");
+		expect(sent[0]?.[1]).toMatchObject({ deviceIds: ["tablet"], addBack: [] });
 	});
 });
