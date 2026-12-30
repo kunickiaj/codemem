@@ -5,6 +5,7 @@ import {
 } from "./coordinator-account-link-signer.js";
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { isRejoinTimestamp } from "./coordinator-rejoin-timestamp.js";
 import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { DeviceIdentityServiceEvidence } from "./device-identity-inventory.js";
@@ -103,7 +104,8 @@ function mergedProof(prior: Proof | null | undefined, proof: Proof | null): Proo
 }
 
 async function listedKeyId(record: ListedDevice): Promise<string | null> {
-	return typeof record.public_key === "string" ? await ed25519KeyId(record.public_key) : null;
+	if (typeof record.public_key !== "string") return null;
+	return await ed25519KeyIdForRevocation(record.public_key);
 }
 
 function isLabeledService(record: ListedDevice): boolean {
@@ -113,7 +115,8 @@ function isLabeledService(record: ListedDevice): boolean {
 /**
  * The devices the coordinator labels as its own services. A device ID or key that any group
  * also lists without the label belongs to a person's device as well, so it isn't a service.
- * Keys are compared by key ID, because their text can carry a comment.
+ * Keys are compared by the coordinator's own key ID, because one key can be written in
+ * several ways.
  */
 async function collectServices(records: ListedDevice[]): Promise<DeviceIdentityServiceEvidence[]> {
 	const unlabeled = records.filter((record) => !isLabeledService(record));

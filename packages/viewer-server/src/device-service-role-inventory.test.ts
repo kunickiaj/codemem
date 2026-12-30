@@ -137,11 +137,13 @@ describe("coordinator service devices on a device without the admin secret", () 
 	});
 
 	it.each([
-		["the same key", ""],
-		["the same key with a comment", " laptop"],
-	])("keeps a device in review when another listed device has %s", async (_label, comment) => {
+		["the same key", (text: string) => text],
+		["the same key with a comment", (text: string) => `${text} laptop`],
+		// Node ignores the extra character, so the coordinator reads the same key.
+		["the same key in another encoding", (text: string) => text.replace(" ", " !")],
+	])("keeps a device in review when another listed device has %s", async (_label, rewrite) => {
 		const key = generateDeviceKey();
-		const publicKey = `${key.publicKey}${comment}`;
+		const publicKey = rewrite(key.publicKey);
 		const other = { publicKey, fingerprint: fingerprintPublicKey(publicKey) } as DeviceKey;
 		pin(key, "coordinator_policy");
 
