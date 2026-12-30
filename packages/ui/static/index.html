@@ -3623,6 +3623,9 @@
       .health-action-command, .sync-action-command { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: var(--font-size-sm); color: var(--text-tertiary); }
       .sync-action-guidance { display: block; margin-top: 2px; font-size: var(--font-size-sm); color: var(--text-tertiary); }
       .health-action-buttons { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+      /* A long name or remote in an action wraps, and the buttons move below it on a narrow screen. */
+      .health-action { flex-wrap: wrap; }
+      .health-action-text { flex-basis: 14rem; overflow-wrap: anywhere; }
 
       /* ── Diagnostics ───────────────────────────────────────── */
 
