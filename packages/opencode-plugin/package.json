@@ -1,6 +1,6 @@
 {
 	"name": "@codemem/opencode-plugin",
-	"version": "0.55.2",
+	"version": "0.55.3",
 	"description": "Codemem plugin for OpenCode",
 	"type": "module",
 	"main": "./index.js",
