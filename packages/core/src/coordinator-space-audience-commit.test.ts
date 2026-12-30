@@ -229,7 +229,8 @@ const memberStatus = async ({ db }: Editor) =>
 
 propTest(
 	"keeps the members in line with the audience through any sequence of edits and refusals",
-	{ maxRuns: 60, failureDir: ".tmp/tear-failures" },
+	// Takes 2 seconds alone, and has taken more than 10 on a busy CI runner.
+	{ maxRuns: 60, failureDir: ".tmp/tear-failures", timeout: 60_000 },
 	property(gen.tuple(steps, gen.array(index, { maxLength: 3 })), ([sequence, members]) =>
 		run(async (editor) => {
 			const devices: Device[] = [];
