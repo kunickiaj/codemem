@@ -495,6 +495,10 @@ Migration `0069_add_team_membership_history.sql` copies existing removals into o
 removals there in the same write. It leaves existing removal records and access in place. Rehearse the
 migration on a backup copy and verify that every original removal has a matching history entry.
 
+Apply `0069` before deploying a Worker that needs it. Creating a person invitation returns
+`503 person_invitations_unavailable` until the history is installed and holds exactly one matching entry for
+each removal. Existing removals keep their effect, and new removals can still be recorded without the history.
+
 Between the D1 migration and the Worker deploy, an older Worker can return `200 existing` for a first removal
 because D1 counts the history insert too. The removal is recorded and takes effect. The updated Worker returns
 `201 created` for a first removal and `200 existing` for a repeat. If the history insert fails, the removal

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,8 @@ import {
 	BetterSqliteCoordinatorStore,
 	connectCoordinator,
 } from "./better-sqlite-coordinator-store.js";
+import { PERSON_INVITATION_SEED } from "./coordinator-person-invitation-schema-test-harness.js";
+import { checkTeamMembershipHistoryReads } from "./coordinator-team-membership-history-read-test-harness.js";
 import {
 	TEAM_MEMBERSHIP_HISTORY_MIGRATION,
 	TEAM_MEMBERSHIP_HISTORY_MIGRATION_SQL,
@@ -106,8 +109,10 @@ async function withDatabaseFile(check: (path: string) => Promise<void>) {
 	}
 }
 
+const inviteTokenKeys = { current: randomBytes(32).toString("hex") };
+
 async function opened<T>(path: string, use: (store: BetterSqliteCoordinatorStore) => T) {
-	const store = new BetterSqliteCoordinatorStore(path);
+	const store = new BetterSqliteCoordinatorStore(path, { inviteTokenKeys });
 	try {
 		return await use(store);
 	} finally {
@@ -197,3 +202,68 @@ it.each(HISTORY_RULES)("on SQLite, %s", async (_name, check) => {
 		db.close();
 	}
 });
+
+const invitation = {
+	groupId: "adopted",
+	destinationKind: "team",
+	destinationId: "team-adopted",
+	intendedEmail: "person@example.test",
+	expiresAt: "2099-01-01T00:00:00.000Z",
+} as const;
+const UNTRUSTED = { kind: "refused", reason: "person_invitations_unavailable" };
+
+it("trusts the history on SQLite only while it matches the removals", () =>
+	withDatabaseFile((path) =>
+		opened(path, (store) => checkTeamMembershipHistoryReads({ store, query: queryOf(store.db) })),
+	));
+
+it.each(["coordinator_team_member_removals", "coordinator_team_membership_events"])(
+	"issues no person invitation while a temporary trigger is on %s",
+	(table) =>
+		withDatabaseFile((path) =>
+			opened(path, async (store) => {
+				for (const sql of PERSON_INVITATION_SEED) await queryOf(store.db)(sql);
+				store.db.exec(`CREATE TEMP TRIGGER other BEFORE INSERT ON main.${table}
+				 BEGIN SELECT 1; END`);
+				const create = () => store.personInvitations.create(invitation, "coordinator");
+				expect(await create()).toEqual(UNTRUSTED);
+				store.db.exec("DROP TRIGGER temp.other");
+				expect(await create()).toMatchObject({ kind: "created" });
+			}),
+		),
+);
+
+it.each(HISTORY_COLLISIONS)("issues no person invitation on SQLite after %s", (collision) =>
+	withDatabaseFile(async (path) => {
+		const older = beforeHistory(path);
+		older.exec(collision);
+		older.close();
+		await opened(path, async (store) => {
+			for (const sql of PERSON_INVITATION_SEED) await queryOf(store.db)(sql);
+			const create = store.personInvitations.create(invitation, "coordinator");
+			expect(await create).toEqual(UNTRUSTED);
+			expect(await store.personInvitations.list("adopted")).toMatchObject({ items: [] });
+		});
+	}),
+);
+
+// Only a connection that turns checks off can store these. D1 can't.
+it.each(["seq = 0", "kind = 'readmitted'"])(
+	"does not trust a copy that the table's checks would refuse: %s",
+	(change) =>
+		withDatabaseFile((path) =>
+			opened(path, async (store) => {
+				for (const sql of PERSON_INVITATION_SEED) await queryOf(store.db)(sql);
+				await store.recordTeamMemberRemoval({ ...removal, groupId: "adopted" });
+				const guard = "coordinator_team_membership_events_no_update";
+				const sql = store.db
+					.prepare("SELECT sql FROM sqlite_schema WHERE name = ?")
+					.pluck()
+					.get(guard) as string;
+				store.db.pragma("ignore_check_constraints = ON");
+				store.db.exec(`DROP TRIGGER ${guard};
+				 UPDATE coordinator_team_membership_events SET ${change}; ${sql}`);
+				expect(await store.personInvitations.create(invitation, "coordinator")).toEqual(UNTRUSTED);
+			}),
+		),
+);

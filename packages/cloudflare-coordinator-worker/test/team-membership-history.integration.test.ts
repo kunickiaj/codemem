@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
+import { checkTeamMembershipHistoryReads } from "../../core/src/coordinator-team-membership-history-read-test-harness.js";
 import {
 	TEAM_MEMBERSHIP_HISTORY_MIGRATION,
 	TEAM_MEMBERSHIP_HISTORY_PRESENT_SQL,
@@ -13,6 +14,7 @@ import {
 	HISTORY_SEED,
 	legacyRows,
 } from "../../core/src/coordinator-team-membership-history-test-harness.js";
+import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 
 const query = async (sql: string) =>
 	(await env.TEAM_HISTORY_DB.prepare(sql).all<Record<string, unknown>>()).results;
@@ -61,4 +63,15 @@ it("is present in a database that ran every migration", async () => {
 
 it.each(HISTORY_RULES)("in native D1, %s", async (_name, check) => {
 	await check(query);
+});
+
+it("trusts the history in native D1 only while it matches the removals", async () => {
+	const db = env.COORDINATOR_DB;
+	const current = [...crypto.getRandomValues(new Uint8Array(32))]
+		.map((byte) => byte.toString(16).padStart(2, "0"))
+		.join("");
+	await checkTeamMembershipHistoryReads({
+		store: new D1CoordinatorStore(db, { inviteTokenKeys: { current } }),
+		query: async (sql) => (await db.prepare(sql).all<Record<string, unknown>>()).results,
+	});
 });
