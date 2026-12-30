@@ -8,6 +8,7 @@ import {
 	addTeam,
 	adoptedCoordinator,
 	decideInTeam,
+	giveOwner,
 } from "./adopted-coordinator-test-fixture.js";
 import { coordinatorReadSpaceAudienceAction } from "./coordinator-access-edit-client.js";
 import { reviewSpaceAccess, saveSpaceAccess } from "./space-access-edit.js";
@@ -131,9 +132,8 @@ describe("devices that a change adds back", () => {
 	});
 
 	it("keeps the entry of a listed device as it is, also one without its ownership record", async () => {
-		coordinator.db.exec(
-			"UPDATE coordinator_space_audience_entries SET ownership_binding_id = NULL",
-		);
+		// The entry is from before the record, as an adoption can leave it.
+		giveOwner(coordinator, "phone", "ada");
 		endAccess("phone");
 		const before = await storedEntries();
 		expect(await save({ addDeviceIds: ["phone"] })).toMatchObject([{ state: "saved" }]);
