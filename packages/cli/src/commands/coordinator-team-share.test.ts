@@ -243,7 +243,7 @@ it("leaves out a Space in which a device would lose access, and names its own co
 	const text = await share("site", "docs");
 
 	expect(text).toMatch(
-		/docs\n {2}Left out: A device would lose access\. To share it anyway, run: codemem coordinator domain access group-a docs --add-team team-a --db-path .+\n {2}Sharing it would change:\n {2}Loses access:\n {4}phone: a Team excludes it/u,
+		/docs\n {2}Not included: A device would lose access\. To share it anyway, run: codemem coordinator domain access group-a docs --add-team team-a --db-path .+\n {2}Sharing it would change:\n {2}Loses access:\n {4}phone: a Team excludes it/u,
 	);
 	expect(text).toContain("Shared 1 Space.");
 	expect(questions()).toContain("Share 1 Space with Team team-a?");
@@ -255,7 +255,7 @@ it("leaves out a Space in which a device would lose access, and names its own co
 it("leaves out a Space in which a device still needs a review in its Team", async () => {
 	await roster({ deviceMode: "reviewed_allowlist", choices: { laptop: "included" } });
 	const text = await share("site", "docs");
-	expect(text).toContain("docs\n  Left out: First include the devices in their Team");
+	expect(text).toContain("docs\n  Not included: First include the devices in their Team");
 	expect(text).not.toContain("Loses access:");
 	expect(shared()).toEqual(["site"]);
 	expect(process.exitCode).toBe(1);
@@ -274,7 +274,9 @@ function refusePhoneInSite() {
 it("leaves out a Space for which this device refuses a device", async () => {
 	refusePhoneInSite();
 	const text = await share("site", "app");
-	expect(text).toContain("Website (site)\n  Left out: This device's own sharing records refuse");
+	expect(text).toContain(
+		"Website (site)\n  Not included: This device's own sharing records refuse",
+	);
 	expect(shared()).toEqual(["app"]);
 	expect(process.exitCode).toBe(1);
 });
@@ -295,14 +297,14 @@ it("leaves out a Space that somebody changes while it is reviewed", async () => 
 		async () => Response.json({ error: "audience_revision_conflict" }, { status: 409 }),
 	);
 	const text = await share("site", "app");
-	expect(text).toContain("app\n  Left out: Somebody else changed this Space.");
+	expect(text).toContain("app\n  Not included: Somebody else changed this Space.");
 	expect(shared()).toEqual(["site"]);
 	expect(process.exitCode).toBe(1);
 });
 
 it("asks nothing when every Space is left out", async () => {
 	const text = await share("gone");
-	expect(text).toContain("gone\n  Left out: The group has no active Space with this ID.");
+	expect(text).toContain("gone\n  Not included: The group has no active Space with this ID.");
 	expect(text).toContain("There is nothing to save.");
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(process.exitCode).toBe(1);
@@ -365,7 +367,7 @@ it("leaves out a Space whose device has another key than its entry", async () =>
 	);
 	const text = await share("app", "site");
 	expect(text).toContain(
-		"app\n  Left out: The Space lists tablet with another key or owner than it has now.",
+		"app\n  Not included: The Space lists tablet with another key or owner than it has now.",
 	);
 	expect(shared()).toEqual(["site"]);
 	expect(process.exitCode).toBe(1);
