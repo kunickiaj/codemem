@@ -118,9 +118,10 @@ export function revokeMembershipEffectRequestJson(
 }
 
 /**
- * Finds a record that says why this membership ended, by Space and device ID. A direct revoke that
- * comes after such an ending has to be stored, because an admin may be able to undo the reason. An
- * ending without a reason is permanent anyway. A record that can't be read counts as one.
+ * Finds a record that says why this membership ended, by Space and device ID. A record that can't be
+ * read counts as one. A direct revoke by an admin is stored also when the access has already ended,
+ * because another admin may be about to undo the ending. The background sharing job can repeat its
+ * requests often, so its revoke is stored only after an ending with a reason.
  */
 export const ENDING_WITH_REASONS_SQL = `SELECT 1 AS found
  FROM coordinator_scope_membership_effect_receipts

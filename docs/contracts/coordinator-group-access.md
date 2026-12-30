@@ -344,11 +344,11 @@ A preview and a commit return these lists of device IDs:
   - The record of a block has `blockedDeviceId`, the device that was blocked. It is permanent, also
     when its list is empty.
   - A block, a denial or a removal can come later, so check what holds now as well.
-  - A direct revoke can also come later. When the ending has `reasons`, the revoke gets its own
-    receipt and audit row, with the epoch of the ended membership, and the membership itself doesn't
-    change. So read every receipt of a revoke at the membership's current epoch. When any of them
-    has no `reasons`, the ending is permanent. An ending without `reasons` is permanent already, so
-    a later revoke stores nothing then.
+  - A direct revoke can also come later. It gets its own receipt and audit row, with the epoch of
+    the ended membership, and the membership itself doesn't change. So read every receipt of a
+    revoke at the membership's current epoch. When any of them has no `reasons`, the ending is
+    permanent. A later revoke by the background sharing job is stored only when the ending has
+    `reasons`.
 - `account_changed` lists the `device_id` and the `identity_id`. The edit adds these devices like
   any other, but [an event doesn't](#give-a-device-access-after-an-event). A person counts as soon
   as their links, past and present, name more than one account. Linking the same account again

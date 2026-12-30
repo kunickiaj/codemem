@@ -4828,10 +4828,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			? [await this.guardJobEnding(request)]
 			: [];
 		if (existing?.status === "revoked") {
-			// A revocation is final, so there is nothing left to end. The request is still stored
-			// when the ending has a reason. See `ENDING_WITH_REASONS_SQL`.
+			// There is nothing left to end, but an admin's request is still stored. See
+			// `ENDING_WITH_REASONS_SQL`.
 			const reasoned = this.db.prepare(ENDING_WITH_REASONS_SQL).bind(scopeId, deviceId);
-			if (!(await reasoned.first())) return true;
+			if (isReconciliationRequest(request.effectId) && !(await reasoned.first())) return true;
 			const later = laterRevokeStatements(this.db, request, existing);
 			await membershipBatch(this.db)([...guards, ...later]);
 			return (await this.readRevokeOutcome(request)) ?? "changed";

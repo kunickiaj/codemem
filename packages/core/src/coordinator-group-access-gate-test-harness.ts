@@ -51,6 +51,7 @@ type WithFixture = (use: (f: FenceFixture) => Promise<void>) => Promise<void>;
 export function registerGroupAccessGateContract(withFixture: WithFixture, prefix: string) {
 	registerClosedGroupTests(withFixture, prefix);
 	registerLaterRevokes(withFixture, prefix);
+	registerRevokesWithoutReason(withFixture, prefix);
 	registerUpdateRefusals(withFixture, prefix);
 	registerCreatedSpaceTests(withFixture, prefix);
 	registerRefusedSpaceTests(withFixture, prefix);
@@ -128,10 +129,10 @@ const RECEIPTS = "SELECT * FROM coordinator_scope_membership_effect_receipts WHE
 const AUDIT = "SELECT * FROM coordinator_scope_membership_audit_log WHERE effect_id = ?";
 
 /** Revokes a membership that has already ended, twice, and returns what that stored. */
-export async function revokeAgain(f: FenceFixture, scopeId: string) {
+export async function revokeAgain(f: FenceFixture, scopeId: string, effectId = `${scopeId}-later`) {
 	const before = await membershipFenceSnapshot(f, scopeId);
 	const later = {
-		effectId: `${scopeId}-later`,
+		effectId,
 		scopeId,
 		deviceId: "device",
 		groupId: `${scopeId}-group`,
@@ -219,9 +220,22 @@ function registerLaterRevokes(withFixture: WithFixture, prefix: string) {
 			);
 			expectStored(await revokeAgain(f, scopeId));
 		}));
+}
 
+function registerRevokesWithoutReason(withFixture: WithFixture, prefix: string) {
 	it.each(["open", "frozen", "adopted"] as const)(
-		"stores nothing for a revoke after an ending without a reason, in a group that is %s",
+		"stores an admin's revoke after an ending without a reason, in a group that is %s",
+		(state) =>
+			withFixture(async (f) => {
+				const scopeId = `${prefix}-later-admin-${state}`;
+				await checkLegacyMembershipReplay(f, scopeId);
+				if (state !== "open") await closeGroup(f.exec, `${scopeId}-group`, state);
+				expectStored(await revokeAgain(f, scopeId));
+			}),
+	);
+
+	it.each(["open", "frozen"] as const)(
+		"stores nothing for the job's revoke after an ending without a reason, in a group that is %s",
 		(state) =>
 			withFixture(async (f) => {
 				const scopeId = `${prefix}-later-${state}`;
@@ -240,7 +254,8 @@ function registerLaterRevokes(withFixture: WithFixture, prefix: string) {
 					`${scopeId}-active`,
 				);
 				if (state !== "open") await closeGroup(f.exec, `${scopeId}-group`, state);
-				expect(await revokeAgain(f, scopeId)).toMatchObject({ receipts: [], audit: [] });
+				const effectId = jobEffectId(scopeId);
+				expect(await revokeAgain(f, scopeId, effectId)).toMatchObject({ receipts: [], audit: [] });
 			}),
 	);
 }

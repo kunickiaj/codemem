@@ -13,7 +13,7 @@ import {
 import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import { refused, reviewed } from "./coordinator-space-audience-commit-test-harness.js";
 import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
-import { clock, removeAndRejoin } from "./coordinator-space-returns-test-harness.js";
+import { clock, endAgain, removeAndRejoin } from "./coordinator-space-returns-test-harness.js";
 import { commitTeamRoster } from "./coordinator-team-roster-commit.js";
 import {
 	type RosterEditor,
@@ -115,7 +115,7 @@ function registerReturns(run: RosterRun) {
 	it("writes nothing while the coordinator's clock is far ahead", () =>
 		run(async (editor) => {
 			const { included } = await excluded(editor);
-			clock(Date.UTC(2100, 0, 2));
+			clock(Date.UTC(2100, 0, 1));
 			const before = await snapshot(editor.db);
 			expect(await editor.edit(included, { returning: [pair(editor, editor.a)] })).toEqual(
 				refused("coordinator_clock_wrong"),
@@ -219,6 +219,7 @@ async function editSpace(editor: RosterEditor, space: AudienceContext = editor) 
 
 const CHANGES: [string, Change][] = [
 	["the Space was edited", (editor) => editSpace(editor)],
+	["another admin ended the access once more", ({ db, a }) => endAgain(db, a)],
 	["the device was removed and has rejoined", ({ db, a }) => removeAndRejoin(db, a)],
 	[
 		"the Space comes from another source",

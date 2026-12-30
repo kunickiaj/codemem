@@ -271,3 +271,27 @@ it("stores a direct revoke that comes after an edit ended the access", () => {
 		expect(later).toEqual({ reasons: null, epoch: edited?.epoch });
 	}).finally(() => stored.store.close());
 });
+
+it("doesn't add a device back when another admin ended its access again since the preview", () => {
+	const stored = setupStore("SQLite");
+	return editorRun(audienceRun((use) => use(fixtureOf(stored)), 270_000))(async (editor) => {
+		const a = await editor.device("a", { membership: true });
+		await editor.edit([a.entry]);
+		const { scopeId } = editor.scope;
+		const revoke = (effectId: string) =>
+			stored.store.revokeScopeMembership({ effectId, scopeId, deviceId: a.deviceId });
+		// This stores no reason, unlike an edit.
+		expect(await revoke("first")).toBe(true);
+		const request = await reviewed(editor, [a.entry], [a.deviceId]);
+
+		expect(await revoke("second")).toBe(true);
+
+		expect(await commitSpaceAudience(editor.backend, request)).toMatchObject({
+			reason: "audience_plan_changed",
+		});
+		// A new preview shows the later one too, and the admin can still decide.
+		expect(await editor.edit([a.entry], { returning: [a.deviceId] })).toMatchObject({
+			gains: [a.deviceId],
+		});
+	}).finally(() => stored.store.close());
+});

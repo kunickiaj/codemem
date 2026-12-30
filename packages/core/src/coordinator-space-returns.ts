@@ -77,8 +77,8 @@ interface TeamRemovalRow {
 
 /** Leaves room for the later losses of the device, which add 1 each. */
 const MAX_NEXT_EPOCH = Number.MAX_SAFE_INTEGER - 1_000_000;
-/** A clock past this is wrong. The number that it gives would be stored for good. */
-const LATEST_CLOCK = Date.UTC(2100, 0, 1);
+/** A clock that is this far is wrong. The number that it gives would be stored for good. */
+const WRONG_CLOCK = Date.UTC(2100, 0, 1);
 
 const ENDED = `main.coordinator_scope_memberships m
  JOIN main.enrolled_devices e ON e.group_id = ? AND e.device_id = m.device_id`;
@@ -257,7 +257,7 @@ export function returnEvidence(
 		recordsOf: (deviceIds) => deviceIds.map(recordsOf),
 		numbered(deviceIds, now) {
 			if (deviceIds.length === 0) return [];
-			if (!(now <= LATEST_CLOCK)) return null;
+			if (!(now < WRONG_CLOCK)) return null;
 			return deviceIds.flatMap((deviceId) => {
 				const { membership } = recordsOf(deviceId);
 				if (!membership) return [];

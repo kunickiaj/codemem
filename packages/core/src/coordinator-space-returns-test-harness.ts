@@ -78,21 +78,24 @@ async function takenOut(editor: Editor, name = "a") {
 }
 
 /** What a direct revocation stores when the access has already ended. */
-async function endAgain(db: AudienceFixture, { deviceId }: Device) {
+export async function endAgain(db: AudienceFixture, { deviceId }: Device) {
+	const effectId = `a-later-${deviceId}`;
 	const receipts = "coordinator_scope_membership_effect_receipts";
 	await db.query(
 		`INSERT INTO ${receipts} (effect_id, action, request_json, outcome_applied, scope_id, device_id,
 		  role, status, membership_epoch, coordinator_id, group_id, updated_at, created_at)
-		 SELECT 'a-later-one', action, '{}', 1, scope_id, device_id, role, status, membership_epoch,
+		 SELECT ?, action, '{}', 1, scope_id, device_id, role, status, membership_epoch,
 		  coordinator_id, group_id, updated_at, created_at FROM ${receipts}
-		 WHERE device_id = ? AND action = 'revoke'`,
+		 WHERE device_id = ? AND action = 'revoke' LIMIT 1`,
+		effectId,
 		deviceId,
 	);
 	await db.query(
 		`INSERT INTO coordinator_scope_membership_audit_log (effect_id, action, scope_id, device_id, status, membership_epoch,
 		  previous_status, previous_membership_epoch, actor_type, created_at)
 		 SELECT effect_id, action, scope_id, device_id, status, membership_epoch, status,
-		  membership_epoch, 'admin', created_at FROM ${receipts} WHERE effect_id = 'a-later-one'`,
+		  membership_epoch, 'admin', created_at FROM ${receipts} WHERE effect_id = ?`,
+		effectId,
 	);
 }
 
@@ -332,7 +335,7 @@ function registerNumbers(run: EditorRun) {
 	it("writes nothing while the coordinator's clock is far ahead", () =>
 		run(async (editor) => {
 			const a = await takenOut(editor);
-			for (const at of [Date.UTC(2100, 0, 2), 8.64e15]) {
+			for (const at of [Date.UTC(2100, 0, 1), 8.64e15]) {
 				clock(at);
 				const save = () => editor.edit([a.entry], { returning: [a.deviceId] });
 				await expectNothingWritten(editor, "coordinator_clock_wrong", save);
@@ -439,6 +442,7 @@ const CHANGES: [string, Change][] = [
 				scope.scopeId,
 			),
 	],
+	["lost the Space once more by a direct revocation", ({ db }, a) => endAgain(db, a)],
 	["has another ended access", ({ db }, a) => setMembership(db, a, "membership_epoch = 7")],
 	["was blocked", ({ db }, a) => revoke(db, a, "device_id")],
 ];
