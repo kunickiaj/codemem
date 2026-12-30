@@ -38,7 +38,11 @@ await runSyncPass(db, peerDeviceId, {
 });
 ```
 
-Direct sync keeps its legacy full-scope behavior. The selector gives direct addresses up to 10 seconds to return a status response. Once direct commits, its existing per-request timeouts apply, so a large direct bootstrap can finish beyond 60 seconds. An explicit one-shot caller deadline still limits it. If direct is unreachable before commitment, the relay attempt uses the remainder of a 60-second fallback budget. The intended order remains direct, approved traversal when a runtime capability exists, relay, then wait. The current runtime has no approved RTC factory, so it uses direct, relay, then wait.
+Direct sync keeps its legacy full-scope behavior. With a relay route, the selector gives each direct address up to 3 seconds, and all of them together up to 10 seconds, to return a status response. Once direct commits, each request gets up to 60 seconds, so a large direct bootstrap can finish beyond 60 seconds. An explicit one-shot caller deadline still limits it. If direct is unreachable before commitment, the relay attempt gets up to 60 seconds of its own, limited by the same caller deadline.
+
+Without a relay route, an address that has not answered yet has 7 seconds to accept the connection and then 16 seconds to answer the request for an encrypted connection. These limits keep a device that can't be reached from holding up the other devices in the same daemon tick. Once an address has answered in time, its first status exchange may take up to 60 seconds in total, including the connection, and so may each later request.
+
+The intended order remains direct, approved traversal when a runtime capability exists, relay, then wait. The current runtime has no approved RTC factory, so it uses direct, relay, then wait.
 
 The direct status response must match the peer's pinned fingerprint before the route commits. After commitment, a failure cannot trigger another address or transport, or replay possibly applied work. A synthetic `logicalOrigin` is neither dialed nor persisted as a peer address. The relay client creates a fresh route and Noise session for each HTTP request. Source, relay, and responder obtain independent coordinator decisions bound to the exact 34-byte Noise opening.
 
