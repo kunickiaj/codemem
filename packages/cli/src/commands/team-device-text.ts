@@ -1,13 +1,8 @@
 /** The words for which devices a Team includes, and for what a change to that does. */
-import {
-	type ExcludedOwnEntries,
-	endsForGood,
-	type TeamChoiceReview,
-	type TeamDevice,
-	type TeamDevices,
-} from "@codemem/core";
+import type { ExcludedOwnEntries, TeamChoiceReview, TeamDevice, TeamDevices } from "@codemem/core";
 import { type AccessNames, nameWithId, plain, quotedProject } from "./access-names.js";
-import { refusedHereLines } from "./space-access-text.js";
+import { returningLines, WHOLE_SPACE } from "./returning-device-text.js";
+import { refusedHereLines, section } from "./space-access-text.js";
 import { deviceNames, othersLines, projectLines, spaceName } from "./team-removal-text.js";
 
 const STATE: Record<TeamDevice["state"], string> = {
@@ -15,9 +10,6 @@ const STATE: Record<TeamDevice["state"], string> = {
 	excluded: "excluded",
 	not_reviewed: "not reviewed, no access through this Team",
 };
-
-const section = (title: string, lines: readonly string[]) =>
-	lines.length > 0 ? [title, ...lines.map((line) => `  ${line}`)] : [];
 
 export function teamDevicesText(
 	{ devices, withoutOwner }: TeamDevices,
@@ -39,33 +31,23 @@ export function teamDevicesText(
 type Roster = NonNullable<TeamChoiceReview["roster"]>;
 type Space = Roster["preview"]["scopes"][number];
 
-/** Lost only because of a Team, which an admin can still undo. */
-const canReturn = ({ lostAccess }: Space, deviceId: string) => {
-	const losses = lostAccess.filter((loss) => loss.deviceId === deviceId);
-	return losses.length > 0 && losses.every(({ permanent }) => !permanent);
-};
-
 function spaceLines(
 	{ roster, refusedHere }: TeamChoiceReview,
 	space: Space,
 	names: AccessNames,
 ): string[] {
 	const devices = (ids: readonly string[]) => ids.map((id) => nameWithId(names.devices, id));
+	const returning = new Set(space.returning.map(({ deviceId }) => deviceId));
 	const projects = roster?.preview.projects?.find(
 		({ scopeId }) => scopeId === space.scopeId,
 	)?.projects;
 	const changes = [
-		...section("Gets access:", devices(space.gains)),
+		...section("Gets access:", devices(space.gains.filter((id) => !returning.has(id)))),
+		...section("Gets access again:", returningLines(space.returning, names)),
+		...(returning.size > 0 ? [WHOLE_SPACE] : []),
+		...section("Loses access:", devices(space.loses)),
 		...section(
-			"Loses access permanently:",
-			devices(space.loses.filter((id) => !canReturn(space, id))),
-		),
-		...section(
-			"Loses access. An admin can undo that with codemem coordinator domain give-back, until the Space's access is edited again:",
-			devices(space.loses.filter((id) => canReturn(space, id))),
-		),
-		...section(
-			"Doesn't get access back, because it lost access to this Space before. See codemem coordinator domain give-back:",
+			"Lost this Space before, and stays without access. To add it back, use codemem coordinator domain access with --add-device:",
 			devices(space.staysRemoved),
 		),
 		...section(
@@ -102,14 +84,6 @@ function rosterLines(review: TeamChoiceReview, names: AccessNames): string[] {
 			? ["No access changes, because no Space is shared with this Team."]
 			: scopes.flatMap((space) => spaceLines(review, space, names))),
 	];
-}
-
-function permanentLines({ entries }: ExcludedOwnEntries, { roster }: TeamChoiceReview) {
-	return entries.spaces.flatMap((space) => {
-		const ids = endsForGood(space, roster);
-		if (ids.length === 0) return [];
-		return `After removing direct access to ${spaceName(space)}, an admin can no longer give back access that ${ids.map(plain).join(", ")} lost`;
-	});
 }
 
 const ownLines = ({ entries }: ExcludedOwnEntries) => [
@@ -153,10 +127,7 @@ export function teamReviewText(review: TeamChoiceReview, names: AccessNames): st
 			"Couldn't preview direct access. Saving doesn't remove it, so these devices keep it until you run the same command again:",
 			review.ownEntriesUnread.map((deviceId) => nameWithId(names.devices, deviceId)),
 		),
-		...section(
-			"Keeps direct access, unless you remove it:",
-			review.ownEntries.flatMap((own) => [...ownLines(own), ...permanentLines(own, review)]),
-		),
+		...section("Keeps direct access, unless you remove it:", review.ownEntries.flatMap(ownLines)),
 		...section(
 			"On this device:",
 			review.localChanges.map(

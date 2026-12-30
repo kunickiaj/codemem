@@ -26,8 +26,16 @@ import {
 	resolveDbOpt,
 } from "../shared-options.js";
 import { type AccessNames, plain, readAccessNames } from "./access-names.js";
-import { confirmed, note, type SpaceOptions, signingDevice } from "./coordinator-domain-access.js";
+import {
+	CLOCK_WRONG,
+	COORDINATOR_OUTDATED,
+	confirmed,
+	note,
+	type SpaceOptions,
+	signingDevice,
+} from "./coordinator-domain-access.js";
 import { asExportError, coordinatorTarget, ExportError } from "./coordinator-export-refusals.js";
+import { returningJson } from "./returning-device-text.js";
 import { LOCAL_CHECK } from "./space-access-text.js";
 import { teamDevicesText, teamReviewText } from "./team-device-text.js";
 import { deviceNames, disputedQuestion, incompleteText, spaceName } from "./team-removal-text.js";
@@ -47,6 +55,9 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	roster_revision_conflict: `Somebody else changed this Team. ${AGAIN}`,
 	audience_plan_changed: `Something changed since the preview. ${AGAIN}`,
 	audience_projects_changed: `The Projects in the Team's Spaces changed since the preview. ${AGAIN}`,
+	device_not_returnable: `One of these devices can't have a Space back any more. ${AGAIN}`,
+	coordinator_outdated: COORDINATOR_OUTDATED,
+	coordinator_clock_wrong: CLOCK_WRONG,
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	codemem_update_required:
 		"Nothing was saved. Update codemem on this device, then run the command again.",
@@ -109,6 +120,8 @@ const spacesJson = ({ roster }: TeamChoiceReview) =>
 	(roster?.preview.scopes ?? []).map((space) => ({
 		scope_id: space.scopeId,
 		gains: space.gains,
+		returning: space.returning.map(returningJson),
+		can_return: space.canReturn.map(returningJson),
 		loses: space.loses,
 		lost_access: space.lostAccess.map((loss) => ({
 			device_id: loss.deviceId,
@@ -256,7 +269,7 @@ async function save(
 		);
 	const takingOut = decisions.some(({ decision }) => decision === "take_out");
 	const question = takingOut
-		? "Save this change and remove the devices' direct access to those Spaces? Removing direct access is permanent."
+		? "Save this change and remove the devices' direct access to those Spaces?"
 		: "Save this change?";
 	if (!(await confirmed(question))) return note("Nothing was saved.");
 	const outcome = await saveTeamDeviceChoices(context, review, {
@@ -333,7 +346,10 @@ async function choose(
 	choices: readonly TeamDeviceChoice[],
 	addIdentityId?: string,
 ) {
-	const review = await reviewTeamDeviceChoices(context, request.team, choices, { addIdentityId });
+	const review = await reviewTeamDeviceChoices(context, request.team, choices, {
+		addIdentityId,
+		addsBack: true,
+	});
 	if (request.options.json) {
 		if (review.ownEntriesUnread.length > 0) process.exitCode = 1;
 		return console.log(JSON.stringify(reviewJson(review, request.options), null, 2));

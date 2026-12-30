@@ -427,7 +427,7 @@ a Space.
 When a Space is shared with the Team, the coordinator ends the access that the Team
 gave as part of the removal. The preview names those devices, and those that lose
 access even if you keep their direct access, with the reason. Fix the reason before you remove the
-person, because the loss is permanent. The preview also names Spaces that are shared
+person. The preview also names Spaces that are shared
 with the person directly. The removal doesn't change that. End it with
 `coordinator domain access <group> <scope-id> --remove-person <person>`.
 
@@ -444,8 +444,12 @@ and whose each one is. `team include <team> <device...>` and
 `team exclude <team> <device>` change that. Both show for each Space of the Team who
 gets and who loses access, and ask before they save.
 
-- Excluding a device ends the access it had through the Team. Including it again
-  doesn't bring that access back. Use `coordinator domain give-back` for that.
+- Excluding a device ends the access it had through the Team. Including it again adds
+  it back to every Space of the Team that it lost and that no other rule keeps it out
+  of. The preview shows each one, and when and how the device lost it. This also works
+  for a device that is already included. To add a device back to one Space only, use
+  `coordinator domain access` with `--add-device`.
+- These changes need a coordinator that can add devices back, as `domain access` does.
 - A device can also have direct access to a Space, as after an adoption.
   `exclude` removes that too: from Spaces with the Team's Projects
   without asking, from others after a question. `--keep-space <scope-id>` keeps one.
@@ -462,6 +466,7 @@ gets and who loses access, and ask before they save.
 
 Use `codemem coordinator team add-person <team> <person>` to add a person to a Team
 after an adoption. It shows who gains and loses access, and asks before it saves.
+The person's devices that lost one of the Team's Spaces earlier are added back to it.
 After an adoption, accepting a Team invitation doesn't add the person: an admin does.
 Every other admin device records the person and the device choices by itself, usually within
 a few minutes, while its Viewer or sync service runs.

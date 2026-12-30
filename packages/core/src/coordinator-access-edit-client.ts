@@ -46,6 +46,14 @@ export interface TeamRosterEditInput extends TeamAccessTarget {
 	readonly revision: number;
 	/** The whole new roster. */
 	readonly contents: TeamRosterContents;
+	/** Like `returningDeviceIds` of a Space edit, by Space. */
+	readonly returningDevices?: readonly SpaceDeviceReturn[];
+}
+
+/** A device to add back to one Space that it lost. */
+export interface SpaceDeviceReturn {
+	readonly scopeId: string;
+	readonly deviceId: string;
 }
 
 export interface ReviewedInput {
@@ -132,6 +140,8 @@ export interface TeamRosterChange extends TeamAccessTarget {
 	readonly scopes: readonly (AccessChanges & {
 		readonly scopeId: string;
 		readonly needsReview: readonly MissingReview[];
+		readonly returning: readonly ReturningDevice[];
+		readonly canReturn: readonly ReturningDevice[];
 	})[];
 	readonly archivedScopeIds: readonly string[];
 	readonly digest: string;
@@ -452,7 +462,13 @@ function rosterView(fields: Fields, target: TeamAccessTarget): TeamRosterAccessV
 	};
 }
 
-function rosterChange(fields: Fields, target: TeamAccessTarget): TeamRosterChange {
+/** The devices that the edit names for one Space, or nothing when it doesn't ask for returns. */
+const namesIn = ({ returningDevices }: TeamRosterEditInput, scopeId: string) =>
+	returningDevices?.filter((name) => name.scopeId === scopeId).map(({ deviceId }) => deviceId);
+
+function rosterChange(fields: Fields, target: TeamRosterEditInput): TeamRosterChange {
+	const listed = list(fields.scopes, (value) => text(object(value).scope_id));
+	if (target.returningDevices?.some(({ scopeId }) => !listed.includes(scopeId))) invalid();
 	return {
 		groupId: same(fields.group_id, target.groupId),
 		teamId: same(fields.team_id, target.teamId),
@@ -461,9 +477,11 @@ function rosterChange(fields: Fields, target: TeamAccessTarget): TeamRosterChang
 		addedIdentityIds: texts(fields.added_identity_ids),
 		scopes: list(fields.scopes, (value) => {
 			const space = object(value);
+			const scopeId = text(space.scope_id);
 			return {
 				...accessChanges(space),
-				scopeId: text(space.scope_id),
+				...returnLists(space, namesIn(target, scopeId)),
+				scopeId,
 				needsReview: list(space.needs_review, missingReview),
 			};
 		}),
@@ -497,6 +515,8 @@ const TEAM_ERRORS = [
 	"audience_plan_changed",
 	"upgrade_confirmation_required",
 	"codemem_update_required",
+	"device_not_returnable",
+	"coordinator_clock_wrong",
 ];
 
 interface Call<T> {
@@ -534,9 +554,15 @@ const audienceEditBody = (edit: SpaceAudienceEditInput): Fields => ({
 	entries: edit.entries.map(entryBody),
 	...(edit.returningDeviceIds && { returning_devices: edit.returningDeviceIds }),
 });
-const rosterEditBody = ({ revision, contents }: TeamRosterEditInput): Fields => ({
-	revision,
-	...contentsBody(contents),
+const rosterEditBody = (edit: TeamRosterEditInput): Fields => ({
+	revision: edit.revision,
+	...contentsBody(edit.contents),
+	...(edit.returningDevices && {
+		returning_devices: edit.returningDevices.map(({ scopeId, deviceId }) => ({
+			scope_id: scopeId,
+			device_id: deviceId,
+		})),
+	}),
 });
 const projectBody = ({ projectName, revision }: FiledProject) => ({
 	project_name: projectName,
@@ -656,7 +682,7 @@ export function coordinatorPreviewTeamRosterAction(
 	target: AccessAdminTarget,
 	input: TeamRosterEditInput,
 ): Promise<TeamRosterPreview> {
-	return ask(target, {
+	const preview = ask(target, {
 		method: "POST",
 		path: `${rosterPath(input)}/preview`,
 		body: rosterEditBody(input),
@@ -668,6 +694,7 @@ export function coordinatorPreviewTeamRosterAction(
 			return { ...change, ...previewNotes(fields), projects };
 		},
 	});
+	return input.returningDevices ? orOutdated(preview, "roster_invalid") : preview;
 }
 
 export function coordinatorCommitTeamRosterAction(

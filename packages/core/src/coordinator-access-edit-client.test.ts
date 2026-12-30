@@ -638,22 +638,24 @@ describe("requests and refusals", () => {
 	);
 });
 
+/** What the coordinator says about a device that lost the Space. */
+const phone = {
+	device_id: "phone",
+	identity_id: null,
+	owner_identity_id: null,
+	key_fingerprint: "key",
+	ownership_binding_id: null,
+	ended_at: "then",
+	recorded_as: null,
+	reasons: [],
+	earlier_key_fingerprint: null,
+	removal: null,
+	team_removals: [],
+};
+
 describe("devices that an edit adds back", () => {
 	it("rejects an answer that adds back another device than the edit names", async () => {
 		const { target } = adminDevice();
-		const phone = {
-			device_id: "phone",
-			identity_id: null,
-			owner_identity_id: null,
-			key_fingerprint: "key",
-			ownership_binding_id: null,
-			ended_at: "then",
-			recorded_as: null,
-			reasons: [],
-			earlier_key_fingerprint: null,
-			removal: null,
-			team_removals: [],
-		};
 		const named = { ...reviewed, returningDeviceIds: ["phone"] };
 		answer({ ...change, returning: [phone], can_return: [] });
 		await expect(coordinatorCommitSpaceAudienceAction(target, named)).resolves.toMatchObject({
@@ -662,6 +664,37 @@ describe("devices that an edit adds back", () => {
 		for (const returning of [[], [phone, phone], [{ ...phone, device_id: "tablet" }], undefined]) {
 			answer({ ...change, returning, can_return: [] });
 			await expect(coordinatorCommitSpaceAudienceAction(target, named)).rejects.toMatchObject({
+				code: "coordinator_response_invalid",
+			});
+		}
+	});
+
+	it("rejects a Team's answer that adds a device back to another Space than named", async () => {
+		const { target } = adminDevice();
+		const contents = { deviceMode: "person_all_devices", memberIdentityIds: [], deviceChoices: [] };
+		const names = [{ scopeId: SPACE, deviceId: "phone" }];
+		const named = { ...team, revision: 1, contents, returningDevices: names } as const;
+		const scope = (scope_id: string, returning: object[]) => ({
+			...{ ...change, scope_id, returning },
+			...{ can_return: [], needs_review: [] },
+		});
+		const roster = (...scopes: object[]) => ({
+			...{ group_id: GROUP, team_id: TEAM, revision: 1, digest: "digest", scopes },
+			...{ device_mode: "person_all_devices", member_identity_ids: [], device_choices: [] },
+			...{ added_identity_ids: [], archived_scope_ids: [], warnings: [] },
+			needs_upgrade_confirmation: false,
+		});
+		answer(roster(scope(SPACE, [phone]), scope("other", [])));
+		await expect(coordinatorPreviewTeamRosterAction(target, named)).resolves.toMatchObject({
+			scopes: [{ returning: [{ deviceId: "phone" }] }, { returning: [] }],
+		});
+		for (const scopes of [
+			[scope(SPACE, []), scope("other", [phone])],
+			[scope(SPACE, [phone]), scope("other", [phone])],
+			[scope("other", [])],
+		]) {
+			answer(roster(...scopes));
+			await expect(coordinatorPreviewTeamRosterAction(target, named)).rejects.toMatchObject({
 				code: "coordinator_response_invalid",
 			});
 		}
