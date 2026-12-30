@@ -28,6 +28,7 @@ import {
 } from "./scope-resolution.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
+	effectiveSyncProjectFilters,
 	recordReplicationOp,
 	recordScopeReassignment,
 	syncProjectAllowed,
@@ -140,6 +141,10 @@ function parseStringList(value: string): string[] {
 	}
 }
 
+/**
+ * The filters that sending to this device uses, or null when it isn't paired or a list of its own
+ * can't be read, because then nothing shows what it is meant to receive.
+ */
 function peerFilters(
 	db: Database,
 	deviceId: string,
@@ -148,23 +153,23 @@ function peerFilters(
 		.prepare(
 			"SELECT projects_include_json, projects_exclude_json FROM sync_peers WHERE peer_device_id = ?",
 		)
-		.get(deviceId) as
-		| { projects_include_json: string | null; projects_exclude_json: string | null }
-		| undefined;
-	if (!row) return null;
-	const list = (raw: string | null): string[] | null => {
-		if (raw == null) return [];
-		try {
-			const parsed = JSON.parse(raw) as unknown;
-			if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) return null;
-			return parsed;
-		} catch {
-			return null;
-		}
-	};
-	const include = list(row.projects_include_json);
-	const exclude = list(row.projects_exclude_json);
-	return include && exclude ? { include, exclude } : null;
+		.get(deviceId) as Record<string, string | null> | undefined;
+	if (!row || !Object.values(row).every(isReadableList)) return null;
+	return effectiveSyncProjectFilters(db, deviceId);
+}
+
+/** Sync trims the names it reads, so a padded one could allow what the stored list doesn't name. */
+const isCleanName = (item: unknown) =>
+	typeof item === "string" && item !== "" && item === item.trim();
+
+function isReadableList(raw: string | null): boolean {
+	if (raw === null) return true;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		return Array.isArray(parsed) && parsed.every(isCleanName);
+	} catch {
+		return false;
+	}
 }
 
 function memoryCandidates(db: Database): MemoryCandidateRow[] {

@@ -2158,6 +2158,7 @@ export {
 	clockTuple,
 	DEFAULT_SYNC_SCOPE_ID,
 	diagnoseStalePeerReceivedRows,
+	effectiveSyncProjectFilters,
 	extractReplicationOps,
 	filterReplicationOpsForSync,
 	filterReplicationOpsForSyncWithStatus,
