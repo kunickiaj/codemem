@@ -7,6 +7,9 @@ vi.mock("../../components/primitives/radix-dialog", () => ({
 	RadixDialog: ({ children }: { children: preact.ComponentChildren }) => <div>{children}</div>,
 }));
 
+vi.mock("../../lib/notice", () => ({ showGlobalNotice: vi.fn() }));
+
+import { showGlobalNotice } from "../../lib/notice";
 import { PROJECT_SHARES_PAUSED_ACTION } from "../project-share-refusals";
 import { ProjectRowDetails } from "./ProjectRowDetails";
 import { projectRecordsState, recordDialog, splitReviewState } from "./project-record-state";
@@ -82,6 +85,7 @@ const refusal = (status: number, detail: string) => () =>
 	Response.json({ error: "space_access_refused", detail }, { status });
 
 beforeEach(() => {
+	vi.mocked(showGlobalNotice).mockReset();
 	sent = [];
 	signals = [];
 	answers = {
@@ -288,6 +292,21 @@ describe("sharing a Project that has no Space", () => {
 			act(() => close()?.click());
 			expect(close()).toBeNull();
 			expect(signals.at(-1)?.aborted).toBe(true);
+			expect(showGlobalNotice).not.toHaveBeenCalled();
+		});
+
+		it("says that it can't confirm the access when it closes during that save", async () => {
+			answers[`${BASE}/s1/access`] = () => new Promise(() => {});
+			await share();
+			await act(async () =>
+				document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click(),
+			);
+			await click("Review changes");
+			await pressAndWait("Save access");
+			act(() => close()?.click());
+
+			const said = expect.stringContaining("Couldn't confirm that the change to Space garden");
+			expect(showGlobalNotice).toHaveBeenCalledExactlyOnceWith(said, "warning");
 		});
 	});
 

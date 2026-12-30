@@ -455,6 +455,22 @@ describe("stopping during a wait", () => {
 		expect(refused).toHaveBeenCalledOnce();
 	});
 
+	it("doesn't call it waiting while the request that it sends again is under way", async () => {
+		const review = await reviewSpaceAccess(spaceContext(), [addPhone()]);
+		const work = waiting();
+		answerFirstSave(limited);
+		const during: boolean[] = [];
+		const send = coordinator.fetch.getMockImplementation() as typeof coordinator.fetch;
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			if (isSave(url, init)) during.push(work.progress().isWaiting);
+			return send(url, init);
+		});
+
+		await saveSpaceAccess(spaceContext(work), review, CONFIRMED);
+
+		expect(during).toEqual([false, false]);
+	});
+
 	it("finishes a change that doesn't have to wait", async () => {
 		const stop = new AbortController();
 		const context = spaceContext(createAdminWork({ signal: stop.signal }));

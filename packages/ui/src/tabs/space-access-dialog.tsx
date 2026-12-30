@@ -16,6 +16,7 @@ import {
 	SpaceAccessError,
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
+import { showGlobalNotice } from "../lib/notice";
 import { AddPeoplePicker } from "./add-people-picker";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import {
@@ -156,7 +157,7 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const { run: runWork } = adminWork;
 	const { step, setStep, reload } = useSteps(calls, adminWork);
 	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
-	const [savingTeam, setSavingTeam] = useState(false);
+	const [savingTeam, setSavingTeam] = useState<TeamOutcome | null>(null);
 	const [teamProgress, setTeamProgress] = useState<WorkProgress | null>(null);
 	const run = async (
 		doing: "reviewing" | "saving",
@@ -195,7 +196,8 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	return {
 		step,
 		setStep,
-		busy: busy !== false || savingTeam,
+		busy: busy !== false || savingTeam !== null,
+		savingTeam,
 		setSavingTeam,
 		saving: busy === "saving",
 		reload,
@@ -216,6 +218,19 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 }
 
 type Flow = ReturnType<typeof useSpaceAccess>;
+
+/**
+ * For a dialog that closes. A save that waited may be under way again by then, so the page says what
+ * it doesn't know, in place of the dialog. Returns whether there was a save.
+ */
+export function leaveUnconfirmed({ saving, savingTeam }: Flow, spaceName: string): boolean {
+	if (!saving && !savingTeam) return false;
+	const unconfirmed = savingTeam
+		? outcomeText(savingTeam)
+		: `Couldn't confirm that the change to Space ${spaceName} was saved. Check the Space on the Sharing tab.`;
+	showGlobalNotice(unconfirmed, "warning");
+	return true;
+}
 
 function toggled(ids: ReadonlySet<string>, id: string): Set<string> {
 	const next = new Set(ids);
@@ -849,7 +864,9 @@ export function SpaceAccessDialog({
 	const titleId = useId();
 	const close = () => {
 		// A save in progress is waited for, so that its result is seen.
-		if (!isLocked) onClose();
+		if (isLocked) return;
+		if (leaveUnconfirmed(flow, target.name)) onSaved();
+		onClose();
 	};
 	return (
 		<RadixDialog

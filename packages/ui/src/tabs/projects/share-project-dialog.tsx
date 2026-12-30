@@ -29,6 +29,7 @@ import {
 	type AccessCalls,
 	AccessSteps,
 	FiledProjects,
+	leaveUnconfirmed,
 	SpaceAccessDialog,
 	useSpaceAccess,
 } from "../space-access-dialog";
@@ -379,7 +380,10 @@ function NewProjectDialog({ projectName, started, onClose, exits }: NewProjectPr
 		<Frame
 			busy={access.busy || record.busy}
 			isWaiting={progress?.isWaiting}
-			onClose={onClose}
+			onClose={() => {
+				leaveUnconfirmed(access, setup().name);
+				onClose();
+			}}
 			title={`Share ${projectName}`}
 		>
 			<p>Every Project named {projectName} uses this Space.</p>
