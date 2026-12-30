@@ -1810,6 +1810,8 @@ Optional legacy filters can narrow an already-authorized peer's data; they canno
 
 Any device can change these filters so that a pairing receives less. A store that has never used a coordinator can also widen them. Once the store is managed, widening requires a configured coordinator and its admin secret, including with `--all` or `--default`. Clearing the coordinator URL stops coordinator sync and keeps this requirement. Use `codemem sync connect '' --db-path <path>` when disconnecting a store at a nondefault database path.
 
+A peer that you stop sending a Project to keeps the memories it already has, and it doesn't get your later deletions of them.
+
 Filter permissions use the runtime configuration that supplies the inherited filters. Choosing another `--config` file cannot grant permission to widen them. If that runtime configuration is damaged or unreadable, repair it before saving filters.
 
 Removing a pairing retains its filter lists. Pairing that device again without supplying replacement filters restores those lists.

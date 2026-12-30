@@ -240,6 +240,73 @@ describe("the ledger's properties", () => {
 	});
 });
 
+describe("a Project that its author stopped sending to one peer", () => {
+	const filter: Action = { op: "filter", device: "ada", peer: "bix", project: "alpha" };
+	const edit: Action = { op: "edit", device: "ada", title: TITLE, text: "version 2" };
+	const forget: Action = { op: "forget", device: "ada", title: TITLE };
+	const edited = copy({ text: "version 2" });
+
+	it("may leave the peer with the version it had", () => {
+		const ledger = after(write, settle, filter, edit, settle);
+		expect(broken(ledger, seen(ledger, { ada: edited, bix: copy(), cal: edited }))).toEqual([]);
+		record(ledger, forget);
+		record(ledger, settle);
+		expect(broken(ledger, seen(ledger, { bix: copy() }))).toEqual([]);
+	});
+
+	it("breaks filtered-peer-keeps-its-copy when the peer gets the later deletion", () => {
+		const ledger = after(write, settle, filter);
+		noteSeen(ledger, seen(ledger, EVERYONE));
+		for (const action of [edit, forget, settle]) record(ledger, action);
+		expect(broken(ledger, seen(ledger, { bix: copy() }))).toEqual([]);
+		expect(broken(ledger, seen(ledger, {}))).toEqual(["filtered-peer-keeps-its-copy"]);
+		record(ledger, revoke);
+		expect(broken(ledger, seen(ledger, {}))).toEqual([]);
+	});
+
+	it("breaks filtered-project-stays-away when the peer gets a later version", () => {
+		const ledger = after(write, settle, filter, edit, settle);
+		const observation = seen(ledger, { ada: edited, bix: edited, cal: edited });
+		expect(broken(ledger, observation)).toEqual(["filtered-project-stays-away"]);
+	});
+
+	it("must still reach the other members", () => {
+		const ledger = after(filter, write, settle);
+		expect(broken(ledger, seen(ledger, { ada: copy() }))).toEqual([
+			"members-hold-the-same-version",
+		]);
+	});
+});
+
+describe("a coordinator outage", () => {
+	const outage: Action = { op: "coordinator", reachable: false };
+	const forget: Action = { op: "forget", device: "ada", title: TITLE };
+
+	it("breaks text-waits-in-an-outage when a device gets a version written meanwhile", () => {
+		const ledger = after(outage, write, settle);
+		expect(broken(ledger, seen(ledger, { ada: copy() }))).toEqual([]);
+		expect(broken(ledger, seen(ledger, { ada: copy(), bix: copy() }))).toEqual([
+			"text-waits-in-an-outage",
+		]);
+	});
+
+	it("breaks deletions-arrive-in-an-outage when a device keeps a memory forgotten meanwhile", () => {
+		const ledger = after(write, settle, outage, forget, settle);
+		expect(broken(ledger, seen(ledger, {}))).toEqual([]);
+		expect(broken(ledger, seen(ledger, { bix: copy() }))).toEqual([
+			"deletions-arrive-in-an-outage",
+		]);
+	});
+
+	it("leaves the devices with what they last read from the coordinator", () => {
+		const back: Action = { op: "coordinator", reachable: true };
+		const ledger = after(outage, revoke, settle, write);
+		expect(ledger.memories[TITLE]?.withheldFrom).toEqual([]);
+		for (const action of [back, settle, write]) record(ledger, action);
+		expect(ledger.memories[TITLE]?.withheldFrom).toEqual(["bix"]);
+	});
+});
+
 describe("a forgotten memory that is live again", () => {
 	const forget: Action = { op: "forget", device: "ada", title: TITLE };
 

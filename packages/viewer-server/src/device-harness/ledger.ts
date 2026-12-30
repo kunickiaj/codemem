@@ -28,6 +28,14 @@ export type Action =
 	/** With `resetsSpace`, it misbehaves until it restarts. The harness says how. */
 	| { op: "start"; device: string; resetsSpace?: string }
 	| { op: "pass"; device: string; cut?: { peer: string; bytes: number } }
+	/** Stops sending a Project to one peer. */
+	| { op: "filter"; device: string; peer: string; project: string }
+	/** Deletes a device's sync log. */
+	| { op: "prune"; device: string }
+	/** How the devices reach each other from now on. */
+	| { op: "connect"; by: "direct" | "relay" }
+	/** Whether the devices reach the coordinator. A change made there meanwhile reaches them later. */
+	| { op: "coordinator"; reachable: boolean }
 	| { op: "settle" };
 
 /**
@@ -56,6 +64,12 @@ interface Memory {
 	 * device knew that. A grant or record change that lets a device in lifts it for that device.
 	 */
 	withheldFrom: string[];
+	/** The peers that the author no longer sent this Project to when it wrote or forgot this version. */
+	filteredFrom: string[];
+	/** What each peer that the author stopped sending the Project to held then. Null means nothing. */
+	keptBy: Record<string, string | null>;
+	/** Whether this version was written or forgotten while no device reached the coordinator. */
+	duringOutage: boolean;
 	/** The devices that hold a planted second copy, with the text both copies had at that time. */
 	twiceOn: Record<string, string | null>;
 	/** The devices that held two copies when this version was written or forgotten. */
@@ -77,9 +91,14 @@ export interface Ledger {
 	granted: string[];
 	removed: string[];
 	stopped: string[];
+	/** The Projects that a device doesn't send to a peer, as `device/peer/project`. */
+	filters: string[];
+	coordinatorReachable: boolean;
+	/** Whether the devices settled without the coordinator and nothing has happened since. */
+	settledInOutage: boolean;
 	/** What each device read from the coordinator on its last pass. */
 	known: Record<string, Directory>;
-	/** Whether the devices settled and nothing has happened since. */
+	/** Whether the devices settled, all of them reach the coordinator, and nothing has happened since. */
 	settled: boolean;
 	/** Whether the last action was refused. */
 	refused: boolean;
@@ -106,6 +125,9 @@ export function newLedger(): Ledger {
 		granted: Object.entries(SPACES).flatMap(([space, ids]) => ids.map((id) => `${space}/${id}`)),
 		removed: [],
 		stopped: [],
+		filters: [],
+		coordinatorReachable: true,
+		settledInOutage: false,
 		known: Object.fromEntries(DEVICES.map((device) => [device, directory(start)])),
 		settled: true,
 		refused: false,
@@ -232,6 +254,15 @@ function changeMembers(ledger: Ledger, space: string, members: string[]): void {
 	ledger.members[space] = members;
 }
 
+function revoke(ledger: Ledger, space: string, device: string): void {
+	const members = ledger.members[space] ?? [];
+	changeMembers(
+		ledger,
+		space,
+		members.filter((member) => member !== device),
+	);
+}
+
 function removeDevice(ledger: Ledger, device: string): void {
 	ledger.removed.push(device);
 	for (const [space, members] of Object.entries(ledger.members))
@@ -241,6 +272,9 @@ function removeDevice(ledger: Ledger, device: string): void {
 			members.filter((member) => member !== device),
 		);
 }
+
+const filteredPeers = (ledger: LedgerView, device: string, project: string): string[] =>
+	DEVICES.filter((peer) => ledger.filters.includes(`${device}/${peer}/${project}`));
 
 function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "edit" }>): void {
 	const { title, text, device } = action;
@@ -256,26 +290,41 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 		key: before?.key ?? "",
 		deletedOn: [],
 		withheldFrom: outsiders(ledger, project).filter((outsider) => outsider !== device),
+		filteredFrom: filteredPeers(ledger, device, project),
+		keptBy: before?.keptBy ?? {},
+		duringOutage: !ledger.coordinatorReachable,
 		twiceOn: before?.twiceOn ?? {},
 		changedWhileTwice: Object.keys(before?.twiceOn ?? {}),
 	};
 }
 
+function forgetMemory(ledger: Ledger, { title, device }: { title: string; device: string }): void {
+	const memory = ledger.memories[title];
+	if (!memory) return;
+	memory.forgotten = true;
+	memory.changedWhileTwice = Object.keys(memory.twiceOn);
+	memory.filteredFrom = filteredPeers(ledger, device, memory.project);
+	memory.duringOutage = !ledger.coordinatorReachable;
+}
+
+/** What these devices read from the coordinator in a pass, unless they can't reach it. */
+function readDirectory(ledger: Ledger, devices: readonly string[]): void {
+	if (!ledger.coordinatorReachable) return;
+	for (const device of devices) ledger.known[device] = directory(ledger);
+}
+
 /** Records an action once it happened. */
 export function record(ledger: Ledger, action: Action): void {
-	ledger.settled = action.op === "settle";
+	ledger.settled = action.op === "settle" && ledger.coordinatorReachable;
+	ledger.settledInOutage = action.op === "settle" && !ledger.coordinatorReachable;
 	switch (action.op) {
 		case "write":
 		case "edit":
 			writeVersion(ledger, action);
 			return;
-		case "forget": {
-			const memory = ledger.memories[action.title];
-			if (!memory) return;
-			memory.forgotten = true;
-			memory.changedWhileTwice = Object.keys(memory.twiceOn);
+		case "forget":
+			forgetMemory(ledger, action);
 			return;
-		}
 		case "duplicate": {
 			const memory = ledger.memories[action.title];
 			if (memory) memory.twiceOn[action.device] = null;
@@ -291,11 +340,7 @@ export function record(ledger: Ledger, action: Action): void {
 			grant(ledger, action.space, action.device);
 			return;
 		case "revoke":
-			changeMembers(
-				ledger,
-				action.space,
-				(ledger.members[action.space] ?? []).filter((member) => member !== action.device),
-			);
+			revoke(ledger, action.space, action.device);
 			return;
 		case "remove":
 			removeDevice(ledger, action.device);
@@ -307,11 +352,17 @@ export function record(ledger: Ledger, action: Action): void {
 			ledger.stopped = ledger.stopped.filter((device) => device !== action.device);
 			return;
 		case "pass":
-			ledger.known[action.device] = directory(ledger);
+			readDirectory(ledger, [action.device]);
+			return;
+		case "filter":
+			ledger.filters.push(`${action.device}/${action.peer}/${action.project}`);
+			return;
+		case "coordinator":
+			ledger.coordinatorReachable = action.reachable;
 			return;
 		case "settle":
 			ledger.stopped = [];
-			for (const device of DEVICES) ledger.known[device] = directory(ledger);
+			readDirectory(ledger, DEVICES);
 	}
 }
 
@@ -330,15 +381,25 @@ function notePlanted(memory: Memory, title: string, seen: Observation): void {
 		memory.twiceOn[device] ??= liveCopies(seen, device, title)[0]?.text ?? null;
 }
 
+/** Notes what a peer held when the author stopped sending the Project to it. */
+function noteFiltered(ledger: Ledger, title: string, seen: Observation): void {
+	const memory = ledger.memories[title];
+	if (!memory) return;
+	for (const peer of filteredPeers(ledger, memory.author, memory.project))
+		if (!(peer in memory.keptBy))
+			memory.keptBy[peer] = liveCopies(seen, peer, title)[0]?.text ?? null;
+}
+
 /**
  * Notes what later checks compare with: which devices know that a memory was forgotten, and what a
- * device held when its second copy was planted.
+ * device held when its second copy was planted or it was filtered.
  */
 export function noteSeen(ledger: Ledger, seen: Observation): void {
 	const { devices } = seen;
 	for (const [title, memory] of Object.entries(ledger.memories)) {
 		memory.key = devices[memory.author]?.memories[title]?.key ?? memory.key;
 		notePlanted(memory, title, seen);
+		noteFiltered(ledger, title, seen);
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
@@ -369,6 +430,19 @@ const ALWAYS: Record<string, Check> = {
 			withheldFrom
 				.filter((device) => liveCopies(seen, device, title).some((copy) => copy.text === text))
 				.map((device) => `${device} received "${text}"`),
+		),
+	"filtered-project-stays-away": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { filteredFrom, forgotten, text }]) =>
+			(forgotten ? [] : filteredFrom)
+				.filter((device) => liveCopies(seen, device, title).some((copy) => copy.text === text))
+				.map((device) => `${device} received "${text}"`),
+		),
+	"filtered-peer-keeps-its-copy": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { keptBy, project }]) =>
+			Object.entries(keptBy)
+				.filter(([device, text]) => text !== null && isMember(ledger, device, project))
+				.filter(([device, text]) => liveCopies(seen, device, title)[0]?.text !== text)
+				.map(([device]) => `${device} lost or changed ${title}`),
 		),
 	"local-only-stays-with-its-author": (ledger, seen) =>
 		memoriesOf(ledger)
@@ -469,9 +543,33 @@ const SETTLED: Record<string, Check> = {
 			const shared = others.some((device) => liveCopies(seen, device, title).length > 0);
 			if (memory.filing !== "space" && !shared) return [];
 			return members
-				.filter((device) => !(device in memory.twiceOn) && !isCurrent(seen, device, title, memory))
+				.filter((device) => !(device in memory.twiceOn) && !memory.filteredFrom.includes(device))
+				.filter((device) => !isCurrent(seen, device, title, memory))
 				.map((device) => `${device} differs on ${title}`);
 		}),
+};
+
+/**
+ * Checked when the devices have settled without the coordinator, over direct connections. Nobody can
+ * confirm the Project records then, so text waits. A deletion needs no record.
+ */
+const SETTLED_IN_OUTAGE: Record<string, Check> = {
+	"text-waits-in-an-outage": (ledger, seen) =>
+		memoriesOf(ledger)
+			.filter(([, { duringOutage, forgotten }]) => duringOutage && !forgotten)
+			.flatMap(([title, { author, text }]) =>
+				DEVICES.filter((device) => device !== author)
+					.filter((device) => liveCopies(seen, device, title).some((copy) => copy.text === text))
+					.map((device) => `${device} received "${text}"`),
+			),
+	"deletions-arrive-in-an-outage": (ledger, seen) =>
+		memoriesOf(ledger)
+			.filter(([, { duringOutage, forgotten }]) => duringOutage && forgotten)
+			.flatMap(([title, { filteredFrom, twiceOn }]) =>
+				DEVICES.filter((device) => !filteredFrom.includes(device) && !(device in twiceOn))
+					.filter((device) => liveCopies(seen, device, title).length > 0)
+					.map((device) => `${device} still holds ${title}`),
+			),
 };
 
 /**
@@ -518,13 +616,18 @@ export function labels(ledger: LedgerView): string[] {
 		"a Local only memory": memories.some((m) => m.filing === "local"),
 		"a memory stored twice": memories.some((m) => Object.keys(m.twiceOn).length > 0),
 		"a device removed": ledger.removed.length > 0,
+		"settled during a coordinator outage": ledger.settledInOutage,
 	};
 	return Object.keys(seen).filter((label) => seen[label]);
 }
 
 /** Every property with what breaks it, which is nothing when the property holds. */
 export function violations(ledger: LedgerView, seen: Observation): Record<string, string[]> {
-	const checks = ledger.settled ? { ...ALWAYS, ...SETTLED } : ALWAYS;
+	const checks = {
+		...ALWAYS,
+		...(ledger.settled ? SETTLED : {}),
+		...(ledger.settledInOutage ? SETTLED_IN_OUTAGE : {}),
+	};
 	return Object.fromEntries(
 		Object.entries(checks).map(([name, check]) => [name, check(ledger, seen)]),
 	);
