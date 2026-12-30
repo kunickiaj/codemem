@@ -8,7 +8,7 @@ import { endRetainedScopeAuthorization } from "./scope-membership-evidence.js";
 import { clearPeerSnapshotResume } from "./snapshot-resume.js";
 import { deletePeerSyncChannelProgress } from "./sync-channel-progress.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { deletePeerScopePulls } from "./sync-transfer-scope-errors.js";
+import { discardPeerScopePulls } from "./sync-transfer-scope-errors.js";
 import {
 	clearUnpairedPeerPins,
 	readUnpairedPeerPin,
@@ -119,7 +119,7 @@ function deletePolicyPairing(db: Database, pairing: PolicyPairing): number {
 function deleteSyncProgress(db: Database, deviceId: string) {
 	deleteCoordinatorFreeSnapshotState(db, deviceId);
 	deleteExchangePositions(db, deviceId);
-	deletePeerScopePulls(db, deviceId);
+	discardPeerScopePulls(db, deviceId);
 	return {
 		replicationCursors: db
 			.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?")

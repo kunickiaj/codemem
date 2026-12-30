@@ -20,6 +20,9 @@ export const TABLE = "sync_transfer_scope_pulls";
 export const UNKNOWN_SPACE = "";
 export const OWN_RECEIVE = "direction = 'receive' AND source = 'initiated'";
 
+/** Devices with an error whose Space couldn't be written, so no row accounts for it. */
+const unrecorded = new WeakMap<Database, Set<string>>();
+
 export interface ScopePullTarget {
 	peerDeviceId: string;
 	/** The pairing the pass started under. Nothing is written for any other pairing. */
@@ -35,13 +38,25 @@ export function noteScopeReceiveError(
 ): void {
 	const { peerDeviceId, errorCode } = target;
 	const scopeId = target.scopeId || UNKNOWN_SPACE;
-	bestEffort(db, () => {
+	const written = bestEffort(db, () => {
 		if (!enterPairing(db, target)) return;
 		adoptStoredError(db, peerDeviceId, storedError(db, peerDeviceId));
 		// Spaces that completed before an error of an unknown Space haven't retried it.
 		if (scopeId === UNKNOWN_SPACE) forgetCompletions(db, peerDeviceId);
 		writeRow(db, peerDeviceId, scopeId, errorCode, null);
 	});
+	if (written) return;
+	const devices = unrecorded.get(db) ?? new Set<string>();
+	unrecorded.set(db, devices.add(peerDeviceId));
+}
+
+export function hasUnrecordedError(db: Database, peerDeviceId: string): boolean {
+	return unrecorded.get(db)?.has(peerDeviceId) ?? false;
+}
+
+/** Call once an error of no known Space has been written in its place. */
+export function markErrorRecorded(db: Database, peerDeviceId: string): void {
+	unrecorded.get(db)?.delete(peerDeviceId);
 }
 
 /** Call when a full exchange succeeded, or the pairing is gone. */
@@ -54,6 +69,13 @@ export function forgetPeerScopePulls(db: Database, peerDeviceId: string): void {
 	bestEffort(db, () => deletePeerScopePulls(db, peerDeviceId));
 }
 
+/** For removal, which must not depend on this table. Rows left behind name the old pairing. */
+export function discardPeerScopePulls(db: Database, peerDeviceId: string): void {
+	try {
+		deletePeerScopePulls(db, peerDeviceId);
+	} catch {}
+}
+
 /** `db.js` imports the recorder of transfers, so this module can't import from it. */
 export function scopeTableExists(db: Database): boolean {
 	return (
@@ -62,7 +84,7 @@ export function scopeTableExists(db: Database): boolean {
 	);
 }
 
-export function bestEffort(db: Database, write: () => void): void {
+export function bestEffort(db: Database, write: () => void): boolean {
 	const nested = db.inTransaction;
 	try {
 		db.transaction(() => {
@@ -76,9 +98,11 @@ export function bestEffort(db: Database, write: () => void): void {
 			)`);
 			write();
 		}).immediate();
+		return true;
 	} catch (error) {
 		// Some SQLite failures roll back the caller's transaction too. It has to see those.
 		if (nested && !db.inTransaction) throw error;
+		return false;
 	}
 }
 
@@ -134,7 +158,7 @@ export function adoptStoredError(db: Database, peerDeviceId: string, stored: str
 		deletePeerScopePulls(db, peerDeviceId);
 		return;
 	}
-	if (errorRow(db, peerDeviceId)) return;
+	if (errorRow(db, peerDeviceId) && !hasUnrecordedError(db, peerDeviceId)) return;
 	forgetCompletions(db, peerDeviceId);
 	writeRow(db, peerDeviceId, UNKNOWN_SPACE, stored, null);
 }

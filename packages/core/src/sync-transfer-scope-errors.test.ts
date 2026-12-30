@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removePairingState } from "./pairing-removal.js";
 import { createRelayScopeRotation } from "./relay-peer-reachability.js";
+import { runSyncPass } from "./sync-orchestration.js";
 import { readPeerSyncActivity, recordSyncTransferObservation } from "./sync-transfer-activity.js";
 import { completeScopePull, dropUnsharedScopeErrors } from "./sync-transfer-scope-settle.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
@@ -49,11 +50,11 @@ function olderError(target = db) {
 
 const rowCount = () => db.prepare("SELECT COUNT(*) FROM sync_transfer_scope_pulls").pluck().get();
 
-function revoke(scopeId: string, status = "revoked") {
+function revoke(scopeId: string, status = "revoked", epoch = 1) {
 	db.prepare(
 		`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, membership_epoch,
-		status, created_at, updated_at) VALUES (?, ?, 'team', 'coordinator', 1, 'active', 'now', 'now')`,
-	).run(scopeId, scopeId);
+		status, created_at, updated_at) VALUES (?, ?, 'team', 'coordinator', ?, 'active', 'now', 'now')`,
+	).run(scopeId, scopeId, epoch);
 	db.prepare(
 		`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
 		VALUES (?, ?, 'member', ?, 1, 'now')`,
@@ -216,4 +217,37 @@ it("never fails a sync when its table can't be written", () => {
 	expect(() => dropUnsharedScopeErrors(db, PEER)).not.toThrow();
 	expect(() => recordSyncTransferObservation(db, PEER, "receive", {})).not.toThrow();
 	expect(receiveError()).toBeNull();
+});
+
+it("keeps the error of a Space whose revocation is from an older epoch", () => {
+	fail("a");
+	revoke("a", "revoked", 2);
+	complete("b", ["b"]);
+	expect(receiveError()).toBe("apply_failed");
+});
+
+it("keeps an error whose Space couldn't be written until every Space completed", () => {
+	fail("a");
+	db.exec(`CREATE TRIGGER refuse_b BEFORE INSERT ON sync_transfer_scope_pulls
+		WHEN NEW.scope_id = 'b' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+	fail("b");
+	db.exec("DROP TRIGGER refuse_b");
+
+	complete("a");
+	expect(receiveError()).toBe("apply_failed");
+	complete("b");
+	expect(receiveError()).toBeNull();
+});
+
+it("removes a device also when the table can't be written", () => {
+	db.exec("CREATE TABLE sync_transfer_scope_pulls (unexpected TEXT)");
+	removePairingState(db, { reason: "local", deviceIds: [PEER], localDeviceId: "local" });
+	expect(db.prepare("SELECT COUNT(*) FROM sync_peers").pluck().get()).toBe(0);
+});
+
+it("drops an unshared Space's error on a pass with no relay route", async () => {
+	fail("a");
+	revoke("a");
+	await runSyncPass(db, PEER, { keysDir: directory });
+	expect(rowCount()).toBe(0);
 });

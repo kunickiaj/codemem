@@ -8,6 +8,8 @@ import {
 	deletePeerScopePulls,
 	enterPairing,
 	errorRow,
+	hasUnrecordedError,
+	markErrorRecorded,
 	OWN_RECEIVE,
 	type ScopePullTarget,
 	scopeTableExists,
@@ -18,7 +20,8 @@ import {
 } from "./sync-transfer-scope-errors.js";
 
 /** Records that positively end the sharing of a Space. A missing or stale record does not. */
-const ENDED_SHARING: readonly DeliveryDenial[] = ["revoked", "space_inactive", "left_here"];
+const ENDED_SHARING: readonly DeliveryDenial[] = ["revoked", "space_inactive"];
+const INCOMPLETE: readonly DeliveryDenial[] = ["older_epoch", "space_unknown"];
 
 /** One Space's pull completed. Clears the stored error when no Space still waits for a retry. */
 export function completeScopePull(
@@ -26,7 +29,7 @@ export function completeScopePull(
 	target: ScopePullTarget & { scopeId: string; servedScopeIds: readonly string[] },
 ): void {
 	const { peerDeviceId, scopeId, servedScopeIds } = target;
-	bestEffort(db, () => {
+	const written = bestEffort(db, () => {
 		if (!enterPairing(db, target)) return;
 		const stored = storedError(db, peerDeviceId);
 		if (!stored) return deletePeerScopePulls(db, peerDeviceId);
@@ -36,6 +39,7 @@ export function completeScopePull(
 		settleUnknownSpace(db, peerDeviceId, servedScopeIds);
 		storeRemainingError(db, peerDeviceId);
 	});
+	if (written) markErrorRecorded(db, peerDeviceId);
 }
 
 /**
@@ -46,6 +50,8 @@ export function dropUnsharedScopeErrors(db: Database, peerDeviceId: string): voi
 	if (!scopeTableExists(db)) return;
 	bestEffort(db, () => {
 		if (!enterPairing(db, { peerDeviceId }) || !errorRow(db, peerDeviceId)) return;
+		// An error whose Space couldn't be written outlives the Spaces dropped here.
+		if (hasUnrecordedError(db, peerDeviceId)) return;
 		if (dropUnsharedSpaces(db, peerDeviceId) > 0) storeRemainingError(db, peerDeviceId);
 	});
 }
@@ -73,10 +79,11 @@ function sharingEnded(db: Database, peerDeviceId: string, scopeId: string): bool
 		return devices.some(({ device_id, public_key }) => {
 			const key = { expectedPublicKey: public_key ?? "" };
 			const decision = spaceDecision(db, { scopeId, deviceId: device_id, key });
-			return (
-				decision.answer === "deny" &&
-				decision.reasons.some((reason) => ENDED_SHARING.includes(reason))
-			);
+			if (decision.answer !== "deny") return false;
+			// Leaving is this device's own record. The others also need a current, complete one.
+			if (decision.reasons.includes("left_here")) return true;
+			if (decision.reasons.some((reason) => INCOMPLETE.includes(reason))) return false;
+			return decision.reasons.some((reason) => ENDED_SHARING.includes(reason));
 		});
 	} catch {
 		return false;

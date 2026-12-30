@@ -824,6 +824,10 @@ async function pushFencedOutboundPage(
 	return { sent, held: post.held, next };
 }
 
+function fencedAck({ db, peerDeviceId, scopeId }: Context) {
+	return getSyncChannelProgress(db, peerDeviceId, scopeId)?.last_acked_cursor ?? null;
+}
+
 async function pushFencedOutbound(
 	context: Context,
 	execute: RequestJsonExecutor,
@@ -847,7 +851,10 @@ async function pushFencedOutbound(
 		});
 		sent += page.sent;
 		held ||= page.held;
-		if (!page.next) return { sent, held };
+		if (!page.next) {
+			if (!sent && !held) recordNothingToSend(context, fencedAck(context));
+			return { sent, held };
+		}
 		// Scan beyond the held row without using that volatile cursor as an ACK.
 		scanAfter = page.next;
 	}
