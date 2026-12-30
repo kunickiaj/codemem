@@ -1284,8 +1284,9 @@ permissions. The saved owner review alone does not enable account management.
 Without an operator-configured Viewer, use the dialog's **Copy support request** and
 send the noncredential request only to a trusted coordinator operator, never a public
 issue. It includes private coordinator, device, and group identifiers but no admin
-secret or private key. Paste only that operator's noncredential JSON reply and choose
-**Verify operator reply**. The local backend checks fresh device-signed receipt and
+secret or private key. If the operator sends back a noncredential JSON reply, open
+**Enter an operator reply**, enter the owner Identity ID and groups it names, paste it,
+and choose **Verify operator reply**. The local backend checks fresh device-signed receipt and
 owner proof before retaining an association; a verified import can restore that local
 association while immutable history remains unchanged. Use the local Viewer with
 your browser for the supported requester flow; do not bypass its loopback,

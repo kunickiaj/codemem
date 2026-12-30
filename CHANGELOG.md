@@ -12,6 +12,7 @@
 
 ### Changed
 
+- **Review account ownership** on a device without the coordinator admin secret now shows only the details to send your coordinator operator, with a **Copy support request** button. The operator reply box is under **Enter an operator reply**.
 - `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
 - Codemem now sends a coordinator admin secret only to the address it belongs to, for the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with `--remote-url`. An existing setup keeps working: the secret is recorded for the saved address. A secret typed with `--admin-secret` isn't checked. See the [deployment guide](docs/coordinator-deployment.md).
   - A saved secret goes only to the saved `sync_coordinator_url`. A secret from the environment goes to `CODEMEM_SYNC_COORDINATOR_URL` when that is set, and otherwise to the saved address. If `CODEMEM_SYNC_COORDINATOR_URL` names another address than the one saved with your secret, set `sync_coordinator_url` to it.
