@@ -233,9 +233,10 @@ function printReview(body: Record<string, unknown>, opts: InvitationCreateOption
 	for (const project of projects) {
 		p.log.message(`- ${project.displayName} (${project.existingMemoryCount ?? 0} memories)`);
 	}
-	if (body.kind === "team_member" && body.admin_adds_access === true) {
+	// The preview doesn't say whether an admin manages access here, so this is conditional.
+	if (body.kind === "team_member") {
 		p.log.message(
-			"Team members also get Projects in Spaces shared with this Team. Those aren't listed here.",
+			"Where an admin manages access, Team members also get Projects in Spaces shared with this Team. Those aren't listed here.",
 		);
 	}
 	p.log.message(`Create it with --reviewed-onboarding-digest ${preview.reviewedOnboardingDigest}`);
