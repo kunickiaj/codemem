@@ -4034,14 +4034,14 @@ describe("viewer-server", () => {
 
 		it("invalidates cached summary rosters after candidate refresh", async () => {
 			let currentSnapshots = snapshots;
-			let resolveRefresh!: () => void;
-			const loadSnapshots = vi.fn((options?: { candidateRef?: string }) =>
-				options?.candidateRef
-					? new Promise<core.LegacyTeamConfiguredGroupSnapshot[]>((resolve) => {
-							resolveRefresh = () => resolve(currentSnapshots);
-						})
-					: Promise.resolve(currentSnapshots),
-			);
+			// Awaited instead of polled: polling gave up after a second on a busy machine.
+			const [started, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const loadSnapshots = vi.fn(async (options?: { candidateRef?: string }) => {
+				if (!options?.candidateRef) return currentSnapshots;
+				started.resolve();
+				await release.promise;
+				return currentSnapshots;
+			});
 			const { app, ensureStore, cleanup } = createTeamSetupAdminApp({
 				loadLegacyTeamConfiguredGroupSnapshots: loadSnapshots,
 			});
@@ -4065,9 +4065,9 @@ describe("viewer-server", () => {
 					headers: { "content-type": "application/json" },
 					body: "{}",
 				});
-				await vi.waitFor(() => expect(loadSnapshots).toHaveBeenCalledTimes(2));
+				await started.promise;
 				expect((await app.request("/api/sync/team-setup/v1")).status).toBe(200);
-				resolveRefresh();
+				release.resolve();
 				const refresh = await refreshPromise;
 				expect(refresh.status).toBe(200);
 				expect(await refresh.clone().json()).toMatchObject({
