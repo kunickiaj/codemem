@@ -143,7 +143,11 @@ it("gives an excluded device its Spaces again when it is included", async () => 
 			{
 				gains: [],
 				returning: [
-					{ shortId: "phone", key: "unknown", reasons: [{ text: "a Team excluded it" }] },
+					{
+						shortId: "phone",
+						earlierKeyFingerprint: null,
+						reasons: [{ text: "a Team excluded it" }],
+					},
 				],
 				staysRemoved: [],
 			},

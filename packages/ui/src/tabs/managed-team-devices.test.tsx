@@ -125,11 +125,13 @@ describe("Devices of a Team that the coordinator manages", () => {
 	it("reviews an included device for Spaces that it lost, and shows how it lost them", async () => {
 		const [space] = preview().spaces;
 		const lost = {
-			...{ name: "Laptop", shortId: "device-l", person: null, endedAt: "then", key: "same" },
+			...{ name: "Laptop", shortId: "device-l", person: null, endedAt: "then" },
+			...{ keyFingerprint: "key-now", earlierKeyFingerprint: "key-then" },
 			...{ reasons: [{ text: "a Team excluded it", team: null }], removal: null },
 			teamRemovals: [],
 		};
-		const spaces = [{ ...space, loses: [], returning: [lost] }];
+		const gains = [{ name: "Pho\u200bne", shortId: "device-p" }];
+		const spaces = [{ ...space, gains, loses: [], returning: [lost] }];
 		const calls = await open({
 			preview: vi.fn().mockResolvedValue(preview({ spaces, ownEntries: [] } as never)),
 		});
@@ -143,6 +145,8 @@ describe("Devices of a Team that the coordinator manages", () => {
 		);
 		expect(mount.textContent).toContain("Gets access again");
 		expect(mount.textContent).toContain("Lost access then: a Team excluded it.");
+		expect(mount.textContent).toContain("New key key-now. Earlier key key-then.");
+		expect(mount.textContent).toContain("Gets access: Pho\\u{200b}ne (device-p)");
 		expect(mount.textContent).not.toContain("No access changes.");
 	});
 

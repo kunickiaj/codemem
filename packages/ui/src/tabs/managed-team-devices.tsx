@@ -17,6 +17,7 @@ import {
 } from "../lib/api/team-access";
 import { formatTimestamp } from "../lib/format";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
+import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
 /*
@@ -52,8 +53,7 @@ const messageFor = (cause: unknown) =>
 		? cause.message
 		: "Couldn't finish the request. Reload the page to see who has access now.";
 
-const names = (devices: readonly DeviceLabel[]) =>
-	devices.map(({ name, shortId }) => `${name} (${shortId})`).join(", ");
+const names = (devices: readonly DeviceLabel[]) => devices.map(nameWithId).join(", ");
 
 const unfinished = ({ ownEntriesNeedReview }: TeamAccessSaved) =>
 	ownEntriesNeedReview
@@ -189,12 +189,14 @@ function actionLabel({ state }: ManagedDevice, decision: TeamChoice["decision"])
 }
 
 function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTeamState }) {
-	const { deviceId, name, shortId, person, enabled } = device;
+	const { deviceId, shortId, person, enabled } = device;
 	return (
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
 				<div className="recipient-policy-team-device-name">
-					<strong>{name}</strong>
+					<strong>
+						<Name name={device.name} />
+					</strong>
 					<span className="small">
 						{person} · <code>{shortId}</code>
 						{enabled ? "" : " · turned off"}
@@ -206,7 +208,7 @@ function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTea
 				<div className="team-access-actions">
 					{ACTIONS[device.state].map((decision) => (
 						<button
-							aria-label={`${actionLabel(device, decision)} ${name} (${shortId})`}
+							aria-label={`${actionLabel(device, decision)} ${nameWithId(device)}`}
 							className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
 							disabled={state.busy}
 							key={decision}
