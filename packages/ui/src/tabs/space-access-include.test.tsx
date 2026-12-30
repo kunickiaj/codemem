@@ -268,10 +268,11 @@ const INCLUDED = "You included Laptop (id-laptop) in Team Core (id-core).";
 const UNKNOWN =
 	"Couldn't confirm that Laptop (id-laptop) was included in Team Core (id-core). Check the Team on the Sharing tab.";
 
+const lose = (path: string) => {
+	answers[path] = () => new Response("", { status: 502 });
+};
+
 describe("a Space review that fails after a Team save", () => {
-	const lose = (path: string) => {
-		answers[path] = () => new Response("", { status: 502 });
-	};
 	const refused = () =>
 		Response.json({ error: "space_access_changed", detail: "This Team changed." }, { status: 409 });
 
@@ -354,5 +355,51 @@ describe("a Space review that fails after a Team save", () => {
 		answers[`${SPACE}/commit`] = () => refusal("Nothing was saved.");
 		await act_();
 		expect(alert()).toMatch(`${INCLUDED} For this Space: `);
+	});
+});
+
+describe("an unknown Team outcome later in the dialog", () => {
+	it("keeps the doubt after starting again, whatever comes next", async () => {
+		await click(INCLUDE);
+		lose(`${TEAM}/commit`);
+		await click("Include in Team");
+		const { [SPACE]: read, [`${SPACE}/preview`]: review } = answers;
+		lose(`${SPACE}/preview`);
+		await click("Back");
+
+		lose(SPACE);
+		await click("Start again");
+		expect(alert()).toBe(`${UNKNOWN} For this Space: Couldn't load who has access to this Space.`);
+
+		answers = { ...answers, [SPACE]: read as () => Response };
+		await click("Start again");
+		await click("Review changes");
+		expect(alert()).toBe(`${UNKNOWN} ${FAILED}`);
+
+		answers = { ...answers, [`${SPACE}/preview`]: review as () => Response };
+		await click("Start again");
+		await click("Review changes");
+		expect(mount.querySelector('[role="status"]')?.textContent).toBe(
+			`${UNKNOWN} The change to this Space isn't saved yet.`,
+		);
+	});
+
+	it("repeats the doubt once the Space's change is saved", async () => {
+		await click(INCLUDE);
+		answers[`${TEAM}/commit`] = () => {
+			included = true;
+			return new Response("", { status: 502 });
+		};
+		await click("Include in Team");
+		await click("Back");
+		await click("Save access");
+		expect(mount.querySelector('[role="status"]')?.textContent).toBe(`${UNKNOWN} Access saved.`);
+	});
+
+	it("only says that access is saved when the Team's save was confirmed", async () => {
+		await click(INCLUDE);
+		await click("Include in Team");
+		await click("Save access");
+		expect(mount.querySelector('[role="status"]')?.textContent).toBe("Access saved.");
 	});
 });

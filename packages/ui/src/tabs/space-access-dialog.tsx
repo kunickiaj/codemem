@@ -49,12 +49,16 @@ type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
-	| { name: "saved" }
-	| { name: "failed"; message: string; projects?: readonly string[]; code?: string };
+	| ({ name: "saved" } & Pick<Choices, "teamOutcomes">)
+	| ({ name: "failed"; message: string; projects?: readonly string[]; code?: string } & Pick<
+			Choices,
+			"teamOutcomes"
+	  >);
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
+type Failed = Extract<Step, { name: "failed" }>;
 
 const messageFor = (error: unknown) =>
 	error instanceof SpaceAccessError
@@ -72,7 +76,7 @@ export interface AccessCalls {
 const withOutcomes = (outcomes: readonly TeamOutcome[], text: string) =>
 	[...outcomes.map(outcomeText), text].join(" ");
 
-const failed = (error: unknown, outcomes: readonly TeamOutcome[] = []): Step => ({
+const failed = (error: unknown, outcomes: readonly TeamOutcome[]): Step => ({
 	name: "failed",
 	message: withOutcomes(
 		outcomes,
@@ -80,13 +84,14 @@ const failed = (error: unknown, outcomes: readonly TeamOutcome[] = []): Step => 
 	),
 	projects: error instanceof SpaceAccessError ? error.projects : undefined,
 	code: error instanceof SpaceAccessError ? error.code : undefined,
+	teamOutcomes: outcomes,
 });
 
 const idsOf = <T extends { selected: boolean }>(items: readonly T[], id: (item: T) => string) =>
 	new Set(items.filter((item) => item.selected).map(id));
 
 /** The choices as the Space has them now. */
-const firstChoice = (space: SpaceAccess): Choose => ({
+const firstChoice = (space: SpaceAccess, teamOutcomes: readonly TeamOutcome[]): Choose => ({
 	name: "choose",
 	space,
 	selected: idsOf(space.devices, (device) => device.deviceId),
@@ -96,28 +101,32 @@ const firstChoice = (space: SpaceAccess): Choose => ({
 	keepDirect: new Set(),
 	teamIds: idsOf(space.teams, (team) => team.teamId),
 	identityIds: idsOf(space.people, (person) => person.identityId),
-	teamOutcomes: [],
+	teamOutcomes,
 });
 
-/** The step, which starts with reading who has access. `reload` starts again. */
+/**
+ * The step, which starts with reading who has access. `reload` starts again. What the Team saves
+ * came to stays, because reading the Space doesn't settle it.
+ */
 function useSteps(calls: AccessCalls) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
-	const [attempt, setAttempt] = useState(0);
+	const [start, setStart] = useState<Pick<Choices, "teamOutcomes">>({ teamOutcomes: [] });
 	useEffect(() => {
 		const read = new AbortController();
 		setStep({ name: "loading" });
 		void calls.load(read.signal).then(
 			(space) => {
 				if (read.signal.aborted) return;
-				setStep(firstChoice(space));
+				setStep(firstChoice(space, start.teamOutcomes));
 			},
 			(error) => {
-				if (!read.signal.aborted) setStep(failed(error));
+				if (!read.signal.aborted) setStep(failed(error, start.teamOutcomes));
 			},
 		);
 		return () => read.abort();
-	}, [calls, attempt]);
-	return { step, setStep, reload: () => setAttempt((previous) => previous + 1) };
+	}, [calls, start]);
+	const reload = ({ teamOutcomes }: Failed) => setStart({ teamOutcomes });
+	return { step, setStep, reload };
 }
 
 /**
@@ -191,7 +200,7 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
 				await calls.commit({ ...editOf(review), ...reviewed });
 				onSaved();
-				return { name: "saved" };
+				return { name: "saved", teamOutcomes: review.teamOutcomes };
 			}),
 	};
 }
@@ -783,7 +792,10 @@ export function AccessSteps({
 		case "saved":
 			return (
 				<p ref={saved} role="status" tabIndex={-1}>
-					Access saved.
+					{withOutcomes(
+						step.teamOutcomes.filter(({ isKnown }) => !isKnown),
+						"Access saved.",
+					)}
 				</p>
 			);
 		case "failed":
@@ -791,7 +803,7 @@ export function AccessSteps({
 				<>
 					<p role="alert">{step.message}</p>
 					{step.projects ? <FiledProjects projects={step.projects} /> : null}
-					<button className="settings-button" onClick={flow.reload} type="button">
+					<button className="settings-button" onClick={() => flow.reload(step)} type="button">
 						Start again
 					</button>
 				</>
