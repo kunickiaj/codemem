@@ -220,7 +220,7 @@ whose it is.
 On an admin device of an adopted group, a check lists each such device and Space. The
 check asks the coordinator for the members and changes nothing there:
 
-- `codemem sync doctor` runs the check each time.
+- `codemem sync doctor` runs the check each time it finds the admin secret.
 - The background service runs it when the last one is more than 15 minutes old.
 - `codemem status` shows the count from the last check, and the Viewer's Devices tab shows its
   list. Both say how old it is, or that nothing was checked yet. They ask the coordinator nothing.
@@ -240,12 +240,14 @@ doesn't start with a letter or digit.
 
 Only the coordinator admin secret can list the members of a Space that the device isn't in, so the
 check runs only where the device has it: `sync_coordinator_admin_secret` in the config file, or
-`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. It uses the coordinator address that sync uses, and the
-secret goes only to the address it's recorded for. To read who a Space lists, the check also signs
-with this device's key. A secret that is set only for the service isn't seen by a command in another
-shell. `codemem sync doctor` then shows the service's last check if it's less than 30 minutes old,
-and otherwise says that nothing was checked. Apart from the devices of removed people, the list
-covers only what this device's own records show, so another admin device can list something else.
+`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. It uses the coordinator address that sync uses. When the
+secret belongs to another address, or only an invitation wrote the address, the check asks nothing,
+and `codemem sync doctor` says why. To read who a Space lists, the check also signs with this
+device's key. A secret that is set only for the service isn't seen by a command in another shell.
+`codemem sync doctor` then shows the service's last check if it's less than 30 minutes old and
+covered the current coordinator address and groups. Otherwise it says that nothing was checked.
+Apart from the devices of removed people, the list covers only what this device's own records show,
+so another admin device can list something else.
 
 A device that is off, or that was given access after a removal was saved, isn't listed for that
 removal. For a removal from a Project, the two times come from different clocks, so check before

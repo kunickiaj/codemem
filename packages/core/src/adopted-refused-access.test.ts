@@ -503,8 +503,8 @@ describe("the kept check", () => {
 
 		expect(readRefusedAccessReport(source())).toEqual({ state: "not_checked" });
 		expect(await checkAndKeepRefusedAccess(source())).toMatchObject({
-			entries: [],
-			uncheckedGroups: [GROUP_ID],
+			state: "secret_not_sent",
+			reason: "other_address",
 		});
 
 		expect(asked).not.toHaveBeenCalled();

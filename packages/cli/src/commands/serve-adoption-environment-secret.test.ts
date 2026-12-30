@@ -54,12 +54,33 @@ const turn = () =>
 const adopted = () =>
 	store.db.prepare("SELECT group_id FROM adopted_coordinator_groups").pluck().all();
 
-it("records an adoption on the first turn with the admin secret only in the environment", async () => {
+it("records an adoption on the first turn with the secret only in the environment and no invitation", async () => {
 	vi.stubEnv(SECRET, coordinator.target.adminSecret);
+	const invitations = coordinator.db.prepare("SELECT count(*) FROM coordinator_invites").pluck();
+	expect(invitations.get()).toBe(0);
+	expect(adopted()).toEqual([]);
 
 	await turn();
 
 	expect(adopted()).toEqual([GROUP]);
+});
+
+it("asks nothing in a turn when an invitation wrote the address", async () => {
+	vi.stubEnv(SECRET, coordinator.target.adminSecret);
+	const { remoteUrl } = coordinator.target;
+	save({
+		sync_coordinator_url: remoteUrl,
+		sync_coordinator_group: GROUP,
+		sync_coordinator_url_from_invitation: remoteUrl,
+	});
+
+	await turn().catch(() => null);
+
+	const sent = coordinator.fetch.mock.calls.filter(([, init]) =>
+		new Headers(init.headers).has("X-Codemem-Coordinator-Admin"),
+	);
+	expect(sent).toEqual([]);
+	expect(adopted()).toEqual([]);
 });
 
 it("doesn't send the environment's secret to an address that it doesn't belong to", async () => {
