@@ -28,6 +28,8 @@ interface Choices {
 	removed: ReadonlySet<string>;
 	/** Devices that a review named because their Team hasn't reviewed them. */
 	unreviewed: ReadonlySet<string>;
+	/** Devices that keep direct access next to a new Team or person that covers them. */
+	keepDirect: ReadonlySet<string>;
 	teamIds: ReadonlySet<string>;
 	identityIds: ReadonlySet<string>;
 }
@@ -72,13 +74,14 @@ const firstChoice = (space: SpaceAccess): Choose => ({
 	addBack: new Set(),
 	removed: new Set(),
 	unreviewed: new Set(),
+	keepDirect: new Set(),
 	teamIds: idsOf(space.teams, (team) => team.teamId),
 	identityIds: idsOf(space.people, (person) => person.identityId),
 });
 
-export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
+/** The step, which starts with reading who has access. `reload` starts again. */
+function useSteps(calls: AccessCalls) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
-	const [busy, setBusy] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 	useEffect(() => {
 		const read = new AbortController();
@@ -94,9 +97,14 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		);
 		return () => read.abort();
 	}, [calls, attempt]);
+	return { step, setStep, reload: () => setAttempt((previous) => previous + 1) };
+}
 
-	const run = async (work: () => Promise<Step>) => {
-		setBusy(true);
+export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
+	const { step, setStep, reload } = useSteps(calls);
+	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
+	const run = async (doing: "reviewing" | "saving", work: () => Promise<Step>) => {
+		setBusy(doing);
 		try {
 			setStep(await work());
 		} catch (error) {
@@ -105,27 +113,36 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 			setBusy(false);
 		}
 	};
-	const editOf = ({ space, selected, addBack, removed, ...chosen }: Choose | Review) => ({
+	const editOf = ({ space, selected, addBack, removed, keepDirect, ...chosen }: Choices) => ({
 		revision: space.revision,
 		inventory: space.inventory,
 		deviceIds: [...selected],
 		addBack: [...addBack].filter((deviceId) => selected.has(deviceId)),
 		removeOldEntries: [...removed].filter((deviceId) => !selected.has(deviceId)),
+		keepDirect: [...keepDirect].filter((deviceId) => selected.has(deviceId)),
 		teamIds: [...chosen.teamIds],
 		identityIds: [...chosen.identityIds],
 	});
+	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
+		run("reviewing", async () => {
+			const preview = await calls.preview(editOf(choices));
+			return { ...choices, name: "review", preview, addedPerson };
+		});
 	return {
 		step,
 		setStep,
-		busy,
-		reload: () => setAttempt((previous) => previous + 1),
-		review: (choose: Choose, addedPerson?: DeviceLabel) =>
-			run(async () => {
-				const preview = await calls.preview(editOf(choose));
-				return { ...choose, name: "review", preview, addedPerson };
-			}),
+		busy: busy !== false,
+		saving: busy === "saving",
+		reload,
+		review,
+		/** Another choice in the review itself. Nothing can be saved until it is reviewed as well. */
+		reviewAgain: (step: Review, changed: Pick<Choices, "keepDirect">) => {
+			const next = { ...step, ...changed };
+			setStep(next);
+			return review(next, step.addedPerson);
+		},
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
-			run(async () => {
+			run("saving", async () => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
 				await calls.commit({ ...editOf(review), ...reviewed });
@@ -385,8 +402,8 @@ function AccessChoices({
 					<p className="small">
 						Selected devices have direct access, which they keep when their owner leaves a Team.
 						Devices with access only through a Team or person aren't selected. Saving a new Team or
-						person removes direct access from the devices it covers. To keep a device's direct
-						access, select it again after you save.
+						person removes direct access from the devices it covers, unless you keep it in the
+						review.
 					</p>
 				) : null}
 				{step.space.devices.map((device) => (
@@ -487,20 +504,56 @@ function TeamPeople({ team }: { team: AddedTeam }) {
 	);
 }
 
+const isKept =
+	({ keepDirect }: Review) =>
+	({ deviceId }: { deviceId: string }) =>
+		keepDirect.has(deviceId);
+
+/** The devices that a new Team or person covers, and whether each one keeps direct access. */
+function CoveredDevices({ step, flow }: { step: Review; flow: Flow }) {
+	const { keepDirect, preview } = step;
+	const devices = [...preview.coveredNow, ...preview.stillOnTheirOwn.filter(isKept(step))].sort(
+		(a, b) => a.name.localeCompare(b.name) || a.shortId.localeCompare(b.shortId),
+	);
+	if (devices.length === 0) return null;
+	const toggle = (deviceId: string) => {
+		if (!flow.busy) void flow.reviewAgain(step, { keepDirect: toggled(keepDirect, deviceId) });
+	};
+	return (
+		<fieldset>
+			<legend>Covered by the new Team or person</legend>
+			<p className="small">
+				Saving removes direct access from the devices that you don't select. Selected devices keep
+				access when their owner leaves a Team.
+			</p>
+			{devices.map(({ deviceId, ...device }) => (
+				<label className="space-access-device" key={deviceId}>
+					<input
+						aria-disabled={flow.busy}
+						checked={keepDirect.has(deviceId)}
+						onChange={() => toggle(deviceId)}
+						type="checkbox"
+					/>
+					<Label device={device} />
+					<span className="small">Keep direct access</span>
+				</label>
+			))}
+		</fieldset>
+	);
+}
+
 /** What a new Team or person changes about the devices that are listed on their own. */
-function SharingChanges({ preview }: { preview: SpaceAccessPreview }) {
+function SharingChanges({ step, flow }: { step: Review; flow: Flow }) {
+	const { preview } = step;
+	const alsoSelected = preview.stillOnTheirOwn.filter((device) => !isKept(step)(device));
 	return (
 		<>
 			{preview.addedTeams.map((team) => (
 				<TeamPeople key={team.shortId} team={team} />
 			))}
+			<CoveredDevices flow={flow} step={step} />
 			<Names
-				devices={preview.coveredNow}
-				note="Their direct access is removed. Their access now comes from the Team or person."
-				title="Covered by the new Team or person"
-			/>
-			<Names
-				devices={preview.stillOnTheirOwn}
+				devices={alsoSelected}
 				note="They keep access when their owner leaves a Team."
 				title="Keep direct access"
 			/>
@@ -543,6 +596,11 @@ const exceptUnreviewed = (
 ): DeviceLabel[] =>
 	devices.filter((device) => !needsReview.some(({ shortId }) => shortId === device.shortId));
 
+function saveLabel({ busy, saving }: Flow) {
+	if (saving) return "Saving…";
+	return busy ? "Reviewing…" : "Save access";
+}
+
 function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const { addedPerson, preview } = step;
 	const heading = useRef<HTMLHeadingElement>(null);
@@ -575,7 +633,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 				note="To give one access again, go back and select it, or choose Give access again if it is already selected."
 				title="Lost access earlier, and still without access"
 			/>
-			<SharingChanges preview={preview} />
+			<SharingChanges flow={flow} step={step} />
 			<FiledProjects projects={preview.projects} />
 			{preview.checkedHere ? null : (
 				<p className="small">This device has no sharing records to check this change against.</p>
@@ -606,7 +664,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 					onClick={() => void flow.save(step, upgraded)}
 					type="button"
 				>
-					{flow.busy ? "Saving…" : "Save access"}
+					{saveLabel(flow)}
 				</button>
 			</div>
 		</>

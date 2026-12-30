@@ -31,7 +31,7 @@ const ACCESS = {
 	people: [],
 };
 /** No Team or person is chosen, and no lost device is added back. */
-const NOBODY = { teamIds: [], identityIds: [], addBack: [] };
+const NOBODY = { teamIds: [], identityIds: [], addBack: [], keepDirect: [] };
 const label = (name: string) => ({ name, shortId: `id-${name.toLowerCase()}` });
 const PREVIEW = {
 	revision: 3,
@@ -487,7 +487,7 @@ describe("sharing a Space with a Team or a person", () => {
 		answers[`${PATH}/preview`] = () =>
 			Response.json({
 				...PREVIEW,
-				coveredNow: [label("Laptop")],
+				coveredNow: [{ ...label("Laptop"), deviceId: "laptop" }],
 				withoutOwnershipRecord: [label("Tablet")],
 				addedTeams: [
 					{ ...label("Core"), people: [label("Ada")], takesReviewedOnly: true },
@@ -496,7 +496,7 @@ describe("sharing a Space with a Team or a person", () => {
 			});
 		await open();
 		expect([checkbox("Core").checked, checkbox("Ada").checked]).toEqual([true, false]);
-		expect(mount.textContent).toContain("removes direct access from the devices it covers.");
+		expect(mount.textContent).toContain("unless you keep it in the review.");
 		for (const name of ["Core", "Ada"]) await act(async () => checkbox(name).click());
 		await click("Review changes");
 
@@ -505,7 +505,7 @@ describe("sharing a Space with a Team or a person", () => {
 			"People in the TeamCoreid-coreNew devices of these people get access once",
 		);
 		expect(mount.textContent).toContain("People in the TeamCoresecondNew devices");
-		expect(mount.textContent).toContain("comes from the Team or person.Laptop");
+		expect(mount.textContent).toContain("Laptopid-laptopKeep direct access");
 		expect(mount.textContent).toContain("They keep their direct access.Tablet");
 		await click("Save access");
 		expect(sent[1]?.[1]).toMatchObject({ teamIds: [], identityIds: ["ada"] });
