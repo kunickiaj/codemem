@@ -5,9 +5,9 @@ import type {
 	SharedTeam,
 	SpaceAccessReview,
 	SpaceAudienceView,
-	SpaceGiveBackReview,
 } from "@codemem/core";
 import { type AccessNames, nameWithId, plain, quotedProject } from "./access-names.js";
+import { returningLines, WHOLE_SPACE } from "./returning-device-text.js";
 
 type Refusal = RefusedHere["refusals"][number];
 type Loss = SpaceAccessReview["preview"]["lostAccess"][number];
@@ -31,7 +31,7 @@ const LOST: Record<Loss["reason"], string> = {
 	device_not_reviewed: "a Team hasn't reviewed it",
 };
 
-const section = (title: string, lines: readonly string[]) =>
+export const section = (title: string, lines: readonly string[]) =>
 	lines.length > 0 ? [title, ...lines.map((line) => `  ${line}`)] : [];
 
 const teamText = (names: AccessNames, teamId: string | null) =>
@@ -51,25 +51,17 @@ export function refusedHereLines(refused: readonly RefusedHere[], names: AccessN
 	);
 }
 
-/** Without a loss on the list, no entry names the device any more, and the loss is permanent. */
-const canReturn = (losses: readonly Loss[]) =>
-	losses.length > 0 && losses.every(({ permanent }) => !permanent);
-
-function losesLines(review: SpaceAccessReview, names: AccessNames, returning: boolean): string[] {
+function losesLines({ preview, needsReview }: SpaceAccessReview, names: AccessNames): string[] {
 	// Those that need a review have a list of their own.
-	const blocked = new Set(review.needsReview.map(({ deviceId }) => deviceId));
-	const loses = review.preview.loses.filter((deviceId) => !blocked.has(deviceId));
-	return loses.flatMap((deviceId) => {
-		const found = review.preview.lostAccess.filter((loss) => loss.deviceId === deviceId);
-		if (canReturn(found) !== returning) return [];
-		const reasons = found.map(({ reason }) => LOST[reason]);
-		const why = reasons.length > 0 ? `: ${[...new Set(reasons)].join(", ")}` : "";
+	const blocked = new Set(needsReview.map(({ deviceId }) => deviceId));
+	const loses = preview.loses.filter((deviceId) => !blocked.has(deviceId));
+	return loses.map((deviceId) => {
+		const found = preview.lostAccess.filter((loss) => loss.deviceId === deviceId);
+		const reasons = new Set(found.map(({ reason }) => LOST[reason]));
+		const why = reasons.size > 0 ? `: ${[...reasons].join(", ")}` : "";
 		return `${nameWithId(names.devices, deviceId)}${why}`;
 	});
 }
-
-export const PROJECTS_UNCHECKED =
-	"This coordinator is older, so the Projects in this Space weren't checked. Update it to add that check.";
 
 /** The Projects that a device with access receives, or nothing when they weren't listed. */
 function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string[] {
@@ -121,15 +113,14 @@ function ownEntryLines(review: SpaceAccessReview, names: AccessNames): string[] 
 export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): string {
 	const { preview, refusedHere } = review;
 	const devices = (ids: readonly string[]) => ids.map((id) => nameWithId(names.devices, id));
+	const returning = new Set(preview.returning.map(({ deviceId }) => deviceId));
 	const lines = [
-		...section("Gets access:", devices(preview.gains)),
-		...section("Loses access permanently:", losesLines(review, names, false)),
+		...section("Gets access:", devices(preview.gains.filter((id) => !returning.has(id)))),
+		...section("Gets access again:", returningLines(preview.returning, names)),
+		...(returning.size > 0 ? [WHOLE_SPACE] : []),
+		...section("Loses access:", losesLines(review, names)),
 		...section(
-			"Loses access because of a Team. An admin can undo that and give the Space back:",
-			losesLines(review, names, true),
-		),
-		...section(
-			"Doesn't get access again, because it lost access to this Space before:",
+			"Lost this Space before, and stays without access unless you name it with --add-device:",
 			devices(preview.staysRemoved),
 		),
 		...section(
@@ -137,10 +128,6 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 			devices(preview.withoutAccess),
 		),
 		...section("Can never get access again:", devices(preview.deniedForGood)),
-		...section(
-			"Lost access before, and can't get this Space back after this change:",
-			devices(preview.becomesPermanent.map(({ deviceId }) => deviceId)),
-		),
 		...section("This device refuses to give access to:", refusedHereLines(refusedHere, names)),
 	];
 	const needsReview = section(
@@ -161,50 +148,6 @@ export const LOCAL_CHECK: Record<AccessReview["localCheck"], string | null> = {
 	no_records:
 		"This device has no sharing records, so it couldn't check whether a device was excluded before.",
 };
-
-/** Every problem that only a newer coordinator knows gets the last text. */
-const NOT_RETURNABLE: Record<string, string> = {
-	audience_changed: "the Space's access was edited after this device lost it",
-	person_removed: "its person was removed from a Team of the Space",
-	device_removed_before: "the device or its key was removed from the group before",
-	space_source_changed: "the Space belongs to another group or coordinator now",
-	ended_for_good: "its access was ended permanently",
-};
-
-function notReturnableLines({ preview }: SpaceGiveBackReview, names: AccessNames): string[] {
-	return preview.notReturnable.map(({ deviceId, problem, teamIds }) => {
-		const teams = teamIds.map((teamId) => nameWithId(names.teams, teamId)).join(", ");
-		const why =
-			problem === "not_included"
-				? `include it by name in ${teams} first`
-				: (NOT_RETURNABLE[problem] ?? plain(problem));
-		return `${nameWithId(names.devices, deviceId)}: ${why}`;
-	});
-}
-
-/** Who can get a Space back. */
-export function giveBackText(review: SpaceGiveBackReview, names: AccessNames): string {
-	const { devices } = review.preview;
-	const returning = devices.map(({ deviceId, identityId, keyFingerprint, reasons }) => {
-		const person = identityId ? `, ${nameWithId(names.people, identityId)}` : "";
-		const teams = reasons.map(
-			({ teamId, reason }) =>
-				`${reason === "device_excluded" ? "excluded" : "not reviewed"} in ${nameWithId(names.teams, teamId)}, included now`,
-		);
-		const about = [...teams, `key ${plain(keyFingerprint)}`].join(", ");
-		return `${nameWithId(names.devices, deviceId)}${person}: ${about}`;
-	});
-	const lines = [
-		...section("Can get this Space back:", returning),
-		...section("Can't get this Space back:", notReturnableLines(review, names)),
-		...section(
-			"This device refuses to give access to:",
-			refusedHereLines(review.refusedHere, names),
-		),
-	];
-	if (lines.length === 0) return "No device can get this Space back.";
-	return [...lines, ...(devices.length > 0 ? projectLines(review.preview) : [])].join("\n");
-}
 
 /** Who has access to a Space now. */
 export function spaceAccessText(view: SpaceAudienceView, names: AccessNames): string {

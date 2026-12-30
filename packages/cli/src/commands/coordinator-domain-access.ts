@@ -30,11 +30,11 @@ import {
 	ExportError,
 	type Options as ExportOptions,
 } from "./coordinator-export-refusals.js";
+import { returningJson } from "./returning-device-text.js";
 import {
 	KEEP_WITH_ADD_DEVICE,
 	LOCAL_CHECK,
 	NEW_DEVICE_OF_PERSON,
-	PROJECTS_UNCHECKED,
 	spaceAccessText,
 	spaceReviewText,
 } from "./space-access-text.js";
@@ -43,7 +43,7 @@ export interface SpaceOptions extends ExportOptions {
 	keysDir?: string;
 }
 
-interface Options extends SpaceOptions {
+export interface Options extends SpaceOptions {
 	addDevice?: string[];
 	removeDevice?: string[];
 	addTeam?: string[];
@@ -63,6 +63,10 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	audience_revision_conflict: `Somebody else changed this Space. ${PREVIEW_AGAIN}`,
 	audience_plan_changed: `Something changed since the preview. ${PREVIEW_AGAIN}`,
 	device_not_returnable: `One of these devices can't have the Space back any more. ${PREVIEW_AGAIN}`,
+	coordinator_outdated:
+		"Nothing was saved. This coordinator can't add devices back yet. Update the coordinator, then run the command again.",
+	coordinator_clock_wrong:
+		"Nothing was saved. The coordinator's clock is wrong. Correct it, then run the command again.",
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	audience_unavailable: "The coordinator can't read this Space. Check its migrations.",
 	audience_projects_changed: `The Projects in this Space changed since the preview. ${PREVIEW_AGAIN}`,
@@ -86,6 +90,8 @@ const CHANGE_ERRORS: Record<SpaceAccessChangeError["code"], (subject: string) =>
 		`${device} isn't enrolled in this group. Check the ID with: codemem coordinator device list`,
 	device_without_entry: (device) =>
 		`${device} has no direct access listed for this Space. If it has access, that comes from a person or a Team.`,
+	device_kept_out: (device) =>
+		`${device} is on this Space's list, but it's turned off, removed, blocked, or refused by a Team or for good. Nothing was saved.`,
 	device_refused_here: (device) =>
 		`This device's own sharing records refuse ${device}. Nothing was saved.`,
 	device_needs_review: (device) =>
@@ -121,6 +127,7 @@ const BLOCKED: ReadonlySet<string> = new Set([
 	"device_needs_review",
 	"team_changed",
 	"coordinator_outdated",
+	"device_kept_out",
 ]);
 
 function accessError(error: unknown): ExportError {
@@ -183,6 +190,8 @@ function reviewJson(
 		scope_id: edit.scopeId,
 		saved: false,
 		gains: preview.gains,
+		returning: preview.returning.map(returningJson),
+		can_return: preview.canReturn.map(returningJson),
 		loses: preview.loses,
 		stays_removed: preview.staysRemoved,
 		without_access: preview.withoutAccess,
@@ -267,7 +276,6 @@ function showReview(review: SpaceAccessReview, { localCheck }: AccessReview, nam
 	console.log(spaceReviewText(review, names));
 	for (const { message } of review.preview.warnings)
 		p.log.warn(plain(message), { output: process.stderr });
-	if (review.projects === null) p.log.warn(PROJECTS_UNCHECKED, { output: process.stderr });
 	const unchecked = LOCAL_CHECK[localCheck];
 	if (unchecked) p.log.warn(unchecked, { output: process.stderr });
 }
@@ -317,12 +325,12 @@ function requireSavable({ edit, refusedHere, needsReview }: SpaceAccessReview): 
 		throw new SpaceAccessChangeError("device_needs_review", edit.scopeId, unreviewed.deviceId);
 }
 
-async function changeAccess(
+export async function changeAccess(
 	context: SpaceAccessContext,
 	request: SpaceRequest<Options>,
 ): Promise<void> {
 	const { groupId, options } = request;
-	const reviewed = await reviewSpaceAccess(context, [changeOf(request)]);
+	const reviewed = await reviewSpaceAccess(context, [changeOf(request)], { addsBack: true });
 	const [review] = reviewed.spaces;
 	if (!review) return;
 	if (options.json) return console.log(JSON.stringify(reviewJson(review, reviewed), null, 2));
@@ -369,7 +377,7 @@ export function buildCoordinatorDomainAccessCommand(): Command {
 		.argument("<group>", "group ID")
 		.argument("<scope-id>", "Sharing domain ID")
 		.option("--add-device <device>", "device ID to give access, can be repeated", collect)
-		.option("--remove-device <device>", "device ID to remove permanently", collect)
+		.option("--remove-device <device>", "device ID to take out, can be repeated", collect)
 		.option("--add-team <team>", "Team ID to share the Space with", collect)
 		.option("--remove-team <team>", "Team ID to stop sharing with", collect)
 		.option("--add-person <person>", "person ID to share the Space with", collect)

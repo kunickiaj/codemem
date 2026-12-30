@@ -4,7 +4,7 @@ import { spaceReviewText } from "./space-access-text.js";
 
 const names = { devices: new Map(), people: new Map(), teams: new Map() };
 
-it("says which losses an admin can still undo", () => {
+it("says why each device loses access", () => {
 	const loss = (deviceId: string, reason: string, permanent: boolean) => ({
 		deviceId,
 		entryKind: "team",
@@ -14,17 +14,16 @@ it("says which losses an admin can still undo", () => {
 	});
 	const preview = {
 		gains: [],
-		loses: ["taken-out", "blocked", "left-out", "new", "removed-before"],
+		loses: ["taken-out", "blocked", "left-out", "new"],
 		lostAccess: [
 			loss("blocked", "device_refused", true),
 			loss("left-out", "device_excluded", false),
 			loss("new", "device_not_reviewed", false),
-			loss("removed-before", "device_excluded", true),
 		],
 		staysRemoved: [],
 		withoutAccess: [],
 		deniedForGood: [],
-		becomesPermanent: [],
+		returning: [],
 	};
 	const review = {
 		preview,
@@ -38,11 +37,9 @@ it("says which losses an admin can still undo", () => {
 		needsReview: [],
 	} as unknown as SpaceAccessReview;
 	expect(spaceReviewText(review, names).split("\n")).toEqual([
-		"Loses access permanently:",
+		"Loses access:",
 		"  taken-out",
 		"  blocked: it is removed, blocked or denied",
-		"  removed-before: a Team excludes it",
-		"Loses access because of a Team. An admin can undo that and give the Space back:",
 		"  left-out: a Team excludes it",
 		"  new: a Team hasn't reviewed it",
 	]);

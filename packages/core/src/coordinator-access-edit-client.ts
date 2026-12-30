@@ -16,6 +16,7 @@ import {
 	CoordinatorAccessEditError,
 	signedAdminRequest,
 } from "./coordinator-signed-admin-request.js";
+import type { ReturningDevice } from "./coordinator-space-returns.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 
 export interface SpaceAccessTarget {
@@ -33,6 +34,11 @@ export interface SpaceAudienceEditInput extends SpaceAccessTarget {
 	readonly revision: number;
 	/** The whole new audience. */
 	readonly entries: readonly CoordinatorAudienceEntry[];
+	/**
+	 * The devices to add back although their access has ended. Set it, also to an empty list, to
+	 * learn which ones can return. A coordinator that is too old for it saves nothing.
+	 */
+	readonly returningDeviceIds?: readonly string[];
 }
 
 export interface TeamRosterEditInput extends TeamAccessTarget {
@@ -112,6 +118,10 @@ export interface SpaceAudienceChange extends SpaceAccessTarget, AccessChanges {
 	readonly deniedForGood: readonly string[];
 	/** Devices that an admin could still have given the Space back, and can't after this edit. */
 	readonly becomesPermanent: readonly LostSpaceDevice[];
+	/** Exactly the devices that the edit adds back. They are in `gains` too. */
+	readonly returning: readonly ReturningDevice[];
+	/** Of `staysRemoved`, those that an edit can add back. Empty when the edit didn't ask. */
+	readonly canReturn: readonly ReturningDevice[];
 	readonly digest: string;
 }
 
@@ -287,6 +297,50 @@ const changedAccount = (value: unknown): ChangedAccount => {
 	return { deviceId: text(account.device_id), identityId: text(account.identity_id) };
 };
 
+const returningDevice = (value: unknown): ReturningDevice => {
+	const device = object(value);
+	const removal = device.removal === null ? null : object(device.removal);
+	return {
+		deviceId: text(device.device_id),
+		identityId: textOrNull(device.identity_id),
+		ownerIdentityId: textOrNull(device.owner_identity_id),
+		keyFingerprint: text(device.key_fingerprint),
+		ownershipBindingId: textOrNull(device.ownership_binding_id),
+		endedAt: text(device.ended_at),
+		recordedAs: textOrNull(device.recorded_as),
+		reasons: list(device.reasons, (item) => {
+			const stored = object(item);
+			return {
+				entryKind: textOrNull(stored.entry_kind),
+				entryId: textOrNull(stored.entry_id),
+				reason: text(stored.problem),
+			};
+		}),
+		earlierKeyFingerprint: textOrNull(device.earlier_key_fingerprint),
+		removal: removal && {
+			removedAt: text(removal.removed_at),
+			liftedAt: textOrNull(removal.lifted_at),
+		},
+		teamRemovals: list(device.team_removals, (item) => {
+			const removed = object(item);
+			return {
+				teamId: text(removed.team_id),
+				identityId: text(removed.identity_id),
+				removedAt: text(removed.removed_at),
+			};
+		}),
+	};
+};
+
+/** Fails unless the answer adds back exactly the devices that the edit names. */
+function returnLists(fields: Fields, names: readonly string[] | undefined) {
+	if (!names) return { returning: [], canReturn: [] };
+	const returning = list(fields.returning, returningDevice);
+	const ids = returning.map(({ deviceId }) => deviceId);
+	if (ids.length !== names.length || !names.every((name) => ids.includes(name))) invalid();
+	return { returning, canReturn: list(fields.can_return, returningDevice) };
+}
+
 const accessChanges = (fields: Fields): AccessChanges => ({
 	gains: texts(fields.gains),
 	loses: texts(fields.loses),
@@ -366,7 +420,7 @@ function audienceView(fields: Fields, target: SpaceAccessTarget): SpaceAudienceV
 	};
 }
 
-function audienceChange(fields: Fields, target: SpaceAccessTarget): SpaceAudienceChange {
+function audienceChange(fields: Fields, target: SpaceAudienceEditInput): SpaceAudienceChange {
 	return {
 		...accessChanges(fields),
 		groupId: same(fields.group_id, target.groupId),
@@ -377,6 +431,7 @@ function audienceChange(fields: Fields, target: SpaceAccessTarget): SpaceAudienc
 		deniedForGood: texts(fields.denied_for_good),
 		// An older coordinator can't give a Space back, so there every loss is permanent already.
 		becomesPermanent: list(fields.becomes_permanent ?? [], lostSpaceDevice),
+		...returnLists(fields, target.returningDeviceIds),
 		digest: text(fields.digest),
 	};
 }
@@ -427,6 +482,8 @@ export const SPACE_ERRORS = [
 	"audience_plan_changed",
 	"upgrade_confirmation_required",
 	"codemem_update_required",
+	"device_not_returnable",
+	"coordinator_clock_wrong",
 ];
 const TEAM_ERRORS = [
 	"roster_invalid",
@@ -472,9 +529,10 @@ export const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
 const rosterPath = ({ groupId, teamId }: TeamAccessTarget) =>
 	`${groupPath(groupId)}/teams/${encodeURIComponent(teamId)}/roster`;
 
-const audienceEditBody = ({ revision, entries }: SpaceAudienceEditInput): Fields => ({
-	revision,
-	entries: entries.map(entryBody),
+const audienceEditBody = (edit: SpaceAudienceEditInput): Fields => ({
+	revision: edit.revision,
+	entries: edit.entries.map(entryBody),
+	...(edit.returningDeviceIds && { returning_devices: edit.returningDeviceIds }),
 });
 const rosterEditBody = ({ revision, contents }: TeamRosterEditInput): Fields => ({
 	revision,
@@ -511,11 +569,26 @@ export function coordinatorReadSpaceAudienceAction(
 	});
 }
 
+/**
+ * A coordinator that doesn't know returns calls a preview that asks for them malformed. Leaving
+ * them out instead would save the list without giving access.
+ */
+async function orOutdated<T>(preview: Promise<T>, malformed: string): Promise<T> {
+	try {
+		return await preview;
+	} catch (error) {
+		if (!(error instanceof CoordinatorAccessEditError) || error.code !== malformed) throw error;
+		throw new CoordinatorAccessEditError(error.status, "coordinator_outdated", {
+			mayHaveApplied: false,
+		});
+	}
+}
+
 export function coordinatorPreviewSpaceAudienceAction(
 	target: AccessAdminTarget,
 	input: SpaceAudienceEditInput,
 ): Promise<SpaceAudiencePreview> {
-	return ask(target, {
+	const preview = ask(target, {
 		method: "POST",
 		path: `${audiencePath(input)}/preview`,
 		body: audienceEditBody(input),
@@ -527,6 +600,7 @@ export function coordinatorPreviewSpaceAudienceAction(
 			teams: fields.teams === undefined ? null : list(fields.teams, checkedTeam),
 		}),
 	});
+	return input.returningDeviceIds ? orOutdated(preview, "audience_invalid") : preview;
 }
 
 export function coordinatorCommitSpaceAudienceAction(

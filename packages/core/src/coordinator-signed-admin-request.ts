@@ -121,6 +121,7 @@ const DETAILS: Record<string, readonly (keyof CoordinatorAccessEditErrorDetail)[
 	audience_evidence_incomplete: ["problem", "subjectId", "scopeId"],
 	audience_too_large: ["spaces", "changes"],
 	audience_unavailable: ["scopeId"],
+	device_not_returnable: ["subjectId", "scopeId"],
 	audience_projects_changed: ["scopeId"],
 	group_already_adopted: ["planDigest"],
 	member_removed: ["subjectId"],
@@ -162,7 +163,8 @@ function refusal(
 		return new CoordinatorAccessEditError(status, "coordinator_unavailable", {
 			mayHaveApplied: write,
 		});
-	const clearlyRefused = status >= 400 && status < 500;
+	// The coordinator checks its clock before it writes.
+	const clearlyRefused = (status >= 400 && status < 500) || sent === "coordinator_clock_wrong";
 	return new CoordinatorAccessEditError(status, sent, {
 		...refusalDetail(sent, payload),
 		mayHaveApplied: write && !clearlyRefused,

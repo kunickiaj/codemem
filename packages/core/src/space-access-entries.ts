@@ -14,7 +14,6 @@ import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation
 export interface SpaceAccessChange extends SpaceAccessTarget {
 	/** With a new Team or person that covers the device, it still keeps an entry of its own. */
 	readonly addDeviceIds: readonly string[];
-	/** Taking a device out of a Space is permanent. */
 	readonly removeDeviceIds: readonly string[];
 	/**
 	 * Adding a Team or a person takes out the own entries of the devices it covers, so that
@@ -39,6 +38,8 @@ export type SpaceAccessProblem =
 	| "device_not_enrolled"
 	/** The device can still have access through a person or a Team. */
 	| "device_without_entry"
+	/** The list already names the device or its Team or person, but something keeps it out. */
+	| "device_kept_out"
 	| "team_not_listed"
 	| "person_not_listed"
 	| "device_refused_here"

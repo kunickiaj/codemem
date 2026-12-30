@@ -164,6 +164,7 @@ const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
 	added_and_removed: "invalid_input",
 	device_not_enrolled: "device_unknown",
 	device_without_entry: "changed",
+	device_kept_out: "nothing_to_change",
 	team_not_listed: "changed",
 	person_not_listed: "changed",
 	device_refused_here: "device_refused_here",

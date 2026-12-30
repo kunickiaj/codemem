@@ -535,6 +535,7 @@ export {
 	type SpaceGiveBackInput,
 	type SpaceGiveBackPreview,
 } from "./coordinator-space-give-back-client.js";
+export type { ReturningDevice } from "./coordinator-space-returns.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
 	CoordinatorBootstrapGrantAuthorizationError,
@@ -1959,6 +1960,7 @@ export {
 	SpaceAccessChangeError,
 	type SpaceAccessProblem,
 } from "./space-access-entries.js";
+export { readSpaceReturns, type SpaceReturnCandidates } from "./space-access-returns.js";
 export {
 	reviewSpaceGiveBack,
 	type SpaceGiveBackReview,

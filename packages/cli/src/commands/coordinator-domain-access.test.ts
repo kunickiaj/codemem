@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import { connect } from "@codemem/core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
 	addTeam,
@@ -97,7 +97,6 @@ function answerWith(end: string, answer: (real: Response, init: RequestInit) => 
 		return url.endsWith(end) ? answer(real, init) : real;
 	});
 }
-const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
 it("shows who has access", async () => {
 	expect(await access()).toBe("Has access:\n  laptop");
@@ -107,8 +106,8 @@ it("shows who has access", async () => {
 it("shows what a change does, asks, and saves it", async () => {
 	const text = await access("--add-device", "phone", "--remove-device", "laptop");
 
-	expect(text).toContain("Gets access:\n  Work phone (phone)\nLoses access permanently:\n  laptop");
-	expect(text).toContain("doesn't get it back when somebody adds it again");
+	expect(text).toContain("Gets access:\n  Work phone (phone)\nLoses access:\n  laptop");
+	expect(text).toContain("An admin can add it again later");
 	expect(text).toContain("couldn't check whether a device was excluded before");
 	expect(text).toContain("Saved.");
 	expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual([
@@ -178,26 +177,71 @@ it("says to update codemem when the coordinator asks for it", async () => {
 	expect(process.exitCode).toBe(1);
 });
 
-it("says once that an older coordinator doesn't check Projects, and saves", async () => {
-	let planned: Record<string, unknown> = {};
-	answerWith("/preview", async (real) => {
-		const { projects: _, ...body } = (await real.json()) as Record<string, unknown>;
-		planned = body;
-		return Response.json(body);
-	});
-	const listing = coordinator.fetch.getMockImplementation();
+it.each([
+	["adds a device", ["--add-device", "phone"]],
+	["takes one out", ["--remove-device", "laptop"]],
+])("asks to update an older coordinator when a change %s", async (_what, change) => {
+	const send = coordinator.fetch.getMockImplementation();
 	coordinator.fetch.mockImplementation(async (url, init) => {
-		if (init.method !== "POST" || !url.endsWith("/audience"))
-			return (await listing?.(url, init)) as Response;
+		if (!String(init.body).includes("returning_devices"))
+			return (await send?.(url, init)) as Response;
 		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
-		const revision = Number(planned.revision) + 1;
-		return Response.json({ ...planned, revision, commit_id: "older", request_nonce: nonce });
+		return Response.json({ error: "audience_invalid", request_nonce: nonce }, { status: 400 });
 	});
-	const text = await access("--add-device", "phone");
+	expect(await access(...change)).toContain("Nothing was saved. This coordinator can't add");
+	expect(process.exitCode).toBe(1);
+	expect(members()).toEqual(["laptop"]);
+});
 
-	expect(occurrences(text, "weren't checked")).toBe(1);
-	expect(text).not.toContain("Projects in this Space:");
-	expect(text).toContain("Saved.");
+describe("a device that lost the Space", () => {
+	beforeEach(async () => {
+		await access("--add-device", "phone");
+		await access("--remove-device", "phone");
+		expect(members()).toEqual(["laptop"]);
+		messages.length = 0;
+		mocks.confirm.mockClear();
+	});
+
+	it("gets it again with the ordinary option, after one confirmation", async () => {
+		const text = await access("--add-device", "phone");
+		expect(text).toMatch(
+			/^Gets access again:\n {2}Work phone \(phone\)\n {4}Lost this Space .+: an admin changed who has access\n {4}Key [0-9a-f]{64}\. Earlier key unknown\nIt gets the whole Space, including earlier memories\./u,
+		);
+		expect(text).not.toContain("Gets access:");
+		expect(text).toContain("Saved.");
+		expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual(["Save this change?"]);
+		expect(members()).toEqual(["laptop", "phone"]);
+	});
+
+	it("is described in the JSON preview, which saves nothing", async () => {
+		expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
+			gains: ["phone"],
+			returning: [
+				{ device_id: "phone", recorded_as: "space_audience", reasons: [], removal: null },
+			],
+			can_return: [],
+		});
+		expect(members()).toEqual(["laptop"]);
+	});
+
+	it("stays out of a change about another device, which names the option", async () => {
+		giveOwner(coordinator, "phone", "person-phone");
+		addTeam(coordinator, {
+			groupId: "group-a",
+			teamId: "team-a",
+			deviceId: "laptop",
+			scopeIds: ["space-a"],
+		});
+		await storeRoster(
+			coordinator,
+			{ groupId: "group-a", teamId: "team-a" },
+			{ people: ["person-phone"] },
+		);
+		mocks.confirm.mockResolvedValue(false);
+		expect(await access("--remove-device", "laptop")).toContain(
+			"Lost this Space before, and stays without access unless you name it with --add-device:\n  Work phone (phone)",
+		);
+	});
 });
 
 it.each([
