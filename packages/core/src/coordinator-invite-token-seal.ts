@@ -107,7 +107,8 @@ interface ImportedKey {
 
 const encoder = new TextEncoder();
 
-function base64UrlEncode(bytes: Uint8Array): string {
+/** Also how other invitation tokens are written. */
+export function base64UrlEncode(bytes: Uint8Array): string {
 	let binary = "";
 	for (const byte of bytes) binary += String.fromCharCode(byte);
 	return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");

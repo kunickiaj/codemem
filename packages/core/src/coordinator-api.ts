@@ -99,6 +99,7 @@ import {
 	SCOPE_MEMBERSHIP_EFFECT_CONFLICT,
 } from "./coordinator-membership-effects.js";
 import { registerCoordinatorPeerRevocationCheckRoute } from "./coordinator-peer-revocation-route.js";
+import { registerCoordinatorPersonInvitationRoutes } from "./coordinator-person-invitation.js";
 import { registerCoordinatorProjectMoveRoutes } from "./coordinator-project-move-route.js";
 import { registerCoordinatorProjectSpaceRoutes } from "./coordinator-project-space-route.js";
 import {
@@ -425,6 +426,39 @@ function registerSpaceRoutes(
 	registerCoordinatorTeamRosterRoutes(app, signed);
 }
 
+function registerCoordinatorAdminAccessRoutes(
+	app: Hono,
+	opts: CreateCoordinatorAppOptions,
+	deps: Parameters<typeof registerOptionalCoordinatorAuth>[2],
+): void {
+	const createStore = opts.storeFactory;
+	const existingStoreAdmin = {
+		...deps,
+		storeFactory: () => createStore({ existingOnly: true }),
+		authorizeAdmin: (secret: string | undefined) => authorizeAdmin(secret, opts.runtime),
+	};
+	registerCoordinatorInviteRevocationRoute(app, existingStoreAdmin);
+	registerCoordinatorTeamMemberRemovalRoutes(app, existingStoreAdmin);
+	registerCoordinatorTeamGroupBindingRoutes(app, existingStoreAdmin);
+	registerCoordinatorInviteTokenRoutes(app, existingStoreAdmin);
+	// Not existing-only: creating an invitation may create the SQLite token key file.
+	registerCoordinatorPersonInvitationRoutes(app, {
+		...existingStoreAdmin,
+		storeFactory: () => createStore(),
+	});
+	registerCoordinatorProjectMoveRoutes(app, {
+		...existingStoreAdmin,
+		sourceAttachmentAck: opts.sourceAttachmentAck,
+		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
+		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
+		authorizeRequest: (store, request) =>
+			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
+	});
+	registerSpaceRoutes(app, opts, existingStoreAdmin);
+	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
+	registerManagedTransferPermissionRoute(app, existingStoreAdmin, opts.managedTransfers);
+}
+
 function registerCoordinatorRuntimeRoutes(
 	app: Hono,
 	opts: CreateCoordinatorAppOptions,
@@ -461,26 +495,7 @@ function registerCoordinatorRuntimeRoutes(
 		storeFactory: () => createStore({ existingOnly: true }),
 		authorizeAdmin: (secret) => authorizeAdmin(secret, opts.runtime),
 	});
-	const existingStoreAdmin = {
-		...deps,
-		storeFactory: () => createStore({ existingOnly: true }),
-		authorizeAdmin: (secret: string | undefined) => authorizeAdmin(secret, opts.runtime),
-	};
-	registerCoordinatorInviteRevocationRoute(app, existingStoreAdmin);
-	registerCoordinatorTeamMemberRemovalRoutes(app, existingStoreAdmin);
-	registerCoordinatorTeamGroupBindingRoutes(app, existingStoreAdmin);
-	registerCoordinatorInviteTokenRoutes(app, existingStoreAdmin);
-	registerCoordinatorProjectMoveRoutes(app, {
-		...existingStoreAdmin,
-		sourceAttachmentAck: opts.sourceAttachmentAck,
-		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
-		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
-		authorizeRequest: (store, request) =>
-			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
-	});
-	registerSpaceRoutes(app, opts, existingStoreAdmin);
-	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
-	registerManagedTransferPermissionRoute(app, existingStoreAdmin, opts.managedTransfers);
+	registerCoordinatorAdminAccessRoutes(app, opts, deps);
 	registerOptionalCoordinatorAuth(app, opts, {
 		...deps,
 		authorizeRequest: (store, request) =>

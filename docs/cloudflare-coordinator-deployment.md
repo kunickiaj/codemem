@@ -701,13 +701,29 @@ The Worker seals with `CODEMEM_INVITE_TOKEN_KEY` and also opens ciphertext of
    SELECT token_key_id, COUNT(*) FROM coordinator_invites
     WHERE token_ciphertext IS NOT NULL AND consumed_at IS NULL AND revoked_at IS NULL
       AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+     GROUP BY token_key_id;
+   ```
+
+   After migration `0068`, also count pending person invitations:
+
+   ```sql
+   SELECT token_key_id, COUNT(*) FROM coordinator_person_invitations
+    WHERE state IN ('invited', 'claimed') AND token_ciphertext IS NOT NULL
+      AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     GROUP BY token_key_id;
    ```
 
-4. Delete `CODEMEM_INVITE_TOKEN_KEY_PREVIOUS` with `wrangler secret delete` once only the new key ID remains.
+   The sealing backfill does not reseal person invitations. To retire their key sooner,
+   cancel the pending invitations that use it and issue new ones as needed.
+
+4. Delete `CODEMEM_INVITE_TOKEN_KEY_PREVIOUS` with `wrangler secret delete` once neither count lists its key ID.
 
 If the current value was never kept, set a new key without a previous one. Open invitations stay acceptable, but
 their links can no longer be copied (`503 invite_token_key_unavailable`). Revoke and re-create those you still need.
+
+Before offering person invitations, verify in each deployment that creating and copying
+a link returns the trusted public HTTPS origin, including when requests reach the Worker
+through a proxy. Use a test invitation and cancel it afterward.
 
 ### Device rebind storage (0038)
 

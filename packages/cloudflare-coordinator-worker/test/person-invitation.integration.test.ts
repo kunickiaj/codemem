@@ -1,0 +1,16 @@
+import { env } from "cloudflare:workers";
+import { it } from "vitest";
+import { checkPersonInvitations } from "../../core/src/coordinator-person-invitation-test-harness.js";
+import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
+
+it("keeps person invitations apart from older invitations in native D1", async () => {
+	const db = env.COORDINATOR_DB;
+	const current = [...crypto.getRandomValues(new Uint8Array(32))]
+		.map((byte) => byte.toString(16).padStart(2, "0"))
+		.join("");
+	await checkPersonInvitations({
+		storeFactory: (inviteTokenKeys = { current }) =>
+			new D1CoordinatorStore(db, { inviteTokenKeys }),
+		query: async (sql) => (await db.prepare(sql).all()).results,
+	});
+});

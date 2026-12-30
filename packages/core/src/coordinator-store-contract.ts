@@ -16,6 +16,7 @@ import type {
 	CoordinatorLegacyTeamCompletionWriteResult,
 } from "./coordinator-legacy-team-completion.js";
 import type { ManagedTransferAuthoritySnapshot } from "./coordinator-managed-transfer-permission.js";
+import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import type {
 	CoordinatorListProjectSpaceChangesInput,
 	CoordinatorProjectSpaceChange,
@@ -585,6 +586,8 @@ export interface CoordinatorStore
 		CoordinatorInviteRevocationStore,
 		Partial<CoordinatorAuthSchemaStore> {
 	close(): Promise<void>;
+	/** Invitations that name a person by email. No other invitation path reads them. */
+	readonly personInvitations?: PersonInvitationOperations;
 	readSourceAttachmentHistory?(
 		groupId: string,
 		sourceScopeId: string,

@@ -275,6 +275,7 @@ import {
 	requirePeerDiscoveryRows,
 } from "./coordinator-peer-discovery.js";
 import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-removal-query.js";
+import { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import {
 	PROJECT_INVITE_IDENTITY_IN_USE,
@@ -2209,6 +2210,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly authAccountProfiles: AuthAccountProfileOperations;
 	private readonly authBrowserTransactions: CoordinatorAuthBrowserTransactions;
 	private readonly inviteTokens: InviteTokenStorage;
+	readonly personInvitations: PersonInvitationOperations;
 
 	/**
 	 * `inviteTokenKeys` are the invitation token keys. Without them the store reads
@@ -2225,9 +2227,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		this.groupAdoption = groupAdoptionOperations(createRawD1AuthLinkBackend(db));
 		this.teamRosters = teamRosterEditOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
+		const tokenKeys = () => inviteTokenKeys ?? inviteTokenKeysFromEnv(globalThis.process?.env);
 		this.inviteTokens = new InviteTokenStorage(
 			createRawD1AuthLinkBackend(db),
-			() => inviteTokenKeys ?? inviteTokenKeysFromEnv(globalThis.process?.env),
+			tokenKeys,
 			tokenDigest,
 		);
 		const ledgerBackend: DeviceRemovalBackend = {
@@ -2243,6 +2246,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				);
 			},
 		};
+		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys);
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend);
