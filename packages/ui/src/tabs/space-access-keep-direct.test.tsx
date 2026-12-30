@@ -27,19 +27,24 @@ const ACCESS = {
 	revision: 3,
 	inventory: "keys-1",
 	devices: [listed(LAPTOP), listed(PHONE)],
-	teams: [{ teamId: "core", name: "Core", shortId: "id-core", selected: false }],
+	teams: [
+		{ teamId: "core", name: "Core", shortId: "id-core", selected: false },
+		{ teamId: "crew", name: "Crew", shortId: "id-crew", selected: false },
+	],
 	people: [],
 };
 interface Edit {
 	keepDirect: string[];
+	teamIds: string[];
 }
+const isKept = (ids: string[]) => (device: { deviceId: string }) => ids.includes(device.deviceId);
 
 let mount: HTMLDivElement;
 let sent: Array<[string, Edit]>;
 let hold: Promise<void> | null;
 
 /** As the server does: the digest stands for the choice, and a kept device isn't replaced. */
-const previewOf = ({ keepDirect }: Edit) => ({
+const previewOf = ({ keepDirect, teamIds }: Edit) => ({
 	revision: 3,
 	digest: `keeps ${keepDirect.join()}`,
 	gains: [],
@@ -49,8 +54,11 @@ const previewOf = ({ keepDirect }: Edit) => ({
 	withoutAccess: [],
 	staysRemoved: [],
 	refusedHere: [],
-	coveredNow: [LAPTOP, PHONE].filter(({ deviceId }) => !keepDirect.includes(deviceId)),
-	stillOnTheirOwn: [LAPTOP, PHONE].filter(({ deviceId }) => keepDirect.includes(deviceId)),
+	coveredNow: [LAPTOP, PHONE].filter(
+		(device) => teamIds.includes("core") && !isKept(keepDirect)(device),
+	),
+	keptDirect: teamIds.includes("core") ? [LAPTOP, PHONE].filter(isKept(keepDirect)) : [],
+	stillOnTheirOwn: teamIds.includes("core") ? [] : [LAPTOP, PHONE],
 	withoutOwnershipRecord: [],
 	addedTeams: [],
 	needsReview: [],
@@ -157,6 +165,17 @@ describe("choosing which devices keep direct access", () => {
 		await settle();
 		expect(checked()).toEqual([true, false]);
 		expect(button("Save access").disabled).toBe(false);
+	});
+
+	it("offers no choice for a device that another Team doesn't cover", async () => {
+		await toggle("Laptop");
+		await click("Back");
+		await toggle("Core");
+		await toggle("Crew");
+		await click("Review changes");
+		expect(sent.at(-1)).toMatchObject(["preview", { teamIds: ["crew"] }]);
+		expect(mount.textContent).not.toContain("Covered by the new Team or person");
+		expect(mount.textContent).toContain("They keep access when their owner leaves a Team.Laptop");
 	});
 
 	it("doesn't keep the direct access of a device that is unselected later", async () => {

@@ -206,6 +206,7 @@ describe("choosing which devices keep direct access", () => {
 		expect(space).toMatchObject({
 			preview: { gains: [], loses: [], unchanged: active },
 			replacedDeviceIds: ["laptop"],
+			keptCoveredDeviceIds: ["phone"],
 			checkedDeviceIds: [],
 		});
 		expect(space.keptOwnEntries).toContainEqual({ deviceId: "phone", hasOwnershipRecord: true });
@@ -216,8 +217,16 @@ describe("choosing which devices keep direct access", () => {
 	it("gives no direct access to a device that has none and is only named to keep it", async () => {
 		giveOwner(coordinator, "tablet", ADA);
 		await wholeTeam();
-		await save({ addTeamIds: [TEAM.teamId], keepOwnDeviceIds: ["tablet"] });
+		const space = await save({ addTeamIds: [TEAM.teamId], keepOwnDeviceIds: ["tablet"] });
+		expect(space.keptCoveredDeviceIds).toEqual([]);
 		expect(entries()).toEqual(["device bob", "device old", "team team-a"]);
+	});
+
+	it("doesn't call a device covered that the new Team doesn't cover", async () => {
+		await wholeTeam();
+		const space = await save({ addTeamIds: [TEAM.teamId], keepOwnDeviceIds: ["bob"] });
+		expect(space.keptCoveredDeviceIds).toEqual([]);
+		expect(space.keptOwnEntries).toContainEqual({ deviceId: "bob", hasOwnershipRecord: true });
 	});
 
 	it("refuses to keep and take out the direct access of one device", async () => {

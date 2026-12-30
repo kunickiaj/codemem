@@ -603,7 +603,8 @@ describe("choosing which devices keep direct access", () => {
 		expect(shared.preview).toMatchObject({
 			gains: [{ name: "Phone" }],
 			coveredNow: [],
-			stillOnTheirOwn: [{ deviceId, name: "Laptop" }],
+			keptDirect: [{ deviceId, name: "Laptop" }],
+			stillOnTheirOwn: [],
 		});
 		expect(await saveNow(shared)).toBe(200);
 		expect(access()).toEqual([deviceId, phone.deviceId].sort());

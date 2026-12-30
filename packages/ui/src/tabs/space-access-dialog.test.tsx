@@ -44,6 +44,7 @@ const PREVIEW = {
 	staysRemoved: [],
 	refusedHere: [],
 	coveredNow: [],
+	keptDirect: [],
 	stillOnTheirOwn: [],
 	withoutOwnershipRecord: [],
 	addedTeams: [],

@@ -97,8 +97,10 @@ export interface SpaceAccessPreview {
 	refusedHere: DeviceLabel[];
 	/** No longer listed on their own, because a new Team or person covers them. */
 	coveredNow: IdentifiedDevice[];
-	/** Listed on their own next to a new Team or person. */
-	stillOnTheirOwn: IdentifiedDevice[];
+	/** Covered as well, and chosen to keep their direct access. */
+	keptDirect: IdentifiedDevice[];
+	/** The others that are listed on their own next to a new Team or person. */
+	stillOnTheirOwn: DeviceLabel[];
 	/** The same, and no Team or person can cover them yet. */
 	withoutOwnershipRecord: DeviceLabel[];
 	addedTeams: AddedTeam[];
@@ -191,9 +193,10 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 			value.withoutAccess,
 			value.staysRemoved,
 			value.refusedHere,
+			value.stillOnTheirOwn,
 			value.withoutOwnershipRecord,
 		].every(isLabels) &&
-		[value.coveredNow, value.stillOnTheirOwn].every(isDevices)
+		[value.coveredNow, value.keptDirect].every(isDevices)
 	);
 }
 

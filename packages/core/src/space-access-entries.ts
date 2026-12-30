@@ -79,6 +79,8 @@ export interface PlannedEntries {
 	readonly newDeviceIds: readonly string[];
 	/** Devices whose own entry a new Team or person replaces. */
 	readonly replacedDeviceIds: readonly string[];
+	/** Covered as well, but `keepOwnDeviceIds` keeps their own entry. */
+	readonly keptCoveredDeviceIds: readonly string[];
 	/** The stored entries already are the new ones. */
 	readonly isUnchanged: boolean;
 }
@@ -194,10 +196,11 @@ export function planEntries(
 	const added = newDeviceEntries(view, change);
 	const named = new Set([...change.addDeviceIds, ...(change.keepOwnDeviceIds ?? [])]);
 	const taken = new Set([...change.removeDeviceIds, ...added.map(({ deviceId }) => deviceId)]);
-	const replacedDeviceIds = view.entries
+	const coveredEntries = view.entries
 		.filter(isDevice)
 		.map(({ deviceId }) => deviceId)
-		.filter((id) => covered.has(id) && !named.has(id) && !taken.has(id));
+		.filter((id) => covered.has(id) && !taken.has(id));
+	const replacedDeviceIds = coveredEntries.filter((id) => !named.has(id));
 	const goneDevices = new Set([...taken, ...replacedDeviceIds]);
 	const people = addedPeople(change);
 	const gonePeople = new Set([...removedPeople(change), ...people].map(entryKey));
@@ -210,6 +213,7 @@ export function planEntries(
 		edit: { groupId, scopeId, revision, entries },
 		newDeviceIds: added.map(({ deviceId }) => deviceId),
 		replacedDeviceIds,
+		keptCoveredDeviceIds: coveredEntries.filter((id) => change.keepOwnDeviceIds?.includes(id)),
 		isUnchanged: hasSameEntries(entries, view.entries),
 	};
 }

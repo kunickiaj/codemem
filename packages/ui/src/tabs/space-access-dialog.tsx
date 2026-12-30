@@ -504,15 +504,10 @@ function TeamPeople({ team }: { team: AddedTeam }) {
 	);
 }
 
-const isKept =
-	({ keepDirect }: Review) =>
-	({ deviceId }: { deviceId: string }) =>
-		keepDirect.has(deviceId);
-
 /** The devices that a new Team or person covers, and whether each one keeps direct access. */
 function CoveredDevices({ step, flow }: { step: Review; flow: Flow }) {
 	const { keepDirect, preview } = step;
-	const devices = [...preview.coveredNow, ...preview.stillOnTheirOwn.filter(isKept(step))].sort(
+	const devices = [...preview.coveredNow, ...preview.keptDirect].sort(
 		(a, b) => a.name.localeCompare(b.name) || a.shortId.localeCompare(b.shortId),
 	);
 	if (devices.length === 0) return null;
@@ -545,7 +540,6 @@ function CoveredDevices({ step, flow }: { step: Review; flow: Flow }) {
 /** What a new Team or person changes about the devices that are listed on their own. */
 function SharingChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const { preview } = step;
-	const alsoSelected = preview.stillOnTheirOwn.filter((device) => !isKept(step)(device));
 	return (
 		<>
 			{preview.addedTeams.map((team) => (
@@ -553,7 +547,7 @@ function SharingChanges({ step, flow }: { step: Review; flow: Flow }) {
 			))}
 			<CoveredDevices flow={flow} step={step} />
 			<Names
-				devices={alsoSelected}
+				devices={preview.stillOnTheirOwn}
 				note="They keep access when their owner leaves a Team."
 				title="Keep direct access"
 			/>

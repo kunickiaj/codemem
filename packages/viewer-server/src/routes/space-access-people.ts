@@ -116,7 +116,13 @@ export async function readSubjects(
 /** What a preview says about new Teams and people, for the page to show. */
 export function describeSharing(
 	store: MemoryStore,
-	{ replacedDeviceIds, keptOwnEntries, addedTeams, needsReview }: SpaceAccessReview,
+	{
+		replacedDeviceIds,
+		keptCoveredDeviceIds,
+		keptOwnEntries,
+		addedTeams,
+		needsReview,
+	}: SpaceAccessReview,
 	device: (deviceId: string) => NamedSubject,
 ) {
 	const ids = addedTeams.flatMap(({ teamId, identityIds }) => [teamId, ...identityIds]);
@@ -125,10 +131,13 @@ export function describeSharing(
 	const kept = (hasRecord: boolean) =>
 		keptOwnEntries
 			.filter((row) => row.hasOwnershipRecord === hasRecord)
-			.map(({ deviceId }) => withId(deviceId));
+			.filter(({ deviceId }) => !keptCoveredDeviceIds.includes(deviceId))
+			.map(({ deviceId }) => device(deviceId));
 	return {
 		/** No longer listed on their own, because a new Team or person covers them. */
 		coveredNow: replacedDeviceIds.map(withId),
+		/** Covered as well, and chosen to keep their direct access. */
+		keptDirect: keptCoveredDeviceIds.map(withId),
 		stillOnTheirOwn: kept(true),
 		/** No Team or person can cover these until their owner signs in on them. */
 		withoutOwnershipRecord: kept(false),
