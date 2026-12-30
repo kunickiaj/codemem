@@ -263,6 +263,53 @@ For a database originally created from `schema.sql` or an exported install, foll
 [the baseline procedure](#baseline-a-d1-database-whose-schema-came-from-outside-the-migrations) before applying
 migrations; do not replay from `0001` or reset the database to make the migration bookkeeping match.
 
+### Restore a backup
+
+A restore erases every access decision made after the backup. A device that was blocked, removed from a group,
+refused for good, or taken out of a Space or Team since then has access again. Nothing on the coordinator shows that
+afterwards, so write the later decisions down first, and enter them again before any other device reaches the
+coordinator.
+
+1. Tell every admin to change no access until step 6 is done.
+2. [Back up](#back-up-the-database) the current database too. Compare it with the backup that you want to restore, and
+   list what was decided since: blocks, devices removed from a group, people removed from a Team, devices excluded from
+   a Team or refused for good, and devices taken out of a Space. When the current database can't be trusted or read,
+   use other records, such as the admins' notes.
+3. Make the coordinator unreachable for other devices.
+   - On Cloudflare, take out the Worker's routes and set `workers_dev = false` and `preview_urls = false`, then deploy.
+     Check from another network that its address no longer answers.
+   - A self-hosted coordinator: stop it, and stop the tunnel or proxy in front of it.
+4. Restore the database.
+   - On Cloudflare, `wrangler d1 time-travel restore codemem-coordinator --timestamp=<time>` overwrites the database in
+     place. It reaches back 30 days on the paid plan and 7 days on the free plan. It prints a bookmark that undoes the
+     restore. Keep it.
+   - A self-hosted coordinator: put the copy in place of the database file, and remove the old file's `-wal` and `-shm`
+     files.
+5. Enter the later decisions again, from an admin device that is the only one to reach the coordinator. On Cloudflare,
+   run the Worker with `wrangler dev` from a copy of its config whose D1 binding has `remote = true`. It
+   needs the Worker's secrets in a `.dev.vars` file that only you can read. Delete that file afterwards. Start a
+   self-hosted coordinator with `--coordinator-host 127.0.0.1`. Set `CODEMEM_SYNC_COORDINATOR_URL` to the local address
+   for the admin commands.
+
+   | Decision | Command |
+   |---|---|
+   | Block | `codemem coordinator device revoke <group> <device>` |
+   | Removal from a group | On the coordinator's own machine, `codemem coordinator device remove <group> <device>`. For a Worker, **Remove device** in the Viewer |
+   | Person removed from a Team | `codemem coordinator team remove-person <team> <person>` |
+   | Device excluded from a Team | `codemem coordinator team exclude <team> <device>` |
+   | Device taken out of a Space | `codemem coordinator domain access <group> <space> --remove-device <device>` |
+
+   No command enters a permanent refusal again. Take that device out of the Space, or exclude it from the Team. Do the
+   same with every device whose status you aren't sure about.
+6. Read who has access with `codemem coordinator domain access <group> <space>` for each Space, and compare it with your
+   list. Only then make the coordinator reachable again.
+7. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
+   the device that it's about out of the Space. To add it back is a separate decision, see
+   [Add a device back](contracts/coordinator-group-access.md#add-a-device-back).
+
+Tests restore a SQLite coordinator and enter a block, a removal and a refusal again. The Cloudflare steps haven't been
+rehearsed on a hosted database.
+
 ### Team member removals (0052)
 
 Migration `0052_add_team_member_removals.sql` only creates new objects: one empty table, two indexes and two

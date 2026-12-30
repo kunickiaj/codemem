@@ -25,16 +25,15 @@ import type {
 	SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
 import type { EndingReason } from "./coordinator-space-endings.js";
-import type { GiveBackRefusal } from "./coordinator-space-give-back.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
 export const SPACE_AUDIENCE_PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
 
 type Operations = NonNullable<CoordinatorStore["spaceAudiences"]>;
 
-/** An audience save has to name the reviewed Projects. */
+/** An audience save has to name the reviewed Projects, and the devices that it adds back. */
 const UPDATE_REQUIRED = { kind: "refused", reason: "codemem_update_required" } as const;
-type Refusal = AudienceCommitRefusal | GiveBackRefusal | typeof UPDATE_REQUIRED;
+type Refusal = AudienceCommitRefusal | typeof UPDATE_REQUIRED;
 
 const REFUSAL_STATUS = {
 	audience_invalid: 400,
@@ -130,7 +129,7 @@ const audienceJson = (audience: SpaceAudience) => ({
 });
 
 /** What a Team decided when it ended a device's access. */
-export const endingReasonsJson = (reasons: readonly EndingReason[]) =>
+const endingReasonsJson = (reasons: readonly EndingReason[]) =>
 	reasons.map(({ teamId, reason }) => ({ team_id: teamId, problem: reason }));
 
 const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
@@ -166,15 +165,15 @@ const teamJson = ({ teamId, roster }: NamedTeam) => ({
 	},
 });
 
-export type SpaceAnswer = Refusal | { kind: "answer"; json: Fields };
-export interface SpaceCall {
+type SpaceAnswer = Refusal | { kind: "answer"; json: Fields };
+interface SpaceCall {
 	readonly operations: Operations;
 	readonly target: SpaceTarget;
 	readonly caller: CoordinatorEnrollment;
 	readonly body: Fields;
 }
 
-export const INVALID = { kind: "refused", reason: "audience_invalid" } as const;
+const INVALID = { kind: "refused", reason: "audience_invalid" } as const;
 const UNAVAILABLE = { kind: "refused", reason: "audience_unavailable" } as const;
 
 async function read({ operations, target }: SpaceCall): Promise<SpaceAnswer> {
@@ -219,6 +218,9 @@ async function commit({ body, target }: SpaceCall): Promise<SpaceAnswer> {
 	return wellFormed ? UPDATE_REQUIRED : INVALID;
 }
 
+/** How codemem 0.55.0 gave a Space back. An edit does that now, so this writes nothing. */
+const giveBack = async (): Promise<SpaceAnswer> => UPDATE_REQUIRED;
+
 /** Writes only while the Space's Project records are the reviewed ones. */
 async function commitWithProjects({
 	operations,
@@ -246,7 +248,7 @@ function respond(c: Context, answer: SpaceAnswer): Response {
 	return c.json({ error: reason, ...detail }, REFUSAL_STATUS[reason]);
 }
 
-export const serveSpaceRoute = (
+const serveSpaceRoute = (
 	c: Context,
 	deps: CoordinatorSignedRouteDeps,
 	answer: (call: SpaceCall) => Promise<SpaceAnswer>,
@@ -270,6 +272,8 @@ export function registerCoordinatorSpaceAudienceRoutes(
 	app.get(SPACE_AUDIENCE_PATH, (c) => serveSpaceRoute(c, deps, read));
 	app.post(`${SPACE_AUDIENCE_PATH}/preview`, (c) => serveSpaceRoute(c, deps, preview));
 	app.post(SPACE_AUDIENCE_PATH, (c) => serveSpaceRoute(c, deps, commit));
+	app.post(`${SPACE_AUDIENCE_PATH}/give-back/preview`, (c) => serveSpaceRoute(c, deps, giveBack));
+	app.post(`${SPACE_AUDIENCE_PATH}/give-back`, (c) => serveSpaceRoute(c, deps, giveBack));
 	// Its own path, so a coordinator without the check answers 404 instead of writing without it.
 	app.post(`${SPACE_AUDIENCE_PATH}/reviewed-projects`, (c) =>
 		serveSpaceRoute(c, deps, commitWithProjects),

@@ -364,6 +364,12 @@ The coordinator stores:
 All data lives in a single SQLite database. The coordinator does **not** store or relay memory payloads — direct
 peer-to-peer sync remains the data path.
 
+## Restore a backup
+
+A restore erases later blocks, removals and refusals, and gives those devices access again. Follow
+[Restore a backup](cloudflare-coordinator-deployment.md#restore-a-backup), which also has the steps for a self-hosted
+coordinator.
+
 ## Troubleshooting
 
 **Coordinator not reachable**: verify the `--coordinator-host` binding. Use `0.0.0.0` to listen on all interfaces. Check firewall
