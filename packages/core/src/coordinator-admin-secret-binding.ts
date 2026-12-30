@@ -224,7 +224,8 @@ export function recordAdminSecretAddressAtStart(): void {
 /** The records with the current secrets added for the address that is about to be replaced. */
 function recordsBeforeChange(config: Config): unknown {
 	const bindings = bindingsIn(config);
-	const previous = chosenAddresses(config).chosen.at(-1);
+	// The address in use: the environment's comes before the saved one, which it overrides.
+	const previous = chosenAddresses(config).chosen[0];
 	if (!bindings || !previous) return config[ADMIN_SECRET_BINDINGS_KEY];
 	const added = heldSecrets(config)
 		.filter((secret) => !bindingFor(bindings, secret))

@@ -163,6 +163,17 @@ describe("a secret with a record", () => {
 		expect(sent()).toEqual([`${HOME}/v1/admin/groups`]);
 	});
 
+	it("is recorded for the environment's address when that overrides the saved one", async () => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", OTHER);
+
+		setAddress(OTHER);
+		await send(OTHER);
+
+		expect(sent()).toEqual([`${OTHER}/v1/admin/groups`]);
+	});
+
 	it("is recorded when a service starts, before anything changes the address", async () => {
 		save({ sync_coordinator_url: HOME });
 		serviceHasSecret();

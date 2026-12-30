@@ -647,6 +647,14 @@ test("CLI default-No and JSON previews never review an owner or issue a transpor
 	assert.deepEqual(await deviceOwnedSnapshot(f), before);
 });
 
+/** The first admin request records the secret's address. Nothing else in the config may change. */
+async function assertOnlySecretAddressRecorded(configPath, before) {
+	const { sync_coordinator_admin_secret_bindings: records, ...rest } =
+		JSON.parse(await readFile(configPath, "utf8"));
+	assert.deepEqual(rest, JSON.parse(before));
+	assert.deepEqual(records.map(record => record.url), [rest.sync_coordinator_url]);
+}
+
 test("CLI confirmed local-owner review hands its exact stored reference to explicit transport grant", async t => {
 	// Arrange: A's real local Identity/key/history; no injected review Identity or authority.
 	const f = await bootstrapCliFixture(t);
@@ -702,7 +710,7 @@ test("CLI confirmed local-owner review hands its exact stored reference to expli
 	assert.deepEqual(after.keys, before.keys);
 	assert.deepEqual(after.remote[0], before.remote[0]);
 	assert.deepEqual(after.remote.slice(3), before.remote.slice(3));
-	assert.equal(await readFile(f.configPath, "utf8"), configBefore);
+	await assertOnlySecretAddressRecorded(f.configPath, configBefore);
 	for (const table of ["policy_team_memberships", "project_recipients", "scope_memberships"])
 		assert.equal(f.a.store.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0);
 	// Underlying maintained runtime coverage, not link-account/enroll-owner CLI coverage.
@@ -729,7 +737,7 @@ test("CLI confirmed local-owner review hands its exact stored reference to expli
 	for (const table of ["policy_team_memberships", "project_recipients", "scope_memberships"])
 		assert.equal(f.b.store.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0);
 	assert.deepEqual((await deviceOwnedSnapshot(f)).local, before.local);
-	assert.equal(await readFile(f.configPath, "utf8"), configBefore);
+	await assertOnlySecretAddressRecorded(f.configPath, configBefore);
 	assert.ok(!f.h.promptControl.messages.some(({ message }) =>
 		message.includes("synthetic-bootstrap-secret") || message.includes(f.a.key.publicKey)));
 });
