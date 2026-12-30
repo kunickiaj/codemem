@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **`codemem update check` tells you when a stable release is newer than your prerelease,** and shows the command to switch to it. Before, it called an old beta up to date as long as no newer beta existed. The Viewer's **Health** page shows it too. `codemem update install` and automatic updates still stay on the installed channel.
+
 ## [0.55.2] - 2026-12-30
 
 With this release an admin can give a device a Space again after it lost access, and can add people they already know to a Team or Space without an invitation. Most of it applies to groups whose coordinator manages access.

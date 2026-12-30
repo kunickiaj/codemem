@@ -57,6 +57,16 @@ const currentStatus = {
 	recommended_action: "No action required; codemem is up to date.",
 } as const;
 
+const newerStableStatus = {
+	...currentStatus,
+	current_version: "0.50.0-beta.6",
+	channel: "beta",
+	latest_version: "0.50.0-beta.6",
+	recommended_action: "No action required; codemem is on the latest beta release.",
+	newer_stable_version: "0.55.1",
+	newer_stable_action: "npm install -g codemem@0.55.1",
+} as const;
+
 const miseStatus = {
 	...availableStatus,
 	install_kind: "mise",
@@ -506,6 +516,27 @@ describe("update check command", () => {
 	});
 });
 
+describe("update check for an old prerelease", () => {
+	it.each([
+		{ tag: "present", latestVersion: "0.50.0-beta.6", error: null },
+		{ tag: "removed", latestVersion: null, error: "registry request failed with status 404" },
+	])("points a prerelease at a newer stable release with its tag $tag", async (registry) => {
+		getUpdateStatus.mockResolvedValue({
+			...newerStableStatus,
+			latest_version: registry.latestVersion,
+			error: registry.error,
+		});
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await parseUpdateCommand(["check"]);
+
+		expect(log.mock.calls.flat().join("\n")).toBe(
+			"A newer stable release is available: 0.50.0-beta.6 → 0.55.1. npm install -g codemem@0.55.1",
+		);
+		expect(process.exitCode).toBeUndefined();
+	});
+});
+
 describe("update install command", () => {
 	it("refuses before spawning when release status is not eligible", async () => {
 		getUpdateStatus.mockResolvedValue(availableStatus);
@@ -514,6 +545,19 @@ describe("update install command", () => {
 		await parseUpdateCommand(["install"]);
 
 		expect(getUpdateStatus).toHaveBeenCalledWith(expect.objectContaining({ refresh: true }));
+		expect(spawn).not.toHaveBeenCalled();
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("stays on the prerelease channel and says how to switch to stable", async () => {
+		getUpdateStatus.mockResolvedValue(newerStableStatus);
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await parseUpdateCommand(["install"]);
+
+		expect(error.mock.calls.flat().join("\n")).toBe(
+			"codemem update install stays on the beta channel. To switch to stable 0.55.1: npm install -g codemem@0.55.1",
+		);
 		expect(spawn).not.toHaveBeenCalled();
 		expect(process.exitCode).toBe(1);
 	});

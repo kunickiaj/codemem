@@ -19,6 +19,8 @@ export function unavailableUpdateStatus(error: unknown): UpdateStatus {
 		install_kind: "unknown",
 		auto_update_eligible: false,
 		recommended_action: "Check network access and try again.",
+		newer_stable_version: null,
+		newer_stable_action: null,
 		error: error instanceof Error ? error.message : "Update status request failed.",
 	};
 }

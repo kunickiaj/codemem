@@ -350,6 +350,9 @@ codemem update check --refresh
 codemem update check --json
 ```
 
+- If you're on a prerelease and a newer stable version is out, the check says so and shows the command
+  to switch to it. This still works after the prerelease's npm tag has been removed.
+  `codemem update install` and automatic updates stay on the installed channel.
 - Results are cached locally for six hours; `--refresh` bypasses a fresh cache.
 - `--json` prints one channel-aware status object and uses a non-zero exit code when no validated fresh
   or stale status is available.

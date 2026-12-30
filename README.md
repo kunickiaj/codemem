@@ -497,7 +497,8 @@ for configuration diagnostics. Use `maintenance status` for background jobs and
 
 `codemem update check` is read-only: it derives `alpha`, `beta`, `rc`, or `latest` from the
 installed version and reports the latest validated release on that same channel with
-installation-specific guidance. Results are cached for six hours;
+installation-specific guidance. If you're on a prerelease and a newer stable version is out, it tells
+you how to switch to it. Results are cached for six hours;
 pass `--refresh` to force a registry request or `--json` for one channel-aware status object.
 The Viewer Health page reads the same status from `/api/update-status`. The OpenCode plugin
 checks it after startup and shows at most one best-effort notification for each newly discovered
