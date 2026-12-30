@@ -1,107 +1,43 @@
-import { Chip } from "../components/primitives/chip";
 import type {
 	JoiningDevice,
 	PersonToAdd,
 	TeamAccessPreview,
 	TeamChoice,
 } from "../lib/api/team-access";
+import { AddPeoplePicker } from "./add-people-picker";
 import type { ManagedTeamState } from "./managed-team-devices";
 
 /* Adding a person to a Team in an adopted group: choosing them, and what joining gives. */
 
-/** Two people can have the same name, and only their IDs tell them apart. */
-const sharedNames = (people: readonly PersonToAdd[]) =>
-	new Set(
-		people.map(({ name }) => name).filter((name, index, names) => names.indexOf(name) !== index),
-	);
-
-/** Why a listed person has no button. */
 const CANT_ADD = {
-	removed: {
-		chip: "Removed",
-		why: "Removed from this Team. You can't add them again.",
-	},
-	not_signed_in: {
-		chip: "Sign-in required",
-		why: "You can add them once they sign in on one of their devices.",
-	},
+	removed:
+		"Permanently removed from this Team. They can rejoin as a new person with a new invitation.",
+	not_signed_in: "You can add them once they sign in on one of their devices.",
 } as const;
-
-function PersonRow({
-	person,
-	showId,
-	state,
-}: {
-	person: PersonToAdd;
-	showId: boolean;
-	state: ManagedTeamState;
-}) {
-	const { identityId, name } = person;
-	const cant = person.state === "can_add" ? null : CANT_ADD[person.state];
-	return (
-		<li className="recipient-policy-team-device">
-			<div className="recipient-policy-team-device-summary">
-				<div className="recipient-policy-team-device-name">
-					<strong>{name}</strong>
-					{showId ? <code className="small">{identityId}</code> : null}
-					{cant ? <span className="small">{cant.why}</span> : null}
-				</div>
-				{cant ? (
-					<Chip tone="badge-offline" variant="badge">
-						{cant.chip}
-					</Chip>
-				) : (
-					<button
-						aria-label={`Add ${name}`}
-						className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
-						disabled={state.busy}
-						onClick={() => void state.propose([], identityId)}
-						type="button"
-					>
-						Add
-					</button>
-				)}
-			</div>
-		</li>
-	);
-}
 
 export function PeoplePicker({
 	people,
 	state,
+	onBack,
+	onInvite,
 }: {
 	people: readonly PersonToAdd[];
 	state: ManagedTeamState;
+	onBack: () => void;
+	onInvite?: () => void;
 }) {
-	const shared = sharedNames(people);
 	return (
-		<div className="team-access-review">
-			<h3>Add person</h3>
-			{people.length === 0 ? (
-				<p>Everyone known to this device is already in the Team.</p>
-			) : (
-				<ul className="recipient-policy-team-devices">
-					{people.map((person) => (
-						<PersonRow
-							key={person.identityId}
-							person={person}
-							showId={shared.has(person.name)}
-							state={state}
-						/>
-					))}
-				</ul>
-			)}
-			<div className="recipient-policy-team-device-confirm">
-				<button
-					className="settings-button"
-					disabled={state.busy}
-					onClick={() => state.setAdding(false)}
-					type="button"
-				>
-					Back
-				</button>
-			</div>
-		</div>
+		<AddPeoplePicker
+			busy={state.busy}
+			emptyNote="People already in this Team aren't listed."
+			onBack={onBack}
+			onInvite={onInvite}
+			onPick={(identityId) => void state.propose([], identityId)}
+			people={people.map((person) => ({
+				...person,
+				unavailable: person.state === "can_add" ? undefined : CANT_ADD[person.state],
+			}))}
+		/>
 	);
 }
 
@@ -156,7 +92,10 @@ export function JoiningPerson({ person, takesReviewedOnly, ...rest }: JoiningPro
 	const waits = person.devices.some((device) => device.state === "waiting");
 	return (
 		<section>
-			<p>Removing {person.name} from this Team is permanent. You can't add them again.</p>
+			<p>
+				Removing {person.name} from this Team is permanent. They can rejoin as a new person with a
+				new invitation.
+			</p>
 			<h4>{person.name}'s devices</h4>
 			{person.devices.length === 0 ? <p>No enrolled devices.</p> : null}
 			{person.devices.map((device) => (
