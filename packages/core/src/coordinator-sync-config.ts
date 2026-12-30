@@ -103,7 +103,7 @@ export function readRelayClientSettings(config?: ConfigRecord): RelayClientSetti
 }
 
 /** The groups that these config values name. The list wins over the single group. */
-export function coordinatorGroupsIn(raw: ConfigRecord): string[] {
+function coordinatorGroupsIn(raw: ConfigRecord): string[] {
 	const groups = parseStringList(raw.sync_coordinator_groups);
 	const single = clean(raw.sync_coordinator_group);
 	return groups.length === 0 && single ? [single] : groups;

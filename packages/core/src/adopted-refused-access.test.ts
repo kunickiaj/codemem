@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -10,6 +10,7 @@ import {
 	refreshRefusedAccess,
 	refusedAccessSummary,
 } from "./adopted-refused-access-report.js";
+import { recordAdminSecretAddressAtStart } from "./coordinator-admin-secret-binding.js";
 import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import { putRecipientPolicyDenyOverlay } from "./recipient-policy-reconciliation.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
@@ -425,16 +426,45 @@ describe("the kept check", () => {
 		);
 	});
 
-	it("takes the admin secret from the config file only", async () => {
+	it("uses an admin secret that is only in the environment", async () => {
 		const asked = coordinator();
+		const path = join(directory, "config.json");
+		writeFileSync(path, JSON.stringify(withoutSecret));
+		vi.stubEnv("CODEMEM_CONFIG", path);
 		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "from-the-environment");
 
-		expect(await checkAndKeepRefusedAccess(source(withoutSecret))).toEqual({
-			state: "no_admin_secret",
+		expect(readRefusedAccessReport(source(withoutSecret))).toEqual({ state: "not_checked" });
+		expect(await checkAndKeepRefusedAccess(source(withoutSecret))).toMatchObject({
+			state: "checked",
+			entries: [{ deviceId: "device-b" }],
 		});
-		expect(asked).not.toHaveBeenCalled();
+		const headers = asked.mock.calls.map(([, init]) => new Headers(init?.headers));
+		expect(new Set(headers.map((each) => each.get("X-Codemem-Coordinator-Admin")))).toEqual(
+			new Set(["from-the-environment"]),
+		);
 		vi.unstubAllEnvs();
 	});
+
+	it.each([
+		["2026-12-28T12:29:59.000Z", "checked"],
+		["2026-12-28T12:30:00.000Z", "no_admin_secret"],
+		["2026-12-28T11:59:00.000Z", "no_admin_secret"],
+	])(
+		"without a secret, shows the service's check only while it's recent: %s",
+		async (time, state) => {
+			const asked = coordinator();
+			expect(await checkAndKeepRefusedAccess(source(withoutSecret))).toEqual({
+				state: "no_admin_secret",
+			});
+			await checkAndKeepRefusedAccess(source());
+			asked.mockClear();
+
+			expect(await checkAndKeepRefusedAccess(source(withoutSecret, at(time)))).toMatchObject({
+				state,
+			});
+			expect(asked).not.toHaveBeenCalled();
+		},
+	);
 
 	it("is left alone by the service until it's 15 minutes old or ahead of the clock", async () => {
 		const asked = coordinator();
@@ -458,19 +488,26 @@ describe("the kept check", () => {
 		expect(readRefusedAccessReport(source())).toMatchObject({ checkedAt: LATER });
 	});
 
-	it("uses the file's coordinator only, and shows nothing that another one was asked", async () => {
+	it("doesn't send a secret to an address that it isn't recorded for, or show another one's check", async () => {
+		const path = join(directory, "config.json");
+		writeFileSync(path, JSON.stringify(saved));
+		vi.stubEnv("CODEMEM_CONFIG", path);
+		recordAdminSecretAddressAtStart();
+		const other = { coordinatorUrl: "https://other.invalid", groupId: GROUP_ID };
+		rememberAdoptedCoordinatorGroup(db, other);
 		const asked = coordinator();
-		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://other.invalid");
-		const moved = { ...saved, sync_coordinator_url: "https://other.invalid" };
-		rememberAdoptedCoordinatorGroup(db, {
-			coordinatorUrl: moved.sync_coordinator_url,
-			groupId: GROUP_ID,
+		await checkAndKeepRefusedAccess(source());
+		expect(asked).toHaveBeenCalled();
+		asked.mockClear();
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", other.coordinatorUrl);
+
+		expect(readRefusedAccessReport(source())).toEqual({ state: "not_checked" });
+		expect(await checkAndKeepRefusedAccess(source())).toMatchObject({
+			entries: [],
+			uncheckedGroups: [GROUP_ID],
 		});
 
-		await checkAndKeepRefusedAccess(source());
-
-		expect(asked.mock.calls.filter(([url]) => String(url).includes("other.invalid"))).toEqual([]);
-		expect(readRefusedAccessReport(source(moved))).toEqual({ state: "not_checked" });
+		expect(asked).not.toHaveBeenCalled();
 		vi.unstubAllEnvs();
 	});
 });

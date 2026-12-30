@@ -1,0 +1,79 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MemoryStore, readCodememConfigFile } from "@codemem/core";
+import * as server from "@codemem/server";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	type AdoptedCoordinator,
+	adoptedCoordinator,
+} from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { linkTeamToCoordinatorGroup } from "../../../core/src/team-member-removal-test-fixtures.js";
+import {
+	createServeCoordinatorMaintenanceDependencies,
+	runServeCoordinatorMaintenance,
+} from "./serve.js";
+
+const GROUP = "group-a";
+const SECRET = "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET";
+let directory: string;
+let coordinator: AdoptedCoordinator;
+let store: MemoryStore;
+
+const save = (config: object) =>
+	writeFileSync(join(directory, "config.json"), JSON.stringify({ sync_enabled: true, ...config }));
+
+/** An admin device with Teams in a group that somebody adopted from another device. */
+beforeEach(async () => {
+	directory = mkdtempSync(join(tmpdir(), "adoption-environment-secret-"));
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
+	coordinator = await adoptedCoordinator({
+		directory,
+		groupId: GROUP,
+		deviceIds: ["phone"],
+		spaces: { "space-a": ["phone"] },
+	});
+	const { device, remoteUrl } = coordinator.target;
+	vi.stubEnv("CODEMEM_KEYS_DIR", device.keysDir);
+	save({ sync_coordinator_url: remoteUrl, sync_coordinator_group: GROUP });
+	store = new MemoryStore(device.dbPath);
+	for (const candidateId of ["team-a", "team-b"])
+		linkTeamToCoordinatorGroup(store.db, { candidateId, coordinatorId: remoteUrl, groupId: GROUP });
+});
+afterEach(() => {
+	store.close();
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+const turn = () =>
+	runServeCoordinatorMaintenance(store, createServeCoordinatorMaintenanceDependencies(server));
+const adopted = () =>
+	store.db.prepare("SELECT group_id FROM adopted_coordinator_groups").pluck().all();
+
+it("records an adoption on the first turn with the admin secret only in the environment", async () => {
+	vi.stubEnv(SECRET, coordinator.target.adminSecret);
+
+	await turn();
+
+	expect(adopted()).toEqual([GROUP]);
+});
+
+it("doesn't send the environment's secret to an address that it doesn't belong to", async () => {
+	vi.stubEnv(SECRET, coordinator.target.adminSecret);
+	await turn();
+	coordinator.fetch.mockClear();
+	const { sync_coordinator_admin_secret_bindings } = readCodememConfigFile();
+	save({
+		sync_coordinator_url: "https://other.invalid",
+		sync_coordinator_group: GROUP,
+		sync_coordinator_admin_secret_bindings,
+	});
+
+	await turn().catch(() => null);
+
+	expect(coordinator.fetch).not.toHaveBeenCalled();
+});

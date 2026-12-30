@@ -239,11 +239,13 @@ access. No command is shown when an ID holds anything but letters, digits and `_
 doesn't start with a letter or digit.
 
 Only the coordinator admin secret can list the members of a Space that the device isn't in, so the
-check runs only where `sync_coordinator_admin_secret` is saved in the config file. It doesn't read
-the secret from the environment. To read who a Space lists, the check also signs with this device's
-key. On a device without the secret, `codemem sync doctor` says that nothing
-was checked. Apart from the devices of removed people, the list covers only what this device's own
-records show, so another admin device can list something else.
+check runs only where the device has it: `sync_coordinator_admin_secret` in the config file, or
+`CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. It uses the coordinator address that sync uses, and the
+secret goes only to the address it's recorded for. To read who a Space lists, the check also signs
+with this device's key. A secret that is set only for the service isn't seen by a command in another
+shell. `codemem sync doctor` then shows the service's last check if it's less than 30 minutes old,
+and otherwise says that nothing was checked. Apart from the devices of removed people, the list
+covers only what this device's own records show, so another admin device can list something else.
 
 A device that is off, or that was given access after a removal was saved, isn't listed for that
 removal. For a removal from a Project, the two times come from different clocks, so check before

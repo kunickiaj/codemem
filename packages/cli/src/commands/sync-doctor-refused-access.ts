@@ -21,7 +21,7 @@ export async function readRefusedAccess(
 }
 
 const NO_SECRET =
-	"codemem didn't check whether removed or excluded devices still have access, because the coordinator admin secret isn't saved in this device's config.";
+	"codemem didn't check whether removed or excluded devices still have access, because it found no coordinator admin secret in the config or in CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET.";
 
 export function printRefusedAccess(
 	report: RefusedAccessReport,

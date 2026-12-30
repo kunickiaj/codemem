@@ -798,7 +798,7 @@ export interface ServeCoordinatorMaintenanceResult {
 
 type ServeCoordinatorMaintenanceDependencies = Parameters<typeof runServeCoordinatorMaintenance>[1];
 
-function createServeCoordinatorMaintenanceDependencies(
+export function createServeCoordinatorMaintenanceDependencies(
 	server: typeof import("@codemem/server"),
 ): ServeCoordinatorMaintenanceDependencies {
 	return {
