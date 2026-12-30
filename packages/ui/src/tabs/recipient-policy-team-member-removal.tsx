@@ -665,7 +665,7 @@ function DoneStep({
 			<div className="modal-footer">
 				{incomplete ? (
 					<button
-						className="settings-button"
+						className="settings-button sync-dialog-confirm"
 						disabled={busy}
 						onClick={() => onCheckAgain(step)}
 						type="button"

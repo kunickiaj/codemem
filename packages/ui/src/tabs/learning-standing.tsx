@@ -165,7 +165,7 @@ export function StandingInstructions({
 					<StandingContext preview={preview} />
 					<button
 						type="button"
-						className={preview.action === "withdraw" ? "settings-button danger" : "settings-button"}
+						className={preview.action === "withdraw" ? "settings-button danger" : "settings-save"}
 						disabled={busy}
 						onClick={save}
 					>

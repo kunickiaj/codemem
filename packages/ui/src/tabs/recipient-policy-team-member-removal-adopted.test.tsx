@@ -76,6 +76,14 @@ const button = (label: string) => {
 	return match;
 };
 /** Clicks, then waits for the answer to be read. */
+const pressPrimary = async (label: string) => {
+	const button = [...document.querySelectorAll("button")].find(
+		(item) => item.textContent === label,
+	);
+	expect(button?.classList).toContain("sync-dialog-confirm");
+	await press(label);
+};
+
 const press = async (label: string) => {
 	await act(async () => {
 		button(label).click();
@@ -168,7 +176,7 @@ describe("removing a person in an adopted group", () => {
 			"Casey's laptop (device-c) in Team notes: the coordinator didn't respond",
 		);
 		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
-		await press("Review remaining access");
+		await pressPrimary("Review remaining access");
 		expect(mount.textContent).toContain("was already removed from Product");
 		expect(button("Finish removal").disabled).toBe(true);
 	});
