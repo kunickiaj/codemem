@@ -13,6 +13,7 @@ describe("SQLite returns in a Space edit", () => {
 });
 
 const MEMBERS = "coordinator_scope_memberships";
+const AUDIT = "coordinator_scope_membership_audit_log";
 it.each([
 	["skips the return", `BEFORE UPDATE ON ${MEMBERS} BEGIN SELECT RAISE(IGNORE); END`],
 	[
@@ -26,6 +27,11 @@ it.each([
 		 UPDATE coordinator_scope_membership_effect_receipts SET membership_epoch = 4
 		  WHERE effect_id = NEW.effect_id; END`,
 	],
+	...["membership_epoch", "previous_membership_epoch"].map((column) => [
+		`stores another ${column} in the audit row`,
+		`AFTER INSERT ON ${AUDIT} BEGIN
+		 UPDATE ${AUDIT} SET ${column} = 4 WHERE event_id = NEW.event_id; END`,
+	]),
 ])("writes nothing when a trigger %s", (_name, trigger) =>
 	run(async ({ db, device, edit }) => {
 		const a = await device("a", { membership: true });

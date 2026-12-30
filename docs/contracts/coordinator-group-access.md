@@ -440,7 +440,8 @@ Each device in them has:
 - `device_id`, `identity_id`, `owner_identity_id`, `key_fingerprint` and `ownership_binding_id`, as
   they are now
 - `ended_at`, `recorded_as` and `reasons`: when and how the access ended. `recorded_as` is the actor
-  type of the audit row, or `null`. `reasons` is empty when none is on record
+  type of the audit row, or `null`. `reasons` is empty when none is on record. Each has a `problem`,
+  and `entry_kind` and `entry_id`, which are `null` when the adoption ended the access without a Team
 - `earlier_key_fingerprint`: the key in the device's own stored entry, or the one it was last removed
   with, or `null` when neither is known
 - `removal`: the latest removal of the device or its key from the group, with `removed_at` and
@@ -461,7 +462,9 @@ The rules:
 - The new membership's epoch is one above the highest of the ended membership's, the Space's and the
   coordinator's clock in milliseconds. An epoch that another device has already stored would make it
   refuse every new grant in the group. After the database was restored from a backup, only the clock
-  is above those. Later losses add 1 to it, and other devices of the Space keep their epochs.
+  is above those. It can't be when an admin had set a higher epoch with `--membership-epoch`, or when
+  the clock ran ahead before. Then take the device out and add it back again, until the other devices
+  accept the group's grants. Later losses add 1 to it, and other devices of the Space keep their epochs.
 - When the coordinator's clock is past the year 2099, the save answers `503 coordinator_clock_wrong`
   and writes nothing, so that no such epoch is stored for good.
 - `becomes_permanent` is always empty with the field, and `permanent` in `lost_access` is `true` only

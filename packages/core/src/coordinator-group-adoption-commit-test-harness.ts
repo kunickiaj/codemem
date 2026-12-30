@@ -216,8 +216,17 @@ function registerReturns(run: AdopterRun) {
 			const edit = { groupId: scope.groupId, scopeId: scope.scopeId, revision: 1, ...change };
 			const planned = await planSpaceAudience(backend, edit);
 			if (!("plan" in planned)) throw new Error(planned.reason);
-			const recordedAs = "group_adoption";
-			expect(planned.plan.returning).toMatchObject([{ recordedAs }, { recordedAs }]);
+			const why = new Map([
+				[members.old.deviceId, "membership_out_of_date"],
+				[enrolled.deviceId, "not_enrolled"],
+			]);
+			expect(planned.plan.returning).toMatchObject(
+				back.map((deviceId) => ({
+					deviceId,
+					recordedAs: "group_adoption",
+					reasons: [{ entryKind: null, entryId: null, reason: why.get(deviceId) }],
+				})),
+			);
 			const reviewed = { digest: planned.plan.digest, adminDevicesUpgraded: true, signedBy };
 			expect(await commitSpaceAudience(backend, { ...edit, ...reviewed })).toMatchObject({
 				kind: "committed",

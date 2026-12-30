@@ -226,6 +226,9 @@ function completeStatement(
 		  AND (r.action = 'grant' OR ${audienceRevisionSql("r")} IS NOT NULL)
 		 JOIN main.coordinator_scope_membership_audit_log a ON a.effect_id = r.effect_id
 		  AND a.scope_id = r.scope_id AND a.device_id = r.device_id AND a.action = r.action
+		  AND a.status = r.status AND a.membership_epoch = r.membership_epoch
+		  AND a.previous_membership_epoch IS
+		   coalesce(json_extract(c.value, '$[4]'), a.previous_membership_epoch)
 		 JOIN main.coordinator_scope_memberships m ON m.scope_id = r.scope_id
 		  AND m.device_id = r.device_id AND ${WRITTEN_COLUMNS}) = json_array_length(?)
 		 AND NOT EXISTS (SELECT 1 FROM json_each(?) s

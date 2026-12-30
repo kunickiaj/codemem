@@ -3,17 +3,16 @@ import type { IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthRead } from "./coordinator-auth-read-set.js";
 import type { AudienceReading, SpaceEvidence } from "./coordinator-space-audience-read.js";
 import type { MembershipReturn } from "./coordinator-space-membership-write.js";
-import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 /*
  * An admin can add a device back to a Space that it lost. The preview shows what is on record about
  * the loss, and the save names each device that comes back.
  */
 
-/** A stored reason of an ending, in the terms of the edit that made it. */
+/** A stored reason of an ending, and the entry that it belongs to, when one is on record. */
 export interface StoredReason {
-	readonly entryKind: string;
-	readonly entryId: string;
+	readonly entryKind: string | null;
+	readonly entryId: string | null;
 	readonly reason: string;
 }
 
@@ -54,7 +53,11 @@ interface RecordRow {
 	readonly effectId: string;
 	readonly requestJson: string;
 	readonly createdAt: string;
+	/** Of the audit row. Null when there is none. */
+	readonly eventId: number | null;
 	readonly recordedAs: string | null;
+	/** What the membership was before. A direct revocation can follow when the access has ended. */
+	readonly before: string | null;
 }
 interface RemovalRow {
 	readonly deviceId: string;
@@ -79,6 +82,12 @@ const LATEST_CLOCK = Date.UTC(2100, 0, 1);
 const ENDED = `main.coordinator_scope_memberships m
  JOIN main.enrolled_devices e ON e.group_id = ? AND e.device_id = m.device_id`;
 
+/** The devices whose access to one of the Spaces has ended. Bind the IDs and the group. */
+const endedDevices = (ids: string) => `(SELECT e.device_id
+ FROM main.coordinator_scope_memberships m CROSS JOIN main.enrolled_devices e
+ WHERE m.scope_id IN (${ids}) AND m.status = 'revoked' AND e.group_id = ?
+  AND e.device_id = m.device_id)`;
+
 /** What is on record about the ended memberships of the group's devices in these Spaces. */
 export function returnReads(groupId: string, { sql: ids, values }: IdSource): readonly AuthRead[] {
 	return [
@@ -96,10 +105,11 @@ export function returnReads(groupId: string, { sql: ids, values }: IdSource): re
 			// The first table decides the cost: this goes through the receipts once.
 			sql: `SELECT json_object('scopeId', r.scope_id, 'deviceId', r.device_id,
 			  'effectId', r.effect_id, 'requestJson', r.request_json, 'createdAt', r.created_at,
-			  'recordedAs', (SELECT a.actor_type FROM main.coordinator_scope_membership_audit_log a
-			   WHERE a.effect_id = r.effect_id ORDER BY a.event_id LIMIT 1)) AS row
+			  'eventId', a.event_id, 'recordedAs', a.actor_type, 'before', a.previous_status) AS row
 			 FROM main.coordinator_scope_membership_effect_receipts r
-			 CROSS JOIN ${ENDED} WHERE m.scope_id = r.scope_id AND m.device_id = r.device_id
+			 CROSS JOIN ${ENDED}
+			 LEFT JOIN main.coordinator_scope_membership_audit_log a ON a.effect_id = r.effect_id
+			 WHERE m.scope_id = r.scope_id AND m.device_id = r.device_id
 			  AND m.status = 'revoked' AND r.action = 'revoke'
 			  AND r.membership_epoch >= m.membership_epoch AND r.scope_id IN (${ids}) ORDER BY row`,
 			values: [groupId, ...values],
@@ -111,25 +121,35 @@ export function returnReads(groupId: string, { sql: ids, values }: IdSource): re
 			 FROM main.coordinator_device_removals r JOIN main.enrolled_devices e
 			  ON e.group_id = r.group_id AND (e.device_id = r.device_id OR e.public_key = r.public_key
 			   OR e.fingerprint = r.fingerprint OR e.key_id = r.key_id)
-			 WHERE r.group_id = ? ORDER BY row`,
-			values: [groupId],
+			 WHERE r.group_id = ? AND e.device_id IN ${endedDevices(ids)} ORDER BY row`,
+			values: [groupId, ...values, groupId],
 		},
 		{
 			sql: `SELECT json_object('teamId', team_id, 'identityId', identity_id,
 			  'removalSeq', removal_seq, 'removedAt', removed_at) AS row
-			 FROM main.coordinator_team_member_removals WHERE group_id = ? ORDER BY row`,
-			values: [groupId],
+			 FROM main.coordinator_team_member_removals WHERE group_id = ? AND identity_id IN (
+			  SELECT identity_id FROM main.enrolled_devices
+			  WHERE group_id = ? AND device_id IN ${endedDevices(ids)}
+			  UNION SELECT identity_id FROM main.coordinator_device_ownership_bindings
+			  WHERE device_id IN ${endedDevices(ids)}) ORDER BY row`,
+			values: [groupId, groupId, ...values, groupId, ...values, groupId],
 		},
 	];
 }
 
-/** The reasons that an edit stored with the ending. Every other record has none in this form. */
+/** The reasons that an edit or the adoption stored with the ending. Every other record has none. */
 function storedReasons(requestJson: string): StoredReason[] {
-	let reasons: unknown;
+	let request: { reasons?: unknown; adoptionReason?: unknown; teamIds?: unknown } | null;
 	try {
-		reasons = JSON.parse(requestJson)?.reasons;
+		request = JSON.parse(requestJson);
 	} catch {
 		return [];
+	}
+	const { reasons, adoptionReason: reason, teamIds } = request ?? {};
+	if (typeof reason === "string") {
+		const teams = Array.isArray(teamIds) ? teamIds.filter((id) => typeof id === "string") : [];
+		if (teams.length === 0) return [{ entryKind: null, entryId: null, reason }];
+		return teams.map((entryId) => ({ entryKind: "team", entryId, reason }));
 	}
 	if (!Array.isArray(reasons)) return [];
 	return reasons.flatMap((part: unknown) => {
@@ -155,7 +175,7 @@ export interface ReturnEvidence {
 /** The rows about one device of the Space. */
 interface DeviceRecords {
 	readonly membership: EndedRow | null;
-	/** The first one ended the access. A later direct removal adds another. */
+	/** The latest first. */
 	readonly endings: readonly RecordRow[];
 	/** The latest first. */
 	readonly removals: readonly RemovalRow[];
@@ -179,9 +199,7 @@ function recordsIn(
 		const people = [row?.identityId, row?.ownerIdentityId];
 		return {
 			membership: memberships.get(deviceId)?.[0] ?? null,
-			endings: (endingsOf.get(deviceId) ?? []).sort((a, b) =>
-				compareCodepoints(a.createdAt, b.createdAt),
-			),
+			endings: (endingsOf.get(deviceId) ?? []).sort((a, b) => (b.eventId ?? 0) - (a.eventId ?? 0)),
 			removals: (removalsOf.get(deviceId) ?? []).sort((a, b) => b.removalSeq - a.removalSeq),
 			teamRemovals: (teamRemovals as TeamRemovalRow[]).filter((removal) =>
 				people.includes(removal.identityId),
@@ -193,10 +211,11 @@ function recordsIn(
 function describeReturn(
 	device: AudienceEnrollment,
 	{ endedAt }: EndedRow,
-	{ endings: [ending], removals, teamRemovals }: DeviceRecords,
+	{ endings, removals, teamRemovals }: DeviceRecords,
 	entryKey: string | null,
 ): ReturningDevice {
 	const { deviceId, identityId, ownerIdentityId, keyFingerprint, ownershipBindingId } = device;
+	const ending = endings.find(({ before }) => before === "active");
 	const [removal] = removals;
 	const removedKey = removals.find((row) => row.removedDeviceId === deviceId)?.keyFingerprint;
 	return {

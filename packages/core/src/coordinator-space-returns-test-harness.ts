@@ -77,6 +77,47 @@ async function takenOut(editor: Editor, name = "a") {
 	return device;
 }
 
+/** What a direct revocation stores when the access has already ended. */
+async function endAgain(db: AudienceFixture, { deviceId }: Device) {
+	const receipts = "coordinator_scope_membership_effect_receipts";
+	await db.query(
+		`INSERT INTO ${receipts} (effect_id, action, request_json, outcome_applied, scope_id, device_id,
+		  role, status, membership_epoch, coordinator_id, group_id, updated_at, created_at)
+		 SELECT 'a-later-one', action, '{}', 1, scope_id, device_id, role, status, membership_epoch,
+		  coordinator_id, group_id, updated_at, created_at FROM ${receipts}
+		 WHERE device_id = ? AND action = 'revoke'`,
+		deviceId,
+	);
+	await db.query(
+		`INSERT INTO coordinator_scope_membership_audit_log (effect_id, action, scope_id, device_id, status, membership_epoch,
+		  previous_status, previous_membership_epoch, actor_type, created_at)
+		 SELECT effect_id, action, scope_id, device_id, status, membership_epoch, status,
+		  membership_epoch, 'admin', created_at FROM ${receipts} WHERE effect_id = 'a-later-one'`,
+	);
+}
+
+/** Stores more removals of the device, and of people from Teams, than one read may return. */
+async function removeOften(db: AudienceFixture, groupId: string, { publicKey }: Device) {
+	const many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 800)";
+	const long = "hex(zeroblob(1000))";
+	await db.query(
+		`INSERT INTO coordinator_device_removals (removal_id, group_id, device_id, public_key,
+		  fingerprint, removed_at)
+		 ${many} SELECT 'often-' || i, ?, 'earlier-' || i, ?, 'f-' || i, ${long} FROM n`,
+		groupId,
+		publicKey,
+	);
+	await db.query(
+		`UPDATE coordinator_device_removals SET lifted_at = 'later', lifted_by_invite_id = 'i'
+		 WHERE removal_id LIKE 'often-%'`,
+	);
+	await db.query(
+		`INSERT INTO coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)
+		 ${many} SELECT ?, 'some-team', 'person-' || i, ${long} FROM n`,
+		groupId,
+	);
+}
+
 /** A removal from the group, and the sign-in or invitation that lifted it. */
 async function removeAndRejoin(db: AudienceFixture, device: Device) {
 	await recordRemoval(db, device);
@@ -195,6 +236,38 @@ function registerFacts(run: EditorRun) {
 					},
 				],
 			});
+			expect(await editor.edit([a.entry], { returning: [a.deviceId] })).toMatchObject({
+				gains: [a.deviceId],
+			});
+		}));
+
+	it("shows why the device lost the Space when another admin ended its access again later", () =>
+		run(async (editor) => {
+			const { db } = editor;
+			const a = await editor.device("a", { membership: true });
+			const teamId = await editor.team(a);
+			await choose(db, teamId, a.entry, "excluded");
+			await editor.edit([team(teamId), a.entry]);
+			await endAgain(db, a);
+
+			expect(await preview(editor, [a.entry], [a.deviceId])).toMatchObject({
+				returning: [
+					{
+						recordedAs: "space_audience",
+						reasons: [{ entryKind: "team", entryId: teamId, reason: "device_excluded" }],
+					},
+				],
+			});
+		}));
+}
+
+function registerMissingFacts(run: EditorRun) {
+	it("adds a device back in a group with a long history of other removals", () =>
+		run(async (editor) => {
+			const { db, scope } = editor;
+			const a = await takenOut(editor);
+			const b = await editor.device("b");
+			await removeOften(db, scope.groupId, b);
 			expect(await editor.edit([a.entry], { returning: [a.deviceId] })).toMatchObject({
 				gains: [a.deviceId],
 			});
@@ -400,6 +473,21 @@ function registerStale(run: EditorRun) {
 		}),
 	);
 
+	it("writes nothing when the preview showed another earlier key", () =>
+		run(async (editor) => {
+			const a = await takenOut(editor);
+			await editor.edit([a.entry]);
+			const request = await reviewed(editor, [a.entry], [a.deviceId]);
+			// The database was restored, and the audience has the same revision without the entry.
+			await editor.db.query(
+				"DELETE FROM coordinator_space_audience_entries WHERE scope_id = ?",
+				editor.scope.scopeId,
+			);
+			expect(await commitSpaceAudience(editor.backend, request)).toEqual(
+				refused("audience_plan_changed"),
+			);
+		}));
+
 	it("writes only the names that the admin reviewed", () =>
 		run(async (editor) => {
 			const a = await editor.device("a", { membership: true });
@@ -460,7 +548,10 @@ export function registerSpaceReturnTests(
 		registerReturns(run);
 		registerOtherDevices(run);
 	});
-	describe("what the preview shows", () => registerFacts(run));
+	describe("what the preview shows", () => {
+		registerFacts(run);
+		registerMissingFacts(run);
+	});
 	describe("the number of the new membership", () => registerNumbers(run));
 	describe("devices that stay out", () => registerRefusals(run));
 	describe("saves that no longer fit", () => {

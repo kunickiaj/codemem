@@ -313,9 +313,7 @@ async function planDigest(
 			reasons.map(({ teamId, reason }) => [teamId, reason]),
 		]),
 		plan.teams.map(teamFacts),
-		...(plan.returning
-			? [["returning", plan.returning.map(({ deviceId }) => deviceId), returnRecords]]
-			: []),
+		...(plan.returning ? [["returning", plan.returning, returnRecords]] : []),
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
