@@ -13,7 +13,13 @@ import {
 	useAdminSecretConfig,
 } from "./coordinator-admin-secret-binding.js";
 import { encodeInvitePayload } from "./coordinator-invites.js";
+import { mutateCodememConfigFile } from "./observer-config.js";
 import { requestJson } from "./sync-http-client.js";
+
+vi.mock("./observer-config.js", async (original) => {
+	const actual = await original<typeof import("./observer-config.js")>();
+	return { ...actual, mutateCodememConfigFile: vi.fn(actual.mutateCodememConfigFile) };
+});
 
 const SECRET = "test-bound-secret";
 const HOME = "https://coord.example.test";
@@ -263,6 +269,86 @@ it.each([
 
 	expect(sent()).toEqual([]);
 	expect(saved()).toMatchObject(record);
+});
+
+const validEntry = { salt: "a".repeat(32), hash: "b".repeat(64), url: HOME };
+
+it.each([
+	["a salt that isn't hex", { salt: "z".repeat(32) }],
+	["a short hash", { hash: "b".repeat(10) }],
+	["an address that isn't one", { url: "nonsense://" }],
+])("doesn't record again over %s", async (_name, damage) => {
+	const record = { [ADMIN_SECRET_BINDINGS_KEY]: [{ ...validEntry, ...damage }] };
+	save({ sync_coordinator_url: HOME, ...record });
+	serviceHasSecret();
+
+	await expect(send(HOME)).rejects.toThrow("couldn't read which address");
+
+	expect(sent()).toEqual([]);
+	expect(saved()).toMatchObject(record);
+});
+
+it.each([`${HOME}/v1/tenant`, `${HOME}/v1/admin/tenant`])(
+	"treats a coordinator mounted at %s as another one",
+	async (nested) => {
+		save({ sync_coordinator_url: HOME });
+		serviceHasSecret();
+		await send(HOME);
+		setAddress(nested);
+
+		await expect(send(nested)).rejects.toThrow("belongs to another coordinator address");
+
+		expect(sent()).toHaveLength(1);
+	},
+);
+
+it("checks a number that the config holds as the secret", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: 12345 });
+
+	await expect(send(OTHER, "12345")).rejects.toThrow("belongs to another coordinator address");
+
+	expect(sent()).toEqual([]);
+});
+
+it("keeps to the record for a secret that has left the config", async () => {
+	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: SECRET });
+	await send(HOME);
+	const { sync_coordinator_admin_secret: _removed, ...rest } = saved();
+	save(rest);
+
+	await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
+
+	expect(sent()).toHaveLength(1);
+});
+
+it("doesn't send when another process records a different address first", async () => {
+	save({ sync_coordinator_url: HOME });
+	serviceHasSecret();
+	const actual =
+		await vi.importActual<typeof import("./observer-config.js")>("./observer-config.js");
+	vi.mocked(mutateCodememConfigFile).mockImplementationOnce((mutator, path, options) => {
+		// The other process saved another address, used the secret there and recorded it.
+		const current = saved();
+		save({ sync_coordinator_url: OTHER });
+		recordAdminSecretAddressAtStart();
+		save({ ...current, [ADMIN_SECRET_BINDINGS_KEY]: saved()[ADMIN_SECRET_BINDINGS_KEY] });
+		return actual.mutateCodememConfigFile(mutator, path, options);
+	});
+
+	await expect(send(HOME)).rejects.toThrow("belongs to another coordinator address");
+
+	expect(sent()).toEqual([]);
+});
+
+it("keeps a secret that can't be sent out of the error", async () => {
+	save({ sync_coordinator_url: HOME });
+	serviceHasSecret("first-line\nsecond-line");
+
+	const error = await send(HOME, "first-line\nsecond-line").catch((caught) => caught);
+
+	expect(error.message).toContain("can't be sent");
+	expect(error.message).not.toContain("first-line");
+	expect(sent()).toEqual([]);
 });
 
 it("refuses while the config can't be parsed", async () => {

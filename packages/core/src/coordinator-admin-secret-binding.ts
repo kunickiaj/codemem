@@ -72,12 +72,17 @@ function hashSecret(secret: string, salt: string): string {
 	return hash;
 }
 
+const isHex = (value: unknown, length: number): boolean =>
+	typeof value === "string" && value.length === length && /^[0-9a-f]+$/.test(value);
+
+/** A damaged entry must not pass as another secret's, or that secret would be recorded again. */
 const isBinding = (value: unknown): value is Binding => {
 	const entry = value as Partial<Binding> | null;
 	return (
-		typeof entry?.salt === "string" &&
-		typeof entry.hash === "string" &&
-		typeof entry.url === "string"
+		isHex(entry?.salt, 32) &&
+		isHex(entry?.hash, 64) &&
+		typeof entry?.url === "string" &&
+		normalizedCoordinatorId(entry.url) === entry.url
 	);
 };
 
@@ -103,7 +108,10 @@ function newBinding(secret: string, url: string): Binding {
 
 /** The secrets that this process could send without anyone typing them. */
 function heldSecrets(config: Config): string[] {
-	const held = [text(process.env[SECRET_VARIABLE]), text(config.sync_coordinator_admin_secret)];
+	// As the senders read them, which turn a number in the config into a string.
+	const held = [process.env[SECRET_VARIABLE], config.sync_coordinator_admin_secret].map((value) =>
+		String(value ?? "").trim(),
+	);
 	return [...new Set(held.filter(Boolean))];
 }
 
@@ -121,10 +129,12 @@ function chosenAddresses(config: Config): { chosen: string[]; invited: string[] 
 	return { chosen, invited };
 }
 
-/** Whether a request to `requestUrl` goes to the coordinator at `address`. */
+/** Whether a request to `requestUrl` is an admin request to the coordinator at `address`. */
 function goesTo(requestUrl: string, address: string): boolean {
 	const request = new URL(requestUrl).href;
-	return request.startsWith(`${new URL(`${buildBaseUrl(address)}/v1`).href}/`);
+	const routes = new URL(`${buildBaseUrl(address)}/v1/admin/`).href;
+	// A coordinator mounted below another one's routes is a different coordinator.
+	return request.startsWith(routes) && !request.slice(routes.length).includes("v1/admin/");
 }
 
 function readConfig(): Config {
@@ -147,25 +157,33 @@ function record(secret: string, url: string): void {
 	}
 }
 
+/** Whether the secret has a record. Throws when the record doesn't allow `requestUrl`. */
+function allowedByRecord(config: Config, requestUrl: string, secret: string): boolean {
+	const bindings = bindingsIn(config);
+	if (!bindings) throw new AdminSecretAddressError("record_unreadable");
+	const bound = bindingFor(bindings, secret);
+	if (!bound) return false;
+	if (!goesTo(requestUrl, bound.url)) throw new AdminSecretAddressError("other_address");
+	return true;
+}
+
 /**
  * Throws unless `secret` may go to `requestUrl`. The first request records the chosen address
  * for a secret that has none.
  */
 export function assertAdminSecretAddress(requestUrl: string, secret: string): void {
-	if (typed.has(secret.trim())) return;
+	const value = secret.trim();
+	if (typed.has(value)) return;
 	const config = readConfig();
-	if (!heldSecrets(config).includes(secret.trim())) return;
-	const bindings = bindingsIn(config);
-	if (!bindings) throw new AdminSecretAddressError("record_unreadable");
-	const bound = bindingFor(bindings, secret.trim());
-	if (bound) {
-		if (goesTo(requestUrl, bound.url)) return;
-		throw new AdminSecretAddressError("other_address");
-	}
+	// The record holds even for a secret that another process has since removed from the config.
+	if (allowedByRecord(config, requestUrl, value)) return;
+	if (!heldSecrets(config).includes(value)) return;
 	const { chosen, invited } = chosenAddresses(config);
 	const address = chosen.find((url) => goesTo(requestUrl, url));
 	if (address) {
-		record(secret.trim(), address);
+		record(value, address);
+		// Another process may have recorded a different address first.
+		allowedByRecord(readConfig(), requestUrl, value);
 		return;
 	}
 	if (invited.some((url) => goesTo(requestUrl, url)))

@@ -107,6 +107,17 @@ function requestRedirectPolicy(
 	return redirect ?? "follow";
 }
 
+/** `fetch` puts a value that it rejects into its error message, which callers print. */
+function assertSendableAdminSecret(secret: string): void {
+	try {
+		new Headers({ "X-Codemem-Coordinator-Admin": secret });
+	} catch {
+		throw new Error(
+			"The coordinator admin secret holds a character that can't be sent, such as a line break.",
+		);
+	}
+}
+
 /**
  * The coordinator admin secret is never sent to a URL the device refuses as a
  * coordinator, such as plain http to another host, never to another address than the one
@@ -120,6 +131,7 @@ function assertAdminSecretDestination(url: string, headers: Record<string, strin
 	if (secret === undefined) return;
 	if (coordinatorAdminRefusedHere()) throw new CoordinatorAdminRefusedError();
 	assertCoordinatorUrlAccepted(url);
+	assertSendableAdminSecret(secret);
 	assertAdminSecretAddress(url, secret);
 }
 
