@@ -1322,6 +1322,14 @@ access by itself. To bring a new person into a Team:
 
 Their device gets the Team's Spaces after step 4.
 
+Before the admin creates the invitation, its review lists the Projects shared
+with the Team directly and, by Space, the Projects in the Spaces shared with
+the Team. codemem reads the Spaces from the coordinator. If it can't read the
+whole list, the review says so instead of showing part of it, and the admin can
+still create the invitation. The invited person's review lists only the Projects
+shared with the Team directly. On the command line, use
+`codemem coordinator invitation create --team <team> --review`.
+
 For someone who has already signed in, start at **Add people**. If you can't
 find them, **Invite a teammate** opens the invitation dialog. Team removal is
 permanent. A removed person can rejoin as a new person through a new invitation.

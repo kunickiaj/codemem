@@ -8,6 +8,7 @@ import * as api from "../lib/api";
 import type {
 	CreatedRecipientInvite,
 	InspectInviteResult,
+	InvitationSpace,
 	RecipientInvitePreviewRequest,
 	RecipientOnboardingPreviewV1,
 	RecipientPolicyIntentGraphV1,
@@ -23,6 +24,7 @@ import {
 	PROJECT_SHARES_PAUSED_CODE,
 } from "./project-share-refusals";
 import { openProjectShareFlow } from "./project-sharing";
+import { FiledProjectNames } from "./space-access-dialog";
 
 type CreateKind = "team_member" | "add_device";
 type CreateRequest = { kind: CreateKind; fromAddPeople?: { teamId?: string } };
@@ -68,13 +70,12 @@ type RecipientAcceptance = {
  */
 type Reader = "admin_managed" | "sender" | "invited";
 
-/** The reviewed list holds only the Team's direct Projects. A Space can give its members more. */
-const UNLISTED_SPACE_PROJECTS: Partial<Record<Reader, string>> = {
-	admin_managed:
-		"Team members also get Projects in Spaces shared with this Team. Those aren’t listed here.",
-	invited:
-		"This list may be incomplete. Where an admin manages access, Team members also get Projects in Spaces shared with the Team, and those aren’t listed here.",
-};
+/** The invited person's list holds only the Team's direct Projects. A Space can give more. */
+const INVITED_LIST_INCOMPLETE =
+	"This list may be incomplete. Where an admin manages access, Team members also get Projects in Spaces shared with the Team, and those aren’t listed here.";
+
+const SPACES_UNREAD =
+	"codemem couldn’t read which Projects are in Spaces shared with this Team. Team members may get more Projects than this review lists. To check again, close this dialog and review the invitation again.";
 
 /** What happens after acceptance, where acceptance alone doesn't give access. */
 interface NextSteps {
@@ -237,9 +238,16 @@ function memoryLabel(count: number): string {
 	return `${count.toLocaleString()} existing ${count === 1 ? "memory" : "memories"}`;
 }
 
-function ProjectList({ preview, reader }: ConfirmationProps) {
+function ProjectList({
+	preview,
+	directOnly,
+}: {
+	preview: RecipientOnboardingPreviewV1;
+	/** The Team's Spaces can hold more Projects than the list. */
+	directOnly: boolean;
+}) {
 	if (preview.projects.length === 0) {
-		const none = UNLISTED_SPACE_PROJECTS[reader]
+		const none = directOnly
 			? "No Projects are shared with this Team directly."
 			: "No Projects are currently shared with this Team.";
 		return <p className="small">{none}</p>;
@@ -267,6 +275,8 @@ function ProjectList({ preview, reader }: ConfirmationProps) {
 interface ConfirmationProps {
 	preview: RecipientOnboardingPreviewV1;
 	reader: Reader;
+	/** What the sender's review knows about the Team's Spaces. Null when it couldn't be read. */
+	spaces?: InvitationSpace[] | null;
 }
 
 function NextStepsNote({ note }: { note: NextSteps | undefined }) {
@@ -285,24 +295,64 @@ function NextStepsNote({ note }: { note: NextSteps | undefined }) {
 	);
 }
 
-function TeamConfirmation({ preview, reader }: ConfirmationProps) {
+function SpaceProjects({ spaces }: { spaces: InvitationSpace[] | null }) {
+	if (!spaces) return <p role="note">{SPACES_UNREAD}</p>;
+	return (
+		<>
+			<p>
+				<strong>Projects in Spaces shared with this Team</strong>
+			</p>
+			{spaces.length === 0 ? (
+				<p className="small">No Spaces are shared with this Team.</p>
+			) : (
+				<ul>
+					{spaces.map((space) => (
+						<li key={space.space_id}>
+							<strong>{space.name}</strong>
+							{space.projects.length === 0 ? (
+								<p className="small">No Projects in this Space.</p>
+							) : (
+								<FiledProjectNames projects={space.projects} />
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+		</>
+	);
+}
+
+function OtherProjects({ reader }: { reader: Reader }) {
+	if (reader === "invited") return <p>{INVITED_LIST_INCOMPLETE}</p>;
+	return (
+		<p>
+			<strong>No other Projects will be shared through this invitation.</strong>
+		</p>
+	);
+}
+
+function TeamConfirmation({ preview, reader, ...props }: ConfirmationProps) {
 	const nextSteps = NEXT_STEPS.team_member[reader];
-	const unlisted = UNLISTED_SPACE_PROJECTS[reader];
+	const team = preview.team?.displayName ?? "this Team";
+	// Where an admin manages access, a missing list is one that couldn't be read.
+	const spaces = reader === "admin_managed" ? (props.spaces ?? null) : props.spaces;
+	const listsSpaces = spaces !== undefined;
 	return (
 		<div className="sync-dialog-stack">
 			<NextStepsNote note={nextSteps} />
 			<p>
-				<strong>Projects shared with {preview.team?.displayName ?? "this Team"}</strong>
+				<strong>
+					Projects shared with {team}
+					{listsSpaces ? " directly" : null}
+				</strong>
 			</p>
-			<ProjectList preview={preview} reader={reader} />
-			<p>Team members also get Projects that are shared with the Team later.</p>
-			{unlisted ? (
-				<p>{unlisted}</p>
-			) : (
-				<p>
-					<strong>No other Projects will be shared through this invitation.</strong>
-				</p>
-			)}
+			<ProjectList directOnly={listsSpaces || reader === "invited"} preview={preview} />
+			{listsSpaces ? <SpaceProjects spaces={spaces} /> : null}
+			<p>
+				Team members also get Projects that are shared with the Team
+				{listsSpaces ? " or added to its Spaces" : null} later.
+			</p>
+			{listsSpaces ? null : <OtherProjects reader={reader} />}
 		</div>
 	);
 }
@@ -392,11 +442,15 @@ function SenderConfirmation({
 	state,
 	preview,
 }: {
-	state: { adminAddsAccess: boolean };
+	state: Pick<InvitationState, "adminAddsAccess" | "teamSpaces">;
 	preview: RecipientOnboardingPreviewV1;
 }) {
 	return (
-		<Confirmation preview={preview} reader={state.adminAddsAccess ? "admin_managed" : "sender"} />
+		<Confirmation
+			preview={preview}
+			reader={state.adminAddsAccess ? "admin_managed" : "sender"}
+			spaces={state.teamSpaces}
+		/>
 	);
 }
 
@@ -666,6 +720,7 @@ function useInvitationDialogState(teams: RecipientPolicyIntentGraphV1["teams"]) 
 function useInvitationReviewState() {
 	const [preview, setPreview] = useState<RecipientOnboardingPreviewV1 | null>(null);
 	const [adminAddsAccess, setAdminAddsAccess] = useState(false);
+	const [teamSpaces, setTeamSpaces] = useState<InvitationSpace[] | null | undefined>();
 	const [inspected, setInspected] = useState<InspectInviteResult | null>(null);
 	const [projectAcceptance, setProjectAcceptance] = useState<ProjectShareAcceptance | null>(null);
 	const [recipientAcceptance, setRecipientAcceptance] = useState<RecipientAcceptance | null>(null);
@@ -677,6 +732,8 @@ function useInvitationReviewState() {
 		setPreview,
 		adminAddsAccess,
 		setAdminAddsAccess,
+		teamSpaces,
+		setTeamSpaces,
 		inspected,
 		setInspected,
 		projectAcceptance,
@@ -778,6 +835,7 @@ async function reviewCreateInvitation(state: InvitationState): Promise<void> {
 		const result = await api.previewRecipientInvite(request(state.kind, state.targetId));
 		state.setPreview(result.preview);
 		state.setAdminAddsAccess(result.admin_adds_access === true);
+		state.setTeamSpaces(result.team_spaces);
 		state.setStatus(REVIEW_READY);
 	} catch (cause) {
 		state.setError(errorMessage(cause, "Unable to review this invitation."));

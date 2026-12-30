@@ -14,6 +14,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { plain, quotedProject } from "./access-names.js";
 
 interface InvitationCreateOptions {
 	team?: string;
@@ -44,7 +45,7 @@ export interface InvitationCreateDeps {
 const defaultDeps: InvitationCreateDeps = {
 	openStore: (dbPath) => new MemoryStore(dbPath),
 	preview: async (store, body) =>
-		(await import("@codemem/server")).previewRecipientInvitation(store, body),
+		(await import("@codemem/server")).reviewRecipientInvitation(store, body),
 	create: async (store, body) =>
 		(await import("@codemem/server")).createRecipientInvitation(store, body),
 };
@@ -216,29 +217,53 @@ interface PreviewProject {
 	existingMemoryCount?: number;
 }
 
+/** What the coordinator says about the Team's Spaces. The invitation's digest doesn't cover it. */
+interface ReviewedAccess {
+	admin_adds_access?: boolean;
+	team_spaces?: Array<{ space_id: string; name: string; projects: string[] }> | null;
+}
+
+function printTeamSpaces({ team_spaces: spaces }: ReviewedAccess): void {
+	if (spaces === undefined) return;
+	if (spaces === null) {
+		p.log.warn(
+			"codemem couldn't read which Projects are in Spaces shared with this Team. Team members may get more Projects than this review lists. Run --review again to check.",
+		);
+		return;
+	}
+	p.log.message(
+		spaces.length
+			? "Projects in Spaces shared with this Team:"
+			: "No Spaces are shared with this Team.",
+	);
+	for (const { name, projects } of spaces) {
+		const names = projects.map((projectName) => quotedProject({ projectName }));
+		p.log.message(`- ${plain(name)}: ${names.join(", ") || "no Projects"}`);
+	}
+}
+
 function printReview(body: Record<string, unknown>, opts: InvitationCreateOptions): void {
 	const preview = body.preview as {
 		reviewedOnboardingDigest: string;
 		team?: { displayName?: string } | null;
 		projects?: PreviewProject[];
 	};
+	const { admin_adds_access, team_spaces } = body as ReviewedAccess;
 	if (opts.json) {
-		console.log(JSON.stringify({ kind: body.kind, preview }, null, 2));
+		const review = { kind: body.kind, preview, admin_adds_access, team_spaces };
+		console.log(JSON.stringify(review, null, 2));
 		return;
 	}
 	p.intro("codemem coordinator invitation create --review");
 	if (preview.team?.displayName) p.log.message(`Team: ${preview.team.displayName}`);
 	const projects = preview.projects ?? [];
-	p.log.message(projects.length ? "Shares these Projects:" : "Shares no Projects yet.");
+	const none =
+		team_spaces === undefined ? "Shares no Projects yet." : "Shares no Projects directly.";
+	p.log.message(projects.length ? "Shares these Projects:" : none);
 	for (const project of projects) {
 		p.log.message(`- ${project.displayName} (${project.existingMemoryCount ?? 0} memories)`);
 	}
-	// The preview doesn't say whether an admin manages access here, so this is conditional.
-	if (body.kind === "team_member") {
-		p.log.message(
-			"Where an admin manages access, Team members also get Projects in Spaces shared with this Team. Those aren't listed here.",
-		);
-	}
+	printTeamSpaces({ team_spaces });
 	p.log.message(`Create it with --reviewed-onboarding-digest ${preview.reviewedOnboardingDigest}`);
 	p.outro("Review only; nothing was created");
 }
