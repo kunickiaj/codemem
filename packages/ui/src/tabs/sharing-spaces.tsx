@@ -6,6 +6,7 @@ import {
 } from "../components/spaces-panel";
 import { loadManagedSpaces, type ManagedSpace } from "../lib/api/space-access";
 import { loadSpacePlacement } from "../lib/api/space-placement";
+import { ShareSpacesDialog } from "./share-spaces-dialog";
 import { SpaceAccessDialog } from "./space-access-dialog";
 
 /** The list counts the memories of every Space, which takes a while in a large store. */
@@ -80,10 +81,11 @@ export function SharingSpaces({
 		revision: refreshRevision,
 		maxAgeMs: Number.POSITIVE_INFINITY,
 	});
-	const [editing, setEditing] = useState<ManagedSpace | null>(null);
+	/** The Space whose access changes, or `several` while Spaces are shared with a Team. */
+	const [editing, setEditing] = useState<ManagedSpace | "several" | null>(null);
 	// The dialog has no trigger of its own to hand focus back to.
 	const opener = useRef<HTMLElement | null>(null);
-	const open = (space: ManagedSpace) => {
+	const open = (space: ManagedSpace | "several") => {
 		opener.current = document.activeElement as HTMLElement | null;
 		setEditing(space);
 	};
@@ -91,6 +93,7 @@ export function SharingSpaces({
 		setEditing(null);
 		setTimeout(() => opener.current?.focus(), 0);
 	};
+	const spaces = managed.value ?? [];
 	const reload = () => {
 		placement.read();
 		managed.read();
@@ -104,14 +107,21 @@ export function SharingSpaces({
 	return (
 		<>
 			<SpacesPanel
-				access={{ spaces: managed.value ?? [], onChange: open }}
+				access={{
+					spaces,
+					onChange: open,
+					onShareSeveral: spaces.length > 1 ? () => open("several") : undefined,
+				}}
 				onRetry={() => {
 					placement.retry();
 					managed.retry();
 				}}
 				state={panelState(placement)}
 			/>
-			{editing ? (
+			{editing === "several" ? (
+				<ShareSpacesDialog onClose={close} onSaved={reload} spaces={spaces} />
+			) : null}
+			{editing && editing !== "several" ? (
 				<SpaceAccessDialog onClose={close} onInvite={invite} onSaved={reload} target={editing} />
 			) : null}
 		</>

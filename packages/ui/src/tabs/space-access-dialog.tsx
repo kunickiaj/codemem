@@ -508,7 +508,7 @@ interface NamesProps {
 	devices: readonly DeviceLabel[];
 }
 
-function Names({ title, subject, note, devices }: NamesProps) {
+export function Names({ title, subject, note, devices }: NamesProps) {
 	if (devices.length === 0) return null;
 	return (
 		<div>
@@ -573,7 +573,7 @@ export function FiledProjects({ projects }: { projects: readonly string[] | null
 	);
 }
 
-function TeamPeople({ team }: { team: AddedTeam }) {
+export function TeamPeople({ team }: { team: AddedTeam }) {
 	return (
 		<Names
 			devices={team.people}
