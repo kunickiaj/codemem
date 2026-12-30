@@ -191,7 +191,8 @@ async function start(routes: Routes, c: Context): Promise<object> {
 		emptyRevision: access.revision,
 		sent: new Map(),
 	});
-	return { setup: { id, name, reused }, access };
+	const space = { groupId: group.target.groupId, spaceId: scopeId, name };
+	return { setup: { id, name, reused, space }, access };
 }
 
 const configuredTarget = ({ target }: Group) => ({

@@ -141,7 +141,7 @@ export class SpaceAccessError extends Error {
 		message: string,
 		/** The filed Projects that a refusal is about. */
 		readonly projects?: readonly string[],
-		/** The server's name for its refusal. Without one, no answer of its own arrived. */
+		/** The server's refusal code, when it sent one. */
 		readonly code?: string,
 	) {
 		super(message);

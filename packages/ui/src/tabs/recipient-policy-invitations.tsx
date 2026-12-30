@@ -68,6 +68,14 @@ type RecipientAcceptance = {
  */
 type Reader = "admin_managed" | "sender" | "invited";
 
+/** The reviewed list holds only the Team's direct Projects. A Space can give its members more. */
+const UNLISTED_SPACE_PROJECTS: Partial<Record<Reader, string>> = {
+	admin_managed:
+		"Team members also get Projects in Spaces shared with this Team. Those aren’t listed here.",
+	invited:
+		"This list may be incomplete. Where an admin manages access, Team members also get Projects in Spaces shared with the Team, and those aren’t listed here.",
+};
+
 /** What happens after acceptance, where acceptance alone doesn't give access. */
 interface NextSteps {
 	lead: string;
@@ -229,9 +237,12 @@ function memoryLabel(count: number): string {
 	return `${count.toLocaleString()} existing ${count === 1 ? "memory" : "memories"}`;
 }
 
-function ProjectList({ preview }: { preview: RecipientOnboardingPreviewV1 }) {
+function ProjectList({ preview, reader }: ConfirmationProps) {
 	if (preview.projects.length === 0) {
-		return <p className="small">No Projects are currently shared with this Team.</p>;
+		const none = UNLISTED_SPACE_PROJECTS[reader]
+			? "No Projects are shared with this Team directly."
+			: "No Projects are currently shared with this Team.";
+		return <p className="small">{none}</p>;
 	}
 	const groups = projectIdentityMemorySummaryGroups(
 		preview.projects.map((project) => ({
@@ -276,15 +287,18 @@ function NextStepsNote({ note }: { note: NextSteps | undefined }) {
 
 function TeamConfirmation({ preview, reader }: ConfirmationProps) {
 	const nextSteps = NEXT_STEPS.team_member[reader];
+	const unlisted = UNLISTED_SPACE_PROJECTS[reader];
 	return (
 		<div className="sync-dialog-stack">
 			<NextStepsNote note={nextSteps} />
 			<p>
 				<strong>Projects shared with {preview.team?.displayName ?? "this Team"}</strong>
 			</p>
-			<ProjectList preview={preview} />
+			<ProjectList preview={preview} reader={reader} />
 			<p>Team members also get Projects that are shared with the Team later.</p>
-			{reader === "admin_managed" ? null : (
+			{unlisted ? (
+				<p>{unlisted}</p>
+			) : (
 				<p>
 					<strong>No other Projects will be shared through this invitation.</strong>
 				</p>
