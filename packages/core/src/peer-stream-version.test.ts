@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeAll, expect, it } from "vitest";
-import { loadEarlierPeer } from "./earlier-peer-stream-test-fixtures.js";
-import * as current from "./relay-noise.js";
+import { loadPeerOn } from "./earlier-peer-stream-test-fixtures.js";
 import {
 	disposableNoiseIdentity,
 	orderedNoisePair,
@@ -10,14 +9,15 @@ import {
 } from "./relay-noise-test-fixtures.js";
 
 type Version = Pick<
-	typeof current,
+	typeof import("./relay-noise.js"),
 	"prepareRelayNoiseInitiator" | "acceptRelayNoiseResponder" | "RELAY_NOISE_LIMITS"
 >;
-const versions = { current } as { current: Version; earlier: Version };
+const versions = {} as Record<1 | 2 | 3, Version>;
 const dispose: (() => void)[] = [];
 
 beforeAll(async () => {
-	versions.earlier = await loadEarlierPeer(() => import("./relay-noise.js"));
+	for (const version of [1, 2, 3] as const)
+		versions[version] = await loadPeerOn(version, () => import("./relay-noise.js"));
 }, 60_000);
 afterEach(() => {
 	for (const cleanup of dispose.splice(0).reverse()) cleanup();
@@ -69,27 +69,36 @@ const LABELS = [
 
 it.each(
 	LABELS.flatMap(([route, label]) => [
-		[route, label, "current", "earlier"] as const,
-		[route, label, "earlier", "current"] as const,
+		[route, label, 1, 2] as const,
+		[route, label, 2, 1] as const,
+		[route, label, 2, 3] as const,
+		[route, label, 3, 2] as const,
 	]),
-)("gives neither side a %s stream (label %i) from %s to %s", async (_route, label, from, to) => {
-	const settled = await handshake(label, from, to);
+)(
+	"gives neither side a %s stream (label %i) from version %i to version %i",
+	async (_route, label, from, to) => {
+		const settled = await handshake(label, from, to);
 
-	expect(settled.map((side) => side.status)).toEqual(["rejected", "rejected"]);
-});
+		expect(settled.map((side) => side.status)).toEqual(["rejected", "rejected"]);
+	},
+);
 
 it.each(
 	LABELS.flatMap(([route, label]) => [
-		[route, label, "current"] as const,
-		[route, label, "earlier"] as const,
+		[route, label, 1] as const,
+		[route, label, 2] as const,
+		[route, label, 3] as const,
 	]),
-)("carries data on a %s stream (label %i) between two %s devices", async (_r, label, version) => {
-	const [left, right] = await handshake(label, version, version);
-	if (left?.status !== "fulfilled" || right?.status !== "fulfilled")
-		throw new Error("handshake failed");
+)(
+	"carries data on a %s stream (label %i) between two version %i devices",
+	async (_r, label, version) => {
+		const [left, right] = await handshake(label, version, version);
+		if (left?.status !== "fulfilled" || right?.status !== "fulfilled")
+			throw new Error("handshake failed");
 
-	const received = readNoiseBytes(right.value.duplex, 6);
-	await writeNoiseBytes(left.value.duplex, "memory");
+		const received = readNoiseBytes(right.value.duplex, 6);
+		await writeNoiseBytes(left.value.duplex, "memory");
 
-	expect((await received).toString()).toBe("memory");
-});
+		expect((await received).toString()).toBe("memory");
+	},
+);
