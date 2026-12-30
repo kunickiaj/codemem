@@ -670,7 +670,7 @@ Team onboarding links Identities and devices. The invitation does not assign Pro
 
 For a legacy Team that needs setup, finish the reviewed setup on any upgraded device. The first valid finish becomes the Team's shared result; other upgraded devices apply it locally and stop showing that setup task. To finish setup, the device must list the Team's coordinator group in `sync_coordinator_groups`; scope-backed discovery can show a Team for review but cannot complete its setup. If a completed Team keeps asking for setup on one device, `codemem coordinator schema diagnose-team` dry-runs the completion there and names the failing check. See [Set up an existing Team](docs/user-guide.md#set-up-an-existing-team) for recovery and compatibility details.
 
-**Share exact Projects** invitations are paused in 0.52: nobody can create, accept or finish one. Projects you already share this way keep syncing. See [Share exact Projects](docs/user-guide.md#share-exact-projects) for the reason and for what to upgrade. When they aren't paused, choose **Create an invitation → Share exact Projects**. Team sharing must already be configured.
+**Share exact Projects** invitations are paused: nobody can create, accept or finish one. Projects you already share this way keep syncing. See [Share exact Projects](docs/user-guide.md#share-exact-projects) for the reason and for what to upgrade. When they aren't paused, choose **Sharing → Invitations → Share specific projects**. Team sharing must already be configured.
 
 1. Choose or enter the teammate's **Identity display name**.
 2. Select the exact projects to share and review each existing-memory count.
