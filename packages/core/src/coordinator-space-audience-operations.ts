@@ -17,14 +17,6 @@ import {
 	type SpaceAudience,
 	type SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
-import {
-	type CommittedGiveBack,
-	commitGiveBack,
-	type GiveBackCommit,
-	type GiveBackPlan,
-	type GiveBackRefusal,
-	planGiveBack,
-} from "./coordinator-space-give-back.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
 /** What a store offers the audience routes. */
@@ -35,9 +27,6 @@ export interface SpaceAudienceOperations {
 	/** The Project records that name the Space. */
 	filedProjects(target: SpaceTarget): Promise<FiledProject[]>;
 	commit(request: AudienceCommit): Promise<CommittedAudience | AudienceCommitRefusal>;
-	/** Which devices can get the Space back, and which can't. Writes nothing. */
-	previewGiveBack(target: SpaceTarget): Promise<GiveBackPlan | AudienceRefusal>;
-	commitGiveBack(request: GiveBackCommit): Promise<CommittedGiveBack | GiveBackRefusal>;
 }
 
 export function spaceAudienceOperations(
@@ -53,10 +42,5 @@ export function spaceAudienceOperations(
 		},
 		filedProjects: (target) => readFiledProjects(atomic, target),
 		commit: (request) => commitSpaceAudience(atomic, request, options),
-		previewGiveBack: async (target) => {
-			const planned = await planGiveBack(atomic, target, options);
-			return "plan" in planned ? planned.plan : planned;
-		},
-		commitGiveBack: (request) => commitGiveBack(atomic, request, options),
 	};
 }

@@ -20,7 +20,7 @@ let minute = 0;
 const cleanups: (() => unknown)[] = [];
 
 beforeEach(() => {
-	directory = mkdtempSync(join(tmpdir(), "give-back-"));
+	directory = mkdtempSync(join(tmpdir(), "space-returns-"));
 	writeFileSync(join(directory, "config.json"), "{}");
 	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
 	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
@@ -223,12 +223,27 @@ async function group() {
 
 	const signedBy = { deviceId: p.deviceId, publicKey: p.publicKey };
 	let revision = 0;
+	type Audience = Exclude<
+		Awaited<ReturnType<typeof coordinator.spaceAudiences.read>>,
+		{ kind: "refused" }
+	>;
+	/** Previews and saves these entries. The devices in `returning` get the Space back. */
+	async function save(audience: Audience, entries: Audience["entries"], returning: Device[]) {
+		const { spaceAudiences } = host.store;
+		const names = returning.map(({ deviceId }) => deviceId);
+		const change = { ...target, revision: audience.revision, entries, returning: names };
+		const plan = await spaceAudiences.preview(change);
+		if (plan.kind === "refused") throw new Error(plan.reason);
+		const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
+		expect(await spaceAudiences.commit({ ...change, ...review })).toMatchObject({
+			kind: "committed",
+		});
+	}
 	return {
+		host,
 		p,
 		x,
 		y,
-		backUp: host.backUp,
-		removeAndRejoin: host.removeAndRejoin,
 		async refresh({ db, keysDir, dbPath: path }: Device) {
 			const options = { groupIds: [GROUP], remoteUrl, keysDir, dbPath: path };
 			return (await core.refreshScopeMembershipCache(db, options)).groups[0]?.status;
@@ -247,14 +262,7 @@ async function group() {
 				const ownershipBindingId = listed.get(deviceId)?.ownershipBindingId ?? null;
 				return { kind: "device" as const, deviceId, keyFingerprint, ownershipBindingId };
 			});
-			const names = returning.map(({ deviceId }) => deviceId);
-			const change = { ...target, revision: audience.revision, entries, returning: names };
-			const plan = await spaceAudiences.preview(change);
-			if (plan.kind === "refused") throw new Error(plan.reason);
-			const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
-			expect(await spaceAudiences.commit({ ...change, ...review })).toMatchObject({
-				kind: "committed",
-			});
+			await save(audience, entries, returning);
 		},
 		/** Stores the Team with these people, and what it says about `x`. */
 		async decide(decision: "included" | "excluded", ...people: Device[]) {
@@ -271,22 +279,18 @@ async function group() {
 				],
 			};
 			const edit = { groupId: GROUP, teamId: TEAM, revision, contents };
-			const { teamRosters } = coordinator;
+			const { teamRosters } = host.store;
 			const plan = await teamRosters.preview(edit);
 			if (plan.kind === "refused") throw new Error(plan.reason);
 			const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
 			expect(await teamRosters.commit({ ...edit, ...review })).toMatchObject({ kind: "committed" });
 			revision += 1;
 		},
+		/** Adds `x` back to the Space that the Team gives it. The entries stay as they are. */
 		async giveBack() {
-			const { spaceAudiences } = coordinator;
-			const plan = await spaceAudiences.previewGiveBack(target);
-			if (plan.kind === "refused") throw new Error(plan.reason);
-			const reviewed = { ...target, revision: plan.revision, deviceIds: [x.deviceId] };
-			const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
-			expect(await spaceAudiences.commitGiveBack({ ...reviewed, ...review })).toMatchObject({
-				kind: "committed",
-			});
+			const audience = await host.store.spaceAudiences.read(target);
+			if (audience.kind === "refused") throw new Error(audience.reason);
+			await save(audience, audience.entries, [x]);
 		},
 	};
 }
@@ -392,13 +396,13 @@ it.each(["nothing", "a memory that was forgotten"])(
 );
 
 it("syncs with a device that was removed, has rejoined, and was added back to the Space", async () => {
-	const { p, x, y, refresh, edit, removeAndRejoin } = await group();
+	const { p, x, y, refresh, edit, host } = await group();
 	await edit([p, x]);
 	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
 	write(p, "from before");
 	write(x, "own");
 	expect(await sync(x, p)).toBe(true);
-	await removeAndRejoin(x);
+	await host.removeAndRejoin(x);
 	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
 	expect(sees(p, x)).toBe("revoked");
 	await sync(x, p);
@@ -424,9 +428,9 @@ it("syncs with a device that was removed, has rejoined, and was added back to th
 
 it("admits a device that is added back after the coordinator was restored from a backup", async () => {
 	// Arrange: the backup is from before the device got the Space back and lost it again.
-	const { p, x, y, refresh, edit, backUp } = await group();
+	const { p, x, y, refresh, edit, host } = await group();
 	await edit([p]);
-	const restore = await backUp();
+	const restore = await host.backUp();
 	await edit([p, x], [x]);
 	expect(await refresh(p)).toBe("refreshed");
 	expect(sees(p, x)).toBe("authorized");
@@ -441,4 +445,81 @@ it("admits a device that is added back after the coordinator was restored from a
 	// Assert
 	expect(await refresh(p)).toBe("refreshed");
 	expect([sees(p, x), sees(p, y)]).toEqual(["authorized", "authorized"]);
+}, 60_000);
+
+type Group = Awaited<ReturnType<typeof group>>;
+const block = async ({ host, x }: Group) =>
+	expect(
+		await host.store.createDeviceRevocation({ groupId: GROUP, actorId: "admin", ...x }),
+	).toMatchObject({ kind: "revoked" });
+const remove = async ({ host, x }: Group) =>
+	expect(await host.store.removeDevice(GROUP, x.deviceId)).toBe(true);
+const takeOut = ({ edit, p }: Group) => edit([p]);
+const refuseForGood = async (opened: Group) => {
+	await takeOut(opened);
+	opened.host.store.db
+		.prepare(
+			"INSERT INTO coordinator_space_device_denials VALUES (?, ?, 'review', 'admin', 'then')",
+		)
+		.run(SPACE, opened.x.deviceId);
+};
+
+// The steps are in docs/cloudflare-coordinator-deployment.md, "Restore a backup".
+it.each([
+	["a block", block, block],
+	["a removal", remove, remove],
+	["a refusal for good, which can't be entered again", refuseForGood, takeOut],
+])(
+	"keeps a device out after a restore to before %s, once an admin has decided again",
+	async (_what, decide, decideAgain) => {
+		// Arrange
+		const opened = await group();
+		const { p, x, y, refresh, edit, host } = opened;
+		await edit([p, x]);
+		expect(await refresh(p)).toBe("refreshed");
+		const restore = await host.backUp();
+		await decide(opened);
+		expect(await refresh(p)).toBe("refreshed");
+		expect(sees(p, x)).toBe("revoked");
+		restore();
+		const members = async () => {
+			const rows = await host.store.listScopeMemberships(SPACE);
+			return rows.map(({ device_id }) => device_id).sort();
+		};
+		// The restore has erased the decision. No device may reach the coordinator yet.
+		expect(await members()).toEqual([p.deviceId, x.deviceId].sort());
+
+		// Act
+		await decideAgain(opened);
+
+		// Assert
+		expect(await members()).toEqual([p.deviceId]);
+		expect(await refresh(p)).toBe("refreshed");
+		expect(sees(p, x)).toBe("revoked");
+		await edit([p, y]);
+		expect(await refresh(p)).toBe("refreshed");
+		expect([sees(p, x), sees(p, y)]).toEqual(["revoked", "authorized"]);
+	},
+	60_000,
+);
+
+it("keeps a refused device out after a restore, also when the Space lists its Team and not the device", async () => {
+	// Arrange: the refusal is newer than the backup, and no command enters it again.
+	const opened = await group();
+	const { p, x, y, refresh, decide, endAccess, host } = opened;
+	await decide("included", x);
+	expect(await refresh(p)).toBe("refreshed");
+	const restore = await host.backUp();
+	await refuseForGood(opened);
+	expect(await refresh(p)).toBe("refreshed");
+	expect(sees(p, x)).toBe("revoked");
+	restore();
+
+	// Act
+	await endAccess(x);
+
+	// Assert: a later change to the Team doesn't bring it back either.
+	await decide("included", x, y);
+	expect(await refresh(p)).toBe("refreshed");
+	expect([sees(p, x), sees(p, y)]).toEqual(["revoked", "authorized"]);
 }, 60_000);

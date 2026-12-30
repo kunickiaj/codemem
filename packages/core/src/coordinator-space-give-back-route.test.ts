@@ -52,59 +52,27 @@ async function excluded(fixture: RouteFixture) {
 	await decide(fixture, 0, "excluded");
 }
 
-const requestOf = (deviceIds: unknown, digest: string) =>
-	commitOf({ revision: 1, device_ids: deviceIds }, digest);
-
-stores("previews and gives a Space back", async (fixture) => {
-	const { member, send, members } = fixture;
+stores("tells codemem 0.55.0 to update, and gives nothing back", async (fixture) => {
+	const { member, send, members, db } = fixture;
+	const update = { status: 409, body: { error: "codemem_update_required" } };
 	await excluded(fixture);
-	expect(members()).toEqual(["member revoked"]);
-	await decide(fixture, 1);
-	const early = await send("POST", {}, PREVIEW);
-	expect(early.body).toMatchObject({
-		devices: [],
-		not_returnable: [{ device_id: member.deviceId, problem: "not_included", team_ids: ["team"] }],
-		warnings: [],
-	});
-	await decide(fixture, 2, "included");
-	fixture.db.exec(
-		`INSERT INTO coordinator_project_spaces VALUES ('${GROUP}', 'garden', '${SPACE}', '[]', 3, 'then')`,
-	);
+	await decide(fixture, 1, "included");
+	const stored = () =>
+		["scope_memberships", "scope_membership_audit_log", "access_commits"].map((name) =>
+			db.prepare(`SELECT * FROM coordinator_${name}`).all(),
+		);
+	const before = stored();
 
-	const preview = await send("POST", {}, PREVIEW);
-	expect(preview).toMatchObject({ status: 200 });
-	expect(preview.body).toEqual({
-		group_id: GROUP,
-		scope_id: SPACE,
-		revision: 1,
-		devices: [
-			{
-				device_id: member.deviceId,
-				identity_id: "person-m",
-				key_fingerprint: member.fingerprint,
-				ownership_binding_id: "record-m",
-				reasons: [{ team_id: "team", problem: "device_excluded" }],
-			},
-		],
-		not_returnable: [],
-		projects: [{ project_name: "garden", revision: 3 }],
-		digest: expect.any(String),
-		warnings: [{ code: "access_given_back", message: expect.any(String) }],
-		request_nonce: preview.nonce,
-	});
-	expect(members()).toEqual(["member revoked"]);
+	expect(await send("POST", {}, PREVIEW)).toMatchObject(update);
+	// Also when the preview is from before the coordinator was updated.
+	const save = commitOf({ revision: 1, device_ids: [member.deviceId] }, "a".repeat(64));
+	expect(await send("POST", save)).toMatchObject(update);
 
-	const commit = await send("POST", requestOf([member.deviceId], preview.body.digest));
-	expect(commit.body).toEqual({
-		group_id: GROUP,
-		scope_id: SPACE,
-		device_ids: [member.deviceId],
-		digest: preview.body.digest,
-		commit_id: expect.stringMatching(/^[0-9a-f-]{36}$/u),
-		request_nonce: commit.nonce,
-	});
-	expect(members()).toEqual(["member active"]);
-	expect(await commit.again()).toMatchObject({ status: 401 });
+	expect(members()).toEqual(["member revoked"]);
+	expect(stored()).toEqual(before);
+	for (const request of [{ secret: "wrong" }, { signedBody: "{}" }])
+		for (const path of [GIVE_BACK, PREVIEW.path])
+			expect(await send("POST", save, { ...request, path })).toMatchObject({ status: 401 });
 });
 
 stores("says which loss an edit of the Space makes permanent", async (fixture) => {
@@ -134,50 +102,4 @@ stores("says which loss an edit of the Space makes permanent", async (fixture) =
 	const save = { ...commitOf(edit, preview.body.digest), reviewed_projects: [] };
 	const commit = await send("POST", save, { path: `${SPACE_PATH}/reviewed-projects` });
 	expect(commit).toMatchObject({ status: 200 });
-	await decide(fixture, 1, "included");
-	expect((await send("POST", {}, PREVIEW)).body).toMatchObject({
-		devices: [],
-		not_returnable: [{ device_id: member.deviceId, problem: "audience_changed" }],
-	});
-});
-
-stores("refuses other requests, and changes no membership", async (fixture) => {
-	const { member, candidate, send, members } = fixture;
-	expect(await send("POST", {}, PREVIEW)).toMatchObject({
-		status: 409,
-		body: { error: "group_not_adopted" },
-	});
-	await excluded(fixture);
-	await decide(fixture, 1, "included");
-	const { digest } = (await send("POST", {}, PREVIEW)).body;
-	const good = requestOf([member.deviceId], digest);
-	const missing = { path: `${GIVE_BACK.replace(SPACE, "missing")}/preview` };
-	const cases: [number, string, object, object?][] = [
-		[404, "space_not_found", {}, missing],
-		[400, "audience_invalid", { revision: 1 }, PREVIEW],
-		[400, "audience_invalid", { ...good, extra: true }],
-		[400, "audience_invalid", { ...good, revision: "1" }],
-		[400, "audience_invalid", { ...good, device_ids: member.deviceId }],
-		[400, "audience_invalid", { ...good, device_ids: [1] }],
-		[400, "audience_invalid", { ...good, digest: 1 }],
-		[400, "audience_invalid", { ...good, admin_devices_upgraded: "yes" }],
-		[400, "audience_invalid", { ...good, device_ids: [] }],
-		[409, "upgrade_confirmation_required", { ...good, admin_devices_upgraded: false }],
-		[409, "audience_plan_changed", { ...good, digest: "a".repeat(64) }],
-		[409, "audience_revision_conflict", { ...good, revision: 2 }],
-		[409, "device_not_returnable", { ...good, device_ids: [candidate.deviceId] }],
-		[
-			413,
-			"audience_too_large",
-			{ ...good, device_ids: Array.from({ length: 101 }, (_, n) => `d${n}`) },
-		],
-		[401, "", good, { secret: "wrong" }],
-		[401, "", good, { signedBody: "{}" }],
-	];
-	for (const [status, error, body, request] of cases) {
-		const answer = await send("POST", body, request);
-		expect({ body, status: answer.status }).toEqual({ body, status });
-		if (error) expect(answer.body).toMatchObject({ error });
-	}
-	expect(members()).toEqual(["member revoked"]);
 });

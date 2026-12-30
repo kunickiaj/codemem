@@ -531,13 +531,6 @@ export {
 	SpaceCoordinatorIdError,
 	type SpaceCoordinatorIdPreview,
 } from "./coordinator-space-coordinator-id-client.js";
-export {
-	coordinatorCommitSpaceGiveBackAction,
-	coordinatorPreviewSpaceGiveBackAction,
-	type ReturnableSpaceDevice,
-	type SpaceGiveBackInput,
-	type SpaceGiveBackPreview,
-} from "./coordinator-space-give-back-client.js";
 export type { ReturningDevice } from "./coordinator-space-returns.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
@@ -1967,11 +1960,6 @@ export {
 	SpaceAccessChangeError,
 	type SpaceAccessProblem,
 } from "./space-access-entries.js";
-export {
-	reviewSpaceGiveBack,
-	type SpaceGiveBackReview,
-	saveSpaceGiveBack,
-} from "./space-give-back.js";
 export { type SpaceLossReason, spaceLossReasons } from "./space-loss-words.js";
 export { readSpaceReturns, type SpaceReturnCandidates } from "./space-return-candidates.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";

@@ -110,7 +110,6 @@ import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
 import { scopeAuthorizationResponse } from "./coordinator-scope-authorization-response.js";
 import { registerCoordinatorSpaceAudienceRoutes } from "./coordinator-space-audience-route.js";
 import { registerCoordinatorSpaceCoordinatorIdRoutes } from "./coordinator-space-coordinator-id-route.js";
-import { registerCoordinatorSpaceGiveBackRoutes } from "./coordinator-space-give-back-route.js";
 import type {
 	CoordinatorBootstrapGrantAuthorizationError,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -420,7 +419,6 @@ function registerSpaceRoutes(
 	};
 	registerCoordinatorProjectSpaceRoutes(app, signed);
 	registerCoordinatorSpaceAudienceRoutes(app, signed);
-	registerCoordinatorSpaceGiveBackRoutes(app, signed);
 	const coordinatorId = spaceCoordinatorId(opts);
 	registerCoordinatorSpaceCoordinatorIdRoutes(app, { ...admin, coordinatorId });
 	registerCoordinatorGroupAdoptionRoutes(app, { ...signed, coordinatorId });

@@ -263,6 +263,122 @@ For a database originally created from `schema.sql` or an exported install, foll
 [the baseline procedure](#baseline-a-d1-database-whose-schema-came-from-outside-the-migrations) before applying
 migrations; do not replay from `0001` or reset the database to make the migration bookkeeping match.
 
+### Restore a backup
+
+A restore erases every access decision made after the backup. A device that was blocked, turned off, removed from a
+group, refused for good, or taken out of a Space or Team since then has access again. An invitation that was used or
+cancelled since then can be used again. Nothing on the coordinator shows that afterwards, so write the later decisions
+down first, and enter them again before any other device reaches the coordinator.
+
+1. Make the coordinator unreachable for other devices, and tell every admin to change no access until step 7 is done.
+   Do this before you compare anything, because a person can accept an invitation without an admin.
+   - On Cloudflare, take out the Worker's routes and set `workers_dev = false` and `preview_urls = false`, then deploy.
+     Check from another network that its address no longer answers.
+   - A self-hosted coordinator: stop it, and stop the tunnel or proxy in front of it.
+2. [Back up](#back-up-the-database) the current database too. Compare it with the backup that you want to restore, and
+   list every decision since then that the table in step 5 names, and every Google account that a person unlinked. Run
+   the statements of step 6 on both databases, and compare what they print. When the current database can't be trusted or
+   read, use other records, such as the admins' notes, and ask every person whether they unlinked an account.
+3. Restore the database.
+   - On Cloudflare, `wrangler d1 time-travel restore codemem-coordinator --timestamp=<time>` overwrites the database in
+     place. It reaches back 30 days on the paid plan and 7 days on the free plan. It prints a bookmark that undoes the
+     restore. Keep it.
+   - A self-hosted coordinator: put the copy in place of the database file, and remove the old file's `-wal` and `-shm`
+     files.
+4. Cancel every open invitation and bootstrap grant, and end every browser session. Save these statements as
+   `close-restored.sql` and run them with `wrangler d1 execute codemem-coordinator --remote --file close-restored.sql`, or
+   with `sqlite3` on a self-hosted coordinator's file. Leave out the last one when that file has no
+   `coordinator_auth_sessions` table.
+
+   ```sql
+   UPDATE coordinator_invites SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE revoked_at IS NULL AND consumed_at IS NULL;
+   UPDATE coordinator_bootstrap_grants SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE revoked_at IS NULL;
+   UPDATE coordinator_auth_sessions SET revoked_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE revoked_at_ms IS NULL;
+   ```
+
+   People who hadn't accepted yet need a new invitation, and so does every device that joined after the backup.
+5. Enter the later decisions again, from an admin device that is the only one to reach the coordinator. On Cloudflare,
+   run the Worker with `wrangler dev` from a copy of its config whose D1 binding has `remote = true`. It
+   needs the Worker's secrets in a `.dev.vars` file that only you can read. Delete that file afterwards. Start a
+   self-hosted coordinator with `--coordinator-host 127.0.0.1`.
+
+   Every command below has to reach this local address. Some of them read the address only from the config file, so
+   `CODEMEM_SYNC_COORDINATOR_URL` isn't enough. Copy the admin device's config to a file that only you can read. In the
+   copy, set `sync_coordinator_url` to the local address, put the admin secret in `sync_coordinator_admin_secret`, and
+   remove `sync_coordinator_admin_secret_bindings`. Then use the copy in the terminal where you run the commands, and
+   delete it after step 7:
+
+   ```fish
+   set -gx CODEMEM_CONFIG ~/codemem-restore.json
+   set -e CODEMEM_SYNC_COORDINATOR_URL
+   set -e CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET
+   codemem coordinator domain list <group> --include-inactive
+   ```
+
+   The public address is offline, so the last command only lists the Spaces when it reaches the local one. If it fails,
+   stop here.
+
+   | Decision | Command |
+   |---|---|
+   | Block, on a Worker | `codemem coordinator device revoke <group> <device>`. A coordinator that runs with `codemem coordinator serve` can't store blocks, so it has none to enter again |
+   | Removal from a group | `codemem coordinator device remove <group> <device>`, for each group |
+   | Device turned off | `codemem coordinator device disable <group> <device>` |
+   | Person removed from a Team | Not yet. This command refuses the local address, so it comes first in step 7 |
+   | Device excluded from a Team | `codemem coordinator team exclude <team> <device>` |
+   | Device, person or Team taken out of a Space | `codemem coordinator domain access <group> <space>` with `--remove-device`, `--remove-person` or `--remove-team` |
+   | Project moved to another Space | `codemem coordinator project set <project> <space>` |
+   | Space whose status was changed | `codemem coordinator domain update <group> <space> --status <status>` |
+   | Archived group | The statement `UPDATE groups SET archived_at = '<time>' WHERE group_id = '<group>'`, run like those in step 4. Do this last, because an archived group refuses the other commands |
+
+   No command enters a permanent refusal again. End the device's access to each Space instead, and do the same with every
+   device whose status you aren't sure about:
+   `codemem coordinator domain revoke <group> <space> <device> --effect-id <new-id>`. This also works when the Space
+   lists the device's person or Team and not the device. The device then stays out until an admin adds it back.
+
+   A Google account that a person unlinked since the backup is linked again, and somebody with that account could sign in
+   as this person. Step 7 says how to unlink it.
+6. Compare the result with your list. Run these statements like those in step 4, so that they read the restored database
+   itself. Leave out a table that the database doesn't have:
+
+   ```sql
+   SELECT group_id, archived_at FROM groups;
+   SELECT group_id, device_id, enabled FROM enrolled_devices;
+   SELECT group_id, scope_id, status FROM coordinator_scopes;
+   SELECT scope_id, device_id FROM coordinator_scope_memberships WHERE status = 'active';
+   SELECT subject_kind, subject_value FROM coordinator_device_revocations;
+   SELECT scope_id, kind, subject_id FROM coordinator_space_audience_entries;
+   SELECT scope_id, device_id FROM coordinator_space_device_denials;
+   SELECT team_id, device_id, decision FROM coordinator_team_device_choices;
+   SELECT team_id, identity_id FROM coordinator_team_member_removals;
+   SELECT scope_id, project_name FROM coordinator_project_spaces;
+   SELECT identity_id, link_id FROM coordinator_auth_account_links WHERE revoked_at_ms IS NULL;
+   ```
+
+   Check each blocked device by name in `coordinator_device_revocations`. Only two kinds of decisions may still be
+   missing here, because step 7 enters them: a person's removal from a Team, and an unlinked account. When any other
+   decision is missing and can't be entered, or when nobody can tell which accounts were unlinked, leave the coordinator
+   unreachable.
+7. Make the coordinator reachable again at its normal address. When a person was removed from a Team or unlinked an
+   account since the backup, do it in this order, and leave it unreachable if you can't limit who reaches it:
+   1. Open it only to this admin device's network. Run `codemem coordinator team remove-person <team> <person>` with the
+      device's own config. Don't exclude the person's devices from the Team before that. If none of them has access, the
+      command says that the person is already removed, and doesn't record it on the coordinator. Then exclude every
+      device of theirs from the Team, also one that joins later.
+   2. Open it also to the network of each person who had unlinked an account. Ask them to unlink it again, on one of
+      their own devices. Nobody else can.
+   3. Run the statements of step 6 again. An unlinked account must not be in `coordinator_auth_account_links`.
+   4. Open it to everybody.
+8. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
+   the device that it's about out of the Space. To add it back is a separate decision, see
+   [Add a device back](contracts/coordinator-group-access.md#add-a-device-back).
+
+Steps 3 to 7 were rehearsed on a self-hosted coordinator and on a local Worker with a local D1 database, with one decision
+of each kind in the table. The local database was replaced by a copy, because Time Travel exists only on Cloudflare.
+Unlinking an account and the steps on a hosted database haven't been rehearsed.
+
 ### Team member removals (0052)
 
 Migration `0052_add_team_member_removals.sql` only creates new objects: one empty table, two indexes and two
