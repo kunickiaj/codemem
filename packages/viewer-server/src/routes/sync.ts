@@ -7798,24 +7798,28 @@ export function previewRecipientInvitation(
  * Whether an admin gives access after the invitation is accepted, because the
  * invitation's group has its Spaces managed by the coordinator (an adopted group).
  * A Team invitation then also lists the Projects of the Team's Spaces.
- * False when the group can't be resolved: creating the invitation reports why.
+ * When the group can't be resolved, neither is known: creating the invitation reports why.
  */
 async function invitationAccess(
 	store: MemoryStore,
 	body: Record<string, unknown>,
 ): Promise<TeamInvitationAccess> {
+	const kind = recipientInviteKind(body.kind ?? body.invite_kind);
+	const unknown = {
+		admin_adds_access: false,
+		...(kind === "team_member" ? { team_spaces: null } : {}),
+	};
 	try {
 		const config = readCoordinatorSyncConfig();
-		const kind = recipientInviteKind(body.kind ?? body.invite_kind);
 		const targetId = recipientInvitationTarget(store, body, kind);
 		const status = coordinatorAdminStatusPayload(config);
 		const groupId = recipientInvitationGroup(store, { body, kind, targetId, config, status });
-		if (!groupId) return { admin_adds_access: false };
+		if (!groupId) return unknown;
 		if (kind === "team_member")
 			return await teamInvitationAccess(store, config, { groupId, teamId: targetId });
 		return { admin_adds_access: (await adoptedOf(store, config, [groupId])).length > 0 };
 	} catch {
-		return { admin_adds_access: false };
+		return unknown;
 	}
 }
 

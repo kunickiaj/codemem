@@ -92,6 +92,7 @@ it("still previews a Team whose group this device can't use", async () => {
 	await expect(preview()).resolves.toMatchObject({
 		kind: "team_member",
 		admin_adds_access: false,
+		team_spaces: null,
 	});
 });
 
@@ -168,7 +169,7 @@ it.each([
 
 it.each([
 	["a Space of the Team that isn't in the list", "/scopes", { items: [] }],
-	["no list of Spaces", "/scopes", {}],
+	["a Space without a status", "/scopes", { items: [{ scope_id: "space-a", label: "A" }] }],
 	["a Project without a name", "/project-spaces", { items: [{ scope_id: "space-a" }] }],
 	["a Project without a Space", "/project-spaces", { items: [{ project_name: "web" }] }],
 ])("doesn't show a short list for an answer with %s", async (_, ending, body) => {
@@ -176,6 +177,13 @@ it.each([
 	file("web", "space-a");
 	await preview();
 	answerWith(ending, () => Response.json(body));
+
+	await expect(preview()).resolves.toMatchObject({ admin_adds_access: true, team_spaces: null });
+});
+
+it("doesn't say that an unknown Team has no Spaces without a list of Spaces", async () => {
+	await preview();
+	answerWith("/scopes", () => Response.json({}));
 
 	await expect(preview()).resolves.toMatchObject({ admin_adds_access: true, team_spaces: null });
 });

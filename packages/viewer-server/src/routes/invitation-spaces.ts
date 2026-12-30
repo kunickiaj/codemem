@@ -67,7 +67,7 @@ async function readSpaces(store: MemoryStore, question: Question): Promise<Invit
 	const target = { remoteUrl, adminSecret, groupId };
 	const [scopeIds, scopes, records] = await Promise.all([
 		spacesOfTeam(store, question),
-		coordinatorListScopesAction({ ...target, includeInactive: true }),
+		coordinatorListScopesAction({ ...target, includeInactive: true, requireList: true }),
 		coordinatorListProjectSpacesAction(target),
 	]);
 	if (!records.every((record) => named(record?.project_name) && named(record.scope_id)))
@@ -75,8 +75,8 @@ async function readSpaces(store: MemoryStore, question: Question): Promise<Invit
 	const listed = new Map(scopes.map((scope) => [scope.scope_id, scope]));
 	const spaces = scopeIds.flatMap((scopeId) => {
 		const scope = listed.get(scopeId);
-		if (!scope) throw new Error("coordinator_response_invalid");
-		// Nobody has access through an archived Space.
+		if (!scope || !named(scope.status)) throw new Error("coordinator_response_invalid");
+		// Nobody has access through a Space that isn't active, such as an archived one.
 		if (scope.status !== "active") return [];
 		const projects = records
 			.filter((record) => record.scope_id === scopeId)
