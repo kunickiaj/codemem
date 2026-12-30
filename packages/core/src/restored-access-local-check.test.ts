@@ -92,7 +92,7 @@ afterEach(() => {
 
 const local = () => ({ dbPath: coordinatorPath, remoteUrl: "", adminSecret: "", deviceDb });
 
-const joinRequest = () =>
+const joinRequest = (key = LEFT_OUT) =>
 	withStore(async (store) => {
 		const invite = await store.createInvite({
 			groupId: GROUP,
@@ -100,7 +100,7 @@ const joinRequest = () =>
 			expiresAt: "2099-01-01T00:00:00Z",
 		});
 		const request = await store.createJoinRequest({
-			...LEFT_OUT,
+			...key,
 			groupId: GROUP,
 			token: invite.token,
 		});
@@ -218,6 +218,21 @@ it("quotes a coordinator path, so that a shell takes it as written", async () =>
 		`--db-path '${directory}/it'\\''s $USER.sqlite'\``,
 	);
 });
+
+it.each([
+	["approved", true],
+	["denied", false],
+])(
+	"gives the earlier answer for a request that was %s, when approval is sent again",
+	async (status, approve) => {
+		const requestId = await joinRequest(INCLUDED);
+		const send = (decision: boolean) =>
+			coordinatorReviewJoinRequestAction({ ...local(), requestId, approve: decision });
+		await send(approve);
+
+		await expect(send(true)).resolves.toMatchObject({ status, _no_transition: true });
+	},
+);
 
 describe("a refusal's next step", () => {
 	const turnOn = async (deviceId: string) => {

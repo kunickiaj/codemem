@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
-	connect,
+	connectForWrite,
 	coordinatorEnableDeviceAction,
 	coordinatorEnrollDeviceAction,
 	coordinatorReviewJoinRequestAction,
@@ -11,7 +11,7 @@ import {
 } from "@codemem/core";
 import { LOCAL_CHECK } from "./space-access-text.js";
 
-type DeviceDb = ReturnType<typeof connect> | null;
+type DeviceDb = ReturnType<typeof connectForWrite> | null;
 
 /**
  * Runs an admin action with this device's database, for its check against this device's sharing
@@ -24,7 +24,8 @@ async function withThisDeviceDb<T>(
 ): Promise<T> {
 	// The resolved path can be an older install's store, which holds the records then.
 	const path = resolveDbPath();
-	const db = existsSync(path) ? connect(path) : null;
+	// Upgraded first, as the Viewer's is: the check reads tables that an older store doesn't have.
+	const db = existsSync(path) ? connectForWrite(path) : null;
 	try {
 		const result = await run(db);
 		if (checks && !hasSharingRecords(db) && LOCAL_CHECK.no_records)

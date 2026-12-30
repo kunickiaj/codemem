@@ -929,8 +929,9 @@ async function checkJoinApproval(
 ): Promise<void> {
 	if (!approve || !hasSharingRecords(deviceDb)) return;
 	const request = await findPendingJoinRequest(target, requestId);
-	// A request that can't be found can't be checked, so it isn't approved.
-	if (!request) throw new Error("request_not_found");
+	// Every group's pending requests were read. An ID that none of them has is reviewed or unknown,
+	// and neither can become pending, so the coordinator answers without saving anything.
+	if (!request) return;
 	await checkRestoredAccess(deviceDb, target, { ...request, restores: isActiveSpace });
 }
 
