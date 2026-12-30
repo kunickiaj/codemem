@@ -295,7 +295,7 @@ describe("what the removal review remembers and claims", () => {
 				sharedDirectly: [],
 			},
 		});
-		expect(mount.textContent).toContain("Access also ends permanently in 1 more case.");
+		expect(mount.textContent).toContain("Access also ends in 1 more case.");
 	});
 
 	it("tells Spaces with the same name apart by ID", async () => {

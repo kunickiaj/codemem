@@ -5,7 +5,6 @@ import {
 	coordinatorListScopesAction,
 	coordinatorReadTeamGroupBindingsAction,
 	coordinatorReadTeamRosterAction,
-	endsForGood,
 	isStrictRecipientPolicyId,
 	isTeamMemberRemoved,
 	type MemoryStore,
@@ -33,6 +32,7 @@ import {
 	Refused,
 	type SpaceAccessRouteOptions,
 } from "./space-access.js";
+import { describeReturning } from "./space-access-people.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 import { daemonSigningIdentity } from "./team-setup.js";
 
@@ -277,6 +277,7 @@ async function reviewChange(opened: OpenTeam, { choices, addIdentityId }: Change
 	const person = addIdentityId ? joiningPerson(opened, addIdentityId) : null;
 	const review = await reviewTeamDeviceChoices(opened.context, opened.team, choices, {
 		addIdentityId,
+		addsBack: true,
 	});
 	return { review, person };
 }
@@ -351,18 +352,14 @@ function spaceChanges(opened: OpenTeam, review: TeamChoiceReview, name: (id: str
 	const { roster, refusedHere } = review;
 	const labels = (ids: readonly string[]) => ids.map(opened.label);
 	return (roster?.preview.scopes ?? []).map((space) => {
-		/** Lost because of a Team only, which an admin can still undo. */
-		const canReturn = (deviceId: string) => {
-			const losses = space.lostAccess.filter((loss) => loss.deviceId === deviceId);
-			return losses.length > 0 && losses.every(({ permanent }) => !permanent);
-		};
+		const returning = new Set(space.returning.map(({ deviceId }) => deviceId));
 		const projects = roster?.preview.projects?.find(({ scopeId }) => scopeId === space.scopeId);
 		return {
 			spaceId: space.scopeId,
 			name: name(space.scopeId),
-			gains: labels(space.gains),
-			loses: labels(space.loses.filter((id) => !canReturn(id))),
-			losesForNow: labels(space.loses.filter(canReturn)),
+			gains: labels(space.gains.filter((id) => !returning.has(id))),
+			returning: describeReturning(opened.store, space.returning, opened.label),
+			loses: labels(space.loses),
 			staysRemoved: labels(space.staysRemoved),
 			refusedHere: labels(
 				refusedHere
@@ -399,7 +396,6 @@ function ownEntries(opened: OpenTeam, review: TeamChoiceReview) {
 			otherOwners: otherOwners.map((owner) => owner.displayName),
 			/** Taken out unless the admin says otherwise. */
 			suggested: space.holdsTeamProjects && otherOwners.length === 0,
-			endsForGood: endsForGood(space, review.roster).map(opened.label),
 			access: accessWithout(space, deviceId, review),
 			/** Other devices that get or lose access when it is taken out. */
 			alsoGains: space.gains.map(opened.label),
