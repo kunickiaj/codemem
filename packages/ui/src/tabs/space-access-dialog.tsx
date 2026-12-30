@@ -16,6 +16,7 @@ import {
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
 import { AddPeoplePicker } from "./add-people-picker";
+import { IncludeInTeam, type UnreviewedDevice } from "./include-in-team";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
@@ -34,10 +35,17 @@ interface Choices {
 	identityIds: ReadonlySet<string>;
 }
 
+/** What the review says besides the change itself. */
+interface ReviewNotes {
+	addedPerson?: DeviceLabel;
+	/** The device that its Team now includes, since the review before this one. */
+	included?: UnreviewedDevice;
+}
+
 type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
-	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
+	| ({ name: "review"; preview: SpaceAccessPreview } & ReviewNotes & Choices)
 	| { name: "saved" }
 	| { name: "failed"; message: string; projects?: readonly string[] };
 
@@ -100,9 +108,30 @@ function useSteps(calls: AccessCalls) {
 	return { step, setStep, reload: () => setAttempt((previous) => previous + 1) };
 }
 
+const includedText = ({ team, ...device }: UnreviewedDevice) =>
+	`${nameWithId(device)} is included in Team ${nameWithId(team)}.`;
+
+const spaceNotSaved = (included: UnreviewedDevice): Step => ({
+	name: "failed",
+	message: `${includedText(included)} The change to this Space isn't saved. Start again to review it.`,
+});
+
+/**
+ * The same choices once a Team includes the device. The Space isn't read again: the change keeps
+ * the revision it started from, so the server refuses it if somebody else changed the Space.
+ */
+function withIncluded(step: Review, deviceId: string): Choices {
+	const devices = step.space.devices.map((device) =>
+		device.deviceId === deviceId ? { ...device, needsReview: false } : device,
+	);
+	const unreviewed = new Set([...step.unreviewed].filter((id) => id !== deviceId));
+	return { ...step, space: { ...step.space, devices }, unreviewed };
+}
+
 export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const { step, setStep, reload } = useSteps(calls);
 	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
+	const [savingTeam, setSavingTeam] = useState(false);
 	const run = async (doing: "reviewing" | "saving", work: () => Promise<Step>) => {
 		setBusy(doing);
 		try {
@@ -123,15 +152,17 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		teamIds: [...chosen.teamIds],
 		identityIds: [...chosen.identityIds],
 	});
+	const previewed = async (choices: Choices, notes: ReviewNotes): Promise<Step> => {
+		const preview = await calls.preview(editOf(choices));
+		return { ...choices, name: "review", preview, ...notes };
+	};
 	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
-		run("reviewing", async () => {
-			const preview = await calls.preview(editOf(choices));
-			return { ...choices, name: "review", preview, addedPerson };
-		});
+		run("reviewing", () => previewed(choices, { addedPerson }));
 	return {
 		step,
 		setStep,
-		busy: busy !== false,
+		busy: busy !== false || savingTeam,
+		setSavingTeam,
 		saving: busy === "saving",
 		reload,
 		review,
@@ -141,6 +172,13 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 			setStep(next);
 			return review(next, step.addedPerson);
 		},
+		/** The same change once more, now that its Team includes the device. */
+		reviewIncluded: (step: Review, included: UnreviewedDevice) =>
+			run("reviewing", () => {
+				const { addedPerson } = step;
+				const choices = withIncluded(step, included.deviceId);
+				return previewed(choices, { addedPerson, included }).catch(() => spaceNotSaved(included));
+			}),
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
 			run("saving", async () => {
 				const { digest, projectsDigest } = review.preview;
@@ -192,7 +230,12 @@ function withSubjects(step: Choose, chosen: Partial<Pick<Choose, "teamIds" | "id
 }
 
 /** Back to the choices, where the devices that the review named can be taken out. */
-const backToChoices = ({ preview, addedPerson: _addedPerson, ...step }: Review): Choose => ({
+const backToChoices = ({
+	preview,
+	addedPerson: _person,
+	included: _in,
+	...step
+}: Review): Choose => ({
 	...step,
 	name: "choose",
 	unreviewed: new Set([
@@ -224,8 +267,8 @@ function DeviceOptions({ step, flow, device }: DeviceProps) {
 			) : null}
 			{unreviewed ? (
 				<p className="small">
-					Not reviewed in its Team. Before you change this Space, include the device in the Team or
-					remove it here.
+					Not reviewed in its Team. Before you save, include the device in the Team or remove it
+					here. You can include it from the review.
 				</p>
 			) : null}
 			{canGetBack(device) && device.selected && selected ? (
@@ -561,7 +604,15 @@ function SharingChanges({ step, flow }: { step: Review; flow: Flow }) {
 }
 
 /** Losing access only for a missing review is never saved. */
-function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"] }) {
+function MissingReviews({
+	devices,
+	busy,
+	onInclude,
+}: {
+	devices: readonly UnreviewedDevice[];
+	busy: boolean;
+	onInclude: (device: UnreviewedDevice) => void;
+}) {
 	if (devices.length === 0) return null;
 	return (
 		<div role="alert">
@@ -576,6 +627,15 @@ function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"
 						<Label device={device} />
 						<span className="small">Team</span>
 						<Label device={device.team} />
+						<button
+							aria-label={`Include ${nameWithId(device)} in Team ${nameWithId(device.team)}`}
+							className="settings-button"
+							disabled={busy}
+							onClick={() => onInclude(device)}
+							type="button"
+						>
+							Include in Team
+						</button>
 					</li>
 				))}
 			</ul>
@@ -595,10 +655,40 @@ function saveLabel({ busy, saving }: Flow) {
 	return busy ? "Reviewing…" : "Save access";
 }
 
-function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
+/** The Space's review, or the Team's while the admin includes a device from here. */
+function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
+	const [including, setIncluding] = useState<UnreviewedDevice | null>(null);
+	if (!including) return <ReviewChanges flow={flow} onInclude={setIncluding} step={step} />;
+	return (
+		<IncludeInTeam
+			device={including}
+			onBack={(mayHaveSaved) => {
+				setIncluding(null);
+				if (mayHaveSaved) void flow.review(step, step.addedPerson);
+			}}
+			onIncluded={() => {
+				setIncluding(null);
+				void flow.reviewIncluded(step, including);
+			}}
+			onSaving={flow.setSavingTeam}
+		/>
+	);
+}
+
+function ReviewChanges({
+	step,
+	flow,
+	onInclude,
+}: {
+	step: Review;
+	flow: Flow;
+	onInclude: (device: UnreviewedDevice) => void;
+}) {
 	const { addedPerson, preview } = step;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => heading.current?.focus(), []);
+	const notice = useRef<HTMLParagraphElement>(null);
+	useEffect(() => notice.current?.focus(), [step.included]);
 	const [upgraded, setUpgraded] = useState(false);
 	const { gains, returning, needsReview } = preview;
 	const loses = exceptUnreviewed(preview, preview.loses);
@@ -616,7 +706,12 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
-			<MissingReviews devices={needsReview} />
+			{step.included ? (
+				<p ref={notice} role="status" tabIndex={-1}>
+					{includedText(step.included)} The change to this Space isn't saved yet.
+				</p>
+			) : null}
+			<MissingReviews busy={flow.busy} devices={needsReview} onInclude={onInclude} />
 			<Names devices={preview.gains} title="Gets access" />
 			<ReturningDevices devices={returning} />
 			<Names devices={loses} title="Loses access" />
@@ -683,7 +778,7 @@ export function AccessSteps({
 		case "choose":
 			return <ChooseDevices flow={flow} onInvite={onInvite} step={step} />;
 		case "review":
-			return <ReviewChanges flow={flow} step={step} />;
+			return <ReviewStep flow={flow} step={step} />;
 		case "saved":
 			return (
 				<p ref={saved} role="status" tabIndex={-1}>

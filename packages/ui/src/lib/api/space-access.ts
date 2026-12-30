@@ -105,7 +105,7 @@ export interface SpaceAccessPreview {
 	withoutOwnershipRecord: DeviceLabel[];
 	addedTeams: AddedTeam[];
 	/** Would lose access only for a missing review in this Team, so nothing can be saved. */
-	needsReview: Array<DeviceLabel & { deviceId: string; team: DeviceLabel }>;
+	needsReview: Array<IdentifiedDevice & { team: DeviceLabel & { teamId: string } }>;
 	/** False when this device has no sharing records, so it can't refuse anybody. */
 	checkedHere: boolean;
 	warnings: string[];
@@ -173,7 +173,7 @@ const isDevices = (value: unknown) =>
 const isMissingReviews = (value: unknown) =>
 	isLabels(value) &&
 	(value as SpaceAccessPreview["needsReview"]).every(
-		({ deviceId, team }) => isText(deviceId) && isLabels([team]),
+		({ deviceId, team }) => isText(deviceId) && isLabels([team]) && isText(team.teamId),
 	);
 
 function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPreview {
