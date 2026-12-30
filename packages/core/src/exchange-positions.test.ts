@@ -51,6 +51,13 @@ const OLDER = "2026-12-01T00:00:00.000Z|older-op";
 const NOW = "2026-12-02T00:00:00.000Z";
 const WRITER = { writerLogId: "log-1", acceptFilterHash: "filter-1" };
 
+const NOTHING_READ = {
+	position: null,
+	snapshotPage: null,
+	snapshotOthersPage: null,
+	lookAhead: null,
+};
+
 let dir: string;
 let db: InstanceType<typeof Database>;
 
@@ -84,7 +91,10 @@ function begin(peerDeviceId = PEER, stream: ExchangeStream = spaceStream(SPACE),
 
 function save(reading: ExchangeReading, from: string | null, to: string | null): void {
 	db.transaction(() =>
-		saveExchangeProgress(db, reading, { from: { position: from }, to: { position: to } }),
+		saveExchangeProgress(db, reading, {
+			from: { ...NOTHING_READ, position: from },
+			to: { position: to },
+		}),
 	).immediate();
 }
 
@@ -354,25 +364,43 @@ describe("a saved position", () => {
 	it("keeps the earlier position while only removals were read ahead", () => {
 		const { reading } = begin();
 		db.transaction(() =>
-			saveExchangeProgress(db, reading, { from: { lookAhead: null }, to: { lookAhead: "ahead" } }),
+			saveExchangeProgress(db, reading, { from: NOTHING_READ, to: { lookAhead: "ahead" } }),
 		)();
 		expect(begin().opened).toMatchObject({ lookAhead: "ahead", olderCursor: OLDER });
 	});
 
 	it("moves with the pages of a snapshot in one step", () => {
 		const { reading } = begin();
-		const page = { position: null, snapshotPage: "page-2" };
-		db.transaction(() =>
-			saveExchangeProgress(db, reading, { from: { ...page, snapshotPage: null }, to: page }),
-		)();
+		const page = { ...NOTHING_READ, snapshotPage: "page-2" };
+		db.transaction(() => saveExchangeProgress(db, reading, { from: NOTHING_READ, to: page }))();
 		expect(begin().opened).toMatchObject({ ...page, olderCursor: null });
 		const done = { position: "sealed-1", snapshotPage: null };
 		db.transaction(() => saveExchangeProgress(db, reading, { from: page, to: done }))();
 		expect(begin().opened).toMatchObject(done);
 	});
 
+	it.each(["position", "snapshotPage", "snapshotOthersPage", "lookAhead"] as const)(
+		"refuses a page of any kind when %s moved since it was asked for",
+		(moved) => {
+			const { reading } = begin();
+			const saveTo = (to: Partial<typeof NOTHING_READ>) =>
+				db.transaction(() => saveExchangeProgress(db, reading, { from: NOTHING_READ, to }))();
+			saveTo({ [moved]: "first" });
+			for (const key of Object.keys(NOTHING_READ)) refused(() => saveTo({ [key]: "late" }));
+			expect(begin().opened).toMatchObject({ ...NOTHING_READ, [moved]: "first" });
+		},
+	);
+
+	it("saves no page that changes no position, because a repeated one would look the same", () => {
+		const { reading } = begin();
+		for (const to of [{}, { position: null }])
+			expect(() =>
+				db.transaction(() => saveExchangeProgress(db, reading, { from: NOTHING_READ, to }))(),
+			).toThrow("exchange_position_unchanged");
+	});
+
 	it("needs the transaction that stores the page", () => {
-		const change = { from: { position: null }, to: { position: "sealed-1" } };
+		const change = { from: NOTHING_READ, to: { position: "sealed-1" } };
 		expect(() => saveExchangeProgress(db, begin().reading, change)).toThrow(
 			"exchange_position_transaction_required",
 		);

@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { Database } from "./db.js";
-import { readExchangeLog } from "./exchange-log.js";
+import { readExchangeLog, storedExchangeLog } from "./exchange-log.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 
 /*
@@ -71,9 +71,10 @@ export function sealPosition(
 /** Null unless this device sealed exactly this value for this pair, stream and purpose. */
 function openPosition(db: Database, binding: PositionBinding, sealed: unknown): SealedPlace | null {
 	if (typeof sealed !== "string" || !SEALED_PATTERN.test(sealed)) return null;
+	const log = storedExchangeLog(db);
+	if (!log) return null;
 	const bytes = Buffer.from(sealed, "base64url");
-	const { sealingKey } = readExchangeLog(db);
-	const decipher = createDecipheriv(CIPHER, sealingKey, bytes.subarray(0, NONCE_BYTES), {
+	const decipher = createDecipheriv(CIPHER, log.sealingKey, bytes.subarray(0, NONCE_BYTES), {
 		authTagLength: TAG_BYTES,
 	});
 	decipher.setAAD(boundTo(binding));

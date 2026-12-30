@@ -103,18 +103,21 @@ export function openExchangeStream(
 }
 
 /**
- * Saves how far a page got. `from` is where the page started, for each value that changes. Call it in
- * the transaction that stores the page's changes: it throws when they may not be stored, because the
- * pairing or an answer about a device changed, the positions were forgotten, another process was
- * faster, or an earlier codemem wrote.
+ * Saves how far a page got. `from` is all progress as it was when the page was asked for, and `to` is
+ * what the page changes. Call it in the transaction that stores the page's changes: it throws when
+ * they may not be stored, because the pairing or an answer about a device changed, the positions were
+ * forgotten, another page was saved first, or an earlier codemem wrote.
  */
-export function saveExchangeProgress<Key extends keyof ExchangeProgress>(
+export function saveExchangeProgress(
 	db: Database,
 	reading: ExchangeReading,
-	{ from, to }: { from: Pick<ExchangeProgress, Key>; to: Pick<ExchangeProgress, Key> },
+	{ from, to }: { from: ExchangeProgress; to: Partial<ExchangeProgress> },
 ): void {
 	if (!db.inTransaction) throw new Error("exchange_position_transaction_required");
-	const keys = Object.keys(to) as Key[];
+	const all = Object.keys(COLUMNS) as Array<keyof ExchangeProgress>;
+	const keys = all.filter((key) => to[key] !== undefined && to[key] !== from[key]);
+	// Without a change, a second page from the same start couldn't be told from the first.
+	if (keys.length === 0) throw new Error("exchange_position_unchanged");
 	const pairing = pairingStillExists(reading.peerDeviceId, reading.pairingInstanceId);
 	const answers = sameDeviceAnswers(reading.deviceAnswers);
 	// Reading ahead doesn't replace the position that the first contact goes on from.
@@ -123,14 +126,14 @@ export function saveExchangeProgress<Key extends keyof ExchangeProgress>(
 		.prepare(`UPDATE exchange_positions SET ${keys.map((key) => `${COLUMNS[key]} = ?`).join(", ")}
 				${startsHere ? ", continues_older = 0" : ""}
 			WHERE peer_device_id = ? AND stream = ? AND attempt = ?
-				AND ${keys.map((key) => `${COLUMNS[key]} IS ?`).join(" AND ")}
+				AND ${all.map((key) => `${COLUMNS[key]} IS ?`).join(" AND ")}
 				AND ${pairing.sql} AND ${answers.sql} AND ${EXCHANGE_POSITIONS_COUNT_SQL}`)
 		.run(
 			...keys.map((key) => to[key]),
 			reading.peerDeviceId,
 			reading.stream,
 			reading.attempt,
-			...keys.map((key) => from[key]),
+			...all.map((key) => from[key]),
 			...pairing.params,
 			...answers.params,
 		);

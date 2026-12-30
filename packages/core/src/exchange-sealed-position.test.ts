@@ -109,6 +109,11 @@ it("answers anything that it didn't seal with bad_position", () => {
 		expect(check(value)).toEqual({ answer: "bad_position" });
 	const another = newStore();
 	expect(check(sealed, another)).toEqual({ answer: "bad_position" });
+	// Also a store that never gave out a position keeps none of it.
+	expect(another.prepare("SELECT log_id, sealing_key FROM exchange_log").get()).toEqual({
+		log_id: null,
+		sealing_key: null,
+	});
 	another.close();
 });
 

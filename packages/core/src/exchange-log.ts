@@ -8,19 +8,26 @@ export interface ExchangeLog {
 	sealingKey: Buffer;
 }
 
+/** Null until this device has given out a position or named its log. It only reads. */
+export function storedExchangeLog(db: Database): ExchangeLog | null {
+	const stored = db
+		.prepare<[], ExchangeLog>(
+			`SELECT log_id AS logId, sealing_key AS sealingKey FROM exchange_log
+				WHERE log_id IS NOT NULL`,
+		)
+		.get();
+	return stored ?? null;
+}
+
 /** Makes the ID and the key on first use, so a store copied from a template has its own. */
 export function readExchangeLog(db: Database): ExchangeLog {
-	const read = db.prepare<[], ExchangeLog>(
-		`SELECT log_id AS logId, sealing_key AS sealingKey FROM exchange_log
-			WHERE log_id IS NOT NULL`,
-	);
-	const stored = read.get();
+	const stored = storedExchangeLog(db);
 	if (stored) return stored;
 	db.prepare("UPDATE exchange_log SET log_id = ?, sealing_key = ? WHERE log_id IS NULL").run(
 		randomUUID(),
 		randomBytes(32),
 	);
-	const made = read.get();
+	const made = storedExchangeLog(db);
 	if (!made) throw new Error("exchange_log_missing");
 	return made;
 }

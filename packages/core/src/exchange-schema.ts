@@ -9,7 +9,10 @@ import type { Database } from "./db.js";
  * They do nothing before the exchange's first run, and they also run when an earlier release writes.
  */
 
-/** Everything that an earlier release writes when received copies have to be read again. */
+/**
+ * Everything that an earlier release writes when received copies have to be read again. Its other
+ * progress isn't watched: a page of a merged snapshot only adds copies or replaces them at once.
+ */
 const WATCHED = [
 	{ table: "replication_cursors_v2", only: null },
 	{ table: "sync_reset_state_v2", only: null },
