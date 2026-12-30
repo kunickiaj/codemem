@@ -22,7 +22,7 @@ import {
 	loadDetectedRemotes,
 	type ProjectRecordPreview,
 } from "../../lib/api/project-records";
-import { SpaceAccessError } from "../../lib/api/space-access";
+import { type ManagedSpace, SpaceAccessError } from "../../lib/api/space-access";
 import {
 	type AccessCalls,
 	AccessSteps,
@@ -31,6 +31,7 @@ import {
 	useSpaceAccess,
 } from "../space-access-dialog";
 import { heldLabel, RemoteInput, RemoteList, useRemoteEntry } from "./ProjectRecordDialogs";
+import { openChooseSpace } from "./ProjectSpaceCell";
 import { previewSections, previewWarnings } from "./project-record-copy";
 import {
 	type RecordDraft,
@@ -95,8 +96,29 @@ function Frame(props: {
 	);
 }
 
+/** Refusals that the admin settles by seeing who has access to the new Space. */
+const ACCESS_REFUSALS = new Set([
+	"space_access_destination_changed",
+	"space_access_access_unconfirmed",
+]);
+
+/** Ways out of this dialog, to the screen that settles what stopped it. */
+interface Exits {
+	checkAccess: (space: ManagedSpace) => void;
+	editRemotes: () => void;
+}
+
+function CheckAccess({ code, onCheck }: { code: string | undefined; onCheck: () => void }) {
+	if (!code || !ACCESS_REFUSALS.has(code)) return null;
+	return (
+		<button className="settings-button" onClick={onCheck} type="button">
+			Check who has access
+		</button>
+	);
+}
+
 type RecordStep =
-	| { name: "remotes"; error?: string; projects?: readonly string[] }
+	| { name: "remotes"; error?: string; code?: string; projects?: readonly string[] }
 	| { name: "review"; preview: ProjectRecordPreview }
 	/** `earlierRemotes`: an earlier save added it, with these remotes and not the ones sent now. */
 	| { name: "added"; earlierRemotes?: readonly string[] };
@@ -121,8 +143,9 @@ function useNewRecord(setupId: string, projectName: string) {
 		try {
 			next = await work();
 		} catch (error) {
-			const projects = error instanceof SpaceAccessError ? error.projects : undefined;
-			next = { name: "remotes", error: messageFor(error), projects };
+			const refusal = error instanceof SpaceAccessError ? error : undefined;
+			const { projects, code } = refusal ?? {};
+			next = { name: "remotes", error: messageFor(error), code, projects };
 		}
 		setStep(next);
 		setBusy(false);
@@ -230,15 +253,17 @@ interface NewRecordProps {
 	projectName: string;
 	setup: NewSpaceStart["setup"];
 	flow: RecordFlow;
+	exits: Exits;
 }
 
 interface EarlierSaveProps {
 	projectName: string;
 	spaceName: string;
 	remotes: readonly string[];
+	onEdit: () => void;
 }
 
-function EarlierSave({ projectName, spaceName, remotes }: EarlierSaveProps) {
+function EarlierSave({ projectName, spaceName, remotes, onEdit }: EarlierSaveProps) {
 	const added = `Your earlier save added ${projectName} to ${spaceName}`;
 	return (
 		<div role="status">
@@ -257,19 +282,24 @@ function EarlierSave({ projectName, spaceName, remotes }: EarlierSaveProps) {
 				</>
 			)}
 			<p>The remotes you just chose weren't saved.</p>
-			<p>
-				To change the approved remotes, close this, select {spaceName} in the Space column for{" "}
-				{projectName}, then edit Approved remotes.
-			</p>
+			<p>To change the approved remotes, choose Edit approved remotes.</p>
+			<button className="settings-button" onClick={onEdit} type="button">
+				Edit approved remotes
+			</button>
 		</div>
 	);
 }
 
-function NewRecord({ projectName, setup, flow }: NewRecordProps) {
+function NewRecord({ projectName, setup, flow, exits }: NewRecordProps) {
 	const { step } = flow;
 	if (step.name === "added" && step.earlierRemotes)
 		return (
-			<EarlierSave projectName={projectName} remotes={step.earlierRemotes} spaceName={setup.name} />
+			<EarlierSave
+				onEdit={exits.editRemotes}
+				projectName={projectName}
+				remotes={step.earlierRemotes}
+				spaceName={setup.name}
+			/>
 		);
 	if (step.name === "added")
 		return (
@@ -293,6 +323,7 @@ function NewRecord({ projectName, setup, flow }: NewRecordProps) {
 		<>
 			{step.error ? <p role="alert">{step.error}</p> : null}
 			{step.projects ? <FiledProjects projects={step.projects} /> : null}
+			<CheckAccess code={step.code} onCheck={() => exits.checkAccess(setup.space)} />
 			{saved}
 			<RemoteChoice flow={flow} projectName={projectName} />
 		</>
@@ -328,9 +359,10 @@ interface NewProjectProps {
 	projectName: string;
 	started: NewSpaceStart;
 	onClose: () => void;
+	exits: Exits;
 }
 
-function NewProjectDialog({ projectName, started, onClose }: NewProjectProps) {
+function NewProjectDialog({ projectName, started, onClose, exits }: NewProjectProps) {
 	const { calls, setup } = useNewSpaceCalls(projectName, started);
 	const access = useSpaceAccess(calls, () => undefined);
 	const record = useNewRecord(setup().id, projectName);
@@ -339,12 +371,18 @@ function NewProjectDialog({ projectName, started, onClose }: NewProjectProps) {
 		<Frame busy={access.busy || record.busy} onClose={onClose} title={`Share ${projectName}`}>
 			<p>Every Project named {projectName} uses this Space.</p>
 			{saved ? (
-				<NewRecord flow={record} projectName={projectName} setup={setup()} />
+				<NewRecord exits={exits} flow={record} projectName={projectName} setup={setup()} />
 			) : (
 				<>
 					<AccessSteps flow={access} />
 					{access.step.name === "failed" ? (
-						<p className="small">Saved on the coordinator: the Space {setup().name}.</p>
+						<>
+							<p className="small">Saved on the coordinator: the Space {setup().name}.</p>
+							<CheckAccess
+								code={access.step.code}
+								onCheck={() => exits.checkAccess(setup().space)}
+							/>
+						</>
 					) : null}
 				</>
 			)}
@@ -365,16 +403,22 @@ const filedNote = (projects: string[]) => (
 function ShareProjectDialog({
 	projectName,
 	onClose,
+	onEditRemotes,
 }: {
 	projectName: string;
 	onClose: () => void;
+	onEditRemotes: () => void;
 }) {
 	const [start, setStart] = useState<ShareStart | { error: string } | null>(null);
+	/** The new Space whose access dialog takes this dialog's place. */
+	const [checking, setChecking] = useState<ManagedSpace | null>(null);
 	useEffect(() => {
 		void startProjectShare(projectName).then(setStart, (error) =>
 			setStart({ error: messageFor(error) }),
 		);
 	}, [projectName]);
+	if (checking)
+		return <SpaceAccessDialog onClose={onClose} onSaved={() => undefined} target={checking} />;
 	if (start && "existing" in start) {
 		const { space, projects } = start.existing;
 		return (
@@ -387,7 +431,14 @@ function ShareProjectDialog({
 		);
 	}
 	if (start && "setup" in start)
-		return <NewProjectDialog onClose={onClose} projectName={projectName} started={start} />;
+		return (
+			<NewProjectDialog
+				exits={{ checkAccess: setChecking, editRemotes: onEditRemotes }}
+				onClose={onClose}
+				projectName={projectName}
+				started={start}
+			/>
+		);
 	return (
 		<Frame busy={!start} onClose={onClose} title={`Share ${projectName}`}>
 			{start && "error" in start ? (
@@ -408,5 +459,12 @@ export function openShareProject(projectName: string, trigger: HTMLElement): voi
 		mount.remove();
 		trigger.focus();
 	};
-	render(<ShareProjectDialog onClose={close} projectName={projectName} />, mount);
+	const editRemotes = () => {
+		close();
+		void openChooseSpace(projectName, { trigger });
+	};
+	render(
+		<ShareProjectDialog onClose={close} onEditRemotes={editRemotes} projectName={projectName} />,
+		mount,
+	);
 }
