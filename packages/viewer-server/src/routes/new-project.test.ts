@@ -163,7 +163,12 @@ interface Answer {
 	detail?: string;
 	result?: string;
 	revision?: number;
-	setup?: { id: string; name: string; reused: boolean };
+	setup?: {
+		id: string;
+		name: string;
+		reused: boolean;
+		space: { groupId: string; spaceId: string; name: string };
+	};
 	access?: { revision: number; inventory: string; devices: unknown[] };
 	existing?: { space: { spaceId: string; name: string }; projects: string[] };
 	/** The Projects that a refusal is about. */
@@ -396,6 +401,9 @@ describe("the Space for a new Project", () => {
 		const second = await start();
 
 		expect(first.setup).toMatchObject({ name: PROJECT, reused: false });
+		// The Space's own access dialog can be opened from a later refusal.
+		expect(first.setup?.space).toMatchObject({ groupId: expect.any(String), name: PROJECT });
+		expect(first.setup?.space.spaceId).toMatch(/^project-/);
 		expect(second.setup).toMatchObject({ name: PROJECT, reused: true });
 		expect(await remote.scopeIds()).toEqual([FIRST_SPACE]);
 		expect(remote.members(FIRST_SPACE)).toEqual([]);

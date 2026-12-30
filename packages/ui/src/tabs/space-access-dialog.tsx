@@ -39,7 +39,7 @@ type Step =
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
 	| { name: "saved" }
-	| { name: "failed"; message: string; projects?: readonly string[] };
+	| { name: "failed"; message: string; projects?: readonly string[]; code?: string };
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
@@ -61,6 +61,7 @@ const failed = (error: unknown): Step => ({
 	name: "failed",
 	message: messageFor(error),
 	projects: error instanceof SpaceAccessError ? error.projects : undefined,
+	code: error instanceof SpaceAccessError ? error.code : undefined,
 });
 
 const idsOf = <T extends { selected: boolean }>(items: readonly T[], id: (item: T) => string) =>
