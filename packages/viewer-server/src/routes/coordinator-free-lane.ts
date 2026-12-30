@@ -310,6 +310,8 @@ function pairReadChange(
 	pairing: AcceptedPairing,
 	reply: PreparedReply,
 ): ReturnType<ReadRecheck> {
+	// Removals alone don't wait for a check, which could take longer than the peer does.
+	if (reply.withoutContent() === null) return null;
 	try {
 		if (!eligibilityNow(input).eligible) throw new PairingChangedError();
 		return withAcceptedPairing(input.store.db, pairing, () => readChange(reply.revision()));

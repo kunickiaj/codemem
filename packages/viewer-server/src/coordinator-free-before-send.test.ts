@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { coordinatorFreeEligibility } from "@codemem/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type LaneDevice,
 	laneActiveTitles,
@@ -144,6 +144,26 @@ describe("prepared changes for a pair without a coordinator", () => {
 		expect(laneActiveTitles(d.client)).toEqual([]);
 		const titles = d.client.store.db.prepare("SELECT title FROM memory_items").pluck().all();
 		expect(titles).not.toContain("waiting");
+	});
+
+	it("look nothing up for a page of only deletions", async () => {
+		const d = pairedDevices();
+		const id = laneRemember(d.server, "forgotten");
+		expect(await laneExchange(d.server, d.client)).toMatchObject({ ok: true });
+		d.server.store.forget(id);
+		const checks: unknown[] = [];
+
+		await laneExchange(d.server, d.client, {
+			prepared: (request, reply) => {
+				if (request.method !== "GET" || !request.target.startsWith("/v1/ops")) return;
+				const prepare = vi.spyOn(d.server.store.db, "prepare");
+				checks.push({ changed: reply.recheck?.(), lookups: prepare.mock.calls.length });
+				prepare.mockRestore();
+			},
+		});
+
+		expect(checks).toEqual([{ changed: null, lookups: 0 }]);
+		expect(laneActiveTitles(d.client)).toEqual([]);
 	});
 
 	it("leave a waiting snapshot page as it was, with its deletions", async () => {
