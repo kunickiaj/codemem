@@ -1649,7 +1649,7 @@ describe("a Project that can't be given a recipient", () => {
 	const NO_REMOTE =
 		"This Project needs a Git remote to be shared this way. Add a Git remote to the Project's repository, then try again. Nothing changed.";
 	const ELSEWHERE =
-		"This Project's settings already keep its memories somewhere else. Change them in the Project's details in Projects, then share it again. Nothing changed.";
+		"This Project's settings already send its memories somewhere else, and codemem can't change them yet. You can't share this Project here. Nothing changed.";
 
 	async function addExampleCo() {
 		mount();
@@ -1692,7 +1692,7 @@ describe("a Project that can't be given a recipient", () => {
 		await confirmChanges();
 
 		expect(document.body.textContent).toContain(
-			"This Project can't be shared this way because its sharing setup is already used by a different Project. Change that Project's settings in Projects, then try again. Nothing changed.",
+			"The Space for sharing this Project already holds a different Project, and codemem can't change that yet. You can't share this Project here. Nothing changed.",
 		);
 	});
 

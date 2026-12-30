@@ -216,8 +216,8 @@ anything, and on a filesystem without hard links it asks for a configured key in
   reach each other but still exchange no memories.
 - Giving a Project you have never shared to a Team or a person in **Projects → Update sharing** now sets it up for
   sharing, as **Share exact Projects** does. Before, the recipient was saved but nothing synced. Projects refuses
-  the change, and saves nothing, when the Project has no Git remote, when its details already keep its memories
-  somewhere else, when its sharing setup is already used by a different Project, or when the device manages more
+  the change, and saves nothing, when the Project has no Git remote, when its settings already send its memories
+  somewhere else, when the Space for sharing it already holds a different Project, or when the device manages more
   than one coordinator group. See the [Sharing guide](sharing-guide.md).
 - **Share exact Projects** now refuses a Project with no Git remote, as **Projects → Update sharing** does. Before,
   the invitation was sent but none of the Project's memories reached the recipient. The review's existing-memory
