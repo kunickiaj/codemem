@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.55.3] - 2026-12-30
+
+A security update for one dependency. Nothing else changes since 0.55.2.
+
+### Security
+
+- Updated the `ws` WebSocket library from 8.23.1 to 8.23.4, which fixes denial-of-service flaws in it. codemem uses the library for sync through a relay.
+
 ## [0.55.2] - 2026-12-30
 
 With this release an admin can give a device a Space again after it lost access, and can add people they already know to a Team or Space without an invitation. Most of it applies to groups whose coordinator manages access.
