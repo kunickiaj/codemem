@@ -1,0 +1,87 @@
+import type { Database } from "./db.js";
+
+/*
+ * Tables for the sync exchange that will replace today's direct and relay passes. Nothing outside
+ * tests reads or writes positions yet.
+ *
+ * The triggers find out that an earlier codemem synced this store after the exchange had run here.
+ * Such a version moves and clears only its own positions, so the exchange's could then skip changes.
+ * They do nothing before the exchange's first run, and they also run when an earlier release writes.
+ */
+
+/** Everything that an earlier release writes when received copies have to be read again. */
+const WATCHED = [
+	{ table: "replication_cursors_v2", only: null },
+	{ table: "sync_reset_state_v2", only: null },
+	// The one row that counts answers about devices (device-answers.ts).
+	{
+		table: "authorship_recovery",
+		only: "peer_device_id = '' AND ROW.pairing_instance_id = '' AND ROW.scope_id = ''",
+	},
+];
+
+const TRIGGERS = WATCHED.flatMap(({ table, only }) =>
+	(["INSERT", "UPDATE", "DELETE"] as const).map((event) => ({
+		name: `exchange_sees_${table}_${event.toLowerCase()}`,
+		event,
+		table,
+		when: only && `WHEN ROW.${only}`.replaceAll("ROW", event === "DELETE" ? "OLD" : "NEW"),
+	})),
+);
+
+/** Creates the triggers that are missing. */
+export function addExchangeTriggers(db: Database): void {
+	for (const { name, event, table, when } of TRIGGERS)
+		db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON ${table} ${when ?? ""}
+			BEGIN
+				UPDATE exchange_log SET older_wrote_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+				WHERE started_at IS NOT NULL AND own_write = 0 AND older_wrote_at IS NULL;
+			END`);
+}
+
+/** SQL that is true while all triggers exist. Without one of them, nothing is known about writes. */
+export const EXCHANGE_TRIGGERS_PRESENT_SQL = `(SELECT COUNT(*) FROM sqlite_master
+	WHERE type = 'trigger' AND name IN (${TRIGGERS.map(({ name }) => `'${name}'`).join(", ")}))
+	= ${TRIGGERS.length}`;
+
+/** Adds the two tables and the triggers. Running it again changes nothing. */
+export function addExchangeSchema(db: Database): void {
+	db.exec(`
+		CREATE TABLE IF NOT EXISTS exchange_log (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			-- Names this device's log to its readers. Made together with the key.
+			log_id TEXT,
+			sealing_key BLOB CHECK (sealing_key IS NULL OR length(sealing_key) = 32),
+			-- When the exchange first ran on this store. Nothing takes it back.
+			started_at TEXT,
+			-- When an earlier codemem first wrote after that. Only starting over clears it.
+			older_wrote_at TEXT,
+			-- 1 only inside a transaction in which the exchange itself writes to a watched table.
+			own_write INTEGER NOT NULL DEFAULT 0 CHECK (own_write IN (0, 1)),
+			-- 1 until the store starts over. Positions of earlier releases don't count after that.
+			older_positions_count INTEGER NOT NULL DEFAULT 1 CHECK (older_positions_count IN (0, 1)),
+			CHECK ((log_id IS NULL) = (sealing_key IS NULL))
+		) STRICT;
+		INSERT OR IGNORE INTO exchange_log (id) VALUES (1);
+		CREATE TABLE IF NOT EXISTS exchange_positions (
+			peer_device_id TEXT NOT NULL,
+			-- A Space, or the list of cleanup notices (exchange-positions.ts).
+			stream TEXT NOT NULL,
+			pairing_instance_id TEXT NOT NULL,
+			-- The peer's log that the position belongs to.
+			writer_log_id TEXT NOT NULL,
+			-- What this device accepted from the peer when it last started reading.
+			accept_filter_hash TEXT NOT NULL,
+			-- Goes up whenever the positions below are forgotten, so a late page can't be saved.
+			attempt INTEGER NOT NULL DEFAULT 1,
+			-- 1 while the first contact may go on at an earlier release's position.
+			continues_older INTEGER NOT NULL CHECK (continues_older IN (0, 1)),
+			position TEXT,
+			snapshot_page TEXT,
+			snapshot_others_page TEXT,
+			look_ahead TEXT,
+			PRIMARY KEY (peer_device_id, stream)
+		) STRICT, WITHOUT ROWID;
+	`);
+	addExchangeTriggers(db);
+}

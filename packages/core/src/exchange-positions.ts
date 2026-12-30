@@ -1,0 +1,168 @@
+import type { Database } from "./db.js";
+import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
+import { EXCHANGE_POSITIONS_COUNT_SQL } from "./exchange-log.js";
+import { addExchangeTriggers } from "./exchange-schema.js";
+import { pairingStillExists } from "./pairing-instance.js";
+
+/*
+ * How far this device has read each peer's log. A position is a sealed value that only the peer can
+ * open (exchange-sealed-position.ts). It is saved in the transaction that stores what was read.
+ */
+
+/** One list of changes that a peer sends: those of a Space, or its cleanup notices. */
+export type ExchangeStream = "notices" | `space:${string}`;
+
+export const spaceStream = (scopeId: string): ExchangeStream => `space:${scopeId}`;
+
+/** Where reading goes on. Null means from the start. */
+export interface ExchangeProgress {
+	position: string | null;
+	/** Pages of a snapshot: the peer's own memories, and those it passes on from other devices. */
+	snapshotPage: string | null;
+	snapshotOthersPage: string | null;
+	/** How far removals were read ahead while the position waits. */
+	lookAhead: string | null;
+}
+
+const COLUMNS: Record<keyof ExchangeProgress, string> = {
+	position: "position",
+	snapshotPage: "snapshot_page",
+	snapshotOthersPage: "snapshot_others_page",
+	lookAhead: "look_ahead",
+};
+const NOTHING_READ_SQL = Object.values(COLUMNS)
+	.map((column) => `${column} = NULL`)
+	.join(", ");
+/** Forgets the progress, and refuses every page that was asked for before. */
+const FORGET_SQL = `${NOTHING_READ_SQL}, attempt = attempt + 1, continues_older = 0`;
+
+/** What a pass with one peer keeps about one stream from its start. */
+export interface ExchangeReading {
+	peerDeviceId: string;
+	stream: ExchangeStream;
+	pairingInstanceId: string;
+	/** The answers about devices when the pass began (device-answers.ts). */
+	deviceAnswers: DeviceAnswers;
+	attempt: number;
+}
+
+export interface OpenedExchangeStream extends ExchangeProgress {
+	attempt: number;
+	/** Where an earlier release stopped, for the first contact only. The peer may refuse it. */
+	olderCursor: string | null;
+}
+
+/** The exchange may not use or save a position now. Nothing was changed. */
+export class ExchangePositionRefusedError extends Error {
+	constructor() {
+		super("exchange_position_refused");
+		this.name = "ExchangePositionRefusedError";
+	}
+}
+
+/**
+ * Where reading a stream goes on. It starts over when the pairing is another one, the peer has
+ * another log, or this device's own filter for the peer has changed. Every stream has its row before
+ * anything is asked for, so forgetting positions also refuses the first page.
+ */
+export function openExchangeStream(
+	db: Database,
+	stream: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
+	current: { writerLogId: string; acceptFilterHash: string },
+): OpenedExchangeStream {
+	const pairing = pairingStillExists(stream.peerDeviceId, stream.pairingInstanceId);
+	const values = { ...stream, ...current };
+	return db
+		.transaction(() => {
+			if (
+				!db
+					.prepare(`SELECT ${pairing.sql} AND ${EXCHANGE_POSITIONS_COUNT_SQL}`)
+					.pluck()
+					.get(...pairing.params)
+			)
+				throw new ExchangePositionRefusedError();
+			db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+					writer_log_id, accept_filter_hash, continues_older)
+				SELECT @peerDeviceId, @stream, @pairingInstanceId, @writerLogId, @acceptFilterHash,
+					older_positions_count FROM exchange_log WHERE true
+				ON CONFLICT DO UPDATE SET ${FORGET_SQL}, pairing_instance_id = @pairingInstanceId,
+					writer_log_id = @writerLogId, accept_filter_hash = @acceptFilterHash
+				WHERE pairing_instance_id <> @pairingInstanceId OR writer_log_id <> @writerLogId
+					OR accept_filter_hash <> @acceptFilterHash`).run(values);
+			return db
+				.prepare(`SELECT attempt, position, snapshot_page AS snapshotPage,
+						snapshot_others_page AS snapshotOthersPage, look_ahead AS lookAhead,
+						CASE continues_older WHEN 1 THEN (SELECT last_applied_cursor
+							FROM replication_cursors_v2 AS older
+							WHERE older.peer_device_id = @peerDeviceId
+								AND 'space:' || older.scope_id = @stream) END AS olderCursor
+					FROM exchange_positions WHERE peer_device_id = @peerDeviceId AND stream = @stream`)
+				.get({ peerDeviceId: stream.peerDeviceId, stream: stream.stream }) as OpenedExchangeStream;
+		})
+		.immediate();
+}
+
+/**
+ * Saves how far a page got. `from` is where the page started, for each value that changes. Call it in
+ * the transaction that stores the page's changes: it throws when they may not be stored, because the
+ * pairing or an answer about a device changed, the positions were forgotten, another process was
+ * faster, or an earlier codemem wrote.
+ */
+export function saveExchangeProgress<Key extends keyof ExchangeProgress>(
+	db: Database,
+	reading: ExchangeReading,
+	{ from, to }: { from: Pick<ExchangeProgress, Key>; to: Pick<ExchangeProgress, Key> },
+): void {
+	if (!db.inTransaction) throw new Error("exchange_position_transaction_required");
+	const keys = Object.keys(to) as Key[];
+	const pairing = pairingStillExists(reading.peerDeviceId, reading.pairingInstanceId);
+	const answers = sameDeviceAnswers(reading.deviceAnswers);
+	// Reading ahead doesn't replace the position that the first contact goes on from.
+	const startsHere = keys.some((key) => key !== "lookAhead");
+	const { changes } = db
+		.prepare(`UPDATE exchange_positions SET ${keys.map((key) => `${COLUMNS[key]} = ?`).join(", ")}
+				${startsHere ? ", continues_older = 0" : ""}
+			WHERE peer_device_id = ? AND stream = ? AND attempt = ?
+				AND ${keys.map((key) => `${COLUMNS[key]} IS ?`).join(" AND ")}
+				AND ${pairing.sql} AND ${answers.sql} AND ${EXCHANGE_POSITIONS_COUNT_SQL}`)
+		.run(
+			...keys.map((key) => to[key]),
+			reading.peerDeviceId,
+			reading.stream,
+			reading.attempt,
+			...keys.map((key) => from[key]),
+			...pairing.params,
+			...answers.params,
+		);
+	if (changes !== 1) throw new ExchangePositionRefusedError();
+}
+
+/** Lets the next pass read these streams from the start: one peer's, one Space's, or one of both. */
+export function forgetExchangePositions(
+	db: Database,
+	of: { peerDeviceId: string; stream?: ExchangeStream } | { stream: ExchangeStream },
+): void {
+	const { peerDeviceId = null, stream = null } = { peerDeviceId: null, stream: null, ...of };
+	db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
+		WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
+		peerDeviceId,
+		stream,
+	);
+}
+
+/** For a pairing that is deleted. Pairing again starts over. */
+export function deleteExchangePositions(db: Database, peerDeviceId: string): void {
+	db.prepare("DELETE FROM exchange_positions WHERE peer_device_id = ?").run(peerDeviceId);
+}
+
+/**
+ * Reads everything from every peer again, after an earlier codemem synced this store. Positions of
+ * earlier releases don't count any more either: what they received can have been deleted since.
+ */
+export function startOverWithEveryPeer(db: Database): void {
+	db.transaction(() => {
+		addExchangeTriggers(db);
+		db.exec(`UPDATE exchange_positions SET ${FORGET_SQL};
+			UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 0;`);
+	}).immediate();
+}
