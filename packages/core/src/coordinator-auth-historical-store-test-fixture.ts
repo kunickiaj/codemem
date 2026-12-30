@@ -90,6 +90,7 @@ export function historicalCallerMigrationNames(available: readonly string[]): re
 		"0066_add_project_space_records.sql",
 		"0067_add_space_audiences.sql",
 		"0068_add_person_invitations.sql",
+		"0069_add_team_membership_history.sql",
 		// Auth stage migrations move a database past the V2 history this fixture builds.
 		...Object.values(COORDINATOR_AUTH_STAGE_MIGRATIONS),
 	];

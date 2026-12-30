@@ -49,7 +49,7 @@ const run = editorRun(
 );
 
 describe("SQLite access that a Team member removal ends", () => {
-	registerRemovalAccessTests((use) => withAudienceDatabase((fixture) => use(fixture)));
+	registerRemovalAccessTests((use) => withAudienceDatabase((fixture) => use(fixture)), 1);
 });
 
 /** A person's device in a Space through the Team only. */

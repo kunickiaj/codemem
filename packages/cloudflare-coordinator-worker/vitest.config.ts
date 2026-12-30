@@ -55,6 +55,7 @@ export default defineConfig(async () => {
 						PERSON_INVITATION_DB: "test-person-invitation",
 						SPACE_AUDIENCE_FRESH_DB: "test-space-audience-fresh",
 						SPACE_AUDIENCE_UPGRADE_DB: "test-space-audience-upgrade",
+						TEAM_HISTORY_DB: "test-team-history",
 						TEAM_ROSTER_FRESH_DB: "test-team-roster-fresh",
 						TEAM_ROSTER_UPGRADE_DB: "test-team-roster-upgrade",
 					},

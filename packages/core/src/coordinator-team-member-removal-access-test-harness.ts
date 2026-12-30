@@ -1324,7 +1324,40 @@ function registerOtherGroups(withFixture: WithFixture) {
 type WithFixture = (use: (db: AudienceFixture) => Promise<void>) => Promise<void>;
 
 /** The rules that both stores share. */
-export function registerRemovalAccessTests(withFixture: WithFixture) {
+/**
+ * The history trigger of 0069 writes in the statement that records a removal. `insertChanges` is
+ * what the database then counts for it. A released coordinator reads only 1 as a new removal.
+ */
+function registerHistoryTrigger(run: Run, insertChanges: number) {
+	it("ends access and reports a new removal while the history trigger writes", () =>
+		run(async (editor) => {
+			const seated = await seat(editor);
+			const counted: unknown[] = [];
+			const operations = removalOperations({
+				batch: async (statements) => {
+					const results = await editor.db.batch(statements);
+					const insert = statements.findIndex(({ sql }) =>
+						sql.startsWith("INSERT INTO coordinator_team_member_removals"),
+					);
+					if (insert >= 0)
+						counted.push((results[insert] as { meta: { changes: number } }).meta.changes);
+					return results;
+				},
+			});
+
+			const recorded = await operations.recordTeamMemberRemoval(removalOf(seated));
+
+			expect(counted).toEqual([insertChanges]);
+			expect(recorded).toMatchObject({ status: "created", access: { ended: 1 } });
+			expect(await activeIn(editor)).toEqual([]);
+			// A repeat writes nothing, so it is still the same removal.
+			const repeated = await operations.recordTeamMemberRemoval(removalOf(seated));
+			expect(repeated).toMatchObject({ status: "existing", removal: recorded.removal });
+			expect(counted).toEqual([insertChanges, 0]);
+		}));
+}
+
+export function registerRemovalAccessTests(withFixture: WithFixture, insertChanges: number) {
 	const run = editorRun(audienceRun(withFixture, 160_000));
 	describe("entries", () => {
 		registerTies(run);
@@ -1334,6 +1367,7 @@ export function registerRemovalAccessTests(withFixture: WithFixture) {
 	describe("records", () => {
 		registerRecords(run);
 		registerRepeats(run);
+		registerHistoryTrigger(run, insertChanges);
 	});
 	describe("Spaces", () => {
 		registerScope(run);

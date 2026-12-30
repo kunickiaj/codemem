@@ -97,6 +97,7 @@ it("classifies every repository migration without replaying unrelated storage as
 		"0066_add_project_space_records.sql",
 		"0067_add_space_audiences.sql",
 		"0068_add_person_invitations.sql",
+		"0069_add_team_membership_history.sql",
 		...Object.values(COORDINATOR_AUTH_STAGE_MIGRATIONS),
 	];
 	// Act
