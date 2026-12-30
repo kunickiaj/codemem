@@ -64,7 +64,13 @@ function panelState({ value, failed }: ReadState<SpacesPanelData>): SpacesPanelS
 }
 
 /** `refreshRevision` changes with each refresh of the page. */
-export function SharingSpaces({ refreshRevision }: { refreshRevision?: number }) {
+export function SharingSpaces({
+	onInvite,
+	refreshRevision,
+}: {
+	onInvite?: () => void;
+	refreshRevision?: number;
+}) {
 	const placement = usePageRead(readPlacement, {
 		revision: refreshRevision,
 		maxAgeMs: PLACEMENT_MAX_AGE_MS,
@@ -89,6 +95,12 @@ export function SharingSpaces({ refreshRevision }: { refreshRevision?: number })
 		placement.read();
 		managed.read();
 	};
+	const invite =
+		onInvite &&
+		(() => {
+			close();
+			onInvite();
+		});
 	return (
 		<>
 			<SpacesPanel
@@ -99,7 +111,9 @@ export function SharingSpaces({ refreshRevision }: { refreshRevision?: number })
 				}}
 				state={panelState(placement)}
 			/>
-			{editing ? <SpaceAccessDialog onClose={close} onSaved={reload} target={editing} /> : null}
+			{editing ? (
+				<SpaceAccessDialog onClose={close} onInvite={invite} onSaved={reload} target={editing} />
+			) : null}
 		</>
 	);
 }

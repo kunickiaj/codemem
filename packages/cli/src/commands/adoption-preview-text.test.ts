@@ -1,6 +1,10 @@
 import type { AdoptionPreviewAnswer } from "@codemem/core";
 import { expect, it } from "vitest";
-import { type AdoptionNames, adoptionPreviewText } from "./adoption-preview-text.js";
+import {
+	type AdoptionNames,
+	adoptionPreviewText,
+	type ConnectRefusal,
+} from "./adoption-preview-text.js";
 
 const NAMES: AdoptionNames = {
 	devices: new Map([
@@ -44,7 +48,11 @@ const space = (
 	...changes,
 });
 
-const text = (changes: Partial<AdoptionPreviewAnswer> = {}, names = NAMES) =>
+const text = (
+	changes: Partial<AdoptionPreviewAnswer> = {},
+	names = NAMES,
+	refusals?: ReadonlyMap<string, ConnectRefusal>,
+) =>
 	adoptionPreviewText(
 		{
 			groupId: "group-a",
@@ -58,6 +66,7 @@ const text = (changes: Partial<AdoptionPreviewAnswer> = {}, names = NAMES) =>
 			...changes,
 		},
 		names,
+		refusals,
 	);
 
 it("shows who keeps and who loses each Space, and each Team's roster", () => {
@@ -225,6 +234,47 @@ it("says how to connect a Team that would get no roster, unless something else s
 	expect(text({ teams })).toContain(hint);
 	const stops = [{ kind: "team_in_conflict", teamId: "t-1" }];
 	expect(text({ teams, stops })).not.toContain("team connect");
+});
+
+const SEVERAL_GROUPS =
+	"`codemem coordinator team connect` refuses this Team, because more than one group has invited people to it. Revoking invitations doesn't change that. Only the coordinator's admin route can connect it (POST /v1/admin/team-group-bindings with team_id t-1 and group_id group-a). Connecting can't be undone and can give invited people access. Then revoke the other groups' invitations. See \"Team group bindings\" in docs/cloudflare-coordinator-deployment.md.";
+const THIS_GROUP =
+	"`codemem coordinator team connect` refuses this Team, because this group has already invited people to it. A new invitation connects it, which can give invited people access. Start with: codemem coordinator invitation create --team t-1 --group group-a --review";
+
+const OTHER_GROUP =
+	"`codemem coordinator team connect` refuses this Team, because it is connected to the group group-b. That can't be changed, so it can't be connected to this group.";
+
+it.each<[refusal: ConnectRefusal, advice: string]>([
+	["several_groups", SEVERAL_GROUPS],
+	["this_group", THIS_GROUP],
+	[{ otherGroupId: "group-b" }, OTHER_GROUP],
+	[{ otherGroupId: "-b" }, OTHER_GROUP.replace("group-b", "<ID>")],
+])("says why team connect refuses a Team: %o", (refusal, advice) => {
+	const teams = [
+		{
+			teamId: "t-1",
+			contents: null,
+			withoutRoster: "not_bound" as const,
+			peopleLeftOff: [],
+			reviewsLeftOff: [],
+			deniedForGood: [],
+		},
+	];
+	const refusals = new Map([["t-1", refusal]]);
+	const stops = [{ kind: "team_not_bound", teamId: "t-1" }];
+	const stopped = text({ stops, teams }, NAMES, refusals);
+	expect(stopped).toContain(`the coordinator doesn't have it in this group. ${advice}\n`);
+	expect(stopped).not.toContain("team connect t-1");
+	const unstopped = text({ teams }, NAMES, refusals);
+	expect(unstopped).toContain(`Gets no roster: the coordinator doesn't have it in this group\n`);
+	expect(unstopped).toContain(`  ${advice}`);
+	expect(unstopped).not.toContain("To connect it first");
+});
+
+it("prints no runnable invitation command for an ID that can't be pasted", () => {
+	const stops = [{ kind: "team_not_bound", teamId: "t'1" }];
+	const shown = text({ stops }, NAMES, new Map([["t'1", "this_group"]]));
+	expect(shown).toContain("--team <ID> --group group-a --review");
 });
 
 it("shows IDs of devices with the same name, and prints no control characters", () => {
