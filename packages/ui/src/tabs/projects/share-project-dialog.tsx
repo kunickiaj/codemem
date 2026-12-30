@@ -24,6 +24,7 @@ import {
 	type ProjectRecordPreview,
 } from "../../lib/api/project-records";
 import { type ManagedSpace, SpaceAccessError } from "../../lib/api/space-access";
+import { showGlobalNotice } from "../../lib/notice";
 import { AdminWorkProgress, useAdminWork } from "../admin-work-progress";
 import {
 	type AccessCalls,
@@ -35,7 +36,7 @@ import {
 } from "../space-access-dialog";
 import { heldLabel, RemoteInput, RemoteList, useRemoteEntry } from "./ProjectRecordDialogs";
 import { openChooseSpace } from "./ProjectSpaceCell";
-import { previewSections, previewWarnings } from "./project-record-copy";
+import { previewSections, previewWarnings, unconfirmedMessage } from "./project-record-copy";
 import {
 	type RecordDraft,
 	refreshProjectRecords,
@@ -161,6 +162,8 @@ function useNewRecord(setupId: string, projectName: string) {
 	return {
 		step,
 		busy,
+		/** The only request that the review sends is the save. */
+		adding: busy && step.name === "review",
 		progress,
 		draft,
 		setDraft,
@@ -376,14 +379,19 @@ function NewProjectDialog({ projectName, started, onClose, exits }: NewProjectPr
 	const record = useNewRecord(setup().id, projectName);
 	const saved = access.step.name === "saved";
 	const progress = access.progress ?? record.progress;
+	const close = () => {
+		leaveUnconfirmed(access, setup().name);
+		if (record.adding) {
+			showGlobalNotice(unconfirmedMessage(projectName), "warning");
+			void refreshProjectRecords();
+		}
+		onClose();
+	};
 	return (
 		<Frame
 			busy={access.busy || record.busy}
 			isWaiting={progress?.isWaiting}
-			onClose={() => {
-				leaveUnconfirmed(access, setup().name);
-				onClose();
-			}}
+			onClose={close}
 			title={`Share ${projectName}`}
 		>
 			<p>Every Project named {projectName} uses this Space.</p>

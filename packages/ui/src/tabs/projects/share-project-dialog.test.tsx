@@ -256,60 +256,6 @@ describe("sharing a Project that has no Space", () => {
 		expect(sent.at(-1)?.[1]).toEqual({ approved_remotes: [], review_digest: "record-1" });
 	});
 
-	describe("while it waits for the coordinator's request limit", () => {
-		const close = () => document.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
-		beforeEach(() => {
-			const progress = { step: null, done: 0, total: 0, isWaiting: true, requests: 3 };
-			answers[WORK] = () => Response.json({ progress });
-		});
-
-		/** Presses the button, whose request gets no answer, and lets the page ask how far it is. */
-		async function pressAndWait(label: string) {
-			vi.useFakeTimers();
-			try {
-				act(() => button(label)?.click());
-				await act(async () => void (await vi.advanceTimersByTimeAsync(1_500)));
-				expect(close()?.disabled).toBe(true);
-				await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
-			} finally {
-				vi.useRealTimers();
-			}
-		}
-
-		it.each(["when it starts", "when it reviews the Project"])("can close %s", async (moment) => {
-			const isStart = moment === "when it starts";
-			answers[isStart ? BASE : `${BASE}/s1/record/preview`] = () => new Promise(() => {});
-			if (isStart) await renderRow();
-			else {
-				await share();
-				await giveLaptopAccess();
-			}
-
-			await pressAndWait(isStart ? "Share" : "Preview change");
-
-			expect(text()).toContain("This continues in about a minute.");
-			expect(close()?.disabled).toBe(false);
-			act(() => close()?.click());
-			expect(close()).toBeNull();
-			expect(signals.at(-1)?.aborted).toBe(true);
-			expect(showGlobalNotice).not.toHaveBeenCalled();
-		});
-
-		it("says that it can't confirm the access when it closes during that save", async () => {
-			answers[`${BASE}/s1/access`] = () => new Promise(() => {});
-			await share();
-			await act(async () =>
-				document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click(),
-			);
-			await click("Review changes");
-			await pressAndWait("Save access");
-			act(() => close()?.click());
-
-			const said = expect.stringContaining("Couldn't confirm that the change to Space garden");
-			expect(showGlobalNotice).toHaveBeenCalledExactlyOnceWith(said, "warning");
-		});
-	});
-
 	it("says which steps were saved when adding the Project fails", async () => {
 		answers[`${BASE}/s1/record`] = refusal(502, "The coordinator didn't confirm it.");
 		await share();
@@ -368,6 +314,69 @@ describe("sharing a Project that has no Space", () => {
 		expect(text()).toContain("A Project was added.");
 		expect(text()).toContain("Projects in this Space");
 		expect(text()).toContain('"yard"');
+	});
+});
+
+describe("sharing a new Project while it waits for the coordinator's request limit", () => {
+	const close = () => document.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+	beforeEach(() => {
+		const progress = { step: null, done: 0, total: 0, isWaiting: true, requests: 3 };
+		answers[WORK] = () => Response.json({ progress });
+	});
+
+	/** Presses the button, whose request gets no answer, and lets the page ask how far it is. */
+	async function pressAndWait(label: string) {
+		vi.useFakeTimers();
+		try {
+			act(() => button(label)?.click());
+			await act(async () => void (await vi.advanceTimersByTimeAsync(1_500)));
+			expect(close()?.disabled).toBe(true);
+			await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+
+	it.each(["when it starts", "when it reviews the Project"])("can close %s", async (moment) => {
+		const isStart = moment === "when it starts";
+		answers[isStart ? BASE : `${BASE}/s1/record/preview`] = () => new Promise(() => {});
+		if (isStart) await renderRow();
+		else {
+			await share();
+			await giveLaptopAccess();
+		}
+
+		await pressAndWait(isStart ? "Share" : "Preview change");
+
+		expect(text()).toContain("This continues in about a minute.");
+		expect(close()?.disabled).toBe(false);
+		act(() => close()?.click());
+		expect(close()).toBeNull();
+		expect(signals.at(-1)?.aborted).toBe(true);
+		expect(showGlobalNotice).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			"Save access",
+			"access",
+			"Couldn't confirm that the change to Space garden was saved. Check the Space on the Sharing tab.",
+		],
+		[
+			"Add garden",
+			"record",
+			"Couldn't confirm whether the change to garden was saved. Check the Space column.",
+		],
+	])("says what it can't confirm when it closes during %s", async (label, path, said) => {
+		answers[`${BASE}/s1/${path}`] = () => new Promise(() => {});
+		await share();
+		if (path === "record") await giveLaptopAccess();
+		else act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
+		await click(path === "record" ? "Preview change" : "Review changes");
+		await pressAndWait(label);
+		act(() => close()?.click());
+
+		expect(vi.mocked(showGlobalNotice).mock.calls).toEqual([[said, "warning"]]);
 	});
 });
 
