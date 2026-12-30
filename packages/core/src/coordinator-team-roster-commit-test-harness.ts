@@ -61,16 +61,19 @@ export interface RosterEditor extends RosterContext {
 		change?: Partial<TeamRosterCommit>,
 	): ReturnType<typeof commitTeamRoster>;
 }
-type Run = (test: (editor: RosterEditor) => Promise<void>) => Promise<void>;
+export type RosterRun = (test: (editor: RosterEditor) => Promise<void>) => Promise<void>;
+type Run = RosterRun;
 
 /** The commit request for an edit, with the digest of its preview. */
 export async function reviewedRoster(
 	{ db, scope, admin, teamId }: Pick<RosterEditor, "db" | "scope" | "admin" | "teamId">,
 	contents: TeamRosterContents,
+	returning?: TeamRosterCommit["returning"],
 ): Promise<TeamRosterCommit> {
 	const target = { groupId: scope.groupId, teamId };
 	const stored = await readTeamRoster(audienceBackend(db), target);
-	const edit = { ...target, contents, revision: stored.kind === "roster" ? stored.revision : 0 };
+	const revision = stored.kind === "roster" ? stored.revision : 0;
+	const edit = { ...target, contents, revision, ...(returning && { returning }) };
 	const preview = await planTeamRoster(audienceBackend(db), edit);
 	return {
 		...edit,
@@ -404,7 +407,7 @@ function registerRemovedPeople(run: Run) {
 }
 
 /** Makes `change` land after a commit has read its evidence and before it writes. */
-function racing(editor: RosterEditor, change: () => Promise<unknown>) {
+export function racing(editor: RosterEditor, change: () => Promise<unknown>) {
 	const { db, backend } = editor;
 	const batch = async (statements: AuthLinkStatement[]) => {
 		await change();
@@ -682,7 +685,10 @@ export function rosterEditorRun(
 			await test({
 				...editor,
 				edit: async (contents, change) =>
-					commitTeamRoster(backend, { ...(await reviewedRoster(editor, contents)), ...change }),
+					commitTeamRoster(backend, {
+						...(await reviewedRoster(editor, contents, change?.returning)),
+						...change,
+					}),
 			});
 		});
 }

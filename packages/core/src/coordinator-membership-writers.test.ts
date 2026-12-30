@@ -64,7 +64,7 @@ it("lists every statement that writes a Space membership", () => {
  * - an adoption: `adoptionReason` and the Teams that gave it. It has no `reasons`, so nothing takes it
  *   for an ending that can be undone
  * - the removal of a device, and a direct revoke by an admin: the `actorType` of the request. A
- *   direct revoke of a membership that has already ended is stored too when that ending has `reasons`
+ *   direct revoke of a membership that has already ended is stored too
  */
 it("lists every statement that records why a membership ended", () => {
 	const writes = /\b(INSERT\s+INTO)\s+(?:main\.)?coordinator_scope_membership_effect_receipts\b/gi;

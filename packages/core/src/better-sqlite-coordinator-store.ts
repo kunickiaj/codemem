@@ -4419,12 +4419,13 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	/**
-	 * A revocation is final, so there is nothing left to end. The request is still stored when the
-	 * ending has a reason. See `ENDING_WITH_REASONS_SQL`.
+	 * There is nothing left to end, but an admin's request is still stored. See
+	 * `ENDING_WITH_REASONS_SQL`.
 	 */
 	private recordLaterRevoke(request: RevokeRecord, ended: CoordinatorScopeMembership): void {
 		const { scope_id: scopeId, device_id: deviceId } = ended;
-		if (!this.db.prepare(ENDING_WITH_REASONS_SQL).get(scopeId, deviceId)) return;
+		const reasoned = () => this.db.prepare(ENDING_WITH_REASONS_SQL).get(scopeId, deviceId);
+		if (isReconciliationRequest(request.effectId) && !reasoned()) return;
 		insertRevokeRecordsSync(this.db, request, { current: ended, previous: ended });
 	}
 

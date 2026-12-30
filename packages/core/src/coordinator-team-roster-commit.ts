@@ -8,6 +8,7 @@ import {
 	type SpaceFiledProjects,
 } from "./coordinator-filed-projects.js";
 import {
+	type ClockRefusal,
 	type CommitRefusal,
 	editor,
 	type ReviewedEdit,
@@ -40,7 +41,11 @@ export interface TeamProjectsRefusal {
 	readonly scopeId?: string;
 }
 
-export type TeamRosterCommitRefusal = TeamRosterRefusal | CommitRefusal | TeamProjectsRefusal;
+export type TeamRosterCommitRefusal =
+	| TeamRosterRefusal
+	| CommitRefusal
+	| TeamProjectsRefusal
+	| ClockRefusal;
 
 export interface CommittedTeamRoster extends Omit<TeamRosterPlan, "kind"> {
 	readonly kind: "committed";
@@ -177,6 +182,8 @@ export async function commitTeamRoster(
 	const { groupId, reviewedProjects } = input;
 	if (reviewedProjects && !coversPlan(planned.plan, reviewedProjects))
 		return { kind: "refused", reason: "roster_invalid" };
+	const returns = planned.numbered(Date.now());
+	if (!returns) return { kind: "refused", reason: "coordinator_clock_wrong" };
 
 	const plan = { ...planned.plan, revision: planned.plan.revision + 1 };
 	const write: Write = {
@@ -185,6 +192,7 @@ export async function commitTeamRoster(
 		signedBy: input.signedBy.deviceId,
 		now: new Date().toISOString(),
 	};
+	const spaces = plan.spaces.map((space, index) => ({ ...space, returns: returns[index] }));
 	const filed = (reviewedProjects ?? []).map(({ scopeId, projects }) =>
 		filedProjectsGuard({ groupId, scopeId }, projects),
 	);
@@ -193,7 +201,7 @@ export async function commitTeamRoster(
 		[...planned.guards, ...filed],
 		[
 			...rosterStatements(write),
-			...membershipStatements({ ...write, actor: editor(write), spaces: plan.spaces }),
+			...membershipStatements({ ...write, actor: editor(write), spaces }),
 		],
 	);
 	if (written !== "committed") return writeRefusal(backend, input);
