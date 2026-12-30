@@ -7,7 +7,8 @@ import {
 import type { ReturningDevice } from "./coordinator-space-returns.js";
 import { type RefusedHere, refusedHere } from "./restored-access-local-check.js";
 import { type AccessReview, readLocalCheck, type SpaceAccessContext } from "./space-access-edit.js";
-import { endedIn, idsOf, outdatedEntries } from "./space-access-returns.js";
+import { endedIn, outdatedEntries } from "./space-access-entries.js";
+import { idsOf } from "./space-access-returns.js";
 
 export interface SpaceReturnCandidates
 	extends Pick<SpaceAudiencePreview, "projects" | "warnings">,

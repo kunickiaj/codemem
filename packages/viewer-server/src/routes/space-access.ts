@@ -20,6 +20,7 @@ import {
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import {
+	describeReturning,
 	describeSharing,
 	entryPeople,
 	entryTeams,
@@ -85,6 +86,18 @@ const REFUSALS = {
 		"This coordinator can't check yet that a Team stays as you reviewed it until the change is saved. No access changes were saved. Update the coordinator, then add the Team again.",
 	],
 	nothing_to_change: [409, "No access changes."],
+	device_kept_out: [
+		409,
+		"A selected device can't get access. It is turned off, removed, blocked, or refused by a Team or for good. Nothing was saved.",
+	],
+	cannot_add_back: [
+		409,
+		"Nothing was saved. This coordinator can't add devices back yet. Update the coordinator, then review the change again.",
+	],
+	clock_wrong: [
+		503,
+		"Nothing was saved. The coordinator's clock is wrong. Correct it, then review the change again.",
+	],
 	projects_changed: [
 		409,
 		"The Projects in this Space changed while you were reviewing it. Review it again.",
@@ -154,6 +167,9 @@ const COORDINATOR_REFUSALS: Record<string, Refusal> = {
 	audience_revision_conflict: "changed",
 	audience_plan_changed: "changed",
 	audience_projects_changed: "projects_changed",
+	device_not_returnable: "changed",
+	coordinator_outdated: "cannot_add_back",
+	coordinator_clock_wrong: "clock_wrong",
 	codemem_update_required: "update_required",
 	upgrade_confirmation_required: "upgrade_unconfirmed",
 };
@@ -164,7 +180,7 @@ const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
 	added_and_removed: "invalid_input",
 	device_not_enrolled: "device_unknown",
 	device_without_entry: "changed",
-	device_kept_out: "nothing_to_change",
+	device_kept_out: "device_kept_out",
 	team_not_listed: "changed",
 	person_not_listed: "changed",
 	device_refused_here: "device_refused_here",
@@ -330,6 +346,8 @@ export async function describeSpace(opened: OpenSpace) {
 	const changed = changedDevices(view);
 	const active = view.members.filter((member) => member.status === "active" && member.current);
 	const withAccess = new Set(active.map((member) => member.deviceId));
+	const ended = view.members.filter((member) => member.status === "revoked");
+	const lost = new Set(ended.map((member) => member.deviceId));
 	// A device with an entry is listed even when it left the group, so that it can be removed.
 	const ids = new Set([...view.devices.map((device) => device.deviceId), ...chosen]);
 	const enabled = new Map(view.devices.map((device) => [device.deviceId, device.enabled]));
@@ -342,6 +360,8 @@ export async function describeSpace(opened: OpenSpace) {
 		keyChanged: changed.key.has(deviceId),
 		ownershipChanged: changed.ownership.has(deviceId),
 		hasAccess: withAccess.has(deviceId),
+		/** It had access before, and gets it again only when an admin adds it back. */
+		lostAccess: lost.has(deviceId),
 		/** The next change would end its access, because nobody has reviewed it in its Team. */
 		needsReview: unreviewed.has(deviceId),
 	}));
@@ -358,6 +378,8 @@ interface Edit {
 	readonly revision: number;
 	readonly inventory: string;
 	readonly deviceIds: ReadonlySet<string>;
+	/** Chosen devices that are listed already and lost access. The others stay without it. */
+	readonly addBack: ReadonlySet<string>;
 	/** Devices to take out that have an outdated entry, or none and need a review in their Team. */
 	readonly removeOldEntries: ReadonlySet<string>;
 	/** The Teams and people to share with. Null keeps those that are listed. */
@@ -374,6 +396,7 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 	const revision = body?.revision;
 	const ids = body?.deviceIds;
 	const inventory = body?.inventory;
+	const back = body?.addBack ?? [];
 	const old = body?.removeOldEntries ?? [];
 	const teams = body?.teamIds ?? null;
 	const people = body?.identityIds ?? null;
@@ -382,6 +405,7 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 		!Number.isSafeInteger(revision) ||
 		(revision as number) < 0 ||
 		!isIdList(ids) ||
+		!isIdList(back) ||
 		!isIdList(old) ||
 		!(teams === null || isIdList(teams)) ||
 		!(people === null || isIdList(people))
@@ -391,6 +415,7 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 		revision: revision as number,
 		inventory,
 		deviceIds: new Set(ids),
+		addBack: new Set(back),
 		removeOldEntries: new Set(old),
 		teamIds: teams && new Set(teams),
 		identityIds: people && new Set(people),
@@ -419,7 +444,7 @@ function difference(chosen: ReadonlySet<string> | null, listed: readonly string[
 function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 	if (view.revision !== edit.revision || inventoryOf(view) !== edit.inventory)
 		throw new Refused("changed");
-	const { deviceIds, removeOldEntries } = edit;
+	const { deviceIds, addBack, removeOldEntries } = edit;
 	const changed = changedDevices(view).all;
 	if ([...changed].some((id) => !deviceIds.has(id) && !removeOldEntries.has(id)))
 		throw new Refused("key_choice_needed");
@@ -434,8 +459,10 @@ function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 	const takenOut = [...removeOldEntries].filter((id) => !current.has(id));
 	const change = {
 		...space,
-		// Naming a device writes its entry anew, so one with a good entry isn't named.
-		addDeviceIds: [...deviceIds].filter((id) => !current.has(id) || changed.has(id)),
+		// One with a good entry is named only to give it access again.
+		addDeviceIds: [...deviceIds].filter(
+			(id) => !current.has(id) || changed.has(id) || addBack.has(id),
+		),
 		removeDeviceIds: [...[...current].filter((id) => !deviceIds.has(id)), ...takenOut],
 		addTeamIds: teams.add,
 		removeTeamIds: teams.remove,
@@ -471,7 +498,8 @@ function sameDevices({ view }: OpenSpace, { edit }: SpaceAccessReview): boolean 
 
 async function reviewEdit(opened: OpenSpace, edit: Edit) {
 	const { context, store, label } = opened;
-	const access = await reviewSpaceAccess(context, [changeFor(opened, edit)]).catch((error) => {
+	const change = changeFor(opened, edit);
+	const access = await reviewSpaceAccess(context, [change], { addsBack: true }).catch((error) => {
 		if (!(error instanceof CoordinatorAccessEditError)) throw error;
 		const detail = evidenceDetail(store, error, label);
 		throw detail ? new Refused("refused", { detail }) : error;
@@ -487,13 +515,7 @@ const projectsDigestOf = ({ projects }: SpaceAccessReview) =>
 	createHash("sha256").update(JSON.stringify(projects)).digest("hex");
 
 /** The warnings that the dialog's own headings say, so it doesn't show them as well. */
-const SAID_BY_HEADINGS: ReadonlySet<string> = new Set(["access_lost", "becomes_permanent"]);
-
-/** Lost because of a Team only, which an admin can still undo. Every other loss is for good. */
-function canReturn({ lostAccess }: SpaceAccessReview["preview"], deviceId: string) {
-	const losses = lostAccess.filter((loss) => loss.deviceId === deviceId);
-	return losses.length > 0 && losses.every((loss) => !loss.permanent);
-}
+const SAID_BY_HEADINGS: ReadonlySet<string> = new Set(["access_lost"]);
 
 /**
  * Stands for what the coordinator would change, and for the added Teams. An older coordinator's own
@@ -507,6 +529,7 @@ const digestOf = ({ preview: change, addedTeams }: SpaceAccessReview) =>
 export async function preview(opened: OpenSpace, edit: Edit) {
 	const { access, space } = await reviewEdit(opened, edit);
 	const change = space.preview;
+	const returning = new Set(change.returning.map(({ deviceId }) => deviceId));
 	const names = (ids: readonly string[]) =>
 		ids.map(opened.label).sort((a, b) => a.name.localeCompare(b.name));
 	return {
@@ -515,12 +538,9 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 		/** Null from a coordinator that doesn't list them. */
 		projects: space.projects?.map((project) => project.projectName) ?? null,
 		projectsDigest: projectsDigestOf(space),
-		gains: names(change.gains),
-		/** For good. */
-		loses: names(change.loses.filter((id) => !canReturn(change, id))),
-		losesForNow: names(change.loses.filter((id) => canReturn(change, id))),
-		/** Lost access earlier, and can't be given it back after this change. */
-		becomesPermanent: names(change.becomesPermanent.map(({ deviceId }) => deviceId)),
+		gains: names(change.gains.filter((id) => !returning.has(id))),
+		returning: describeReturning(opened.store, change.returning, opened.label),
+		loses: names(change.loses),
 		deniedForGood: names(change.deniedForGood),
 		withoutAccess: names(change.withoutAccess),
 		staysRemoved: names(change.staysRemoved),

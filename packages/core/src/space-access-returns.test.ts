@@ -142,6 +142,17 @@ describe("devices that a change adds back", () => {
 		expect(await storedEntries()).toEqual(before);
 	});
 
+	it("keeps that entry also next to a new Team that covers the device", async () => {
+		// The Team's record of the device came after the entry.
+		addTeam(coordinator, { ...TEAM, scopeIds: [] });
+		await decideInTeam(coordinator, TEAM);
+		endAccess("phone");
+		const before = await storedEntries();
+		await save({ addDeviceIds: ["phone"], addTeamIds: ["team-a"] });
+		expect(members()).toEqual(["laptop", "phone"]);
+		expect(await storedEntries()).toEqual(expect.arrayContaining([...before]));
+	});
+
 	it("replaces the entry of a device with a new key", async () => {
 		withOldKey("phone");
 		endAccess("phone");
@@ -221,6 +232,18 @@ describe("devices that stay out", () => {
 		});
 		await save({ addDeviceIds: ["tablet"] });
 		expect(members()).toEqual(["laptop", "tablet"]);
+	});
+
+	it("leaves it out when the listed Teams are named again", async () => {
+		await phoneThroughTeam([SPACE.scopeId]);
+		endAccess("phone");
+		giveOwner(coordinator, "tablet", "phone-person");
+		const { spaces } = await review({ addTeamIds: ["team-a"], keepOwnEntries: true });
+		expect(spaces[0]?.preview).toMatchObject({
+			gains: ["tablet"],
+			returning: [],
+			canReturn: [{ deviceId: "phone" }],
+		});
 	});
 
 	it("says that a listed device is kept out, and saves nothing", async () => {

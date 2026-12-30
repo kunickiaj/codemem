@@ -15,10 +15,14 @@ import {
 	SpaceAccessError,
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
+import { Name, nameWithId } from "./name-with-id";
+import { ReturningDevices } from "./returning-devices";
 
 interface Choices {
 	space: SpaceAccess;
 	selected: ReadonlySet<string>;
+	/** Listed devices that lost access and get it again. */
+	addBack: ReadonlySet<string>;
 	/** Devices to take out that have an outdated entry, or none and need a review. */
 	removed: ReadonlySet<string>;
 	/** Devices that a review named because their Team hasn't reviewed them. */
@@ -64,6 +68,7 @@ const firstChoice = (space: SpaceAccess): Choose => ({
 	name: "choose",
 	space,
 	selected: idsOf(space.devices, (device) => device.deviceId),
+	addBack: new Set(),
 	removed: new Set(),
 	unreviewed: new Set(),
 	teamIds: idsOf(space.teams, (team) => team.teamId),
@@ -99,10 +104,11 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 			setBusy(false);
 		}
 	};
-	const editOf = ({ space, selected, removed, ...chosen }: Choose | Review) => ({
+	const editOf = ({ space, selected, addBack, removed, ...chosen }: Choose | Review) => ({
 		revision: space.revision,
 		inventory: space.inventory,
 		deviceIds: [...selected],
+		addBack: [...addBack].filter((deviceId) => selected.has(deviceId)),
 		removeOldEntries: [...removed].filter((deviceId) => !selected.has(deviceId)),
 		teamIds: [...chosen.teamIds],
 		identityIds: [...chosen.identityIds],
@@ -137,10 +143,11 @@ function toggled(ids: ReadonlySet<string>, id: string): Set<string> {
 }
 
 function Label({ device }: { device: DeviceLabel }) {
-	// The ID is an element of its own, which a name can't imitate.
 	return (
 		<>
-			<span>{device.name}</span>
+			<span>
+				<Name name={device.name} />
+			</span>
 			<code className="small">{device.shortId}</code>
 		</>
 	);
@@ -148,6 +155,8 @@ function Label({ device }: { device: DeviceLabel }) {
 
 /** Its entry is for a key or an ownership record that it no longer has. */
 const isOutdated = ({ keyChanged, ownershipChanged }: Device) => keyChanged || ownershipChanged;
+
+const canGetBack = ({ lostAccess, enabled }: Device) => lostAccess && enabled;
 
 /** The next change would end its access, or the one that was just reviewed. */
 const isUnreviewed = ({ unreviewed }: Choose, { needsReview, deviceId }: Device) =>
@@ -174,48 +183,76 @@ const backToChoices = ({ preview, ...step }: Review): Choose => ({
 	]),
 });
 
-function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device: Device }) {
-	const selected = step.selected.has(device.deviceId);
+interface DeviceProps {
+	step: Choose;
+	flow: Flow;
+	device: Device;
+}
+
+/** What else the admin can decide about the device, and why. */
+function DeviceOptions({ step, flow, device }: DeviceProps) {
 	const { deviceId } = device;
+	const selected = step.selected.has(deviceId);
 	const unreviewed = isUnreviewed(step, device);
 	const canTakeOut = unreviewed && device.hasAccess && !device.selected;
+	const removeLabel = isOutdated(device) ? "Remove outdated access" : "Remove from this Space";
+	return (
+		<div className="space-access-more">
+			{device.keyChanged ? (
+				<p className="small">Key changed. Select the device to give the new key access.</p>
+			) : null}
+			{device.ownershipChanged ? (
+				<p className="small">Sign-in changed. Select the device to renew its access.</p>
+			) : null}
+			{unreviewed ? (
+				<p className="small">
+					Not reviewed in its Team. Before you change this Space, include the device in the Team or
+					remove it here.
+				</p>
+			) : null}
+			{canGetBack(device) && device.selected && selected ? (
+				<label className="space-access-device">
+					<input
+						aria-label={`Give access again: ${nameWithId(device)}`}
+						checked={step.addBack.has(deviceId)}
+						onChange={() => flow.setStep({ ...step, addBack: toggled(step.addBack, deviceId) })}
+						type="checkbox"
+					/>
+					<span>Give access again</span>
+				</label>
+			) : null}
+			{!selected && (isOutdated(device) || canTakeOut) ? (
+				<label className="space-access-device">
+					<input
+						aria-label={`${removeLabel}: ${nameWithId(device)}`}
+						checked={step.removed.has(deviceId)}
+						onChange={() => flow.setStep({ ...step, removed: toggled(step.removed, deviceId) })}
+						type="checkbox"
+					/>
+					<span>{removeLabel}</span>
+				</label>
+			) : null}
+		</div>
+	);
+}
+
+function DeviceChoice({ step, flow, device }: DeviceProps) {
+	const { deviceId } = device;
 	return (
 		<div>
 			<label className="space-access-device">
 				<input
-					checked={selected}
+					checked={step.selected.has(deviceId)}
 					onChange={() => flow.setStep({ ...step, selected: toggled(step.selected, deviceId) })}
 					type="checkbox"
 				/>
 				<Label device={device} />
 				{device.thisDevice ? <span className="small">This device</span> : null}
 				{device.hasAccess ? <span className="small">Has access</span> : null}
+				{canGetBack(device) ? <span className="small">Lost access</span> : null}
 				{device.enabled ? null : <span className="small">Turned off</span>}
 			</label>
-			<div className="space-access-more">
-				{device.keyChanged ? (
-					<p className="small">Key changed. Select the device to give the new key access.</p>
-				) : null}
-				{device.ownershipChanged ? (
-					<p className="small">Sign-in changed. Select the device to renew its access.</p>
-				) : null}
-				{unreviewed ? (
-					<p className="small">
-						Not reviewed in its Team. Before you change this Space, include the device in the Team
-						or remove it here.
-					</p>
-				) : null}
-				{!selected && (isOutdated(device) || canTakeOut) ? (
-					<label className="space-access-device">
-						<input
-							checked={step.removed.has(deviceId)}
-							onChange={() => flow.setStep({ ...step, removed: toggled(step.removed, deviceId) })}
-							type="checkbox"
-						/>
-						<span>{isOutdated(device) ? "Remove outdated access" : "Remove from this Space"}</span>
-					</label>
-				) : null}
-			</div>
+			<DeviceOptions device={device} flow={flow} step={step} />
 		</div>
 	);
 }
@@ -444,10 +481,9 @@ const exceptUnreviewed = (
 function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const { preview } = step;
 	const [upgraded, setUpgraded] = useState(false);
-	const { gains, needsReview } = preview;
+	const { gains, returning, needsReview } = preview;
 	const loses = exceptUnreviewed(preview, preview.loses);
-	const losesForNow = exceptUnreviewed(preview, preview.losesForNow);
-	const unchanged = gains.length + preview.loses.length + preview.losesForNow.length === 0;
+	const unchanged = gains.length + returning.length + preview.loses.length === 0;
 	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
 	const refused = preview.refusedHere.length > 0;
 	const blocked = refused || needsReview.length > 0;
@@ -458,20 +494,15 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
 			<MissingReviews devices={needsReview} />
 			<Names devices={preview.gains} title="Gets access" />
-			<Names
-				devices={loses}
-				note="Selecting a device again won't restore its access."
-				title="Loses access permanently"
-			/>
-			<Names
-				devices={losesForNow}
-				note="A Team excluded these or hasn't reviewed them. Adding one again won't give it access back. An admin can change that in the Team and then run codemem coordinator domain give-back, until this Space's access is edited again."
-				title="Loses access because of a Team"
-			/>
-			<Names devices={preview.becomesPermanent} title="Can't get this Space back after saving" />
+			<ReturningDevices devices={returning} />
+			<Names devices={loses} title="Loses access" />
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
-			<Names devices={preview.staysRemoved} title="Removed earlier, and still without access" />
+			<Names
+				devices={preview.staysRemoved}
+				note="To give one access again, go back and select it, or choose Give access again if it is already selected."
+				title="Lost access earlier, and still without access"
+			/>
 			<SharingChanges preview={preview} />
 			<FiledProjects projects={preview.projects} />
 			{preview.checkedHere ? null : (

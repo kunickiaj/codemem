@@ -140,6 +140,7 @@ type Answer = Record<string, unknown> & {
 	revision?: number;
 	gains?: unknown[];
 	staysRemoved?: unknown[];
+	returning?: unknown[];
 	needsReview?: unknown[];
 	inventory?: string;
 	digest?: string;
@@ -206,40 +207,6 @@ describe("Space access in an adopted group", () => {
 
 		expect(saved).toEqual({ status: 200, body: { revision: 2 } });
 		expect(access()).toEqual([phone.deviceId]);
-	});
-
-	it("separates losses that a Team can undo, and earlier ones that become permanent", async () => {
-		const { laptop, phone, app } = await coordinator();
-		const lost = (permanent: boolean) => ({
-			device_id: laptop.deviceId,
-			entry_kind: "team",
-			entry_id: "team-a",
-			problem: "device_excluded",
-			permanent,
-		});
-		const reasons = [{ team_id: "team-a", problem: "device_excluded" }];
-		let permanent = false;
-		// The coordinator's own answer, with what a Team's exclusion would add to it.
-		vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-			const response = await app.request(url, init);
-			const body = (await response.clone().json()) as Record<string, unknown>;
-			if (!("becomes_permanent" in body)) return response;
-			return Response.json({
-				...body,
-				lost_access: [lost(permanent)],
-				becomes_permanent: [{ device_id: phone.deviceId, reasons }],
-			});
-		});
-
-		const forNow = await review([phone.deviceId]);
-		expect(forNow.preview).toMatchObject({
-			loses: [],
-			losesForNow: [{ name: "Laptop" }],
-			becomesPermanent: [{ name: "Phone" }],
-		});
-		permanent = true;
-		const forGood = await review([phone.deviceId]);
-		expect(forGood.preview).toMatchObject({ loses: [{ name: "Laptop" }], losesForNow: [] });
 	});
 
 	it("leaves out the warnings that the dialog's headings say", async () => {
@@ -391,20 +358,6 @@ describe("how Space access shows devices and their keys", () => {
 });
 
 describe("what Space access refuses and can't confirm", () => {
-	it("names a chosen device that was removed earlier and stays without access", async () => {
-		const { laptop, phone } = await coordinator();
-		const first = await review([phone.deviceId]);
-		const body = {
-			...first.edit,
-			digest: first.preview.digest,
-			projectsDigest: first.preview.projectsDigest,
-			adminDevicesUpgraded: true,
-		};
-		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
-		const again = await review([phone.deviceId, laptop.deviceId]);
-		expect(again.preview.staysRemoved).toMatchObject([{ name: "Laptop" }]);
-	});
-
 	it("doesn't say that nothing was saved when the answer to a save is an error", async () => {
 		const { phone, app } = await coordinator();
 		const { edit, preview } = await review([phone.deviceId]);
@@ -622,7 +575,7 @@ describe("sharing a Space with a Team or a person", () => {
 		expect((await share(both)).preview.needsReview).toMatchObject([{ deviceId, name: "Laptop" }]);
 		expect(access()).toEqual([deviceId]);
 		const without = await share({ ...both, removeOldEntries: [deviceId] });
-		expect(without.preview).toMatchObject({ needsReview: [], losesForNow: [{ name: "Laptop" }] });
+		expect(without.preview).toMatchObject({ needsReview: [], loses: [{ name: "Laptop" }] });
 		expect(await saveNow(without)).toBe(200);
 		expect(access()).toEqual([]);
 	});
@@ -878,5 +831,107 @@ describe("ownership records and the entries a change writes", () => {
 		const edit = { revision: 1, inventory: space.inventory, deviceIds: [phone.deviceId] };
 
 		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_changed"]);
+	});
+});
+
+describe("devices that lost the Space", () => {
+	const save = async ({ edit, preview }: Awaited<ReturnType<typeof review>>) =>
+		call(`${ONE}/commit`, {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		});
+	/** Ends the laptop's access and keeps its entry, as a removal from the group does. */
+	async function endedLaptop() {
+		const opened = await coordinator();
+		await opened.remote.store.revokeScopeMembership({
+			scopeId: SPACE,
+			deviceId: opened.laptop.deviceId,
+			effectId: "ended",
+			actorType: "admin",
+		});
+		return opened;
+	}
+
+	it("get it again when they are chosen again, and the review shows how they lost it", async () => {
+		const { laptop, phone, access } = await coordinator();
+		await save(await review([phone.deviceId]));
+		expect(access()).toEqual([phone.deviceId]);
+		expect((await call(ONE)).body.devices).toContainEqual(
+			expect.objectContaining({ name: "Laptop", hasAccess: false, lostAccess: true }),
+		);
+
+		const again = await review([phone.deviceId, laptop.deviceId]);
+		expect(again.preview).toMatchObject({
+			gains: [],
+			staysRemoved: [],
+			returning: [
+				{
+					name: "Laptop",
+					reasons: [{ text: "an admin changed who has access", team: null }],
+					removal: null,
+					teamRemovals: [],
+					keyFingerprint: laptop.fingerprint,
+					earlierKeyFingerprint: null,
+				},
+			],
+		});
+		expect((await save(again)).status).toBe(200);
+		expect(access().sort()).toEqual([laptop.deviceId, phone.deviceId].sort());
+	});
+
+	it("stay out while they are listed, unless the change gives them access again", async () => {
+		const { laptop, phone, access } = await endedLaptop();
+		const both = [laptop.deviceId, phone.deviceId];
+		const without = await review(both);
+		expect(without.preview).toMatchObject({
+			gains: [{ name: "Phone" }],
+			returning: [],
+			staysRemoved: [{ name: "Laptop" }],
+		});
+		await save(without);
+		expect(access()).toEqual([phone.deviceId]);
+
+		const { body: space } = await call(ONE);
+		const { revision, inventory } = space;
+		const edit = { revision, inventory, deviceIds: both, addBack: [laptop.deviceId] };
+		const { body: preview } = await call(`${ONE}/preview`, edit);
+		expect(preview).toMatchObject({
+			gains: [],
+			returning: [{ name: "Laptop", earlierKeyFingerprint: laptop.fingerprint }],
+		});
+		expect((await save({ edit, preview })).status).toBe(200);
+		expect(access()).toHaveLength(2);
+	});
+
+	it.each([
+		["audience_invalid", 400, 409, "space_access_cannot_add_back"],
+		["coordinator_clock_wrong", 503, 503, "space_access_clock_wrong"],
+		["device_not_returnable", 409, 409, "space_access_changed"],
+	])("say what to do when the coordinator answers %s", async (error, from, status, refusal) => {
+		const { phone, app } = await endedLaptop();
+		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+			String(init?.body).includes("returning_devices")
+				? Response.json(
+						{ error, request_nonce: new Headers(init?.headers).get("X-Opencode-Nonce") },
+						{ status: from },
+					)
+				: app.request(url, init),
+		);
+		const { body: space } = await call(ONE);
+		const { revision, inventory } = space;
+		const edit = { revision, inventory, deviceIds: [phone.deviceId] };
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([status, refusal]);
+	});
+
+	it("say that a turned off device is kept out", async () => {
+		const { laptop, remote } = await endedLaptop();
+		remote.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE display_name = 'Laptop'");
+		const { body: space } = await call(ONE);
+		const { revision, inventory } = space;
+		const listed = [laptop.deviceId];
+		const edit = { revision, inventory, deviceIds: listed, addBack: listed };
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_device_kept_out"]);
 	});
 });
