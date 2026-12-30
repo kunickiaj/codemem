@@ -290,3 +290,15 @@ it("creates the table when the store opens, without keeping earlier releases out
 			.get("sync_transfer_scope_pulls"),
 	).toBe(0);
 });
+
+it("forgets an unwritten error once a full exchange has retried everything", () => {
+	db.exec(`CREATE TRIGGER refuse_b BEFORE INSERT ON sync_transfer_scope_pulls
+		WHEN NEW.scope_id = 'b' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+	fail("b");
+	db.exec("DROP TRIGGER refuse_b");
+	recordSyncTransferObservation(db, PEER, "receive");
+
+	fail("a");
+	complete("a", ["a"]);
+	expect(receiveError()).toBeNull();
+});

@@ -58,13 +58,14 @@ export function hasUnrecordedError(db: Database, peerDeviceId: string): boolean 
 	return unrecorded.get(db)?.has(peerDeviceId) ?? false;
 }
 
-/** Call once the unwritten errors have rows. */
+/** Call once the unwritten errors have rows, or nothing is left to retry. */
 export function markErrorRecorded(db: Database, peerDeviceId: string): void {
 	unrecorded.get(db)?.delete(peerDeviceId);
 }
 
 /** Call when a full exchange succeeded, or the pairing is gone. */
 export function deletePeerScopePulls(db: Database, peerDeviceId: string): void {
+	markErrorRecorded(db, peerDeviceId);
 	if (!scopeTableExists(db)) return;
 	db.prepare(`DELETE FROM ${TABLE} WHERE peer_device_id = ?`).run(peerDeviceId);
 }
