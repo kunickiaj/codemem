@@ -15,7 +15,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { refusals, spaceDecision } from "./delivery-decision.js";
-import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
+import { countDeletedCopies, type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
 import { importedOrRecoveredCopy } from "./imported-copy.js";
 import { accountCaptureWrite } from "./learning-capture.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./legacy-memory-scope.js";
@@ -160,6 +160,7 @@ import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
 import { storedAuthor, withoutNames } from "./stored-memory-author.js";
+import { deleteScopeSyncChannelProgress } from "./sync-channel-progress.js";
 import { SyncEntryTooLargeError, syncEntryBytes, withoutStatement } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -4703,15 +4704,24 @@ function stalePeerCandidateRows(
 	return rows.filter((row) => !excluded.has(cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID));
 }
 
-/** Resets the sync progress that delivered a row reconciliation just deleted. */
-function clearDeletedRowProgress(
-	db: Database,
-	cursor: { originDeviceId: string; scopeId: string },
-): void {
-	// Any peer's partly merged snapshot of this scope may have delivered the row.
-	clearScopeSnapshotResume(db, cursor.scopeId);
-	if (cursor.scopeId === DEFAULT_SYNC_SCOPE_ID) return;
-	clearReplicationCursorLastApplied(db, cursor.originDeviceId, cursor.scopeId);
+/**
+ * Forgets how far this device has read these Spaces from every peer, because it has just deleted
+ * copies there. Any of them can have delivered a copy, and the author can have left the Space when
+ * this device gets it back. A pass that is already running then saves no position either.
+ */
+function forgetReadPositions(db: Database, scopeIds: ReadonlySet<string>): void {
+	if (scopeIds.size === 0) return;
+	ensureReplicationCursorTables(db);
+	countDeletedCopies(db);
+	const clearCursors = db.prepare(
+		`UPDATE replication_cursors_v2
+		 SET last_applied_cursor = NULL, last_acked_cursor = NULL, updated_at = ? WHERE scope_id = ?`,
+	);
+	for (const scopeId of scopeIds) {
+		clearScopeSnapshotResume(db, scopeId);
+		clearCursors.run(new Date().toISOString(), scopeId);
+		deleteScopeSyncChannelProgress(db, scopeId);
+	}
 }
 
 function reconcileStalePeerReceivedRowsInternal(
@@ -4735,14 +4745,12 @@ function reconcileStalePeerReceivedRowsInternal(
 		ambiguous: [],
 	};
 	const deleteMemory = deleteRows ? db.prepare("DELETE FROM memory_items WHERE id = ?") : null;
-	const deleteCandidate = (
-		memoryId: number,
-		cursor?: { originDeviceId: string; scopeId: string },
-	): void => {
+	const deletedFrom = new Set<string>();
+	const deleteCandidate = (memoryId: number, scopeId?: string): void => {
 		if (deleteRows) {
 			clearRefsBeforeMemoryDeletion(db, memoryId);
 			deleteMemory?.run(memoryId);
-			if (cursor) clearDeletedRowProgress(db, cursor);
+			if (scopeId) deletedFrom.add(scopeId);
 		}
 		result.deleted += 1;
 		result.deleted_memory_ids.push(memoryId);
@@ -4806,11 +4814,7 @@ function reconcileStalePeerReceivedRowsInternal(
 				);
 				continue;
 			}
-			if (!auth.membership) {
-				deleteCandidate(memoryId, { originDeviceId, scopeId });
-				continue;
-			}
-			if (!stalePeerCandidateIsDeletable(auth.state)) {
+			if (auth.membership && !stalePeerCandidateIsDeletable(auth.state)) {
 				result.ambiguous.push(
 					stalePeerCandidateDiagnostic({
 						importKey,
@@ -4822,8 +4826,9 @@ function reconcileStalePeerReceivedRowsInternal(
 				);
 				continue;
 			}
-			deleteCandidate(memoryId, { originDeviceId, scopeId });
+			deleteCandidate(memoryId, scopeId);
 		}
+		forgetReadPositions(db, deletedFrom);
 	})();
 	return result;
 }

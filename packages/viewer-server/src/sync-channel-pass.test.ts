@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
+import { countDeletedCopies, readDeviceAnswers } from "../../core/src/device-answers.js";
 import { LEGACY_SOURCE_GENERATION_PARAM } from "../../core/src/legacy-source-generation-wire.js";
 import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
 import {
@@ -19,6 +20,7 @@ import * as auth from "../../core/src/sync-auth.js";
 import { verifyDirectPeerSignature, verifySignature } from "../../core/src/sync-auth.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import {
+	deleteScopeSyncChannelProgress,
 	getSyncChannelProgress,
 	saveSyncChannelCompletedBoundary,
 } from "../../core/src/sync-channel-progress.js";
@@ -2185,6 +2187,40 @@ it("records the peer's position when it already has every op, and ignores a malf
 	expect(await syncScopedChannelOnce(f.options)).toMatchObject({ ok: true, opsOut: 0 });
 	expect(outboundAck(f)).toContain("|b-second-op");
 });
+
+it.each(["ordinary", "selected"] as const)(
+	"does not put an ACK back that a cleanup deleted during the POST (%s send)",
+	async (kind) => {
+		// Arrange: during the POST, the Space's copies are deleted and a newer pass completes a pull.
+		const selected = kind === "selected";
+		const f = selected ? await selectedPostFixture() : await fixture();
+		if (!selected) incremental(f);
+		f.seed("client", "sent-before-cleanup");
+		f.control.afterDispatch = (request, response) => {
+			if (request.method !== "POST") return response;
+			const { db } = f.client;
+			const peerDeviceId = f.remote.localDeviceId;
+			const boundary = getSyncChannelProgress(db, peerDeviceId, SCOPE);
+			if (!boundary) throw new Error("no completed pull");
+			deleteScopeSyncChannelProgress(db, SCOPE);
+			countDeletedCopies(db);
+			const deviceAnswers = readDeviceAnswers(db);
+			saveSyncChannelCompletedBoundary(db, {
+				peerDeviceId,
+				scopeId: SCOPE,
+				boundary,
+				deviceAnswers,
+			});
+			return response;
+		};
+		// Act
+		const result = selected ? await selectedPost(f) : await syncScopedChannelOnce(f.options);
+		// Assert
+		expect(ids(f, "remote")).toEqual(["sent-before-cleanup"]);
+		expect(outboundAck(f)).toBeNull();
+		expect(result).toMatchObject({ ok: true, opsOut: 1 });
+	},
+);
 
 it("saves the outbound ACK after each confirmed push batch, so a later failure keeps earlier progress", async () => {
 	// Arrange: three ~600 KB operations push as three batches; the second POST fails unapplied.

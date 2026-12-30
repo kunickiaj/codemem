@@ -12,7 +12,12 @@ import {
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { getSyncChannelProgress } from "../../core/src/sync-channel-progress.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
-import { getReplicationCursor, setReplicationCursor } from "../../core/src/sync-replication.js";
+import {
+	getReplicationCursor,
+	pruneReplicationOps,
+	reconcileStalePeerReceivedRows,
+	setReplicationCursor,
+} from "../../core/src/sync-replication.js";
 import { readPeerSyncActivity } from "../../core/src/sync-transfer-activity.js";
 import { createSyncApp } from "./index.js";
 import { CLOSED_LOOPBACK_URL } from "./relay-reachability-test-fixtures.js";
@@ -130,6 +135,33 @@ it("converges authorized Space pull/push through the actual relay and saves a co
 	expect(f.relay.runtime.counters().routes).toBe(0);
 	expect(f.factory.open).toHaveBeenCalledTimes(3);
 }, 30000);
+
+it("gets a Space back over the relay with a memory that the peer has only in its snapshot", async () => {
+	// Arrange: this device read the Space over the relay, and then lost it.
+	const f = await fixture();
+	f.seed("remote", "from the peer");
+	await f.target.connect(new AbortController().signal, relayDeadline());
+	expect(await syncScopedChannelOnce(f.options)).toMatchObject({ ok: true, bootstrapped: true });
+	vi.spyOn(Date, "now").mockReturnValueOnce(Date.parse("2027-01-01T00:00:00Z"));
+	expect(pruneReplicationOps(f.remote.store.db, { scopeId: SCOPE, maxAgeDays: 1 }).deleted).toBe(1);
+	const { db } = f.client;
+	const setStatus = db.prepare("UPDATE scope_memberships SET status = ? WHERE device_id = ?");
+	setStatus.run("revoked", f.remote.peerDeviceId);
+	const cleanup = reconcileStalePeerReceivedRows(db, {
+		localDeviceId: f.remote.peerDeviceId,
+		peerDeviceId: f.remote.localDeviceId,
+		keysDir: f.remote.peerKeysDir,
+	});
+	expect([cleanup.deleted, titles(f, "client")]).toEqual([1, []]);
+
+	// Act
+	setStatus.run("active", f.remote.peerDeviceId);
+	const result = await syncScopedChannelOnce(f.options);
+
+	// Assert
+	expect(titles(f, "client")).toEqual(["from the peer"]);
+	expect(result).toMatchObject({ ok: true, bootstrapped: true });
+}, 30_000);
 
 it("converges large memories over a 2 MiB relay route because pull pages stop at 1 MiB", async () => {
 	// Arrange: the Durable Object host's per-exchange cap, and six ~400 KB memories that

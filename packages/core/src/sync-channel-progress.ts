@@ -18,7 +18,7 @@ interface ProgressTarget {
 	boundary: SyncChannelBoundary;
 	/** The pairing instance the pass started under. A write for any other pairing is skipped. */
 	pairingInstanceId?: string | null;
-	/** The answers about devices that the pass started with. Completion is saved only with these. */
+	/** The answers about devices that the pass started with. Progress is saved only with these. */
 	deviceAnswers?: DeviceAnswers;
 }
 
@@ -90,6 +90,12 @@ export function deletePeerSyncChannelProgress(db: Database, peerDeviceId: string
 		.changes;
 }
 
+/** Deletes every peer's progress in one Space. Does nothing when the table was never installed. */
+export function deleteScopeSyncChannelProgress(db: Database, scopeId: string): void {
+	if (!syncChannelProgressExists(db)) return;
+	db.prepare("DELETE FROM sync_channel_progress WHERE scope_id = ?").run(scopeId);
+}
+
 /** Deletes progress whose peer has no pairing. Does nothing when the table was never installed. */
 export function deleteUnpairedSyncChannelProgress(db: Database): number {
 	if (!syncChannelProgressExists(db)) return 0;
@@ -156,11 +162,16 @@ export function saveSyncChannelOutboundAck(
 ): void {
 	const { peerDeviceId, scopeId, boundary, cursor } = target;
 	const pairing = pairingStillExists(peerDeviceId, target.pairingInstanceId);
+	const answers = sameDeviceAnswers(target.deviceAnswers);
+	const current = {
+		sql: `${pairing.sql} AND ${answers.sql}`,
+		params: [...pairing.params, ...answers.params],
+	};
 	const result = db
 		.prepare(`UPDATE sync_channel_progress SET last_acked_cursor = ?
 		WHERE peer_device_id = ? AND scope_id = ? AND generation = ? AND snapshot_id = ?
 		AND baseline_cursor IS ? AND (last_acked_cursor IS NULL OR last_acked_cursor <= ?)
-		AND ${pairing.sql}`)
+		AND ${current.sql}`)
 		.run(
 			cursor,
 			peerDeviceId,
@@ -169,15 +180,16 @@ export function saveSyncChannelOutboundAck(
 			boundary.snapshot_id,
 			boundary.baseline_cursor,
 			cursor,
-			...pairing.params,
+			...current.params,
 		);
 	if (result.changes === 1) return;
 	// A pairing removed, or created again, during the pass has no progress to acknowledge against.
+	// Nor has a pass whose progress was deleted by an answer or a cleanup.
 	if (
 		!db
-			.prepare(`SELECT ${pairing.sql}`)
+			.prepare(`SELECT ${current.sql}`)
 			.pluck()
-			.get(...pairing.params)
+			.get(...current.params)
 	)
 		return;
 	throw new Error("channel progress changed");
