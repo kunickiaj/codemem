@@ -279,6 +279,18 @@ describe("devices that stay out", () => {
 		]);
 	});
 
+	it("still asks what was saved when the change adds nobody back", async () => {
+		const reviewed = await review({ addDeviceIds: ["tablet"] });
+		const send = coordinator.fetch.getMockImplementation();
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const response = (await send?.(url, init)) as Response;
+			return url.endsWith("/reviewed-projects") ? Response.json({}) : response;
+		});
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "saved" },
+		]);
+	});
+
 	it("saves nothing when the device loses the Space once more after the review", async () => {
 		await takeOut("phone");
 		const reviewed = await review({ addDeviceIds: ["phone"] });

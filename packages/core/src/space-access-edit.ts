@@ -457,8 +457,9 @@ async function saveSpace(
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");
 		if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied) {
-			// An answer that doesn't fit the request isn't a lost one. Reading the Space can't explain it.
-			if (answerRequired || error.code === "coordinator_response_invalid")
+			// Reading the Space can't explain an answer about other returning devices than the named ones.
+			const adds = (review.edit.returningDeviceIds ?? []).length > 0;
+			if (answerRequired || (adds && error.code === "coordinator_response_invalid"))
 				return { scopeId, state: "unknown", error };
 			return outcomeWithoutAnswer(target, review, error);
 		}

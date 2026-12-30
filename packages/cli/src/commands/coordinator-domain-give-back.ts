@@ -42,11 +42,9 @@ const candidatesJson = (
 	scope_id: scopeId,
 	saved: false,
 	devices: canReturn.map(returningJson),
-	not_returnable: notAdmitted.map((device_id) => ({
-		device_id,
-		problem: "not_admitted",
-		team_ids: [],
-	})),
+	// The devices that the list admitted and that still couldn't return. Now every one of them can.
+	not_returnable: [],
+	not_admitted: notAdmitted,
 	projects: projects?.map(({ projectName, revision }) => ({ project_name: projectName, revision })),
 	refused_here: local.refusedHere.map(({ deviceId, refusals }) => ({
 		device_id: deviceId,

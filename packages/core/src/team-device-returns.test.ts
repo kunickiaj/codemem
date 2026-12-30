@@ -141,17 +141,32 @@ it("asks for no returns unless the caller wants them", async () => {
 	expect(bodies.some((body) => body.includes("returning_devices"))).toBe(false);
 });
 
-it("stops at an older coordinator", async () => {
+/** Answers each Team preview that asks for returns with this error. */
+function refusePreview(status: number, error: string) {
 	const send = coordinator.fetch.getMockImplementation();
 	coordinator.fetch.mockImplementation(async (url, init) => {
-		if (!String(init.body).includes("returning_devices"))
+		if (!String(init.body).includes("returning_devices") || !url.includes("/teams/"))
 			return (await send?.(url, init)) as Response;
 		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
-		return Response.json({ error: "roster_invalid", request_nonce: nonce }, { status: 400 });
+		return Response.json({ error, request_nonce: nonce }, { status });
 	});
+}
+
+it("stops at an older coordinator", async () => {
+	refusePreview(400, "roster_invalid");
 	const outdated = { code: "coordinator_outdated" };
 	await expect(review([exclude("phone")])).rejects.toMatchObject(outdated);
 	// The Team has excluded it already, so only an entry of its own could still go.
 	await decideInTeam(coordinator, inTeam, "excluded");
 	await expect(review([exclude("phone")])).rejects.toMatchObject(outdated);
+});
+
+it("reviews direct access although something else in the Team has to be settled", async () => {
+	await decideInTeam(coordinator, inTeam, "excluded");
+	refusePreview(409, "audience_evidence_incomplete");
+	const unsettled = { code: "audience_evidence_incomplete" };
+	expect(await review([exclude("phone")])).toMatchObject({ roster: null });
+	await expect(review([include("phone")])).rejects.toMatchObject(unsettled);
+	await decideInTeam(coordinator, inTeam, "included");
+	await expect(review([include("phone")])).rejects.toMatchObject(unsettled);
 });

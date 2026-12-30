@@ -340,12 +340,33 @@ async function previewReturns(
 	return { edit: named, preview: await coordinatorPreviewTeamRosterAction(target, named) };
 }
 
+/** Something else about the Team or its Spaces keeps an admin from saving any roster now. */
+const isUnsettled = (error: unknown) =>
+	error instanceof CoordinatorAccessEditError &&
+	["audience_evidence_incomplete", "audience_too_large"].includes(error.code);
+
+/**
+ * Finds out whether the coordinator can add devices back, when the roster stays as it is and the
+ * change adds nobody back. Only own entries can go then, so nothing else about the Team matters.
+ */
+async function requireReturns(target: AccessAdminTarget, edit: TeamRosterEditInput): Promise<void> {
+	try {
+		await coordinatorPreviewTeamRosterAction(target, { ...edit, returningDevices: [] });
+	} catch (error) {
+		if (!isUnsettled(error)) throw error;
+	}
+}
+
 /** `returnable` are the devices that the change adds back, or null when it adds none back. */
 async function previewRoster(
 	target: AccessAdminTarget,
 	{ edit: planned, changes, isUnchanged }: NonNullable<ReturnType<typeof rosterEdit>>,
 	returnable: ReadonlySet<string> | null,
 ): Promise<TeamChoiceReview["roster"]> {
+	if (isUnchanged && returnable?.size === 0) {
+		await requireReturns(target, planned);
+		return null;
+	}
 	const included = changes.flatMap((row) => (row.decision === "included" ? [row.deviceId] : []));
 	const { edit, preview } = returnable
 		? await previewReturns(target, planned, returnable)
