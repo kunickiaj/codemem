@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Coordinator sign-in:** a device no longer finishes connecting its account if its enrollment was turned off, or its Team archived, while the last step was being saved. Deploy the Worker for this.
 - An admin device with its coordinator admin secret only in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` now notices when its group is adopted, and checks for devices that still have access after a removal. Before, the service did both only with a secret in the config. `codemem sync doctor` now also says when it didn't send the secret, and why.
 - **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
 - **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
@@ -12,7 +13,9 @@
 
 ### Changed
 
-- **Review account ownership** on a device without the coordinator admin secret now shows only the details to send your coordinator operator, with a **Copy support request** button. The operator reply box is under **Enter an operator reply**.
+- **A direct grant of a Space to a device checks this device's sharing records too,** in the CLI and Viewer. If they keep the device out of that Space, nothing is saved and the message says why.
+- **Turning a device on, approving a join request, enrolling a device, making a Space active and unarchiving a group now check this device's sharing records first.** If they exclude a device that would get access back, nothing is saved. The message names the device and the Space and says what to do next. A device without sharing records says that it couldn't check. Before you unarchive a group from a device that has sharing records, update the coordinator (for Cloudflare deployments, deploy the Worker).
+- **You can remove a device's access to a Space while its group is archived.** `codemem coordinator domain revoke` now works there on an updated coordinator (for Cloudflare deployments, deploy the Worker). Use it to clear a refusal before you unarchive the group. The removal is permanent.
 - `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
 - Codemem now sends a coordinator admin secret only to the address it belongs to, for the secret in the config and the one in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`, also with `--remote-url`. An existing setup keeps working: the secret is recorded for the saved address. A secret typed with `--admin-secret` isn't checked. See the [deployment guide](docs/coordinator-deployment.md).
   - A saved secret goes only to the saved `sync_coordinator_url`. A secret from the environment goes to `CODEMEM_SYNC_COORDINATOR_URL` when that is set, and otherwise to the saved address. If `CODEMEM_SYNC_COORDINATOR_URL` names another address than the one saved with your secret, set `sync_coordinator_url` to it.

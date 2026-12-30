@@ -6,6 +6,7 @@
  * trigger a re-render after each pending-flag flip without pulling back
  * into coordinator-admin.tsx. */
 
+import { accessRefusal, noteUncheckedAccess } from "../../../lib/access-check";
 import * as api from "../../../lib/api";
 import { showGlobalNotice } from "../../../lib/notice";
 import { state } from "../../../lib/state";
@@ -38,12 +39,19 @@ function isMissingDeviceError(cause: unknown): boolean {
 	return message.includes("device_not_found") || message.includes("device not found");
 }
 
+const groupActionFailure = (kind: string, cause: unknown) =>
+	accessRefusal(cause) ??
+	`Could not ${kind} the legacy coordinator group. Sharing policy is unchanged; check coordinator recovery status and retry.`;
+
 function deviceActionFailure(kind: string, cause: unknown): string {
 	const ownedByAnother =
 		cause instanceof Error && cause.message.includes("device_ownership_requires_verified_identity");
 	if (kind === "enable" && ownedByAnother)
 		return "The device was not enabled. Its ID or key is recorded for a different device or person. Check whose device this is before you change it.";
-	return `Could not ${kind} the legacy coordinator device. Sharing policy is unchanged; check coordinator recovery status and retry.`;
+	return (
+		accessRefusal(cause) ??
+		`Could not ${kind} the legacy coordinator device. Sharing policy is unchanged; check coordinator recovery status and retry.`
+	);
 }
 
 export interface CoordinatorAdminActionDeps {
@@ -254,7 +262,7 @@ export function createCoordinatorAdminActions(
 				await api.archiveCoordinatorAdminGroup(groupId);
 			}
 			if (kind === "unarchive") {
-				await api.unarchiveCoordinatorAdminGroup(groupId);
+				await noteUncheckedAccess(api.unarchiveCoordinatorAdminGroup(groupId));
 			}
 			try {
 				await reloadData();
@@ -288,10 +296,7 @@ export function createCoordinatorAdminActions(
 					);
 				}
 			} else {
-				showGlobalNotice(
-					`Could not ${kind} the legacy coordinator group. Sharing policy is unchanged; check coordinator recovery status and retry.`,
-					"warning",
-				);
+				showGlobalNotice(groupActionFailure(kind, cause), "warning");
 			}
 		} finally {
 			coordinatorAdminState.groupActionPendingId = "";
@@ -357,7 +362,7 @@ export function createCoordinatorAdminActions(
 				await api.disableCoordinatorAdminDevice(deviceId, groupId);
 			}
 			if (kind === "enable") {
-				await api.enableCoordinatorAdminDevice(deviceId, groupId);
+				await noteUncheckedAccess(api.enableCoordinatorAdminDevice(deviceId, groupId));
 			}
 			if (kind === "remove") {
 				await api.removeCoordinatorAdminDevice(deviceId, groupId);

@@ -66,6 +66,16 @@ this page works as it did before migration `0067`.
 `GET /v1/admin/groups/:group_id/scopes` returns the group's state as `group_access`: `open`,
 `frozen` or `adopted`. It leaves the field out when the state can't be read.
 
+For an archived group, this route and `GET /v1/admin/groups/:group_id/scopes/:scope_id/members`
+answer `409 group_archived` unless the request has `archived_group=1`. With it they answer, and
+`group_archived` says whether the group is archived. An admin device reads them this way to check
+who would get access back before it unarchives a group.
+
+`POST …/members/:device_id/revoke` also accepts an archived group, because it only ends access.
+The effects and the rules of a frozen or adopted group are the same as in an active one. An older
+coordinator answers `409 group_archived`. Grants, Space changes, invitations, audience and roster
+edits and adoption still answer `409 group_archived`.
+
 A device keeps a record of each group that it has seen as adopted, in
 `adopted_coordinator_groups`. It treats such a group as adopted from then on, also when a later
 answer says otherwise. `readCoordinatorGroupAccess` asks and keeps that record.
