@@ -30,7 +30,7 @@ import {
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 /** One browser's cookies, updated as each response says. */
-function cookieJar() {
+export function cookieJar() {
 	const cookies = new Map<string, string>();
 	return {
 		cookies,
@@ -50,8 +50,9 @@ function cookieJar() {
 }
 type Jar = ReturnType<typeof cookieJar>;
 
-const csrfOf = async (page: Response) =>
-	/name="csrf" value="([^"]*)"/u.exec(await page.text())?.[1] ?? "";
+export const hiddenField = (body: string, name: string) =>
+	new RegExp(`name="${name}" value="([^"]*)"`, "u").exec(body)?.[1] ?? "";
+const csrfOf = async (page: Response) => hiddenField(await page.text(), "csrf");
 
 const providerUrl = async (t: App, continued: Response) => {
 	const url = /content="0;url=([^"]+)"/u.exec(await continued.text())?.[1] ?? "";
@@ -74,9 +75,18 @@ async function submit(t: App, jar: Jar, url: string, fields: Record<string, stri
 }
 
 /** The device start and both browser start requests, up to the provider's redirect back. */
-async function toProvider(t: App, token: string, device: Device, jar = cookieJar()) {
+export async function toProvider(
+	t: App,
+	token: string,
+	device: Device,
+	jar = cookieJar(),
+	name = "Laptop",
+) {
 	t.client.id += 1;
-	const started = await deviceStart(t, token, device);
+	const started = await deviceStart(t, token, device, {
+		signed: { deviceDisplayName: name },
+		body: { device_display_name: name },
+	});
 	expect(started.status).toBe(200);
 	const path = `${SIGN_IN_ORIGIN}/auth/person-invitations/start`;
 	const query = { attempt_id: String(started.answer.sign_in_id), start_code: started.code };
@@ -85,7 +95,12 @@ async function toProvider(t: App, token: string, device: Device, jar = cookieJar
 	});
 	expect(page.status).toBe(200);
 	const wrote = jar.apply(page);
-	const fields = { ...query, csrf: await csrfOf(page) };
+	const body = await page.text();
+	const fields = {
+		...query,
+		csrf: hiddenField(body, "csrf"),
+		confirmation: hiddenField(body, "confirmation"),
+	};
 	const post = (values: object, origin = SIGN_IN_ORIGIN) =>
 		t.app.request(path, {
 			method: "POST",
@@ -105,7 +120,11 @@ async function toProvider(t: App, token: string, device: Device, jar = cookieJar
 	return { jar, callbackUrl: await providerUrl(t, continued.response) };
 }
 
-async function finish(t: App, pending: Awaited<ReturnType<typeof toProvider>>, claims: object) {
+export async function finish(
+	t: App,
+	pending: Awaited<ReturnType<typeof toProvider>>,
+	claims: object,
+) {
 	Object.assign(t.oidc.claims, {
 		sub: "subject-new",
 		email: "Person@Example.test",
@@ -284,9 +303,9 @@ async function checkCookieSeparation(t: App, query: PersonInvitationQuery) {
 const signIn = async (t: App, token: string, device: Device, claims: object = {}) =>
 	finish(t, await toProvider(t, token, device), claims);
 
-const WAITING = { status: 200, title: "Waiting for approval" };
+export const WAITING = { status: 200, title: "Waiting for approval" };
 const WRONG = { status: 403, title: "Use the account you were invited with" };
-const REFUSED = { status: 403, title: "Could not accept this invitation" };
+export const REFUSED = { status: 403, title: "Could not accept this invitation" };
 
 async function checkFirstTimeAccount(t: App, query: PersonInvitationQuery) {
 	const { id, token } = await invite(t);
