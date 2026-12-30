@@ -15,27 +15,51 @@ import {
 	type SpaceRequest,
 } from "./coordinator-domain-access.js";
 import { returningJson, returningLines } from "./returning-device-text.js";
-import { section } from "./space-access-text.js";
+import { refusedHereLines, section } from "./space-access-text.js";
 
-function candidatesText({ canReturn, notAdmitted }: SpaceReturnCandidates, names: AccessNames) {
+function candidatesText(found: SpaceReturnCandidates, names: AccessNames) {
+	const { canReturn, notAdmitted } = found;
 	const lines = [
 		...section("Lost this Space, and is still on its list:", returningLines(canReturn, names)),
 		...section(
 			"Lost this Space, and its list doesn't give access now:",
 			notAdmitted.map((deviceId) => nameWithId(names.devices, deviceId)),
 		),
+		...section(
+			"This device refuses to give access to:",
+			refusedHereLines(found.refusedHere, names),
+		),
 	];
 	return lines.length > 0 ? lines.join("\n") : "No enrolled device has lost this Space.";
 }
 
+/** Scripts read the fields that this command had before it could add any device back. */
+const candidatesJson = (
+	{ groupId, scopeId }: SpaceRequest<Options>,
+	{ canReturn, notAdmitted, projects, warnings, ...local }: SpaceReturnCandidates,
+) => ({
+	group_id: groupId,
+	scope_id: scopeId,
+	saved: false,
+	devices: canReturn.map(returningJson),
+	not_returnable: notAdmitted.map((device_id) => ({
+		device_id,
+		problem: "not_admitted",
+		team_ids: [],
+	})),
+	projects: projects?.map(({ projectName, revision }) => ({ project_name: projectName, revision })),
+	refused_here: local.refusedHere.map(({ deviceId, refusals }) => ({
+		device_id: deviceId,
+		refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),
+	})),
+	local_check: local.localCheck,
+	warnings,
+});
+
 async function showCandidates(context: SpaceAccessContext, request: SpaceRequest<Options>) {
-	const { groupId, scopeId, options } = request;
-	const found = await readSpaceReturns(context.target, request);
-	if (options.json) {
-		const devices = found.canReturn.map(returningJson);
-		const shown = { group_id: groupId, scope_id: scopeId, saved: false, devices };
-		return console.log(JSON.stringify({ ...shown, not_admitted: found.notAdmitted }, null, 2));
-	}
+	const { groupId, options } = request;
+	const found = await readSpaceReturns(context, request);
+	if (options.json) return console.log(JSON.stringify(candidatesJson(request, found), null, 2));
 	console.log(candidatesText(found, await readAccessNames(groupId, options)));
 	if (found.canReturn.length + found.notAdmitted.length > 0)
 		note("To add one back, run the command again with its device ID.");

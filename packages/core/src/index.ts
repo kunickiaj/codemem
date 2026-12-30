@@ -1960,12 +1960,12 @@ export {
 	SpaceAccessChangeError,
 	type SpaceAccessProblem,
 } from "./space-access-entries.js";
-export { readSpaceReturns, type SpaceReturnCandidates } from "./space-access-returns.js";
 export {
 	reviewSpaceGiveBack,
 	type SpaceGiveBackReview,
 	saveSpaceGiveBack,
 } from "./space-give-back.js";
+export { readSpaceReturns, type SpaceReturnCandidates } from "./space-return-candidates.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export { removeNamesFromMetadata } from "./stored-memory-author.js";

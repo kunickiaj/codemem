@@ -12,7 +12,7 @@ import {
 import { coordinatorReadSpaceAudienceAction } from "./coordinator-access-edit-client.js";
 import { reviewSpaceAccess, saveSpaceAccess } from "./space-access-edit.js";
 import type { SpaceAccessChange } from "./space-access-entries.js";
-import { readSpaceReturns } from "./space-access-returns.js";
+import { readSpaceReturns } from "./space-return-candidates.js";
 import { initTestSchema } from "./test-utils.js";
 
 const SPACE = { groupId: "group-a", scopeId: "space-a" };
@@ -61,10 +61,19 @@ const endAccess = (deviceId: string) =>
 			 SET status = 'revoked', membership_epoch = membership_epoch + 1 WHERE device_id = ?`,
 		)
 		.run(deviceId);
+const OLD_KEY = "0".repeat(64);
+/** The Space's list still has the key that the device had before. */
+const withOldKey = (deviceId: string) =>
+	coordinator.db
+		.prepare(
+			`UPDATE coordinator_space_audience_entries SET key_fingerprint = ?
+			 WHERE kind = 'device' AND subject_id = ?`,
+		)
+		.run(OLD_KEY, deviceId);
+const storedEntries = async () =>
+	(await coordinatorReadSpaceAudienceAction(coordinator.target, SPACE)).entries;
 const entries = async () =>
-	(await coordinatorReadSpaceAudienceAction(coordinator.target, SPACE)).entries.map((entry) =>
-		entry.kind === "device" ? entry.deviceId : entry.kind,
-	);
+	(await storedEntries()).map((entry) => (entry.kind === "device" ? entry.deviceId : entry.kind));
 /** The bodies of the requests since the last call. */
 const sent = () => {
 	const bodies = coordinator.fetch.mock.calls.flatMap(([, init]) =>
@@ -121,12 +130,27 @@ describe("devices that a change adds back", () => {
 		expect(members()).toEqual(["laptop", "phone"]);
 	});
 
-	it("keeps the entry of a listed device as it is", async () => {
+	it("keeps the entry of a listed device as it is, also one without its ownership record", async () => {
+		coordinator.db.exec(
+			"UPDATE coordinator_space_audience_entries SET ownership_binding_id = NULL",
+		);
 		endAccess("phone");
-		const before = await entries();
+		const before = await storedEntries();
 		expect(await save({ addDeviceIds: ["phone"] })).toMatchObject([{ state: "saved" }]);
 		expect(members()).toEqual(["laptop", "phone"]);
-		expect(await entries()).toEqual(before);
+		expect(await storedEntries()).toEqual(before);
+	});
+
+	it("replaces the entry of a device with a new key", async () => {
+		withOldKey("phone");
+		endAccess("phone");
+		expect(await readSpaceReturns(context(), SPACE)).toMatchObject({
+			canReturn: [],
+			notAdmitted: ["phone"],
+		});
+		await save({ addDeviceIds: ["phone"] });
+		expect(members()).toEqual(["laptop", "phone"]);
+		expect(JSON.stringify(await storedEntries())).not.toContain(OLD_KEY);
 	});
 
 	it("gives a device that a listed Team admits no entry of its own", async () => {
@@ -258,14 +282,14 @@ describe("callers and coordinators that don't know returns", () => {
 });
 
 it("lists who lost the Space, by whether its list admits them", async () => {
-	expect(await readSpaceReturns(coordinator.target, SPACE)).toEqual({
+	expect(await readSpaceReturns(context(), SPACE)).toMatchObject({
 		canReturn: [],
 		notAdmitted: [],
 	});
 	await save({ addDeviceIds: ["tablet"] });
 	await takeOut("tablet");
 	endAccess("phone");
-	expect(await readSpaceReturns(coordinator.target, SPACE)).toMatchObject({
+	expect(await readSpaceReturns(context(), SPACE)).toMatchObject({
 		canReturn: [{ deviceId: "phone" }],
 		notAdmitted: ["tablet"],
 	});

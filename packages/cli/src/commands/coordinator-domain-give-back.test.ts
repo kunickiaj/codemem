@@ -119,7 +119,13 @@ it("lists them as JSON", async () => {
 		scope_id: "space-a",
 		saved: false,
 		devices: [{ device_id: "phone", reasons: [{ team_id: "team-a", problem: "device_excluded" }] }],
-		not_admitted: [],
+		...{ not_returnable: [], projects: [], refused_here: [], local_check: "no_records" },
+		warnings: [],
+	});
+	await decideInTeam(coordinator, inTeam, "excluded");
+	expect(JSON.parse(await text("--json"))).toMatchObject({
+		devices: [],
+		not_returnable: [{ device_id: "phone", problem: "not_admitted", team_ids: [] }],
 	});
 	expect(members()).toEqual(["laptop"]);
 });
