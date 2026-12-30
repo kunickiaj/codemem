@@ -101,16 +101,78 @@ export const TEAM_MEMBER_REMOVAL_MIGRATION_NAME = "0052_add_team_member_removals
 
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-/**
- * `present` is 1 only when every object exists with exactly the expected
- * definition. `IF NOT EXISTS` keeps an object of the same name with another
- * body, so a name check alone could call a wrong guard complete.
+const DELETE_GUARD = "coordinator_team_member_removal_no_delete";
+const deleteGuard = SCHEMA_OBJECTS.find((object) => object.name === DELETE_GUARD) as SchemaObject;
+
+/*
+ * The delete guard after migration 0070. It refuses every delete with the same error: SQLite has
+ * no other kind of trigger than one that runs for each row. Only the text differs, and that is
+ * what closes the gate. A coordinator from before 0070 finds its removal storage altered, so it
+ * refuses to record or list removals and reads no Team, instead of using a history it can't follow.
  */
-export const TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL = `SELECT (COUNT(*) = ${SCHEMA_OBJECTS.length}) AS present
-FROM sqlite_master WHERE (type, name, tbl_name, sql) IN (VALUES ${SCHEMA_OBJECTS.map(
-	(object) =>
-		`(${quote(object.type)}, ${quote(object.name)}, ${quote(object.table)}, ${quote(object.sql)})`,
-).join(",\n")})`;
+const GATED_DELETE_GUARD = deleteGuard.sql.replace(
+	`ON ${REMOVALS}\nBEGIN`,
+	`ON ${REMOVALS}\nFOR EACH ROW\nBEGIN`,
+);
+
+const storagePresent = (objects: readonly SchemaObject[]) =>
+	`SELECT (COUNT(*) = ${SCHEMA_OBJECTS.length}) AS present
+FROM sqlite_master WHERE (type, name, tbl_name, sql) IN (VALUES ${objects
+		.map(
+			(object) =>
+				`(${quote(object.type)}, ${quote(object.name)}, ${quote(object.table)}, ${quote(object.sql)})`,
+		)
+		.join(",\n")})`;
+
+/**
+ * `present` is 1 only when every object exists with exactly the definition of 0052, or with the
+ * delete guard of 0070. `IF NOT EXISTS` keeps an object of the same name with another body, so a
+ * name check alone could call a wrong guard complete. One name holds one trigger, so both guards
+ * in the list still count five objects.
+ */
+export const TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL = storagePresent([
+	...SCHEMA_OBJECTS,
+	{ ...deleteGuard, sql: GATED_DELETE_GUARD },
+]);
+
+/**
+ * The definitions of 0052 only, as every released coordinator checks them. A D1 baseline records
+ * 0052 by this, and its statement stays as it shipped.
+ */
+export const TEAM_MEMBER_REMOVAL_ORIGINAL_STORAGE_PRESENT_SQL = storagePresent(SCHEMA_OBJECTS);
+
+/**
+ * 1 when a SQLite database holds nothing of the removal storage: none of its names, nothing on its
+ * table, and no history of it. Only then may startup install 0052. Anywhere else, installing the
+ * missing objects would bring back the original delete guard, or an empty list of removals.
+ */
+export const TEAM_MEMBER_REMOVAL_STORAGE_ABSENT_SQL = `SELECT NOT EXISTS (SELECT 1 FROM main.sqlite_schema
+ WHERE lower(tbl_name) = ${quote(REMOVALS)} OR lower(name) IN (${[
+		...SCHEMA_OBJECTS.map((object) => object.name),
+		"coordinator_team_membership_events",
+ ]
+		.map(quote)
+		.join(", ")})) AS absent`;
+
+/** 1 when the delete guard is the one that 0070 installs. */
+export const TEAM_READMISSION_GUARD_PRESENT_SQL = `SELECT count(*) FROM main.sqlite_schema
+ WHERE type = 'trigger' AND name = ${quote(DELETE_GUARD)} AND tbl_name = ${quote(REMOVALS)}
+ AND sql = ${quote(GATED_DELETE_GUARD)}`;
+
+export const TEAM_READMISSION_GATE_MIGRATION = "0070_gate_team_readmission.sql";
+
+/**
+ * Replaces the delete guard and nothing else, and only where the removal storage is exactly known.
+ * It must run as one transaction, as `wrangler d1 migrations apply` runs a file. Opening a SQLite
+ * coordinator never runs it. A database that already has the new guard keeps it.
+ */
+export const TEAM_READMISSION_GATE_MIGRATION_SQL = `SELECT CASE WHEN (${TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL}) THEN 1
+ ELSE json('team_readmission_gate_schema_conflict') END AS verified;
+
+DROP TRIGGER ${DELETE_GUARD};
+
+${GATED_DELETE_GUARD};
+`;
 
 /** Every object 0052 installs, for tests that build older databases. */
 export const TEAM_MEMBER_REMOVAL_OBJECTS: readonly Pick<SchemaObject, "type" | "name">[] =
