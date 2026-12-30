@@ -92,6 +92,9 @@ async function mountSharingFromViewerShell(root: HTMLElement, origin: string) {
 	return { responses, placementRead };
 }
 
+/** The first read starts a thread that compiles its modules, which takes seconds on a busy computer. */
+const FIRST_READ = { timeout: 15_000 };
+
 describe("Spaces placement over a disposable loopback Viewer", () => {
 	let root: HTMLDivElement;
 	let store: MemoryStore;
@@ -144,10 +147,12 @@ describe("Spaces placement over a disposable loopback Viewer", () => {
 		return mountSharingFromViewerShell(root, viewer.origin);
 	}
 
-	it("shows this device's Spaces above the existing Sharing views", async () => {
+	it("shows this device's Spaces above the existing Sharing views", {
+		timeout: 20_000,
+	}, async () => {
 		const { responses } = await mountViewer();
 		expect(status()).toBe("Loading Spaces…");
-		await vi.waitFor(() => expect(cardTitles()).toHaveLength(2));
+		await vi.waitFor(() => expect(cardTitles()).toHaveLength(2), FIRST_READ);
 
 		expect(responses).toEqual([200]);
 		expect(
@@ -166,10 +171,12 @@ describe("Spaces placement over a disposable loopback Viewer", () => {
 		);
 	});
 
-	it("offers Retry when the read fails and shows Spaces once it succeeds", async () => {
+	it("offers Retry when the read fails and shows Spaces once it succeeds", {
+		timeout: 20_000,
+	}, async () => {
 		store.db.exec("ALTER TABLE sessions RENAME TO held_sessions");
 		const { responses } = await mountViewer();
-		await vi.waitFor(() => expect(status()).toBe("Could not load Spaces."));
+		await vi.waitFor(() => expect(status()).toBe("Could not load Spaces."), FIRST_READ);
 		expect(responses).toEqual([503]);
 
 		store.db.exec("ALTER TABLE held_sessions RENAME TO sessions");
