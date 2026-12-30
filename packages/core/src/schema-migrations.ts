@@ -12,6 +12,7 @@
 import type { Database } from "better-sqlite3";
 import { addAccessStateColumns } from "./access-state-schema.js";
 import { assertNoPreparedServingGroups } from "./device-storage-format.js";
+import { addExchangeSchema } from "./exchange-schema.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
@@ -1332,6 +1333,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				) STRICT, WITHOUT ROWID;
 			`);
 		},
+	},
+	{
+		id: 50,
+		name: "exchange_positions",
+		// Earlier releases ignore the tables. The triggers write only to them.
+		up: (db) => addExchangeSchema(db),
 	},
 ];
 

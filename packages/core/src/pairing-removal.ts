@@ -1,6 +1,7 @@
 import { deleteCoordinatorFreeSnapshotState } from "./coordinator-free-snapshot-state.js";
 import type { Database } from "./db.js";
 import { wakeRecipientPoliciesForIdentities } from "./device-identity-binding.js";
+import { deleteExchangePositions } from "./exchange-positions.js";
 import { retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { canonicalKeyId, recordRetiredDeviceAliases } from "./retired-device-aliases.js";
 import { endRetainedScopeAuthorization } from "./scope-membership-evidence.js";
@@ -14,10 +15,10 @@ import {
 } from "./unpaired-peer-pin.js";
 
 /*
- * The only code that deletes a pairing. A pairing's sync progress lives in three
- * tables: the two replication cursor tables and the channel pass's per-scope
- * progress. Progress left behind makes a later pairing with the same device ID
- * resume from the old position and skip history in that direction. Every removal
+ * The only code that deletes a pairing. A pairing's sync progress lives in the
+ * two replication cursor tables, the channel pass's per-scope progress and the
+ * exchange's positions. Progress left behind makes a later pairing with the same
+ * device ID resume from the old position and skip history in that direction. Every removal
  * therefore deletes the pairing and all of its progress in one transaction.
  *
  * Removal also ends the device's Identity binding by status, unless the reason
@@ -116,6 +117,7 @@ function deletePolicyPairing(db: Database, pairing: PolicyPairing): number {
 
 function deleteSyncProgress(db: Database, deviceId: string) {
 	deleteCoordinatorFreeSnapshotState(db, deviceId);
+	deleteExchangePositions(db, deviceId);
 	return {
 		replicationCursors: db
 			.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?")

@@ -36,7 +36,8 @@ it("brings a store from an earlier release up to date before the check reads it"
 	initDatabase(paths.store);
 	const earlier = connect(paths.store);
 	earlier.exec(`DROP TABLE adopted_coordinator_groups;
-		DELETE FROM schema_migrations WHERE name = 'adopted_coordinator_groups'`);
+		DELETE FROM schema_migrations
+			WHERE id >= (SELECT id FROM schema_migrations WHERE name = 'adopted_coordinator_groups')`);
 	earlier.close();
 	let adopted: unknown;
 	enable.mockImplementationOnce(async ({ deviceDb }) => {
