@@ -314,6 +314,21 @@ it.each([`${HOME}/v1/tenant`, `${HOME}/v1/admin/tenant`])(
 	},
 );
 
+it.each([`${HOME}/base?x=`, `${HOME}/base#x`])(
+	"sends nothing for the address %s, where the route isn't part of the path",
+	async (address) => {
+		save({ sync_coordinator_url: address });
+		serviceHasSecret();
+		recordAdminSecretAddressAtStart();
+		const recorded = saved()[ADMIN_SECRET_BINDINGS_KEY];
+
+		await expect(send(`${address}/v1/admin/groups`)).rejects.toThrow("codemem didn't send");
+
+		expect(sent()).toEqual([]);
+		expect(saved()[ADMIN_SECRET_BINDINGS_KEY]).toEqual(recorded);
+	},
+);
+
 it("checks a number that the config holds as the secret", async () => {
 	save({ sync_coordinator_url: HOME, sync_coordinator_admin_secret: 12345 });
 

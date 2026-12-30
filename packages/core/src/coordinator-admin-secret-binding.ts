@@ -33,7 +33,7 @@ const REFUSAL_MESSAGES: Record<AdminSecretRefusal, string> = {
 	unconfirmed_address:
 		"Codemem didn't send the coordinator admin secret, because it isn't set up for this address. A saved secret is used with the saved sync_coordinator_url. A secret from CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is used with CODEMEM_SYNC_COORDINATOR_URL when that is set, and otherwise with the saved address. If the secret belongs to this address, make that setting name it.",
 	no_address:
-		"No coordinator address is saved for the admin secret, so codemem didn't send it. Set sync_coordinator_url in the codemem config to your coordinator's address.",
+		"No usable coordinator address is saved for the admin secret, so codemem didn't send it. Set sync_coordinator_url in the codemem config to your coordinator's address, without a query or fragment.",
 	record_unreadable: `Codemem couldn't read which address the admin secret belongs to, so it didn't send it. Fix the codemem config, or remove ${ADMIN_SECRET_BINDINGS_KEY} from it.`,
 };
 
@@ -141,6 +141,12 @@ function heldSecrets(config: Config): string[] {
 	return [...new Set(held.filter(Boolean))];
 }
 
+/** The address, unless it has a query, which no admin request can be sent to. */
+function usableAddress(value: unknown): string | null {
+	const address = normalizedCoordinatorId(text(value));
+	return address && !address.includes("?") ? address : null;
+}
+
 /**
  * The one address that a first record for `secret` may name, which comes from where the secret
  * comes from. A secret in the environment goes with the address there, or with the saved one. A
@@ -152,10 +158,10 @@ function firstAddressFor(
 	secret: string,
 ): { address: string | null; invited: string | null } {
 	if (secret === text(process.env[SECRET_VARIABLE])) {
-		const fromVariable = normalizedCoordinatorId(text(process.env[URL_VARIABLE]));
+		const fromVariable = usableAddress(process.env[URL_VARIABLE]);
 		if (fromVariable) return { address: fromVariable, invited: null };
 	}
-	const saved = normalizedCoordinatorId(text(config.sync_coordinator_url));
+	const saved = usableAddress(config.sync_coordinator_url);
 	const mark = config[INVITED_COORDINATOR_URL_KEY];
 	const marked = mark !== undefined && (typeof mark !== "string" || mark === saved);
 	return marked ? { address: null, invited: saved } : { address: saved, invited: null };
@@ -163,10 +169,17 @@ function firstAddressFor(
 
 /** Whether a request to `requestUrl` is an admin request to the coordinator at `address`. */
 function goesTo(requestUrl: string, address: string): boolean {
-	const request = new URL(requestUrl).href;
-	const routes = new URL(`${buildBaseUrl(address)}/v1/admin/`).href;
-	// A coordinator mounted below another one's routes is a different coordinator.
-	return request.startsWith(routes) && !request.slice(routes.length).includes("v1/admin/");
+	const base = new URL(buildBaseUrl(address));
+	// An admin route added after a query or a fragment wouldn't be part of the path.
+	if (base.search || base.hash) return false;
+	const request = new URL(requestUrl);
+	const routes = `${base.pathname.replace(/\/$/, "")}/v1/admin/`;
+	return (
+		request.origin === base.origin &&
+		request.pathname.startsWith(routes) &&
+		// A coordinator mounted below another one's routes is a different coordinator.
+		!request.pathname.slice(routes.length).includes("v1/admin/")
+	);
 }
 
 function readConfig(): Config {
