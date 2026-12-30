@@ -1,6 +1,6 @@
 import type { ReturningDevice } from "../lib/api/space-access";
 import { formatTimestamp } from "../lib/format";
-import { Name, NameWithId } from "./name-with-id";
+import { Name, NameWithId, nameWithId } from "./name-with-id";
 
 /* What a review shows about devices that lost a Space and that the change adds back. */
 
@@ -23,15 +23,40 @@ function WhyLost({ reasons }: Pick<ReturningDevice, "reasons">) {
 	));
 }
 
-function Keys({ keyFingerprint, earlierKeyFingerprint: earlier }: ReturningDevice) {
-	const key = <code>{keyFingerprint}</code>;
-	if (earlier === keyFingerprint) return <p className="small">Key {key}</p>;
-	if (earlier === null)
-		return <p className="small">Key {key}. The key it had before isn't on record.</p>;
+/** The start and the end of a key. Anything that isn't a stored key stays whole. */
+const shortKey = (key: string) =>
+	/^[0-9a-f]{64}$/.test(key) ? `${key.slice(0, 8)}...${key.slice(-8)}` : key;
+
+/** The key that gets access. A new one is never shown in a way that looks like the earlier one. */
+function Keys({ device }: { device: ReturningDevice }) {
+	const { keyFingerprint: key, earlierKeyFingerprint: earlier } = device;
+	const isNew = earlier !== null && earlier !== key;
+	const looksAlike = isNew && shortKey(earlier) === shortKey(key);
+	const shown = (whole: string) => <code>{looksAlike ? whole : shortKey(whole)}</code>;
+	const title = isNew ? "Full keys" : "Full key";
+	const label = isNew ? "New key" : "Key";
+	const hasMore = !looksAlike && [key, earlier ?? key].some((whole) => shortKey(whole) !== whole);
 	return (
-		<p className="small">
-			New key {key}. Earlier key <code>{earlier}</code>.
-		</p>
+		<>
+			<p className="small space-access-key">
+				{label} {shown(key)}
+				{isNew ? <>. Earlier key {shown(earlier)}.</> : null}
+				{earlier === null ? ". The key it had before isn't on record." : null}
+			</p>
+			{hasMore ? (
+				<details className="small space-access-key">
+					<summary aria-label={`${title}: ${nameWithId(device)}`}>{title}</summary>
+					<div>
+						{label} <code>{key}</code>
+					</div>
+					{isNew ? (
+						<div>
+							Earlier key <code>{earlier}</code>
+						</div>
+					) : null}
+				</details>
+			) : null}
+		</>
 	);
 }
 
@@ -65,7 +90,7 @@ function Device({ device }: { device: ReturningDevice }) {
 					{formatTimestamp(row.removedAt)}, and stays out of it.
 				</p>
 			))}
-			<Keys {...device} />
+			<Keys device={device} />
 		</li>
 	);
 }
