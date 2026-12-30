@@ -1,6 +1,7 @@
 /*
  * This device's own rule for admin actions that make stored access to a Space count again: turning a
- * device on, approving a join request, enrolling a device, and making a Space or a group active. The
+ * device on, approving a join request, enrolling a device, making a Space or a group active, and an
+ * admin's direct grant. The
  * coordinator can't see what this device refuses, so the action asks here before it writes. No
  * option skips that.
  */
@@ -107,15 +108,27 @@ export class RestoredAccessRefusedError extends Error {
 
 	constructor(
 		readonly refused: readonly RefusedRestoredAccess[],
-		{ groupId, cliOption }: { groupId: string; cliOption: string },
+		message: string,
 	) {
-		super(
-			["Nothing was saved. This device's sharing records exclude this access.", ""]
-				.concat(refused.map(refusalLine), "", removal(groupId, cliOption))
-				.join("\n"),
-		);
+		super(message);
 		this.name = "RestoredAccessRefusedError";
 	}
+}
+
+const restoreRefusal = (
+	refused: readonly RefusedRestoredAccess[],
+	{ groupId, cliOption }: { groupId: string; cliOption: string },
+) =>
+	["Nothing was saved. This device's sharing records exclude this access.", ""]
+		.concat(refused.map(refusalLine), "", removal(groupId, cliOption))
+		.join("\n");
+
+/** A grant has no access to remove, so a reason that nothing clears is only stated. */
+function grantRefusal({ deviceId, scopeId, spaceLabel, refusals }: RefusedRestoredAccess) {
+	const reasons = [...new Set(refusals.map(({ reason }) => reason))].map((reason) =>
+		REMOVAL_ONLY.has(reason) ? `${WHY[reason]}.` : `${WHY[reason]}, then try again.`,
+	);
+	return `Nothing was saved. This device's sharing records keep device ${deviceId} out of Space "${spaceLabel}" (${scopeId}). ${reasons.join(" ")}`;
 }
 
 function requireReadable<Row>(rows: readonly Row[], isReadable: (row: Row) => boolean) {
@@ -124,6 +137,13 @@ function requireReadable<Row>(rows: readonly Row[], isReadable: (row: Row) => bo
 }
 
 const isId = (value: unknown) => typeof value === "string" && value.trim() !== "";
+
+async function readSpaces(readers: RestoredAccessReaders) {
+	return requireReadable(
+		await readers.listSpaces(),
+		(space) => isId(space.scope_id) && typeof space.status === "string",
+	);
+}
 
 async function membersToCheck(
 	readers: RestoredAccessReaders,
@@ -179,17 +199,37 @@ export async function requireRestoredAccessAdmitted(
 	readers: RestoredAccessReaders,
 	{ groupId, restores, deviceId }: RestoredAccess,
 ): Promise<void> {
-	const spaces = requireReadable(
-		await readers.listSpaces(),
-		(space) => isId(space.scope_id) && typeof space.status === "string",
-	).filter(restores);
+	const spaces = (await readSpaces(readers)).filter(restores);
 	// Asked after the Space list is accepted: a hosted coordinator's adoption is recorded from it.
 	const inAdoptedGroup = await readers.isAdopted();
 	const refused = await readAndJudge(db, readers, { spaces, deviceId, inAdoptedGroup });
 	if (refused.length > 0) {
 		const { cliOption } = readers;
-		throw new RestoredAccessRefusedError(refused, { groupId, cliOption });
+		const message = restoreRefusal(refused, { groupId, cliOption });
+		throw new RestoredAccessRefusedError(refused, message);
 	}
+}
+
+/**
+ * Throws `RestoredAccessRefusedError` while this device refuses the Space to the device that a
+ * direct grant names. Call it only when this device has sharing records.
+ */
+export async function requireGrantAdmitted(
+	db: Database,
+	readers: RestoredAccessReaders,
+	{ scopeId, deviceId }: { scopeId: string; deviceId: string },
+): Promise<void> {
+	const space = (await readSpaces(readers)).find((entry) => entry.scope_id === scopeId);
+	// A list without the Space can't vouch for it.
+	if (!space) throw new Error("scope_not_found");
+	// Asked after the Space list is accepted, as above.
+	const inAdoptedGroup = await readers.isAdopted();
+	const spaceLabel = space.label ?? scopeId;
+	const refused = refusedHere(db, { scopeId, inAdoptedGroup }, [deviceId]).map(
+		(entry): RefusedRestoredAccess => ({ ...entry, scopeId, spaceLabel }),
+	);
+	const [first] = refused;
+	if (first) throw new RestoredAccessRefusedError(refused, grantRefusal(first));
 }
 
 /** Whether this device has anything its rule could refuse by. False without a database. */

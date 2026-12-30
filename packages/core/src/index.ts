@@ -176,6 +176,7 @@ export {
 	coordinatorCreateInviteAction,
 	coordinatorCreateLegacyTeamCompletionAction,
 	coordinatorCreateScopeAction,
+	coordinatorDirectGrantAction,
 	coordinatorDisableDeviceAction,
 	coordinatorEnableDeviceAction,
 	coordinatorEnrollDeviceAction,

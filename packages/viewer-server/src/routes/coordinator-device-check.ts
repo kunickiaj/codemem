@@ -3,6 +3,7 @@
  * check against this device's sharing records.
  */
 import {
+	coordinatorDirectGrantAction,
 	coordinatorEnableDeviceAction,
 	coordinatorReviewJoinRequestAction,
 	coordinatorUnarchiveGroupAction,
@@ -18,6 +19,31 @@ export const enableDeviceHere = (
 	getStore: StoreSource,
 	input: Input<typeof coordinatorEnableDeviceAction>,
 ) => coordinatorEnableDeviceAction({ ...input, deviceDb: getStore().db });
+
+interface GrantAnswer {
+	membership: unknown;
+	groupId: string;
+	scopeId: string;
+	status: unknown;
+}
+
+export const grantDeviceHere = (
+	getStore: StoreSource,
+	input: Input<typeof coordinatorDirectGrantAction>,
+) => coordinatorDirectGrantAction({ ...input, deviceDb: getStore().db });
+
+export const grantAnswer = (
+	c: Context,
+	getStore: StoreSource,
+	{ membership, groupId, scopeId, status }: GrantAnswer,
+) =>
+	jsonChecked(c, getStore, {
+		ok: true,
+		membership,
+		group_id: groupId,
+		scope_id: scopeId,
+		status,
+	});
 
 export const reviewJoinRequestHere = (
 	getStore: StoreSource,

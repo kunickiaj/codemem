@@ -191,6 +191,10 @@ of these, it checks the sharing records on the device that you run it on:
   reads.
 - A device without sharing records says that it couldn't check, and saves the change.
 
+A direct grant of a Space to a device, with `codemem coordinator domain grant` or in Viewer, is
+checked the same way. A refusal names the Space, the device and why this device's records keep it
+out, and what to do where something can change that.
+
 The check reads this device's database (`CODEMEM_DB`, or the default one). On these commands,
 `--db-path` names the coordinator's database. The members of a Space can change between the check
 and the save.

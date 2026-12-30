@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
 	connectForWrite,
+	coordinatorDirectGrantAction,
 	coordinatorEnableDeviceAction,
 	coordinatorEnrollDeviceAction,
 	coordinatorReviewJoinRequestAction,
@@ -52,6 +53,11 @@ export const enrollDeviceHere = (input: Input<typeof coordinatorEnrollDeviceActi
 export const reviewJoinRequestHere = (input: Input<typeof coordinatorReviewJoinRequestAction>) =>
 	withThisDeviceDb({ warnsWithoutRecords: input.approve }, (deviceDb) =>
 		coordinatorReviewJoinRequestAction({ ...input, deviceDb }),
+	);
+
+export const grantDeviceHere = (input: Input<typeof coordinatorDirectGrantAction>) =>
+	withThisDeviceDb({ warnsWithoutRecords: true }, (deviceDb) =>
+		coordinatorDirectGrantAction({ ...input, deviceDb }),
 	);
 
 export const updateScopeHere = (input: Input<typeof coordinatorUpdateScopeAction>) =>

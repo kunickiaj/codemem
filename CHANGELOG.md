@@ -13,6 +13,7 @@
 
 ### Changed
 
+- **A direct grant of a Space to a device checks this device's sharing records too,** in the CLI and Viewer. If they keep the device out of that Space, nothing is saved and the message says why.
 - **Turning a device on, approving a join request, enrolling a device, making a Space active and unarchiving a group now check this device's sharing records first.** If they exclude a device that would get access back, nothing is saved. The message names the device and the Space and says what to do next. A device without sharing records says that it couldn't check. Before you unarchive a group from a device that has sharing records, update the coordinator (for Cloudflare deployments, deploy the Worker).
 - **You can remove a device's access to a Space while its group is archived.** `codemem coordinator domain revoke` now works there on an updated coordinator (for Cloudflare deployments, deploy the Worker). Use it to clear a refusal before you unarchive the group. The removal is permanent.
 - `codemem config workspace --json` now reports only the settings that it updated in `config`, instead of the whole saved config. A script that needs other settings can read the file at `config_path`.
