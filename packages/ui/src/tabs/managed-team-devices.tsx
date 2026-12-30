@@ -53,7 +53,7 @@ interface Review {
 const entryKey = ({ spaceId, deviceId }: { spaceId: string; deviceId: string }) =>
 	JSON.stringify([spaceId, deviceId]);
 
-const messageFor = (cause: unknown) =>
+export const messageFor = (cause: unknown) =>
 	cause instanceof SpaceAccessError
 		? cause.message
 		: "Couldn't finish the request. Reload the page to see who has access now.";
@@ -184,13 +184,16 @@ export function useManagedTeam(
 			setReview({ choices, addIdentityId, preview, takeOut, upgraded: false });
 			setAdding(false);
 		});
-	const showSaved = async (rest: Rest, isCurrent: () => boolean) => {
+	const showSaved = async (rest: Rest, isCurrent: () => boolean, follow: Follow) => {
+		const notChecked = rest === "unread" ? new SpaceAccessError(NOT_CHECKED) : null;
 		if (!rest) setStatus(SAVED);
 		if (rest !== "unread") setReview(rest);
-		const reloaded = await calls.load(teamId);
+		const reloaded = await calls.load(teamId, follow).catch((cause) => {
+			throw notChecked ?? cause;
+		});
 		if (isCurrent()) setTeam(reloaded);
 		await onChanged?.();
-		if (rest === "unread") throw new SpaceAccessError(NOT_CHECKED);
+		if (notChecked) throw notChecked;
 	};
 	const save = () =>
 		run(async (isCurrent, follow) => {
@@ -204,7 +207,7 @@ export function useManagedTeam(
 			if (saved.saved) setStatus(SAVED);
 			const read = () => calls.preview(teamId, exclusionsOf(review), undefined, follow);
 			const rest = await readRest(read, review, saved);
-			if (isCurrent()) await showSaved(rest, isCurrent);
+			if (isCurrent()) await showSaved(rest, isCurrent, follow);
 		});
 	const reset = () => {
 		stop();
@@ -443,7 +446,12 @@ function saveLabel(review: Review): string {
 	return review.takeOut.size > 0 ? "Save and remove direct access" : "Save";
 }
 
-function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam }) {
+export function ReviewPanel({
+	review,
+	state,
+	team,
+	saveText = saveLabel(review),
+}: ReviewProps & { team: ManagedTeam; saveText?: string }) {
 	const { addIdentityId, left, preview, upgraded } = review;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
@@ -513,7 +521,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 					onClick={() => void state.save()}
 					type="button"
 				>
-					{saveLabel(review)}
+					{saveText}
 				</button>
 			</div>
 		</div>

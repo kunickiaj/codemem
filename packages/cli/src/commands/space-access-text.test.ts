@@ -31,6 +31,7 @@ it("says why each device loses access", () => {
 		teams: null,
 		refusedHere: [],
 		replacedDeviceIds: [],
+		keptCoveredDeviceIds: [],
 		keptOwnEntries: [],
 		addedTeams: [],
 		// The admin takes the new device out by name.

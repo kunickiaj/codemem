@@ -17,6 +17,7 @@ import {
 	addTeam,
 	adoptedCoordinator,
 	limiterWithClock,
+	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { rememberAdoptedCoordinatorGroup } from "../../../core/src/coordinator-adopted-groups.js";
 import { teamWithAda } from "../../../core/src/team-with-ada-test-fixture.js";
@@ -184,5 +185,64 @@ describe("a request that waits for the coordinator's limit", () => {
 		} finally {
 			server.close();
 		}
+	});
+});
+
+describe("a Team's save at the coordinator's limit", () => {
+	const path = `${TEAM_ACCESS_PATH}/team-a`;
+	const choices = [{ deviceId: "laptop", decision: "included" }];
+	const isSave = (url: string, init?: RequestInit) =>
+		init?.method === "POST" && url.endsWith("/roster/reviewed-projects");
+	const limited = () => Response.json({ error: "rate_limited", retry_after_s: 2 }, { status: 429 });
+	const post = (url: string, body: object) =>
+		app.request(url, { method: "POST", headers, body: JSON.stringify(body) });
+	const choicesStored = () =>
+		coordinator.db.prepare("SELECT count(*) FROM coordinator_team_device_choices").pluck().get();
+
+	/** Saves a reviewed change. `answer` takes the place of the answer to the save. */
+	async function save(answer: (send: () => Promise<Response>) => Promise<Response>) {
+		const team = { groupId: GROUP, teamId: "team-a" };
+		addTeam(coordinator, { ...team, deviceId: "laptop", scopeIds: ["work"] });
+		await storeRoster(coordinator, team, {
+			deviceMode: "reviewed_allowlist",
+			people: ["laptop-person"],
+		});
+		const { digest } = (await (await post(`${path}/preview`, { choices })).json()) as {
+			digest: string;
+		};
+		clock.skipWaits();
+		const send = coordinator.fetch.getMockImplementation() as typeof coordinator.fetch;
+		let isAfter = false;
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			if (isAfter && !isSave(url, init)) return limited();
+			if (!isSave(url, init)) return send(url, init);
+			const answered = await answer(() => send(url, init));
+			isAfter = answered.status !== 429;
+			return answered;
+		});
+		return post(`${path}/commit`, { choices, digest, takeOut: [], adminDevicesUpgraded: true });
+	}
+
+	it("names the limit only when nothing was saved", async () => {
+		const answer = await save(async () => limited());
+		expect(answer.status).toBe(429);
+		expect(await answer.json()).toMatchObject({ error: "space_access_rate_limited" });
+		expect(choicesStored()).toBe(0);
+	});
+
+	it("says that it's saved when only the reads after it meet the limit", async () => {
+		const answer = await save((send) => send());
+		expect(await answer.json()).toMatchObject({ ownEntriesDone: true });
+		expect(answer.status).toBe(200);
+		expect(choicesStored()).toBe(1);
+	});
+
+	it("says that it's unconfirmed when the answer is lost and the limit follows", async () => {
+		const answer = await save(async (send) => {
+			await send();
+			return new Response("", { status: 502 });
+		});
+		expect(await answer.json()).toMatchObject({ error: "space_access_unconfirmed" });
+		expect(choicesStored()).toBe(1);
 	});
 });

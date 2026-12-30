@@ -8,6 +8,7 @@ vi.mock("../components/primitives/radix-dialog", () => ({
 }));
 
 import type { Follow, WorkProgress } from "../lib/api/admin-work";
+import { type AdminWorkState, useAdminWork } from "./admin-work-progress";
 import { RecipientPolicyTeamDevices } from "./recipient-policy-team-devices";
 import { RecipientPolicyTeamMemberRemoval } from "./recipient-policy-team-member-removal";
 import { SpaceAccessDialog } from "./space-access-dialog";
@@ -202,4 +203,46 @@ it("says why loading a Space takes long", async () => {
 	expect(mount.textContent).toContain(LIMIT);
 	act(() => render(null, mount));
 	expect(sent?.aborted).toBe(true);
+});
+
+it("stops reading a Team when it closes", async () => {
+	let follow: Follow = {};
+	const load = vi.fn((_teamId: string, given: Follow) => {
+		follow = given;
+		return new Promise<never>(() => {});
+	});
+	const calls = { load, loadCopy: async () => null } as unknown as Parameters<
+		typeof RecipientPolicyTeamDevices
+	>[0]["managedCalls"];
+	act(() =>
+		render(
+			<RecipientPolicyTeamDevices
+				disabled={false}
+				displayName="Core"
+				managedCalls={calls}
+				teamId="team-a"
+			/>,
+			mount,
+		),
+	);
+	await press("People and devices in Core");
+	act(() => follow.onProgress?.({ ...WAITING, step: null, total: 0 }));
+	expect(mount.textContent).toContain(LIMIT);
+	await press("Close People and devices");
+
+	expect(follow.signal?.aborted).toBe(true);
+});
+
+it("starts no further step of a change after its dialog is gone", async () => {
+	let work: AdminWorkState | undefined;
+	const Dialog = () => {
+		work = useAdminWork();
+		return null;
+	};
+	act(() => render(<Dialog />, mount));
+	act(() => render(null, mount));
+	const send = vi.fn(async () => undefined);
+
+	await expect(work?.run(send)).rejects.toThrow("The dialog closed");
+	expect(send).not.toHaveBeenCalled();
 });

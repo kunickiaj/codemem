@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Follow } from "../lib/api/admin-work";
 import { SpaceAccessError } from "../lib/api/space-access";
 import type { ManagedTeam, TeamAccessPreview } from "../lib/api/team-access";
 import { ManagedTeamBody, type ManagedTeamCalls, useManagedTeam } from "./managed-team-devices";
@@ -179,6 +180,16 @@ describe("Devices of a Team that the coordinator manages", () => {
 		expect(mount.textContent).toContain("Saved.");
 	});
 
+	it("stops reading the saved Team when it closes", async () => {
+		const load = vi.fn((_teamId: string, _follow?: Follow) => new Promise<never>(() => {}));
+		await open({ load });
+		act(() => button("Save and remove direct access")?.click());
+		await flush();
+		act(() => render(null, mount));
+
+		expect(load.mock.lastCall?.[1]?.signal?.aborted).toBe(true);
+	});
+
 	it("can't save while a device would lose access for want of a review", async () => {
 		const missing = { deviceId: "device-p", device: { name: "Phone", shortId: "device-p" } };
 		const calls = await open({
@@ -250,8 +261,14 @@ describe("when a save leaves direct access", () => {
 	const UNREAD =
 		"Couldn't check for remaining direct access. To check, choose Review direct access on the device.";
 	const NOW = "Saved. Devices get the change the next time they sync.";
-	async function save(first: TeamAccessPreview, answer: unknown, second: unknown) {
+	async function save(
+		first: TeamAccessPreview,
+		answer: unknown,
+		second: unknown,
+		load = vi.fn().mockResolvedValue(team),
+	) {
 		const calls = await open({
+			load,
 			preview: vi
 				.fn()
 				.mockResolvedValueOnce(first)
@@ -328,6 +345,14 @@ describe("when a save leaves direct access", () => {
 	it("says so too when the second review couldn't check the device either", async () => {
 		const unread = { ownEntries: [], ownEntriesUnread: [laptop] };
 		await save(only(docs), { ...saved, ...unread }, { ...only(), ...unread });
+		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(UNREAD);
+	});
+
+	it("says so too when the coordinator's limit also ends the reads after the save", async () => {
+		const limit = new SpaceAccessError("Try again.");
+		const reload = vi.fn().mockRejectedValue(limit);
+		await save(only(docs), failed(null), Promise.reject(limit), reload);
+		expect(reload).toHaveBeenCalledOnce();
 		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(UNREAD);
 	});
 });

@@ -73,7 +73,7 @@ export interface AccountLinkViewV1 {
 				account: { email?: string; displayName?: string; pictureUrl?: string } | null;
 		  };
 	canLink: boolean;
-	/** "Sign in with Google": may link this Identity or switch the device to the account's. */
+	/** May sign in with Google to switch this device to the account's Identity, or prove a linked one. */
 	canSignIn?: boolean;
 	/** Signed eligibility for connecting this device without changing its Identity. */
 	canConnectDevice?: boolean;
