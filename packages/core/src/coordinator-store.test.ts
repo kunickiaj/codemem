@@ -55,6 +55,8 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_managed_transfer_windows",
 	"coordinator_metadata",
 	"coordinator_owner_enrollment_attempts",
+	"coordinator_person_invitation_sign_ins",
+	"coordinator_person_invitations",
 	"coordinator_preserved_scope_vetoes",
 	"coordinator_project_inventory",
 	"coordinator_project_moves",

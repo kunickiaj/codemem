@@ -394,6 +394,10 @@ import {
 	READ_CURRENT_PEERS_SQL,
 	requirePeerDiscoveryRows,
 } from "./coordinator-peer-discovery.js";
+import {
+	PERSON_INVITATION_SCHEMA_SQL,
+	SQLITE_PERSON_INVITATION_PRESENT_SQL,
+} from "./coordinator-person-invitation-schema.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import {
 	PROJECT_INVENTORY_PRESENT,
@@ -1467,8 +1471,29 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(PROJECT_SPACE_SCHEMA_SQL)).immediate();
 	if (db.prepare(SQLITE_SPACE_AUDIENCE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(SPACE_AUDIENCE_SCHEMA_SQL)).immediate();
+	initializePersonInvitationStorage(db);
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
+}
+
+/**
+ * All of the person invitation storage or none of it. Where one of its names is already taken,
+ * nothing is added or repaired, and the person invitation routes refuse.
+ */
+function initializePersonInvitationStorage(db: DatabaseType): void {
+	const present = db.prepare(SQLITE_PERSON_INVITATION_PRESENT_SQL).pluck();
+	if (present.get() === 1) return;
+	const incomplete = new Error("person_invitation_schema_conflict");
+	try {
+		db.transaction(() => {
+			db.exec(PERSON_INVITATION_SCHEMA_SQL);
+			if (present.get() !== 1) throw incomplete;
+		}).immediate();
+	} catch (error) {
+		// SQLITE_ERROR is what a statement gets from a taken name. A busy or failing disk is not.
+		const taken = (error as { code?: unknown }).code === "SQLITE_ERROR";
+		if (error !== incomplete && !taken) throw error;
+	}
 }
 
 /** The metadata table, and this build's invitation token lookup version, recorded when it is the highest yet. */
