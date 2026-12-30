@@ -2,10 +2,15 @@
 
 ## [Unreleased]
 
+## [0.55.2] - 2026-12-30
+
+With this release an admin can give a device a Space again after it lost access, and can add people they already know to a Team or Space without an invitation. Most of it applies to groups whose coordinator manages access.
+
 ### Upgrading
 
 - **Order:** update the coordinator first, then the devices that have its admin secret. For Cloudflare deployments, deploy the Worker. There is no new D1 migration. An updated command or Viewer saves no change to who has access to a Space, and includes nobody in a Team, while the coordinator is older. It asks you to update it.
 - A change that you previewed before the coordinator was updated has to be previewed again.
+- **From 0.55.1 or 0.55.0:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The database doesn't change, so you can go back. From an older version, also follow the upgrade steps of 0.55.0 below.
 
 ### Added
 
@@ -14,10 +19,24 @@
   - Including a device in a Team, or adding a person to one, gives their devices back the Spaces of that Team that they lost. A device that the Team already includes has **Review lost access** in the Viewer.
   - The preview shows when and how each device lost the Space, whether its person was removed from a Team, and whether its key changed. You confirm once. The device gets the whole Space, including earlier memories. A person who was removed from a Team stays out of it.
   - Rejoining a group alone still gives no Space.
+- **Add people:** in **Sharing**, find someone you already know, review what they get, and add them to a Team or Space. If they aren't listed, you can open the Team invitation from the same place.
+- **Including a device from a Space's review:** when a change to a Space is held back because a Team hasn't reviewed a device, you can include the device in the Team without leaving the review. The Team and the Space are still saved separately, each after its own review.
+- **Keeping direct access:** when you share a Space with a new Team or person, the review lets you choose which of their devices keep direct access, in the same save.
+- **Share Project** now has buttons that open the screen where you check who has access or edit the approved remotes, when one of them stops the share.
 - The Cloudflare deployment guide now has steps for [restoring a coordinator backup](docs/cloudflare-coordinator-deployment.md#restore-a-backup). A restore undoes blocks, removals and other decisions made after the backup, so they have to be entered again before other devices connect.
+
+### Fixed
+
+- **Changes to several Spaces** now wait when the coordinator limits requests, and then go on. The CLI and the Viewer show how many Spaces are done. Closing the dialog or stopping the command during the wait stops the change, and Spaces that are done stay done. Adding a new Project's record names the limit but doesn't wait.
+- **Remaining direct access:** when some direct access couldn't be read or removed, the Viewer reads it again and shows what is left and why. You can finish there, without repeating the change or running a command.
+- Team invitation reviews no longer say that no other Projects will be shared when the Team also gets Projects through Spaces. They now say that the list may be incomplete.
+- Sharing a Project no longer tells you to change Project settings that codemem can't change.
+- The adoption preview now says why `coordinator team connect` would refuse a Team, because of earlier invitations or a connection to another group.
 
 ### Changed
 
+- **My Account** now puts **Link Google account** first when the Identity has no Google account, and names the other button **Switch this device with Google**. After a refused switch, the browser says that the device didn't switch.
+- The reviews of **Change access** and of a Team's people and devices show short device keys, with the full key under **Full key**. They still say when a key is new.
 - `codemem coordinator domain give-back <group> <space>` now lists every enrolled device that lost the Space, and when and how. With device IDs it does the same as `domain access --add-device`. The command of 0.55.0 saves nothing on an updated coordinator and asks you to update.
 - `codemem coordinator domain access --json` no longer has `becomes_permanent`, because an admin can undo such a loss.
 - The coordinator now records every direct removal of a device's access by an admin, also when the access had already ended.
