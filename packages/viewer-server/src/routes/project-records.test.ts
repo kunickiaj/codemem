@@ -1066,7 +1066,8 @@ describe("how long the kept-local report is reused", () => {
 		holdGarden();
 		const prepare = vi.spyOn(store.db, "prepare");
 		const reports = () =>
-			prepare.mock.calls.filter(([sql]) => String(sql).includes("MAX(m.created_at)")).length;
+			prepare.mock.calls.filter(([sql]) => String(sql).includes("MAX(memory_items.created_at)"))
+				.length;
 		const start = Date.now();
 		const clock = vi.spyOn(Date, "now").mockReturnValue(start);
 		await read();
