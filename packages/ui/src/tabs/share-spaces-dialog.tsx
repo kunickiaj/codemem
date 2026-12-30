@@ -317,6 +317,7 @@ function SpaceChange({ share }: { share: ReadyShare }) {
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			<Names devices={preview.needsReview} title="Not reviewed in their Team" />
 			{changes || blocked ? null : <p>No device gets or loses access now.</p>}
+			{blocked && (changes || throughTeam.length > 0) ? <p>Sharing it would change:</p> : null}
 			<Names devices={preview.gains} title="Gets access" />
 			<ReturningDevices devices={preview.returning} />
 			<Names devices={loses} title="Loses access" />
@@ -494,7 +495,7 @@ function ResultStep({ step, flow }: { step: Result; flow: Flow }) {
 					title={stopped?.isRefusal ? "Not shared" : "May or may not be shared"}
 				/>
 				<SpaceList flow={flow} spaces={named(notStarted)} title="Not started" />
-				<SpaceList flow={flow} spaces={step.leftOut} title="Left out" />
+				<SpaceList flow={flow} spaces={step.leftOut} title="Not included" />
 			</div>
 			{rest.length > 0 ? (
 				<button
