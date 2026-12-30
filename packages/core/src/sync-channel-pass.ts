@@ -773,6 +773,7 @@ function commitFencedPost(
 					boundary,
 					cursor: safe,
 					pairingInstanceId: context.pairingInstanceId,
+					deviceAnswers: context.deviceAnswers,
 				});
 			return confirmed.length;
 		})
@@ -888,7 +889,7 @@ async function pushOutboundPage(
 	boundary: SyncChannelBoundary,
 	scan: OutboundScan,
 ) {
-	const { db, peerDeviceId, scopeId, pairingInstanceId } = context;
+	const { db, peerDeviceId, scopeId, pairingInstanceId, deviceAnswers } = context;
 	const window = loadOutboundPage(context, scan.from);
 	const fence = projectMoveOutboundFence(window, scan.from);
 	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(db, window, peerDeviceId, {
@@ -904,7 +905,7 @@ async function pushOutboundPage(
 		for (const op of window)
 			if (laterCursor(safe, opCursor(op)) === safe) scan.delivered.delete(op.op_id);
 		const saved = getSyncChannelProgress(db, peerDeviceId, scopeId)?.last_acked_cursor ?? null;
-		const target = { peerDeviceId, scopeId, boundary, pairingInstanceId };
+		const target = { peerDeviceId, scopeId, boundary, pairingInstanceId, deviceAnswers };
 		if (safe !== saved) saveSyncChannelOutboundAck(db, { ...target, cursor: safe });
 		scan.acked = safe;
 	};

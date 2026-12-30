@@ -7,6 +7,7 @@ import { readSnapshotResume, saveSnapshotResume } from "./snapshot-resume.js";
 import {
 	getSyncChannelProgress,
 	saveSyncChannelCompletedBoundary,
+	saveSyncChannelOutboundAck,
 } from "./sync-channel-progress.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
@@ -233,6 +234,13 @@ describe("how far this device has read a Space whose copies it deletes", () => {
 		cleanUp();
 
 		savePositions(OTHER_PEER, LOST, atStart);
+		saveSyncChannelOutboundAck(db, {
+			peerDeviceId: OTHER_PEER,
+			scopeId: LOST,
+			boundary,
+			cursor: POSITION,
+			deviceAnswers: atStart,
+		});
 
 		expect(positions(OTHER_PEER, LOST)).toEqual(FORGOTTEN);
 	});
