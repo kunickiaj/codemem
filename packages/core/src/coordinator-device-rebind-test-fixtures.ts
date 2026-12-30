@@ -47,6 +47,7 @@ export interface RebindFixture {
 		now: number;
 		completionSecret: string;
 		signature: string;
+		signingGroupId: string;
 	};
 	effects(): unknown[][];
 	close(): Promise<void>;
@@ -171,6 +172,7 @@ export async function rebindFixture(
 				backend,
 				coordinatorId: attempt.coordinator_id,
 				attemptId: attempt.attempt_id,
+				signingGroupId: groups[0] as string,
 				revision: REVISION,
 				now: patch.now ?? NOW,
 				completionSecret,

@@ -11,8 +11,6 @@ import {
 	coordinatorCreateLegacyTeamCompletionAction,
 	coordinatorCreateScopeAction,
 	coordinatorDisableDeviceAction,
-	coordinatorEnableDeviceAction,
-	coordinatorEnrollDeviceAction,
 	coordinatorGetLegacyTeamCompletionAction,
 	coordinatorGrantScopeMembershipAction,
 	coordinatorListConsumedTeamInvitesAction,
@@ -26,9 +24,11 @@ import {
 	coordinatorRenameDeviceAction,
 	coordinatorRevokeScopeMembershipAction,
 	coordinatorSetProjectSpaceAction,
-	coordinatorUpdateScopeAction,
+	coordinatorEnableDeviceAction as enableDeviceAction,
+	coordinatorEnrollDeviceAction as enrollDeviceAction,
 	coordinatorImportInviteAction as importInviteAction,
 	isPeerTrustBindingCompatible,
+	coordinatorUpdateScopeAction as updateScopeAction,
 } from "./coordinator-actions.js";
 import { encodeInvitePayload } from "./coordinator-invites.js";
 import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-legacy-team-completion.js";
@@ -191,6 +191,17 @@ function reviewedOnboardingDigestForRecipientInvite(opts: {
 	return previewRecipientPolicyOnboardingFromReviewedIntent(opts.reviewedIntent, request)
 		.reviewedOnboardingDigest;
 }
+
+/** The actions as a device without a database runs them, so that only the coordinator decides. */
+const coordinatorEnableDeviceAction = (
+	input: Omit<Parameters<typeof enableDeviceAction>[0], "deviceDb">,
+) => enableDeviceAction({ ...input, deviceDb: null });
+const coordinatorEnrollDeviceAction = (
+	input: Omit<Parameters<typeof enrollDeviceAction>[0], "deviceDb">,
+) => enrollDeviceAction({ ...input, deviceDb: null });
+const coordinatorUpdateScopeAction = (
+	input: Omit<Parameters<typeof updateScopeAction>[0], "deviceDb">,
+) => updateScopeAction({ ...input, deviceDb: null });
 
 describe("controller review response transport", () => {
 	const options = {

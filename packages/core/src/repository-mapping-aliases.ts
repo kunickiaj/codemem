@@ -43,6 +43,11 @@ export function hasRecordedRepositoryWorkspace(
 	);
 }
 
+/** Makes the next lookups ask git again, also within the time that an identity is kept. */
+export function forgetGitIdentities(): void {
+	gitIdentityCache.clear();
+}
+
 function cachedGitRepositoryIdentity(cwd: string): string | null {
 	const normalizedCwd = normalizeIdentity(cwd);
 	if (!normalizedCwd) return null;

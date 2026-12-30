@@ -8,12 +8,13 @@ the network boundary you care about (for example VPNs).
 - gives devices a stable discovery/presence plane through a self-hosted coordinator
 - lets devices publish current dialable addresses
 - lets peers look up fresh addresses before direct sync
-- keeps direct peer-to-peer sync as the data path
+- keeps direct peer-to-peer sync as the normal data path
+- can [relay](relay.md) encrypted sync traffic between devices that can't reach each other, when its operator turns relay on
 - can make same-group devices visible for operator review and future onboarding flows
 
 ## What it does not do
 
-- it does not relay memory payloads
+- it does not store memory payloads, including the ones it relays
 - it does not queue offline sync data
 - it does not replace local SQLite as the source of truth
 - it is not a codemem-hosted public service
@@ -178,6 +179,40 @@ These group/device management commands operate on the built-in local coordinator
 Remote coordinator admin for invites and join-request review exists separately; remote device-admin parity remains a
 follow-up.
 
+### Admin actions that give access back
+
+Turning a device on, approving a join request, enrolling a device, making a Space active and
+unarchiving a group can all make stored Space access count again. Before the CLI or Viewer saves one
+of these, it checks the sharing records on the device that you run it on:
+
+- If the records exclude a device that would get access back, nothing is saved. The message names the
+  device and the Space and says what to do next. No option skips the check.
+- If any list that the check reads from the coordinator fails or is incomplete, nothing is saved.
+  In a group with many Spaces, unarchiving can wait a few minutes for the coordinator's limit on
+  reads.
+- A device without sharing records says that it couldn't check, and saves the change.
+
+A direct grant of a Space to a device, with `codemem coordinator domain grant` or in Viewer, is
+checked the same way. A refusal names the Space, the device and why this device's records keep it
+out, and what to do where something can change that.
+
+The check reads this device's database (`CODEMEM_DB`, or the default one). On these commands,
+`--db-path` names the coordinator's database. The members of a Space can change between the check
+and the save.
+
+To unarchive a group, the check needs a coordinator that lists an archived group's Spaces. With an
+older coordinator, a device with sharing records says to update it. On a hosted coordinator, turning
+a device on or approving a join request in an archived group says to unarchive it first.
+
+If unarchiving is refused, you can remove the named device's access while the group stays archived:
+
+```sh
+codemem coordinator domain revoke <group-id> <space-id> <device-id> --effect-id <new-id>
+```
+
+The refusal names the `--db-path` or `--remote-url` to add, so that the command reaches the same
+coordinator. The removal is permanent. That device can't be given that Space again.
+
 ## Optional account linking
 
 On an active enrolled device whose current Identity matches coordinator eligibility, users can link Google through the normal `device_claim` path without an administrator credential or review command. It links only that current Identity; it does not change keys, enrollment, grants, history, or another device's access. That path cannot enroll a separate owner profile until a future qualified authority upgrade exists. For the reviewed bootstrap alternative, follow the [first-owner bootstrap recipe](user-guide.md#first-owner-bootstrap-before-teams).
@@ -288,7 +323,7 @@ For an ongoing group, use two separate steps:
 
 That onboarding invitation does not create Project-to-Team assignments. It links the Identity and device, then inherits every current and future Project already assigned to the Team. Review those Projects before sending or accepting the invitation.
 
-For a direct share, which is [paused in 0.52](user-guide.md#share-exact-projects):
+For a direct share, which is [paused](user-guide.md#share-exact-projects):
 
 1. Choose **Share exact Projects** and select one Identity and the exact Projects.
 2. Review existing-memory counts and future sharing, then send the expiring invitation.
@@ -468,7 +503,6 @@ Sharing-domain grants and its own local SQLite database. See
 
 ## Current limitations
 
-- no relay/proxy transport yet
 - no offline buffered delivery yet
 - no central search or server-side memory store
 - no richer enrollment UX beyond explicit operator setup

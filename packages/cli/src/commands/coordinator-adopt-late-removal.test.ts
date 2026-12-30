@@ -13,8 +13,10 @@ import { checkAdoptedRefusedAccess } from "../../../core/src/adopted-refused-acc
 import { buildCoordinatorCommand } from "./coordinator.js";
 
 /*
- * Another admin removes a person after `group adopt` has checked for the last time, and before the
- * coordinator saves the adoption. The coordinator and the requests are real.
+ * Another admin removes a person after `group adopt` has checked for the last time, from a Team that
+ * isn't connected to the group. The coordinator refuses to save over a removal that it already has.
+ * The check after the save names one that arrived later, which an older coordinator also lets
+ * through before it. The coordinator and the requests are real.
  */
 
 const mocks = vi.hoisted(() => ({ readConfig: vi.fn(), confirm: vi.fn() }));
@@ -77,17 +79,18 @@ async function run(...command: string[]) {
 	return messages.join("\n");
 }
 
-/** Runs this once, when the request to save the adoption arrives at the coordinator. */
-function beforeTheSave(change: () => Promise<unknown>) {
+/** Runs this once, right before or after the coordinator handles the request to save. */
+function atTheSave(when: "before" | "after", change: () => Promise<unknown>) {
 	const answer = coordinator.fetch.getMockImplementation();
 	let isDone = false;
 	coordinator.fetch.mockImplementation(async (url, init) => {
-		if (!isDone && new URL(url).pathname.endsWith("/adoption")) {
-			isDone = true;
-			await change();
-		}
 		if (!answer) throw new Error("no coordinator");
-		return answer(url, init);
+		if (isDone || !new URL(url).pathname.endsWith("/adoption")) return answer(url, init);
+		isDone = true;
+		if (when === "before") await change();
+		const response = await answer(url, init);
+		if (when === "after") await change();
+		return response;
 	});
 	return () => isDone;
 }
@@ -113,8 +116,19 @@ async function leftAccess() {
 	}
 }
 
-it("names, lists and can end access of a person removed right before the save", async () => {
-	const isRemoved = beforeTheSave(removeAda);
+it("saves nothing over a removal recorded right before the save", async () => {
+	const isRemoved = atTheSave("before", removeAda);
+	const output = await run("group", "adopt", GROUP);
+
+	expect(isRemoved()).toBe(true);
+	expect(output).not.toContain("success:");
+	expect(process.exitCode).toBe(1);
+	expect(coordinator.db.prepare("SELECT state FROM coordinator_group_access").all()).toEqual([]);
+	expect(coordinator.membersOf(SPACE)).toEqual(["desktop", "phone"]);
+});
+
+it("names, lists and can end access of a person removed right after the save", async () => {
+	const isRemoved = atTheSave("after", removeAda);
 	const output = await run("group", "adopt", GROUP);
 
 	expect(isRemoved()).toBe(true);

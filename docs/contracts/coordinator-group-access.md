@@ -66,6 +66,16 @@ this page works as it did before migration `0067`.
 `GET /v1/admin/groups/:group_id/scopes` returns the group's state as `group_access`: `open`,
 `frozen` or `adopted`. It leaves the field out when the state can't be read.
 
+For an archived group, this route and `GET /v1/admin/groups/:group_id/scopes/:scope_id/members`
+answer `409 group_archived` unless the request has `archived_group=1`. With it they answer, and
+`group_archived` says whether the group is archived. An admin device reads them this way to check
+who would get access back before it unarchives a group.
+
+`POST …/members/:device_id/revoke` also accepts an archived group, because it only ends access.
+The effects and the rules of a frozen or adopted group are the same as in an active one. An older
+coordinator answers `409 group_archived`. Grants, Space changes, invitations, audience and roster
+edits and adoption still answer `409 group_archived`.
+
 A device keeps a record of each group that it has seen as adopted, in
 `adopted_coordinator_groups`. It treats such a group as adopted from then on, also when a later
 answer says otherwise. `readCoordinatorGroupAccess` asks and keeps that record.
@@ -231,12 +241,22 @@ shared Projects also gets the list. While no group is adopted, the service asks 
 an adopted group, it asks about the others together with the check, every 15 minutes. When a state
 can't be read, the check is shown as incomplete, and the service also asks again after 15 minutes.
 
-When the device is listed for the Space on its own, its line names a
-`codemem coordinator domain access … --remove-device` command, which shows who loses access and asks
-before it saves. When the Space admits it through a person or a Team, no single command ends that,
-and the line names `codemem coordinator domain access <group> <scope-id>`, which shows who has
-access. No command is shown when an ID holds anything but letters, digits and `_.:@/+=-`, or
-doesn't start with a letter or digit.
+Each line names the command that ends the access. It shows who loses access and asks before it
+saves:
+
+| The device has access through | Command | Also ends |
+|---|---|---|
+| Its own entry only | `codemem coordinator domain access <group> <scope-id> --remove-device <device>` | Nothing |
+| A Team, with or without its own entry | `codemem coordinator team exclude <team> <device>` | The device's access to every Space shared with the Team |
+| A person that the Space is shared with | `codemem coordinator domain access <group> <scope-id> --remove-person <person>`, with `--remove-device <device>` when the device has its own entry too | Access to the Space for that person's other devices |
+
+For a Team or a person, the line also names them and says what else the command ends. Without a
+command, the line says why: the list of the Space or of a Team can't be read, or an ID holds
+anything but letters, digits and `_.:@/+=-`, or doesn't start with a letter or digit.
+
+When `--remove-device` takes out a device's own entry and a Team or person still admits the device,
+the preview says so, and lists the Teams and people that the Space is shared with. The preview also
+names the coordinator that the change is saved on.
 
 Only the coordinator admin secret can list the members of a Space that the device isn't in, so the
 check runs only where the device has it: `sync_coordinator_admin_secret` in the config file, or
