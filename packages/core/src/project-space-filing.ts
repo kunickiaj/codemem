@@ -89,7 +89,8 @@ export function approvedRemoteForm(identity: string | null | undefined): string 
 	return [host.toLowerCase(), ...segments].join("/");
 }
 
-function sessionRemote(session: SessionProjectEvidence): string | null {
+/** The approved-remote form of the remote a session ran in, or null without one. */
+export function sessionRemote(session: SessionProjectEvidence): string | null {
 	return (
 		approvedRemoteForm(session.gitRemote) ??
 		approvedRemoteForm(repositoryIdentityFromMetadata(session.metadataJson))

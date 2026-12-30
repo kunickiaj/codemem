@@ -25,9 +25,16 @@ function stepLines(item: ProjectKeptLocal): string[] {
 	if (item.reason === "groups_disagree") return ["An admin files it in one Space in every group."];
 	if (item.reason === "no_access") return ["An admin gives this device access to that Space."];
 	if (item.reason === "folder_name") return [`To share it, ${confirmName(item.project_name)}`];
-	const step = `An admin chooses its Space in Projects, or runs: ${item.command}`;
-	if (item.name_source !== "folder") return [step];
-	return [step, `Its name comes from a folder, so also ${confirmName(item.project_name)}`];
+	if (item.reason === "remote_not_approved")
+		return ["An admin approves that remote in Projects, under Choose Space."];
+	const steps = ["An admin chooses its Space in Projects."];
+	if (item.command)
+		steps.push(
+			`If \`codemem coordinator project list\` shows no record for it, the admin can run: ${item.command}`,
+		);
+	if (item.name_source === "folder")
+		steps.push(`Its name comes from a folder, so also ${confirmName(item.project_name)}`);
+	return steps;
 }
 
 function projectLines(item: ProjectKeptLocal): string[] {

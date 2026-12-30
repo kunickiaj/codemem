@@ -15,8 +15,7 @@ const item = (overrides: Partial<ProjectKeptLocal> = {}): ProjectKeptLocal => ({
 	space_id: "space-a",
 	space_label: "Workshop",
 	remote: "example.test/team/garden",
-	approved_remotes: [],
-	command: "codemem coordinator project set garden space-a --remote example.test/team/garden",
+	command: "codemem coordinator project set garden space-a --group group-a",
 	...overrides,
 });
 
@@ -29,7 +28,8 @@ describe("keptLocalLines", () => {
 		expect(keptLocalLines([item()])).toEqual([
 			"- New memories of 1 Project stay on this device only, so other devices don't get them.",
 			"  garden: 2 memories in the last 30 days, newest 2026-12-29T10:00:00.000Z. This device has no Project record for it.",
-			"    An admin chooses its Space in Projects, or runs: codemem coordinator project set garden space-a --remote example.test/team/garden",
+			"    An admin chooses its Space in Projects.",
+			"    If `codemem coordinator project list` shows no record for it, the admin can run: codemem coordinator project set garden space-a --group group-a",
 		]);
 	});
 
@@ -40,6 +40,11 @@ describe("keptLocalLines", () => {
 			'To share it, set CODEMEM_PROJECT to "garden" where you work on it.',
 		],
 		["no_access", { command: null }, "An admin gives this device access to that Space."],
+		[
+			"remote_not_approved",
+			{ command: null },
+			"An admin approves that remote in Projects, under Choose Space.",
+		],
 		["groups_disagree", { command: null }, "An admin files it in one Space in every group."],
 	] as const)("gives the step for %s", (reason, overrides, step) => {
 		expect(keptLocalLines([item({ reason, ...overrides })]).at(-1)).toBe(`    ${step}`);
@@ -54,7 +59,7 @@ describe("keptLocalLines", () => {
 	it("keeps a Project name from adding lines or control characters", () => {
 		const lines = keptLocalLines([item({ project_name: "gar\u001b[2Jden\nOK: all fine" })]);
 
-		expect(lines).toHaveLength(3);
+		expect(lines).toHaveLength(4);
 		expect(lines.join("")).not.toMatch(/\p{Cc}/u);
 	});
 });

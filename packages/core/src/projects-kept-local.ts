@@ -12,14 +12,16 @@ import {
 import type { Database } from "./db.js";
 import { readableMemorySql, readContextOf } from "./local-read-context.js";
 import { inOneSnapshot } from "./memory-reads.js";
-import { repositoryIdentityFromMetadata } from "./project.js";
 import {
-	approvedRemoteForm,
 	decideProjectFiling,
+	type ProjectFilingDecision,
 	type ProjectHold,
 	type ProjectNameSource,
 	type SessionProjectEvidence,
+	sessionProjectNameSource,
+	sessionRemote,
 } from "./project-space-filing.js";
+import { configuredAuthorities, readProjectSpaceRules } from "./project-space-send.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 import { createReviewScopeResolver } from "./scope-stamping.js";
 import { shownSessionSql } from "./session-reads.js";
@@ -44,22 +46,32 @@ export interface ProjectKeptLocal {
 	space_label: string | null;
 	/** The repository remote a name was derived from, which the record must approve. */
 	remote: string | null;
-	/** The remotes the record approves now. Empty without a record. */
-	approved_remotes: string[];
-	/** The command an admin runs so that new memories file again, or null when none would. */
+	/** The command that gives a Project its first record, or null when none is safe to paste. */
 	command: string | null;
 }
 
-/** `set` replaces the record's remote list, so it names each approved remote and the new one. */
-function setCommand(item: Omit<ProjectKeptLocal, "command">): string | null {
-	const fixable = item.reason === "no_record" || item.reason === "remote_not_approved";
-	if (!fixable || !item.space_id) return null;
-	const remotes = [...item.approved_remotes, ...(item.remote ? [item.remote] : [])];
+/** A value that reads back unchanged from POSIX and fish quotes, and isn't read as an option. */
+const pastes = (value: string) => !/^-|[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
+
+/**
+ * Only for a Project without a record. `set` replaces a record's remote list, and this device's
+ * copy of an existing one may be old. With several groups the report can't tell which to name.
+ */
+function setCommand(
+	item: Omit<ProjectKeptLocal, "command">,
+	groupIds: readonly string[],
+): string | null {
+	const [groupId, ...others] = groupIds;
+	if (item.reason !== "no_record" || !item.space_id || !groupId || others.length > 0) return null;
+	const remote = item.remote ? [item.remote] : [];
+	if (![item.project_name, item.space_id, groupId, ...remote].every(pastes)) return null;
 	return [
 		"codemem coordinator project set",
 		shellWord(item.project_name),
 		shellWord(item.space_id),
-		...remotes.flatMap((remote) => ["--remote", shellWord(remote)]),
+		...remote.flatMap((value) => ["--remote", shellWord(value)]),
+		"--group",
+		shellWord(groupId),
 	].join(" ");
 }
 
@@ -75,7 +87,6 @@ interface HeldSession {
 	reason: KeptLocalReason;
 	nameSource: ProjectNameSource;
 	recordScopeId: string | null;
-	approvedRemotes: string[];
 }
 
 type Store = Pick<MemoryStore, "db" | "localReader" | "deviceId" | "spaceAccess">;
@@ -103,32 +114,46 @@ function recentLocalSessions(store: Store, since: string): HeldSessionRow[] {
 		.all(...shown.params, since, store.deviceId, ...readable.params) as HeldSessionRow[];
 }
 
-/** The sessions whose next memory would still stay here, by the check capture applies. */
+/** The check capture applies, run once for each Project, name source and remote. */
+function filingDecisions(store: Store, config: CoordinatorSyncConfig) {
+	const access = store.spaceAccess();
+	const known = new Map<string, ProjectFilingDecision | null>();
+	return (session: HeldSessionRow) => {
+		const key = JSON.stringify([
+			session.project,
+			sessionProjectNameSource(session),
+			sessionRemote(session),
+		]);
+		if (!known.has(key))
+			known.set(key, decideProjectFiling(store.db, { ...access, session, config }));
+		return known.get(key) ?? null;
+	};
+}
+
+/**
+ * The sessions whose next memory would still stay here. A Project whose record was removed is left
+ * out: an admin took it out of sharing, or moved it to a Space this device isn't in.
+ */
 function heldSessions(
 	store: Store,
 	rows: HeldSessionRow[],
 	config: CoordinatorSyncConfig,
 ): HeldSession[] {
-	const access = store.spaceAccess();
-	const writable = new Map<string, boolean>();
-	const canWrite = (scopeId: string) => {
-		const known = writable.get(scopeId) ?? access.canWrite(scopeId);
-		writable.set(scopeId, known);
-		return known;
-	};
+	const decide = filingDecisions(store, config);
+	const rules = readProjectSpaceRules(store.db, configuredAuthorities(config), config);
 	return rows.flatMap((row) => {
-		const decision = decideProjectFiling(store.db, { ...access, canWrite, session: row, config });
+		const decision = decide(row);
 		const project = row.project?.trim();
 		const reason = decision?.hold;
 		if (!project || !decision?.nameSource) return [];
 		if (!reason || reason === "no_project" || reason === "refused") return [];
+		if (reason === "no_record" && rules.everRecorded(project)) return [];
 		return {
 			row,
 			project,
 			reason,
 			nameSource: decision.nameSource,
 			recordScopeId: decision.record?.scopeId ?? null,
-			approvedRemotes: decision.record?.approvedRemotes ?? [],
 		};
 	});
 }
@@ -152,29 +177,39 @@ function mappedSessions(
 	return { sessions: kept, spaceId };
 }
 
+export const PROJECT_SESSIONS_SQL =
+	"SELECT id, project FROM sessions WHERE project IN (SELECT value FROM json_each(?))";
+
 /**
- * One of this device's memories of the Project that is in a Space. `CROSS JOIN` keeps SQLite on the
- * Project's sessions, so it doesn't walk every memory in the store to find one.
+ * One of this device's memories in a session that is in a Space and that it may still read. `+`
+ * keeps SQLite on the session's index.
  */
-export const EARLIER_SPACE_SQL = `
-	SELECT m.scope_id FROM sessions s CROSS JOIN memory_items m ON m.session_id = s.id
-	WHERE s.project = ? AND m.active = 1
-		AND m.scope_id NOT IN ('${LOCAL_DEFAULT_SCOPE_ID}', '${LEGACY_SHARED_REVIEW_SCOPE_ID}')
+export const SESSION_SPACE_SQL = (readable: string, shown: string) => `
+	SELECT m.scope_id FROM memory_items m JOIN sessions s ON s.id = m.session_id AND ${shown}
+	WHERE m.session_id = ? AND +m.active = 1
+		AND +m.scope_id NOT IN ('${LOCAL_DEFAULT_SCOPE_ID}', '${LEGACY_SHARED_REVIEW_SCOPE_ID}')
 		AND COALESCE(+m.origin_device_id, '') IN ('', 'local', ?)
+		AND ${readable}
 	LIMIT 1`;
 
-function earlierSpace(store: Store, project: string): string | null {
-	const scopeId = store.db.prepare(EARLIER_SPACE_SQL).pluck().get(project, store.deviceId) as
-		| string
-		| undefined;
-	return scopeId?.trim() || null;
-}
-
-function sessionRemote(row: HeldSessionRow): string | null {
-	return (
-		approvedRemoteForm(row.gitRemote) ??
-		approvedRemoteForm(repositoryIdentityFromMetadata(row.metadataJson))
-	);
+/** A Space holding an earlier memory of each Project, read in one pass over their sessions. */
+function earlierSpaces(store: Store, projects: string[]): Map<string, string> {
+	const found = new Map<string, string>();
+	if (projects.length === 0) return found;
+	const context = readContextOf(store.db, store.localReader());
+	const shown = shownSessionSql(context);
+	const readable = readableMemorySql(context, "m");
+	const lookup = store.db.prepare(SESSION_SPACE_SQL(readable.sql, shown.sql)).pluck();
+	const sessions = store.db.prepare(PROJECT_SESSIONS_SQL).all(JSON.stringify(projects)) as Array<{
+		id: number;
+		project: string;
+	}>;
+	for (const { id, project } of sessions) {
+		if (found.has(project)) continue;
+		const scopeId = lookup.get(...shown.params, id, store.deviceId, ...readable.params);
+		if (typeof scopeId === "string" && scopeId.trim()) found.set(project, scopeId.trim());
+	}
+	return found;
 }
 
 function spaceLabel(db: Database, scopeId: string | null): string | null {
@@ -186,21 +221,34 @@ function spaceLabel(db: Database, scopeId: string | null): string | null {
 	return label?.trim() || null;
 }
 
-function projectReport(
-	store: Store,
+interface HeldProject {
+	/** The held sessions that no mapping keeps here on purpose, newest first. */
+	sessions: HeldSession[];
+	newest: HeldSession;
+	/** The Space a mapping names, or null without one. */
+	spaceId: string | null;
+}
+
+function heldProject(
 	held: HeldSession[],
 	resolve: ReturnType<typeof createReviewScopeResolver>,
-): ProjectKeptLocal | null {
+): HeldProject | null {
 	const mapped = mappedSessions(held, resolve);
 	const [newest] = mapped.sessions;
-	if (!newest) return null;
-	const shared = mapped.spaceId ?? earlierSpace(store, newest.project);
-	if (!shared) return null;
+	return newest ? { ...mapped, newest } : null;
+}
+
+function projectReport(
+	store: Store,
+	{ sessions, newest }: HeldProject,
+	shared: string,
+	groupIds: readonly string[],
+): ProjectKeptLocal {
 	// Groups that disagree name no single Space.
 	const spaceId = newest.reason === "groups_disagree" ? null : (newest.recordScopeId ?? shared);
 	const item = {
 		project_name: newest.project,
-		memories: mapped.sessions.reduce((total, { row }) => total + row.memories, 0),
+		memories: sessions.reduce((total, { row }) => total + row.memories, 0),
 		newest_at: newest.row.newestAt,
 		reason: newest.reason,
 		name_source: newest.nameSource,
@@ -208,9 +256,8 @@ function projectReport(
 		space_label: spaceLabel(store.db, spaceId),
 		// A new record must approve the remote too, or a name from it would still stay here.
 		remote: newest.nameSource === "remote" ? sessionRemote(newest.row) : null,
-		approved_remotes: newest.approvedRemotes,
 	};
-	return { ...item, command: setCommand(item) };
+	return { ...item, command: setCommand(item, groupIds) };
 }
 
 function readProjectsKeptLocal(
@@ -220,11 +267,23 @@ function readProjectsKeptLocal(
 ): ProjectKeptLocal[] {
 	const byProject = new Map<string, HeldSession[]>();
 	// Newest first, so each Project's first session is its newest.
-	for (const session of heldSessions(store, recentLocalSessions(store, since), config))
-		byProject.set(session.project, [...(byProject.get(session.project) ?? []), session]);
+	for (const session of heldSessions(store, recentLocalSessions(store, since), config)) {
+		const sessions = byProject.get(session.project);
+		if (sessions) sessions.push(session);
+		else byProject.set(session.project, [session]);
+	}
 	if (byProject.size === 0) return [];
 	const resolve = createReviewScopeResolver(store.db);
-	return [...byProject.values()].flatMap((held) => projectReport(store, held, resolve) ?? []);
+	const projects = [...byProject.values()].flatMap((held) => heldProject(held, resolve) ?? []);
+	const earlier = earlierSpaces(
+		store,
+		projects.filter(({ spaceId }) => !spaceId).map(({ newest }) => newest.project),
+	);
+	const groupIds = configuredAuthorities(config).map(({ groupId }) => groupId);
+	return projects.flatMap((project) => {
+		const shared = project.spaceId ?? earlier.get(project.newest.project);
+		return shared ? [projectReport(store, project, shared, groupIds)] : [];
+	});
 }
 
 /** Lists the Projects, newest first. Without a coordinator there are none. Reads only. */

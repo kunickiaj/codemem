@@ -7,12 +7,13 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import {
-	EARLIER_SPACE_SQL,
 	listProjectsKeptLocal,
 	type ProjectKeptLocal,
 	RECENT_LOCAL_SESSIONS_SQL,
+	SESSION_SPACE_SQL,
 } from "./projects-kept-local.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { refuseDevice } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 
 const COORDINATOR = "https://coordinator.example.test";
@@ -62,8 +63,8 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-/** The coordinator's records of the group, each in the test Space. */
-async function record(records: Record<string, string[]>): Promise<void> {
+/** The coordinator's records of the group, each in the test Space, less those it has removed. */
+async function record(records: Record<string, string[]>, removed: string[] = []): Promise<void> {
 	await refreshProjectSpaceCache(
 		store.db,
 		{ coordinatorId: COORDINATOR, groupId: GROUP },
@@ -76,7 +77,12 @@ async function record(records: Record<string, string[]>): Promise<void> {
 				approved_remotes,
 				revision: index + 1,
 			})),
-			changes: [],
+			changes: removed.map((project_name, index) => ({
+				project_name,
+				revision: 10 + index,
+				left_scope_id: SPACE,
+				entered_scope_id: null,
+			})),
 			complete: true,
 			request_nonce: nonce,
 		}),
@@ -142,8 +148,7 @@ describe("listing the Projects whose new memories stay on this device", () => {
 				space_id: SPACE,
 				space_label: "Workshop",
 				remote: null,
-				approved_remotes: [],
-				command: `codemem coordinator project set garden ${SPACE}`,
+				command: `codemem coordinator project set garden ${SPACE} --group ${GROUP}`,
 			},
 		]);
 	});
@@ -180,8 +185,10 @@ describe("listing the Projects whose new memories stay on this device", () => {
 
 		expect(names()).toEqual([]);
 	});
+});
 
-	it("says which remote the record does not approve", async () => {
+describe("the reason and the command for a Project kept on this device", () => {
+	it("says which remote the record does not approve, without a command that replaces it", async () => {
 		map("garden", SPACE);
 		await record({ garden: ["example.test/team/other"] });
 		capture("garden", { remote: `git@example.test:team/garden.git` });
@@ -191,9 +198,8 @@ describe("listing the Projects whose new memories stay on this device", () => {
 				reason: "remote_not_approved",
 				name_source: "remote",
 				remote: REMOTE,
-				approved_remotes: ["example.test/team/other"],
 				space_id: SPACE,
-				command: `codemem coordinator project set garden ${SPACE} --remote example.test/team/other --remote ${REMOTE}`,
+				command: null,
 			}),
 		]);
 	});
@@ -215,7 +221,7 @@ describe("listing the Projects whose new memories stay on this device", () => {
 		expect(report()).toEqual([
 			expect.objectContaining({
 				reason: "no_record",
-				command: `codemem coordinator project set garden ${SPACE} --remote ${REMOTE}`,
+				command: `codemem coordinator project set garden ${SPACE} --remote ${REMOTE} --group ${GROUP}`,
 			}),
 		]);
 	});
@@ -226,6 +232,59 @@ describe("listing the Projects whose new memories stay on this device", () => {
 		capture("garden");
 
 		expect(names()).toEqual([]);
+	});
+
+	it("offers no command when it can't name the one group", () => {
+		useConfig({
+			sync_coordinator_url: COORDINATOR,
+			sync_coordinator_groups: [GROUP, "group-b"],
+		});
+		map("garden", SPACE);
+		capture("garden");
+
+		expect(report()).toEqual([expect.objectContaining({ reason: "no_record", command: null })]);
+	});
+
+	it.each(["gar\\den", "gar\u202eden", "--force"])(
+		"offers no command for a name a shell or the CLI would read differently: %j",
+		(project) => {
+			map(project, SPACE);
+			capture(project);
+
+			expect(report()).toEqual([expect.objectContaining({ project_name: project, command: null })]);
+		},
+	);
+});
+
+describe("what the report reads", () => {
+	it("leaves out a Project whose record was removed, even with an old mapping", async () => {
+		map("garden", SPACE);
+		await record({ garden: [] });
+		await record({}, ["garden"]);
+		capture("garden");
+
+		expect(names()).toEqual([]);
+	});
+
+	it("takes no evidence from an earlier memory this device may no longer read", () => {
+		shareEarlier("garden");
+		capture("garden");
+		expect(names()).toEqual(["garden"]);
+
+		refuseDevice(store, { coordinatorId: COORDINATOR, groupId: GROUP });
+
+		expect(names()).toEqual([]);
+	});
+
+	it("reads the sessions once for all Projects without a mapping", () => {
+		for (const project of ["garden", "notes", "orchard"]) capture(project);
+		const prepare = vi.spyOn(store.db, "prepare");
+
+		expect(names()).toEqual([]);
+		const sessionScans = prepare.mock.calls.filter(([sql]) =>
+			String(sql).includes("FROM sessions WHERE project IN"),
+		);
+		expect(sessionScans).toHaveLength(1);
 	});
 
 	it("counts neither private memories nor ones older than the window", () => {
@@ -259,10 +318,9 @@ describe("listing the Projects whose new memories stay on this device", () => {
 		);
 	});
 
-	it("looks for an earlier shared memory through the Project's sessions only", () => {
-		expect(plan(EARLIER_SPACE_SQL, "garden", store.deviceId)).toEqual([
-			"SCAN s",
+	it("looks for an earlier shared memory through one session's index", () => {
+		expect(plan(SESSION_SPACE_SQL("1", "1"), 1, store.deviceId)).toContainEqual(
 			"SEARCH m USING INDEX idx_memory_items_session (session_id=?)",
-		]);
+		);
 	});
 });
