@@ -53,7 +53,7 @@ function undecidedText(stop: Stop, names: AdoptionNames): string {
 }
 
 /** Why `team connect` refuses a Team that isn't connected to a group. */
-export type ConnectRefusal = "several_groups" | "this_group";
+export type ConnectRefusal = "several_groups" | "this_group" | { readonly otherGroupId: string };
 
 interface StopContext {
 	readonly names: AdoptionNames;
@@ -104,17 +104,25 @@ const connectCommand = (teamId: string, groupId: string) =>
 
 const REFUSED = "`codemem coordinator team connect` refuses this Team, because";
 
-const REFUSALS: Record<ConnectRefusal, (teamId: string, groupId: string) => string> = {
+const REFUSALS: Record<
+	Extract<ConnectRefusal, string>,
+	(teamId: string, groupId: string) => string
+> = {
 	several_groups: (teamId, groupId) =>
 		`${REFUSED} more than one group has invited people to it. Revoking invitations doesn't change that. Only the coordinator's admin route can connect it (POST /v1/admin/team-group-bindings with team_id ${shellWord(teamId)} and group_id ${shellWord(groupId)}). Connecting can't be undone and can give invited people access. Then revoke the other groups' invitations. See "Team group bindings" in docs/cloudflare-coordinator-deployment.md.`,
 	this_group: (teamId, groupId) =>
 		`${REFUSED} this group has already invited people to it. A new invitation connects it, which can give invited people access. Start with: codemem coordinator invitation create --team ${shellWord(teamId)} --group ${shellWord(groupId)} --review`,
 };
 
+function refusalText(refusal: ConnectRefusal, teamId: string, groupId: string): string {
+	if (typeof refusal === "string") return REFUSALS[refusal](teamId, groupId);
+	return `${REFUSED} it is connected to the group ${shellWord(refusal.otherGroupId)}. That can't be changed, so it can't be connected to this group.`;
+}
+
 /** The connect command after `lead`, or what to do when that command refuses the Team. */
 function connectAdvice(teamId: string, { preview, refusals }: StopContext, lead: string): string {
 	const refusal = refusals.get(teamId);
-	if (refusal) return REFUSALS[refusal](teamId, preview.groupId);
+	if (refusal) return refusalText(refusal, teamId, preview.groupId);
 	return `${lead} ${connectCommand(teamId, preview.groupId)}`;
 }
 

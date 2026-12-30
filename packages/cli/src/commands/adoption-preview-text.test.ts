@@ -241,10 +241,15 @@ const SEVERAL_GROUPS =
 const THIS_GROUP =
 	"`codemem coordinator team connect` refuses this Team, because this group has already invited people to it. A new invitation connects it, which can give invited people access. Start with: codemem coordinator invitation create --team t-1 --group group-a --review";
 
+const OTHER_GROUP =
+	"`codemem coordinator team connect` refuses this Team, because it is connected to the group group-b. That can't be changed, so it can't be connected to this group.";
+
 it.each<[refusal: ConnectRefusal, advice: string]>([
 	["several_groups", SEVERAL_GROUPS],
 	["this_group", THIS_GROUP],
-])("says why team connect refuses a Team: %s", (refusal, advice) => {
+	[{ otherGroupId: "group-b" }, OTHER_GROUP],
+	[{ otherGroupId: "-b" }, OTHER_GROUP.replace("group-b", "<ID>")],
+])("says why team connect refuses a Team: %o", (refusal, advice) => {
 	const teams = [
 		{
 			teamId: "t-1",

@@ -242,6 +242,27 @@ it.each<[what: string, state: string, invited: boolean, shown: string]>([
 	});
 });
 
+it("says that a Team without a roster is connected to another group", async () => {
+	const team = {
+		teamId: "team-a",
+		contents: null,
+		withoutRoster: "not_bound",
+		peopleLeftOff: [],
+		reviewsLeftOff: [],
+		deniedForGood: [],
+	};
+	mocks.preview.mockResolvedValue({ ...ANSWER, teams: [team] });
+	mocks.readBindings.mockResolvedValue([
+		{ team_id: "team-a", state: "bound", group_id: "group-b" },
+	]);
+
+	await run();
+
+	expect(printed()).toContain("because it is connected to the group group-b.");
+	expect(printed()).not.toContain("To connect it first");
+	expect(mocks.hasInvitations).not.toHaveBeenCalled();
+});
+
 it.each([
 	["the Team's group", () => mocks.readBindings.mockRejectedValue(new Error("lost"))],
 	["the group's invitations", () => mocks.hasInvitations.mockRejectedValue(new Error("lost"))],

@@ -228,6 +228,8 @@ async function connectRefusal(
 		teamIds: [teamId],
 	});
 	if (binding?.state === "conflict") return "several_groups";
+	if (binding?.state === "bound")
+		return binding.group_id === groupId ? null : { otherGroupId: binding.group_id };
 	if (binding?.state !== "unbound") return null;
 	const invited = await coordinatorHasTeamInvitationsAction({ ...coordinator, teamId, groupId });
 	return invited ? "this_group" : null;
