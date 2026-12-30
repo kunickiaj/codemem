@@ -38,7 +38,10 @@ interface Choices {
 	keepDirect: ReadonlySet<string>;
 	teamIds: ReadonlySet<string>;
 	identityIds: ReadonlySet<string>;
-	/** The Team saves made from this dialog, which hold whatever happens to the Space's change. */
+	/**
+	 * The Team saves made from this dialog, which hold whatever happens to the Space's change. No
+	 * review of the Space settles an unknown one, because the lost save can still arrive later.
+	 */
 	teamOutcomes: readonly TeamOutcome[];
 }
 
@@ -121,25 +124,18 @@ function useSteps(calls: AccessCalls) {
  * started from, so the server refuses it if somebody else changed the Space.
  */
 function afterTeamSave(step: Review, outcome: TeamOutcome): Review {
-	const teamOutcomes = [...step.teamOutcomes, outcome];
+	const { deviceId, team } = outcome.device;
+	const others = step.teamOutcomes.filter(
+		({ device }) => device.deviceId !== deviceId || device.team.teamId !== team.teamId,
+	);
+	const teamOutcomes = [...others, outcome];
 	if (!outcome.isKnown) return { ...step, teamOutcomes };
-	const { deviceId } = outcome.device;
 	const devices = step.space.devices.map((device) =>
 		device.deviceId === deviceId ? { ...device, needsReview: false } : device,
 	);
 	const unreviewed = new Set([...step.unreviewed].filter((id) => id !== deviceId));
 	return { ...step, space: { ...step.space, devices }, unreviewed, teamOutcomes };
 }
-
-/** Without the doubts that the preview settles: the Team still has to include the device. */
-const stillOpen = ({ needsReview }: SpaceAccessPreview, outcomes: readonly TeamOutcome[]) =>
-	outcomes.filter(
-		({ device, isKnown }) =>
-			isKnown ||
-			!needsReview.some(
-				(row) => row.deviceId === device.deviceId && row.team.teamId === device.team.teamId,
-			),
-	);
 
 export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const { step, setStep, reload } = useSteps(calls);
@@ -172,8 +168,7 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
 		run("reviewing", choices, async () => {
 			const preview = await calls.preview(editOf(choices));
-			const teamOutcomes = stillOpen(preview, choices.teamOutcomes);
-			return { ...choices, name: "review", preview, addedPerson, teamOutcomes };
+			return { ...choices, name: "review", preview, addedPerson };
 		});
 	/** Another version of the change in the review. Only its own review allows a save. */
 	const reviewAgain = (next: Review) => {

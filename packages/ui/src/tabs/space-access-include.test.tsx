@@ -293,12 +293,33 @@ describe("a Space review that fails after a Team save", () => {
 		expect(alert()).toBe("Couldn't review the change. Nothing was saved.");
 	});
 
-	it("drops the doubt once a review shows that the Team still has to include it", async () => {
+	it("keeps the doubt while the lost save can still arrive after a review", async () => {
 		await click(INCLUDE);
 		lose(`${TEAM}/commit`);
 		await click("Include in Team");
 		await click("Back");
-		expect(text()).not.toContain("Couldn't confirm");
+		expect(text()).toContain("Not reviewed in their Team");
+		expect(text()).toContain(UNKNOWN);
+
+		included = true;
+		lose(`${SPACE}/preview`);
+		await click("Back");
+		await click("Review changes");
+		expect(alert()).toBe(`${UNKNOWN} ${FAILED}`);
+	});
+
+	it("replaces the doubt when the device is included again and that is confirmed", async () => {
+		const save = answers[`${TEAM}/commit`] as () => Response;
+		await click(INCLUDE);
+		lose(`${TEAM}/commit`);
+		await click("Include in Team");
+		await click("Back");
+		answers[`${TEAM}/commit`] = save;
+		await click(INCLUDE);
+		await click("Include in Team");
+		expect(mount.querySelector('[role="status"]')?.textContent).toBe(
+			`${INCLUDED} The change to this Space isn't saved yet.`,
+		);
 	});
 
 	it("keeps the doubt while a review can't tell", async () => {
