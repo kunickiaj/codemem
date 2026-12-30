@@ -263,16 +263,19 @@ export function choose(
 const PROBLEMS: Record<string, string> = {
 	audience_plan_changed: "the change would now affect more devices than you reviewed",
 	audience_revision_conflict: "someone else changed the Space",
-	rate_limited: "the coordinator took no more requests. Wait about a minute, then check again",
-	audience_projects_changed: "the Projects in the Space changed. Check again to review them",
-	codemem_update_required: "update codemem on this device, then check again",
+	rate_limited: "the coordinator took no more requests. Wait about a minute, then try again",
+	audience_projects_changed: "the Projects in the Space changed since your review",
+	codemem_update_required: "update codemem on this device, then try again",
 	coordinator_unavailable: "the coordinator didn't respond",
 	outcome_unknown: "the coordinator didn't respond",
 	device_owner_changed: "the device may have a new owner",
 	device_refused_here: "this device refuses another device that would get access",
 	device_needs_review:
-		"another device in the Space would lose access, because nobody has reviewed it in its Team",
+		"another device in the Space would lose access, because nobody has reviewed it in its Team. Include that device in its Team first",
 };
+
+/** Why an entry is still there, as it follows a colon. */
+export const problemText = (problem: string) => PROBLEMS[problem] ?? "the change failed";
 
 /** What the removal left in place, with names from the review. */
 export function OwnEntriesOutcome({
@@ -300,7 +303,7 @@ export function OwnEntriesOutcome({
 						{result.remaining.map((entry) => (
 							<li key={choiceKey(entry)}>
 								{where(entry)}
-								{entry.problem ? `: ${PROBLEMS[entry.problem] ?? "the change failed"}` : null}
+								{entry.problem ? `: ${problemText(entry.problem)}` : null}
 							</li>
 						))}
 					</ul>

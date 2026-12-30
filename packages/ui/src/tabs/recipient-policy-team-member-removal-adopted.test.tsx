@@ -162,12 +162,13 @@ describe("removing a person in an adopted group", () => {
 		await press("Remove Casey");
 
 		expect(mount.textContent).toContain("access to Spaces isn't finished");
+		expect(mount.textContent).not.toContain("codemem coordinator");
 		expect(mount.textContent).toContain("Couldn't read the Spaces again");
 		expect(mount.textContent).toContain(
 			"Casey's laptop (device-c) in Team notes: the coordinator didn't respond",
 		);
 		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
-		await press("Check again");
+		await press("Review remaining access");
 		expect(mount.textContent).toContain("was already removed from Product");
 		expect(button("Finish removal").disabled).toBe(true);
 	});
@@ -178,7 +179,7 @@ describe("removing a person in an adopted group", () => {
 		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries: null }));
 		await press("Remove Casey");
 		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
-		await press("Check again");
+		await press("Review remaining access");
 		expect(onRemoved).not.toHaveBeenCalled();
 
 		act(() => document.querySelector<HTMLButtonElement>('button[aria-label^="Close"]')?.click());
@@ -193,7 +194,7 @@ describe("removing a person in an adopted group", () => {
 
 		const error = { error: "member_already_removed", accessChecked: true };
 		answers.preview?.push(Response.json(error, { status: 409 }));
-		await press("Check again");
+		await press("Review remaining access");
 		expect(mount.textContent).toContain("no Space names them or one of their known devices");
 	});
 });
@@ -217,7 +218,7 @@ describe("what the removal review remembers and claims", () => {
 		answers.commit?.push(Response.json(failedInOther));
 		await press("Remove Casey");
 		answers.preview?.push(Response.json({ ...twoSpaces, alreadyRemoved: true }));
-		await press("Check again");
+		await press("Review remaining access");
 
 		expect(radio("Team notes", "Keep direct access").checked).toBe(true);
 		expect(radio("Other notes", "Remove direct access").checked).toBe(true);
@@ -232,7 +233,7 @@ describe("what the removal review remembers and claims", () => {
 		answers.preview?.push(
 			Response.json({ ...twoSpaces, ownEntries: { ...PREVIEW.ownEntries, spaces } }),
 		);
-		await press("Check again");
+		await press("Review remaining access");
 
 		expect(radio("Team notes", "Keep direct access").checked).toBe(false);
 		expect(radio("Team notes", "Remove direct access").checked).toBe(false);
@@ -401,8 +402,8 @@ describe("the Projects filed in each Space, before removing a person", () => {
 	});
 
 	it.each([
-		["audience_projects_changed", "the Projects in the Space changed. Check again to review"],
-		["codemem_update_required", "update codemem on this device, then check again"],
+		["audience_projects_changed", "the Projects in the Space changed since your review"],
+		["codemem_update_required", "update codemem on this device, then try again"],
 	])("says %s in words", async (problem, words) => {
 		await reviewRemoval(previewWith(["garden"]));
 		const remaining = [{ scopeId: "space-Notes 0", deviceId: "device-casey", problem }];

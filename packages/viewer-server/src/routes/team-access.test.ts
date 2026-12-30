@@ -223,7 +223,17 @@ it("doesn't call an own entry saved when nothing confirms that it was taken out"
 		takeOut: [{ spaceId: "space-a", deviceId: "phone" }],
 	});
 
-	expect(saved).toMatchObject({ status: 502, body: { error: "space_access_unconfirmed" } });
+	const left = { spaceId: "space-a", deviceId: "phone", problem: "outcome_unknown" };
+	expect(saved).toMatchObject({
+		status: 200,
+		body: { saved: false, ownEntriesDone: false, ownEntriesLeft: [left] },
+	});
+
+	// The Team excludes the device already, so without an entry to remove there is nothing to save.
+	const again = await post("preview", exclude);
+	await expect(
+		post("commit", { ...exclude, digest: again.body.digest, takeOut: [] }),
+	).resolves.toMatchObject({ status: 409, body: { error: "space_access_not_saved" } });
 });
 
 it("keeps an own entry whose removal would cut off another Team's unreviewed device", async () => {
@@ -246,7 +256,10 @@ it("keeps an own entry whose removal would cut off another Team's unreviewed dev
 		takeOut: [{ spaceId: "space-b", deviceId: "phone" }],
 	});
 
-	expect(saved.body).toMatchObject({ ownEntriesDone: false, ownEntriesNeedReview: true });
+	const ownEntriesLeft = [
+		{ spaceId: "space-b", deviceId: "phone", problem: "device_needs_review" },
+	];
+	expect(saved.body).toMatchObject({ saved: true, ownEntriesDone: false, ownEntriesLeft });
 	expect(coordinator.membersOf("space-b")).toEqual(["phone", "tablet"]);
 
 	// Again, with the exclusion already saved: the entry is all that is left.
@@ -257,7 +270,7 @@ it("keeps an own entry whose removal would cut off another Team's unreviewed dev
 			digest: again.body.digest,
 			takeOut: [{ spaceId: "space-b", deviceId: "phone" }],
 		}),
-	).resolves.toMatchObject({ status: 409, body: { error: "space_access_device_needs_review" } });
+	).resolves.toMatchObject({ body: { saved: false, ownEntriesDone: false, ownEntriesLeft } });
 });
 
 /** Ada, whom this device knows, owns the tablet and isn't in the Team. */

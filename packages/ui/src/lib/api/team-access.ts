@@ -101,8 +101,11 @@ export interface TeamAccessCommit {
 }
 
 export interface TeamAccessSaved {
+	/** False when only direct access was to be removed, and it may still be there. */
+	saved: boolean;
 	ownEntriesDone: boolean;
-	ownEntriesNeedReview: boolean;
+	/** The chosen entries that are, or may be, still there. `problem` is a code. */
+	ownEntriesLeft: { spaceId: string; deviceId: string; problem: string | null }[];
 	ownEntriesUnread: DeviceLabel[];
 }
 
@@ -159,13 +162,13 @@ export async function previewTeamAccess(
 
 export async function commitTeamAccess(teamId: string, change: TeamAccessCommit, follow?: Follow) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
-	const body = await request<Partial<TeamAccessSaved> & { saved?: unknown }>(
+	const body = await request<Partial<TeamAccessSaved>>(
 		`${teamPath(teamId)}/commit`,
 		failure,
 		post(change),
 		{ deadlineMs: SAVE_DEADLINE_MS, follow },
 	);
 	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
-	if (body.saved !== true) throw new SpaceAccessError(failure);
+	if (typeof body.saved !== "boolean") throw new SpaceAccessError(failure);
 	return body as TeamAccessSaved;
 }

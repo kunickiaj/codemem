@@ -478,18 +478,14 @@ function decisionsFor(review: TeamChoiceReview, takeOut: readonly TakeOut[]) {
 	}));
 }
 
-/** A refusal for lack of review is known to have written nothing. Anything else may have. */
-function whyNothingSaved(
+/** The entries that the admin chose to remove and that are, or may be, still there. */
+function entriesLeft(
 	decisions: ReturnType<typeof decisionsFor>,
 	own: Awaited<ReturnType<typeof takeOutExcludedEntries>>,
 ) {
-	const chosen = decisions.filter(({ decision }) => decision === "take_out").length;
-	if (chosen === 0) return "not_saved";
-	const remaining = own?.remaining ?? [];
-	const isRefused =
-		remaining.length >= chosen &&
-		remaining.every(({ problem }) => problem === "device_needs_review");
-	return isRefused ? "device_needs_review" : "unconfirmed";
+	const chosen = decisions.filter(({ decision }) => decision === "take_out");
+	const left = own?.remaining ?? chosen.map((entry) => ({ ...entry, problem: null }));
+	return left.map(({ scopeId: spaceId, deviceId, problem }) => ({ spaceId, deviceId, problem }));
 }
 
 async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
@@ -505,16 +501,15 @@ async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
 	if (outcome.state === "unknown") throw new Refused("unconfirmed");
 	const own = await takeOutExcludedEntries(opened.context, review, decisions).catch(() => null);
 	const hasOwn = decisions.some(({ decision }) => decision === "take_out");
-	// It is called saved only when something was: the roster or an entry.
-	if (!review.roster && !(hasOwn && own?.complete))
-		throw new Refused(whyNothingSaved(decisions, own));
+	if (!review.roster && !hasOwn) throw new Refused("not_saved");
+	const ownEntriesDone = !hasOwn || own?.complete === true;
 	return {
-		saved: true,
+		/** False when direct access was all there was to change, and it isn't known to be gone. */
+		saved: review.roster !== null || ownEntriesDone,
 		/** False when an entry that the admin chose to take out is, or may be, still there. */
-		ownEntriesDone: !hasOwn || own?.complete === true,
-		/** A Space kept an entry because saving it would cut off a device that no Team reviewed. */
-		ownEntriesNeedReview:
-			own?.remaining.some(({ problem }) => problem === "device_needs_review") ?? false,
+		ownEntriesDone,
+		/** Empty also when the Spaces couldn't be read again. `ownEntriesDone` is false then. */
+		ownEntriesLeft: ownEntriesDone ? [] : entriesLeft(decisions, own),
 		ownEntriesUnread: review.ownEntriesUnread.map(opened.label),
 	};
 }
