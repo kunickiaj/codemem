@@ -20,6 +20,7 @@ declare module "cloudflare:workers" {
 		MANAGED_DRAIN_UPGRADE_DB: D1Database;
 		PROJECT_SPACE_FRESH_DB: D1Database;
 		PROJECT_SPACE_UPGRADE_DB: D1Database;
+		PERSON_INVITATION_DB: D1Database;
 		SPACE_AUDIENCE_FRESH_DB: D1Database;
 		SPACE_AUDIENCE_UPGRADE_DB: D1Database;
 		RELAY_QUOTA_TEST: DurableObjectNamespace<RelayQuotaTestObject>;
