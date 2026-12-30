@@ -488,7 +488,8 @@ Use `codemem coordinator team connect <team> <group>` on an admin device to tell
 coordinator which group a Team belongs to. The coordinator learns this from a Team's
 first invitation, so only a Team that never sent one needs the command.
 `preview-adoption` names the command when a Team stops an adoption for this reason,
-or would get no roster.
+or would get no roster. When the command would refuse the Team because of earlier
+invitations or a connection to another group, the preview says why.
 
 - It shows the Team, the group and the coordinator, then asks. **The connection can't
   be undone or changed.** Use the same `--config` and `--db-path` as for the preview.

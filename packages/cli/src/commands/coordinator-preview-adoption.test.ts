@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
 	listRemovals: vi.fn(),
 	preview: vi.fn(),
 	refusesOldDevices: vi.fn(),
+	readBindings: vi.fn(),
+	hasInvitations: vi.fn(),
 }));
 vi.mock("@codemem/core", async (original) => ({
 	...(await original<typeof import("@codemem/core")>()),
@@ -26,6 +28,8 @@ vi.mock("@codemem/core", async (original) => ({
 	coordinatorListTeamMemberRemovalsAction: mocks.listRemovals,
 	coordinatorPreviewGroupAdoptionAction: mocks.preview,
 	readCoordinatorRefusesJobEndings: mocks.refusesOldDevices,
+	coordinatorReadTeamGroupBindingsAction: mocks.readBindings,
+	coordinatorHasTeamInvitationsAction: mocks.hasInvitations,
 }));
 
 const URL = "https://coordinator.example.test";
@@ -98,6 +102,8 @@ beforeEach(() => {
 	mocks.listRemovals.mockReset().mockResolvedValue([]);
 	mocks.preview.mockReset().mockResolvedValue(ANSWER);
 	mocks.refusesOldDevices.mockReset().mockResolvedValue(false);
+	mocks.readBindings.mockReset().mockResolvedValue([{ team_id: "team-a", state: "unbound" }]);
+	mocks.hasInvitations.mockReset().mockResolvedValue(false);
 	vi.spyOn(console, "log").mockImplementation(() => undefined);
 });
 
@@ -208,6 +214,75 @@ it("names a device of a person whom only another admin device has as removed", a
 	expect(printed()).not.toContain("removed from a Team");
 	await run("--export", save("b.json", exported({ teams: [team] })));
 	expect(printed()).toContain('would have access after the adoption:\n  Desktop, of ada: "Work"');
+});
+
+const stopForUnboundTeam = () =>
+	mocks.preview.mockResolvedValue({
+		...ANSWER,
+		stops: [{ kind: "team_not_bound", teamId: "team-a" }],
+	});
+const CONNECT = "Run: codemem coordinator team connect team-a group-a";
+
+it.each<[what: string, state: string, invited: boolean, shown: string]>([
+	["several groups invited people", "conflict", false, "more than one group has invited people"],
+	["this group invited people", "unbound", true, "this group has already invited people"],
+	["nobody invited people", "unbound", false, CONNECT],
+])("advises on an unconnected Team when %s", async (_what, state, invited, shown) => {
+	stopForUnboundTeam();
+	mocks.readBindings.mockResolvedValue([{ team_id: "team-a", state }]);
+	mocks.hasInvitations.mockResolvedValue(invited);
+
+	await run();
+
+	expect(printed()).toContain(shown);
+	expect(mocks.readBindings).toHaveBeenCalledWith({
+		remoteUrl: URL,
+		adminSecret: "fixture-admin-secret",
+		teamIds: ["team-a"],
+	});
+});
+
+it("says that a Team without a roster is connected to another group", async () => {
+	const team = {
+		teamId: "team-a",
+		contents: null,
+		withoutRoster: "not_bound",
+		peopleLeftOff: [],
+		reviewsLeftOff: [],
+		deniedForGood: [],
+	};
+	mocks.preview.mockResolvedValue({ ...ANSWER, teams: [team] });
+	mocks.readBindings.mockResolvedValue([
+		{ team_id: "team-a", state: "bound", group_id: "group-b" },
+	]);
+
+	await run();
+
+	expect(printed()).toContain("because it is connected to the group group-b.");
+	expect(printed()).not.toContain("To connect it first");
+	expect(mocks.hasInvitations).not.toHaveBeenCalled();
+});
+
+it.each([
+	["the Team's group", () => mocks.readBindings.mockRejectedValue(new Error("lost"))],
+	["the group's invitations", () => mocks.hasInvitations.mockRejectedValue(new Error("lost"))],
+])("names the connect command when %s can't be read", async (_what, fail) => {
+	stopForUnboundTeam();
+	fail();
+
+	await run();
+
+	expect(printed()).toContain(CONNECT);
+	expect(process.exitCode).toBeUndefined();
+});
+
+it("reads nothing about Teams for --json", async () => {
+	stopForUnboundTeam();
+
+	await run("--json");
+
+	expect(JSON.parse(printed())).toEqual(ANSWER.answer);
+	expect(mocks.readBindings).not.toHaveBeenCalled();
 });
 
 it("shows a device's name without control characters", async () => {
