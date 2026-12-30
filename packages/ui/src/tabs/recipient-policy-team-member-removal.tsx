@@ -282,7 +282,7 @@ export function RecipientPolicyTeamMemberRemoval({
 			<button
 				aria-disabled={disabled ? "true" : undefined}
 				aria-label={`Remove a member from ${teamName}`}
-				className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
+				className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24 danger"
 				onClick={() => {
 					if (!disabled) removal.setOpen(true);
 				}}
@@ -675,7 +675,7 @@ function DoneStep({
 				) : null}
 				{failed > 0 ? (
 					<button
-						className="settings-button"
+						className="settings-button danger"
 						disabled={busy}
 						onClick={() => onRetry(step)}
 						type="button"
@@ -683,12 +683,7 @@ function DoneStep({
 						Retry revoking
 					</button>
 				) : null}
-				<button
-					className="settings-button sync-dialog-confirm"
-					disabled={busy}
-					onClick={onClose}
-					type="button"
-				>
+				<button className="settings-button" disabled={busy} onClick={onClose} type="button">
 					Done
 				</button>
 			</div>

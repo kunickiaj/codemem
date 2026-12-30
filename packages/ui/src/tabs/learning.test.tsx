@@ -732,6 +732,9 @@ it("shows feedback on demand and offers deletion but no undo after withdrawal", 
 	expect(root.textContent).not.toContain("Undo rating");
 	await act(async () => press("Delete feedback"));
 	await shown("Confirm deletion");
+	expect(
+		[...root.querySelectorAll("button.danger")].map(({ textContent }) => textContent),
+	).toContain("Confirm deletion");
 	preferences
 		.mockReturnValueOnce(json({ saved: true }))
 		.mockReturnValueOnce(json({ ...current, enabled: false, binding: amended, attempts: [] }));

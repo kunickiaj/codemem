@@ -58,7 +58,12 @@ function ConfirmDeletion({
 			>
 				Cancel
 			</button>
-			<button className="settings-button" disabled={locked} type="button" onClick={onConfirm}>
+			<button
+				className="settings-button danger"
+				disabled={locked}
+				type="button"
+				onClick={onConfirm}
+			>
 				Confirm deletion
 			</button>
 		</div>

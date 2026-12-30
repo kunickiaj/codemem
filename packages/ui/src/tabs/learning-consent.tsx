@@ -254,12 +254,22 @@ function ComparisonActions({
 				</button>
 			)}
 			{(stage === "preview" || confirmed) && (
-				<button type="button" className="settings-button" disabled={busy} onClick={withdrawConsent}>
+				<button
+					type="button"
+					className={confirmed ? "settings-button danger" : "settings-button"}
+					disabled={busy}
+					onClick={withdrawConsent}
+				>
 					{confirmed ? "Revoke consent" : "Cancel comparison"}
 				</button>
 			)}
 			{local && stage !== "off" && (
-				<button type="button" className="settings-button" disabled={busy} onClick={reset}>
+				<button
+					type="button"
+					className={stage === "scopePreview" ? "settings-button" : "settings-button danger"}
+					disabled={busy}
+					onClick={reset}
+				>
 					{stage === "scopePreview" ? "Cancel applicability" : "Revoke applicability"}
 				</button>
 			)}

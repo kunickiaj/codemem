@@ -338,6 +338,20 @@ afterEach(() => {
 	dialogControls.onOpenChange = undefined;
 });
 
+/** A review that only stops legacy default sharing, so finishing it is styled as a removal. */
+function expectRemovalOnlyReview(text: string) {
+	for (const line of [
+		"No new access will be added",
+		"removes legacy default sharing for Example Team",
+		"2 devices will stop receiving memories shared only through that default",
+		"Project-scoped access is unchanged across 2 reviewed Projects",
+		"Stop using legacy default sharing for SRE",
+		"Dustin Airbnb stops inheriting legacy default sharing",
+	])
+		expect(text).toContain(line);
+	expect(document.querySelector(".sync-dialog-confirm")?.classList).toContain("danger");
+}
+
 describe("legacy Team setup dialog", () => {
 	it("registers the opener before mount returns", () => {
 		document.body.innerHTML = '<div id="legacyTeamSetupMount"></div>';
@@ -2139,14 +2153,7 @@ describe("legacy Team setup dialog", () => {
 		act(() => button("Review").click());
 		const text = document.body.textContent ?? "";
 
-		expect(text).toContain("No new access will be added");
-		expect(text).toContain("removes legacy default sharing for Example Team");
-		expect(text).toContain(
-			"2 devices will stop receiving memories shared only through that default",
-		);
-		expect(text).toContain("Project-scoped access is unchanged across 2 reviewed Projects");
-		expect(text).toContain("Stop using legacy default sharing for SRE");
-		expect(text).toContain("Dustin Airbnb stops inheriting legacy default sharing");
+		expectRemovalOnlyReview(text);
 		expect(text).not.toContain("Project with this name");
 		expect(text).not.toContain("Project outside this setup");
 	});

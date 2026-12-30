@@ -79,7 +79,7 @@ export function ReceivedProjectOnThisDevice({
 		<div className="received-project-on-this-device">
 			<span className="small">{stopped ? "Stopped" : "Receiving"}</span>
 			<button
-				className="settings-button recipient-policy-sharing-target-24"
+				className={`settings-button recipient-policy-sharing-target-24${stopped ? "" : " danger"}`}
 				disabled={busy || disabled}
 				onClick={() => void change()}
 				type="button"

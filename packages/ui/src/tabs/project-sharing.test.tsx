@@ -590,7 +590,7 @@ describe("project sharing flow", () => {
 		}
 
 		await act(async () => {
-			[...document.querySelectorAll<HTMLButtonElement>("button")]
+			[...document.querySelectorAll<HTMLButtonElement>("button.settings-save")]
 				.find((button) => button.textContent === "Copy invite")
 				?.click();
 			await Promise.resolve();

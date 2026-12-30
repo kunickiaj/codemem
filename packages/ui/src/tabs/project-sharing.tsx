@@ -316,7 +316,7 @@ function ProjectShareFlow({
 									<p className="small">
 										Invitation expires {new Date(created.invite.expires_at).toLocaleString()}.
 									</p>
-									<button className="settings-button" onClick={() => void copy()} type="button">
+									<button className="settings-save" onClick={() => void copy()} type="button">
 										Copy invite
 									</button>
 									{copyStatus ? <p role="status">{copyStatus}</p> : null}

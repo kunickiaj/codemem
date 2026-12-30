@@ -396,7 +396,7 @@ function ManagementActions({
 			{actions?.disconnect && flow.view?.unlinkTarget ? (
 				<button
 					ref={trigger}
-					className="settings-button"
+					className="settings-button danger"
 					type="button"
 					disabled={blocked}
 					onClick={() => setConfirmation(flow.view)}
