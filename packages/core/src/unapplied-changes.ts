@@ -10,6 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { type Database, withoutBusyWait } from "./db.js";
+import { loggedOpId } from "./logged-op-id.js";
 import { receivedEvidence } from "./received-memory-evidence.js";
 
 export type UnappliedPath = "pull" | "push" | "snapshot" | "paired" | "paired_snapshot";
@@ -115,12 +116,12 @@ const emptyFrame = (): Frame => ({
 export function noteUnappliedOp(
 	db: Database,
 	source: UnappliedSource,
-	op: UnappliedItem & { op_id: string },
+	op: UnappliedItem & { op_id: string; device_id: string },
 	reason: UnappliedReason,
 ): void {
 	note(db, source, "pending", () => {
 		// A replay of a change that was applied before lost nothing.
-		if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return null;
+		if (loggedOpId(db, op).logged) return null;
 		const fields = { ...itemFields(db, op), reason };
 		const change = token("change", op.op_id);
 		if (reason !== "author_not_checked") return { ...fields, change };

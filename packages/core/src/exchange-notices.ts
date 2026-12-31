@@ -16,6 +16,7 @@ import {
 	hasExchangeWaiting,
 	noteExchangeWaiting,
 } from "./exchange-waiting.js";
+import { loggedOpId } from "./logged-op-id.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { copyWithPlacementId, storedPlacementId } from "./memory-placement.js";
 import { pinnedKeyBinding } from "./scope-membership-cache-read.js";
@@ -307,7 +308,7 @@ function applyNotice(
 		opType: op.op_type,
 	} as const;
 	// An applied notice stays applied, whatever copies exist now.
-	if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return "next";
+	if (loggedOpId(db, op).logged) return "next";
 	// Nothing later for a memory is applied before the change of it that waits.
 	if (hasExchangeWaiting(db, waiting)) return "next";
 	const wait = (reason: string) => {
