@@ -9,13 +9,16 @@ import {
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
 	endRemovalAccess,
+	INVITATIONS_NOT_CHECKED,
 	isRemovalChanged,
 	previewRemovalAccess,
 	type RemovalAccess,
+	type RemovalInvitations,
 	type RemovalPreview,
 	reviewedEffectsGuard,
 	unverifiedKeys,
 } from "./coordinator-team-member-removal-access.js";
+import type { RemovalInvitationOperations } from "./coordinator-team-member-removal-invitations.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
 /*
@@ -25,15 +28,15 @@ import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
  * removals are numbered by one coordinator sequence, `removal_seq`.
  *
  * A person comes back only through a new Team invitation, which assigns a new
- * identity that no removal names. The coordinator cannot tell which pending
- * invitation belongs to a removed person, so it does not try: the admin device
- * that removes someone offers to revoke the Team's pending invitations through
- * the existing revoke route. Clients read the removals to keep the membership
- * removed.
+ * identity that no removal names. An invitation in `coordinator_invites` names
+ * nobody, so the admin device that removes someone offers to revoke the Team's
+ * pending ones through the existing revoke route. Clients read the removals to
+ * keep the membership removed.
  *
  * In a group that manages its Spaces on the coordinator, a removal also ends the
- * memberships that depended on the Team, in the same transaction or batch. In any
- * other group it grants and revokes nothing.
+ * memberships that depended on the Team, and cancels the invitations that name the
+ * person by email, in the same transaction or batch. In any other group it grants
+ * and revokes nothing.
  */
 
 interface SchemaObject {
@@ -214,6 +217,14 @@ export interface CoordinatorRecordTeamMemberRemovalResult {
 	removal: CoordinatorTeamMemberRemoval;
 	/** What this removal has ended so far. Left out when the group's Spaces aren't managed here. */
 	access?: RemovalAccess;
+	/** The invitations that name the person by email. Left out in the same case. */
+	invitations?: RemovalInvitations;
+}
+
+/** What a removal would end. `digest` covers the access, not the invitations. */
+export interface TeamMemberRemovalPreviewed extends RemovalPreview {
+	/** They may expire or arrive after the preview, and that doesn't stop the removal. */
+	readonly invitations: RemovalInvitations;
 }
 
 export interface CoordinatorListTeamMemberRemovalsInput {
@@ -242,7 +253,7 @@ export interface CoordinatorTeamMemberRemovalStore {
 	/** What recording this removal would end. Null when the group's Spaces aren't managed here. */
 	previewTeamMemberRemoval(
 		input: CoordinatorRecordTeamMemberRemovalInput,
-	): Promise<RemovalPreview | null>;
+	): Promise<TeamMemberRemovalPreviewed | null>;
 	/** Removals of one group, oldest first. Reads only. */
 	listTeamMemberRemovals(
 		input: CoordinatorListTeamMemberRemovalsInput,
@@ -390,7 +401,10 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 	constructor(
 		private readonly backend: DeviceRemovalBackend,
 		private readonly clock: () => number = Date.now,
-		private readonly storage: StorageLayoutOptions = {},
+		private readonly storage: StorageLayoutOptions & {
+			/** Imports this module's schema, so the store passes it in. */
+			readonly invitations?: RemovalInvitationOperations;
+		} = {},
 	) {}
 
 	private async storagePresent(): Promise<boolean> {
@@ -431,12 +445,17 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		if (group?.present !== 1) throw new Error("group_not_found");
 	}
 
-	/** Records the removal, and ends the access that goes with it, in one batch. */
+	/**
+	 * Records the removal, ends the access that goes with it and cancels the person's invitations,
+	 * in one batch. A removal must not fail because of invitations, so a batch that failed with them
+	 * runs once more without them.
+	 */
 	private async recordAndEndAccess(
 		input: ReturnType<typeof captureRecord>,
 		record: RemovalStatement[],
 		now: string,
 		layout: string | undefined,
+		{ cancelInvitations = true } = {},
 	): Promise<CoordinatorRecordTeamMemberRemovalResult> {
 		const { managesSpaces, guard } = await this.groupAccess(input.groupId, layout);
 		const { digest } = input;
@@ -457,11 +476,27 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 				? []
 				: [await reviewedEffectsGuard(this.backend, input, { digest, unverified })];
 		const guards = [{ ...guard, read: true as const }, ...reviewed];
-		const results = await this.backend.batch([...guards, ...record, ...(ending?.statements ?? [])]);
-		const written = results.slice(guards.length);
-		const recorded = decodeRecord(written.slice(0, record.length));
-		const access = ending?.decode(written.slice(record.length));
-		return access ? { ...recorded, access } : recorded;
+		const cancelling =
+			ending && cancelInvitations
+				? await this.storage.invitations?.cancelling(input, now)
+				: undefined;
+		const invited = cancelling?.statements ?? [];
+		const writes = [...guards, ...record, ...invited, ...(ending?.statements ?? [])];
+		const results = await this.backend.batch(writes).catch((error: unknown) => {
+			if (!cancelling || isRemovalChanged(error)) throw error;
+			return null;
+		});
+		if (!results)
+			return this.recordAndEndAccess(input, record, now, layout, { cancelInvitations: false });
+		const written = results.slice(guards.length + record.length);
+		const recorded = decodeRecord(results.slice(guards.length, guards.length + record.length));
+		const access = ending?.decode(written.slice(invited.length));
+		if (!access) return recorded;
+		return {
+			...recorded,
+			access,
+			invitations: cancelling?.decode(written) ?? INVITATIONS_NOT_CHECKED,
+		};
 	}
 
 	/**
@@ -499,13 +534,17 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 
 	async previewTeamMemberRemoval(
 		raw: CoordinatorRecordTeamMemberRemovalInput,
-	): Promise<RemovalPreview | null> {
+	): Promise<TeamMemberRemovalPreviewed | null> {
 		const input = captureRecord(raw);
 		return this.withStorage(async () => {
 			await this.requireGroup(input.groupId);
 			const layout = await this.audienceLayout();
 			const { managesSpaces } = await this.groupAccess(input.groupId, layout);
-			return managesSpaces ? previewRemovalAccess(this.backend, input) : null;
+			const previewed = managesSpaces ? await previewRemovalAccess(this.backend, input) : null;
+			if (!previewed) return null;
+			const now = new Date(this.clock()).toISOString();
+			const invitations = await this.storage.invitations?.preview(input, now);
+			return { ...previewed, invitations: invitations ?? INVITATIONS_NOT_CHECKED };
 		});
 	}
 

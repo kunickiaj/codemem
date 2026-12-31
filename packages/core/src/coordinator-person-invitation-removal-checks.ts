@@ -142,10 +142,18 @@ const NEVER_REMOVED = `NOT EXISTS (SELECT 1 FROM main.coordinator_team_member_re
  WHERE m.group_id = ${value("group_id")} AND m.team_id = ${value("destination_id")}
   AND m.identity_id = ${value("claim_identity_id")})`;
 
-/** A removal from any Team of the group, after the invitation's place in the history. */
-const NO_TEAM_REMOVAL_SINCE = `NOT EXISTS (SELECT 1 FROM main.coordinator_team_membership_events v
- WHERE v.group_id = ${value("group_id")} AND v.seq > ${value("issued_after_removal_seq")}
-  AND v.kind = 'removed'
+/**
+ * A removal from any Team of the group, after the invitation's place in the history. Removing a
+ * person cancels what this refuses, so both use it. The caller adds whose removal it is.
+ */
+export const TEAM_REMOVAL_AFTER = ({ groupId, seq }: { groupId: string; seq: string }) =>
+	`SELECT 1 FROM main.coordinator_team_membership_events v
+ WHERE v.group_id = ${groupId} AND v.seq > ${seq} AND v.kind = 'removed'`;
+
+const NO_TEAM_REMOVAL_SINCE = `NOT EXISTS (${TEAM_REMOVAL_AFTER({
+	groupId: value("group_id"),
+	seq: value("issued_after_removal_seq"),
+})}
   AND (v.identity_id = ${value("claim_identity_id")} OR trim(v.identity_id) = ''))`;
 
 const CLAIMANT = value("claim_identity_id");

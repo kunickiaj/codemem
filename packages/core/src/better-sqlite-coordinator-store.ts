@@ -521,6 +521,7 @@ import {
 	TEAM_GROUP_BINDING_STORAGE_PRESENT_SQL,
 	TeamGroupBindingOperations,
 } from "./coordinator-team-group-bindings.js";
+import { removalInvitationOperations } from "./coordinator-team-member-removal-invitations.js";
 import {
 	type CoordinatorListTeamMemberRemovalsInput,
 	type CoordinatorRecordTeamMemberRemovalInput,
@@ -1759,6 +1760,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend, { checkTemp: true });
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock, {
 			checkTemp: true,
+			invitations: removalInvitationOperations(ledgerBackend, { checkTemp: true }),
 		});
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
