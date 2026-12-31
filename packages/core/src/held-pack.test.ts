@@ -3,8 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { withheldSessionsSql } from "./filters.js";
 import { holdPack } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
+import { assemblePackArtifacts } from "./pack.js";
+import { sharingReads } from "./shared-reads.js";
 import {
 	type DeniableStore,
 	onPrepare,
@@ -129,4 +132,45 @@ it("closes the store when the last read fails", async () => {
 	expect(store.db.open).toBe(false);
 	// The cleanup closes it again, which returns the same promise.
 	fixture = { ...fixture, store: { closeAsync: async () => undefined } as never };
+});
+
+it("looks the withheld sessions up once, with the same memories as separate lookups", () => {
+	const { store, spaces, deny } = fixture;
+	deny();
+	store.db.prepare("UPDATE sessions SET project = 'atlas'").run();
+	store.db.prepare("UPDATE memory_items SET project = 'atlas'").run();
+	const assemble = () =>
+		assemblePackArtifacts(store, {
+			context: spaces.query,
+			limit: 10,
+			tokenBudget: 2000,
+			filters: { project: "atlas" },
+			semanticResults: [],
+			compact: undefined,
+			compactDetailCount: undefined,
+			compressionMode: "balanced",
+			automaticContext: undefined,
+		});
+	const separate = store.db.transaction(assemble)();
+	const prepare = vi.spyOn(store.db, "prepare");
+	const { artifacts } = holdPack(store, assemble);
+	const lookups = prepare.mock.calls.filter(([sql]) => sql.includes("DISTINCT session_id"));
+	const embedded = prepare.mock.calls.filter(
+		([sql]) => sql.includes("sessions.id IN") && sql.includes("other_spaces"),
+	);
+
+	expect(lookups).toHaveLength(1);
+	expect(embedded).toHaveLength(0);
+	expect(artifacts.response.item_ids).toContain(spaces.authorizedId);
+	expect(artifacts.response).toEqual(separate.response);
+});
+
+it("doesn't keep the withheld sessions for the next pack", () => {
+	const { store, spaces, deny } = fixture;
+	const withheld = () =>
+		sharingReads(store.db, () => withheldSessionsSql(store.ownershipFilterContext())?.params);
+	expect(() => withheld()).toThrow("shared_reads_transaction_required");
+	expect(store.db.transaction(withheld)()).toBeUndefined();
+	deny();
+	expect(store.db.transaction(withheld)()).toEqual([JSON.stringify([spaces.sessionId])]);
 });

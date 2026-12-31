@@ -3,6 +3,7 @@ import { inOneSnapshot } from "./memory-reads.js";
 import type { PackArtifacts } from "./pack.js";
 import { packArtifactMemoryIds, packResponseMemoryIds } from "./pack-memory-ids.js";
 import { ownershipFilterContext, type StoreHandle } from "./search.js";
+import { sharingReads } from "./shared-reads.js";
 import { sourceTokens, stillReadable } from "./source-tokens.js";
 import type { PackResponse } from "./types.js";
 
@@ -12,10 +13,13 @@ export interface HeldPack {
 	sources: readonly string[] | null;
 }
 
-/** Runs `assemble` and makes the tokens in one snapshot, so they stand for the text in the pack. */
+/**
+ * Runs `assemble` and makes the tokens in one snapshot, so they stand for the text in the pack.
+ * `assemble` may only read.
+ */
 export function holdPack(store: StoreHandle, assemble: () => PackArtifacts): HeldPack {
 	return inOneSnapshot(store.db, () => {
-		const artifacts = assemble();
+		const artifacts = sharingReads(store.db, assemble);
 		const ids = packArtifactMemoryIds(withoutRemovedIds(artifacts));
 		const tokens = ids && sourceTokens(readerOf(store), ids, "pack");
 		const complete = tokens?.size === ids?.length;

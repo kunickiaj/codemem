@@ -2,6 +2,7 @@ import type { Database } from "./db.js";
 import {
 	type CheckedReadContext,
 	hasMemoriesInOtherSpaces,
+	readUnreadableSessionIds,
 	shownProjectSql,
 	unreadableMemoriesSql,
 } from "./filters.js";
@@ -25,11 +26,12 @@ export function sessionsWithUnreadableMemories(
 ): Set<number> {
 	const unreadable = unreadableMemoriesSql(context, "session_id");
 	if (!unreadable) throw new Error("The context doesn't check Spaces");
-	const inSessions = sessionIds ? "WHERE session_id IN (SELECT value FROM json_each(?))" : "";
+	if (!sessionIds) return new Set(readUnreadableSessionIds(db, unreadable));
 	const rows = db
-		.prepare(`SELECT DISTINCT session_id FROM (${unreadable.sql}) ${inSessions}`)
+		.prepare(`SELECT DISTINCT session_id FROM (${unreadable.sql})
+			WHERE session_id IN (SELECT value FROM json_each(?))`)
 		.pluck()
-		.all(...unreadable.params, ...(sessionIds ? [JSON.stringify(sessionIds)] : [])) as number[];
+		.all(...unreadable.params, JSON.stringify(sessionIds)) as number[];
 	return new Set(rows);
 }
 

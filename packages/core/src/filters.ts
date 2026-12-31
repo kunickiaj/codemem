@@ -19,6 +19,7 @@ import {
 	MAX_SCOPE_IN_PARAMS,
 } from "./scope-resolution.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
+import { isSharingReads, sharedRead } from "./shared-reads.js";
 import type { MemoryFilters } from "./types.js";
 
 export interface OwnershipFilterContext {
@@ -203,9 +204,7 @@ function localCreationSourcesForFilter(
 	// Check visibility once per scope in the covering index. Keep the scope scan and
 	// evidence probe in one statement so neither can outlive its read snapshot.
 	// CROSS JOIN keeps SQLite from starting with every creation binding.
-	const candidate = compiledRead(
-		db,
-		`WITH outside_scopes AS MATERIALIZED (
+	const sql = `WITH outside_scopes AS MATERIALIZED (
 			SELECT scope_id FROM memory_items WHERE import_key IS NOT NULL
 			GROUP BY scope_id
 			HAVING NOT EXISTS (
@@ -216,8 +215,11 @@ function localCreationSourcesForFilter(
 		CROSS JOIN memory_items ON memory_items.scope_id IS outside_scopes.scope_id
 		CROSS JOIN memory_source_bindings msb ON memory_items.import_key = msb.entity_id
 		WHERE memory_items.import_key IS NOT NULL AND msb.evidence = 'local_creation'
-			AND ${creationClause} LIMIT 1`,
-	).get(JSON.stringify(visibleScopeIds));
+			AND ${creationClause} LIMIT 1`;
+	const visible = JSON.stringify(visibleScopeIds);
+	const candidate = sharedRead(db, { sql, params: [visible] }, () =>
+		compiledRead(db, sql).get(visible),
+	);
 	return candidate ? localCreationSourceIds(db, context.deviceId.trim(), context) : [];
 }
 
@@ -468,6 +470,32 @@ export function unreadableMemoriesSql(
 	};
 }
 
+/** The sessions that SQL from `unreadableMemoriesSql` lists, each one once. */
+export function readUnreadableSessionIds(
+	db: Database,
+	{ sql, params }: { sql: string; params: unknown[] },
+): readonly number[] {
+	return sharedRead(
+		db,
+		{ sql, params },
+		() =>
+			db
+				.prepare(`SELECT DISTINCT session_id FROM (${sql})`)
+				.pluck()
+				.all(...params) as number[],
+	);
+}
+
+/** The withheld sessions while reads are shared, because every query of a pack asks for them. */
+function sharedWithheldSessionIds(
+	ownership: OwnershipFilterContext | undefined,
+): readonly number[] | undefined {
+	const db = ownership?.scopeVisibilityDb;
+	if (!db || !isSharingReads(db)) return undefined;
+	const unreadable = unreadableMemoriesSql(ownership, "session_id");
+	return unreadable ? readUnreadableSessionIds(db, unreadable) : undefined;
+}
+
 /**
  * SQL that lists the withheld sessions, see `sessionsWithUnreadableMemories`. Null when there are
  * none or the context doesn't check Spaces.
@@ -475,7 +503,7 @@ export function unreadableMemoriesSql(
 export function withheldSessionsSql(
 	ownership: OwnershipFilterContext | undefined,
 ): { sql: string; params: unknown[] } | null {
-	const found = ownership?.withheldSessionIds;
+	const found = ownership?.withheldSessionIds ?? sharedWithheldSessionIds(ownership);
 	if (!found) return unreadableMemoriesSql(ownership, "session_id");
 	if (found.length === 0) return null;
 	return { sql: "SELECT value FROM json_each(?)", params: [JSON.stringify(found)] };
