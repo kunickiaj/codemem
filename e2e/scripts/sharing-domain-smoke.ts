@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
 	applyReplicationOps,
@@ -20,7 +20,10 @@ import {
 	toJson,
 } from "../../packages/core/src/index.ts";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "../../packages/core/src/memory-author-switch.ts";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "../../packages/core/src/project-space-filing.ts";
+import { confirmTestProjectSpaces } from "../../packages/core/src/project-space-test-fixtures.ts";
 import { refreshTestScopeRows } from "../../packages/core/src/scope-membership-cache-test-fixtures.ts";
+import { authorityId } from "../../packages/core/src/signed-coordinator-get.ts";
 import { generateKeypair } from "../../packages/core/src/sync-identity.ts";
 import {
 	getMemoryForMcp,
@@ -45,6 +48,16 @@ const OSS_SCOPE = "oss-codemem";
 const LEGACY_SCOPE = "legacy-shared-review";
 /** Local notes: never sync, and stay visible here without coordinator proof or a matching key. */
 const LOCAL_SCOPE = "local-notes";
+
+/** Nothing answers there. The script confirms what this coordinator would say itself. */
+const COORDINATOR_URL = "https://local-e2e-coordinator.invalid";
+const COORDINATOR_ID = authorityId(COORDINATOR_URL);
+/** Each group's Project records: the Space that each Project is shared in. */
+const PROJECT_RECORDS: Record<string, Record<string, string>> = {
+	"personal-adam": { "personal/finance": PERSONAL_SCOPE },
+	"acme-eng": { "work/acme-api": ACME_SCOPE },
+	"oss-codemem": { "oss/codemem": OSS_SCOPE },
+};
 
 const QUERY_TOKEN = "smokeboundary";
 const NOW = "2026-05-06T18:00:00.000Z";
@@ -144,6 +157,40 @@ function prepareViewerStatic(dbPath: string): void {
 	mkdirSync(staticDir, { recursive: true });
 	writeFileSync(`${staticDir}/index.html`, "<!doctype html><title>codemem e2e</title>");
 	process.env.CODEMEM_VIEWER_STATIC_DIR = staticDir;
+}
+
+/** Points this process at its own settings file, which names no coordinator yet. */
+function useOwnSettings(dbPath: string): string {
+	const path = join(dirname(dbPath), "sharing-domain-settings.json");
+	writeFileSync(path, "{}");
+	process.env.CODEMEM_CONFIG = path;
+	// These would name a coordinator whatever the file says.
+	delete process.env.CODEMEM_SYNC_COORDINATOR_URL;
+	delete process.env.CODEMEM_SYNC_COORDINATOR_GROUP;
+	delete process.env.CODEMEM_SYNC_COORDINATOR_GROUPS;
+	return path;
+}
+
+/** Joins the coordinator as a device does: its settings name it, and its records are confirmed. */
+async function joinCoordinator(store: MemoryStore, settingsPath: string): Promise<void> {
+	const settings = {
+		sync_coordinator_url: COORDINATOR_URL,
+		sync_coordinator_groups: Object.keys(PROJECT_RECORDS),
+	};
+	writeFileSync(settingsPath, JSON.stringify(settings));
+	for (const [groupId, records] of Object.entries(PROJECT_RECORDS))
+		await confirmTestProjectSpaces(store.db, { coordinatorUrl: COORDINATOR_URL, groupId, records });
+}
+
+/** Runs `check` while the settings name no coordinator, and puts them back afterwards. */
+async function withoutCoordinator(settingsPath: string, check: () => unknown): Promise<void> {
+	const settings = readFileSync(settingsPath, "utf8");
+	writeFileSync(settingsPath, "{}");
+	try {
+		await check();
+	} finally {
+		writeFileSync(settingsPath, settings);
+	}
 }
 
 async function withStore<T>(
@@ -300,7 +347,7 @@ function upsertPeer(
 			input.actorId ?? null,
 			NOW,
 			NOW,
-			"local-e2e-coordinator",
+			COORDINATOR_ID,
 			discoveredGroupId,
 		);
 }
@@ -339,7 +386,7 @@ function seedTopology(store: MemoryStore): void {
 		kind: "personal",
 		// The coordinator grants a personal scope to the person's own devices, as in production.
 		authorityType: "coordinator",
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "personal-adam",
 	});
 	upsertScope(store, {
@@ -347,7 +394,7 @@ function seedTopology(store: MemoryStore): void {
 		label: "Acme Work",
 		kind: "team",
 		authorityType: "coordinator",
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "acme-eng",
 	});
 	upsertScope(store, {
@@ -355,7 +402,7 @@ function seedTopology(store: MemoryStore): void {
 		label: "OSS codemem",
 		kind: "team",
 		authorityType: "coordinator",
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "oss-codemem",
 	});
 	upsertScope(store, {
@@ -372,16 +419,16 @@ function seedTopology(store: MemoryStore): void {
 	});
 
 	grantScope(store, PERSONAL_SCOPE, [MIXED_DEVICE, PERSONAL_PEER], {
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "personal-adam",
 	});
 	grantScope(store, LOCAL_SCOPE, [MIXED_DEVICE]);
 	grantScope(store, ACME_SCOPE, [MIXED_DEVICE, WORK_PEER], {
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "acme-eng",
 	});
 	grantScope(store, OSS_SCOPE, [MIXED_DEVICE, OSS_PEER], {
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "oss-codemem",
 	});
 
@@ -438,7 +485,7 @@ function seedTopology(store: MemoryStore): void {
 		discoveredGroupId: "acme-eng",
 	});
 	grantScope(store, OSS_SCOPE, [OSS_EXCLUDED_PEER], {
-		coordinatorId: "local-e2e-coordinator",
+		coordinatorId: COORDINATOR_ID,
 		groupId: "oss-codemem",
 	});
 
@@ -508,6 +555,7 @@ function createMixedMemories(store: MemoryStore): SmokeFixture {
 			project: def.project,
 			user: "e2e",
 			toolVersion: "sharing-domain-smoke",
+			metadata: { [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" },
 		});
 		ids[key] = store.remember(sessionId, "discovery", def.title, def.body, 0.95, ["e2e"], {
 			...def.metadata,
@@ -537,7 +585,21 @@ function opsByImportKey(store: MemoryStore): Map<string, ReplicationOp> {
 	return new Map(ops.map((op) => [op.entity_id, op]));
 }
 
-function assertOutboundSync(store: MemoryStore, fixture: SmokeFixture): void {
+/** What a peer gets of the ops, what waits for it, and why the first op was left out. */
+function offerTo(store: MemoryStore, peerDeviceId: string, ops: ReplicationOp[]) {
+	const waiting: string[] = [];
+	const [sent, , skipped] = filterReplicationOpsForSyncWithStatus(store.db, ops, peerDeviceId, {
+		localDeviceId: MIXED_DEVICE,
+		onProjectMoveHeld: (op) => waiting.push(op.entity_id),
+	});
+	return { sent: sent.map((op) => op.entity_id), waiting, reason: skipped?.reason };
+}
+
+async function assertOutboundSync(
+	store: MemoryStore,
+	fixture: SmokeFixture,
+	settingsPath: string,
+): Promise<void> {
 	const opsByKey = opsByImportKey(store);
 	const personalOp = opsByKey.get(fixture.importKeys.personal);
 	const workOp = opsByKey.get(fixture.importKeys.work);
@@ -547,10 +609,11 @@ function assertOutboundSync(store: MemoryStore, fixture: SmokeFixture): void {
 	const localOp = opsByKey.get(fixture.importKeys.local);
 	const allOps = [personalOp, workOp, ossOp, ...(localOp ? [localOp] : [])];
 
-	const allowedFor = (peerDeviceId: string) =>
-		filterReplicationOpsForSyncWithStatus(store.db, allOps, peerDeviceId, {
-			localDeviceId: MIXED_DEVICE,
-		})[0].map((op) => op.entity_id);
+	const allowedFor = (peerDeviceId: string) => {
+		const { sent, waiting } = offerTo(store, peerDeviceId, allOps);
+		assertSameSet(waiting, [], `${peerDeviceId} waiting ops`);
+		return sent;
+	};
 
 	assertSameSet(
 		allowedFor(PERSONAL_PEER),
@@ -563,6 +626,33 @@ function assertOutboundSync(store: MemoryStore, fixture: SmokeFixture): void {
 	assertSameSet(allowedFor(LEGACY_PEER), [], "legacy peer default outbound ops");
 	assertSameSet(allowedFor(MALICIOUS_PEER), [], "malicious peer outbound ops");
 	assertSameSet(allowedFor(GROUP_ONLY_PEER), [], "coordinator-group-only peer outbound ops");
+
+	// These two ops go to the Space's members above, so what stops them here is the peer itself.
+	for (const [peerDeviceId, op, reason] of [
+		[OSS_EXCLUDED_PEER, ossOp, "project_filter"],
+		[LEGACY_PEER, workOp, "scope_filter"],
+		[MALICIOUS_PEER, workOp, "scope_filter"],
+		[GROUP_ONLY_PEER, workOp, "scope_filter"],
+	] as const) {
+		const offer = offerTo(store, peerDeviceId, [op]);
+		assert(offer.reason === reason, `${peerDeviceId}: expected ${reason}, got ${offer.reason}`);
+	}
+
+	await withoutCoordinator(settingsPath, () => {
+		for (const [peerDeviceId, waits] of [
+			[PERSONAL_PEER, [fixture.importKeys.personal]],
+			[WORK_PEER, [fixture.importKeys.work]],
+			[OSS_PEER, [fixture.importKeys.oss]],
+			[OSS_EXCLUDED_PEER, []],
+			[LEGACY_PEER, []],
+			[MALICIOUS_PEER, []],
+			[GROUP_ONLY_PEER, []],
+		] as Array<[string, string[]]>) {
+			const { sent, waiting } = offerTo(store, peerDeviceId, allOps);
+			assertSameSet(sent, [], `${peerDeviceId} outbound ops without a coordinator`);
+			assertSameSet(waiting, waits, `${peerDeviceId} waiting ops without a coordinator`);
+		}
+	});
 
 	const snapshot = loadMemorySnapshotPageForPeer(store.db, {
 		peerDeviceId: WORK_PEER,
@@ -956,7 +1046,7 @@ async function assertHostilePeerFixtures(fixture: SmokeFixture): Promise<void> {
 
 		grantScope(store, ACME_SCOPE, [MALICIOUS_PEER], {
 			status: "revoked",
-			coordinatorId: "local-e2e-coordinator",
+			coordinatorId: COORDINATOR_ID,
 			groupId: "acme-eng",
 		});
 		assertHostileRejection(
@@ -978,20 +1068,14 @@ async function assertHostilePeerFixtures(fixture: SmokeFixture): Promise<void> {
 			"stale snapshot replay should require reset with boundary_mismatch",
 		);
 
-		revokeScope(store, ACME_SCOPE, WORK_PEER);
 		const workOp = opsByImportKey(store).get(fixture.importKeys.work);
-		assert(workOp, "missing work op after revocation");
-		const [allowedAfterRevoke] = filterReplicationOpsForSyncWithStatus(
-			store.db,
-			[workOp],
-			WORK_PEER,
-			{ localDeviceId: MIXED_DEVICE },
-		);
-		assertSameSet(
-			allowedAfterRevoke.map((op) => op.entity_id),
-			[],
-			"work peer ops after revocation",
-		);
+		assert(workOp, "missing work op before revocation");
+		const beforeRevoke = offerTo(store, WORK_PEER, [workOp]);
+		assertSameSet(beforeRevoke.sent, [workOp.entity_id], "work peer ops before revocation");
+		revokeScope(store, ACME_SCOPE, WORK_PEER);
+		const afterRevoke = offerTo(store, WORK_PEER, [workOp]);
+		assertSameSet(afterRevoke.sent, [], "work peer ops after revocation");
+		assertSameSet(afterRevoke.waiting, [], "work peer waiting ops after revocation");
 
 		const reasons = listInboundScopeRejections(store.db, { limit: 50 }).map((row) => row.reason);
 		for (const reason of ["sender_not_member", "scope_mismatch", "stale_epoch"] as const) {
@@ -1000,22 +1084,29 @@ async function assertHostilePeerFixtures(fixture: SmokeFixture): Promise<void> {
 	});
 }
 
+const OUTSIDE_WRITE_TITLE = "unauthorized OSS write from work peer";
+
+function rememberOutsideSpace(store: MemoryStore): void {
+	rememberMemoryForMcp(
+		store,
+		{
+			kind: "decision",
+			title: OUTSIDE_WRITE_TITLE,
+			body: "must not reach the OSS Space",
+			confidence: 0.7,
+			project: "oss/codemem",
+		},
+		{ cwd: "/workspace/oss/codemem", user: "e2e" },
+	);
+}
+
+/** Without a coordinator the mapping names the Space, so a write there fails. */
 async function assertMcpWriteGuard(fixture: SmokeFixture): Promise<void> {
 	await withStore(fixture.dbPath, WORK_PEER, async (store) => {
 		const before = memoryRowCount(store);
 		const failedWithUnauthorizedScope = (() => {
 			try {
-				rememberMemoryForMcp(
-					store,
-					{
-						kind: "decision",
-						title: "unauthorized OSS write from work peer",
-						body: "should roll back",
-						confidence: 0.7,
-						project: "oss/codemem",
-					},
-					{ cwd: "/workspace/oss/codemem", user: "e2e" },
-				);
+				rememberOutsideSpace(store);
 				return false;
 			} catch (error) {
 				return error instanceof Error && error.message.includes("unauthorized_scope");
@@ -1026,6 +1117,18 @@ async function assertMcpWriteGuard(fixture: SmokeFixture): Promise<void> {
 			"work peer MCP remember into OSS scope should fail with unauthorized_scope",
 		);
 		assert(memoryRowCount(store) === before, "unauthorized MCP remember changed memory row count");
+	});
+}
+
+/** With a coordinator, a memory for a Space this device isn't in is kept on the device. */
+async function assertOutsideWriteStaysLocal(fixture: SmokeFixture): Promise<void> {
+	await withStore(fixture.dbPath, WORK_PEER, (store) => {
+		rememberOutsideSpace(store);
+		const scopeId = store.db
+			.prepare("SELECT scope_id FROM memory_items WHERE title = ?")
+			.pluck()
+			.get(OUTSIDE_WRITE_TITLE);
+		assert(scopeId === DEFAULT_SYNC_SCOPE_ID, `outside write was filed in ${scopeId}`);
 	});
 }
 
@@ -1048,7 +1151,7 @@ async function assertWrongSigningKeyDenied(fixture: SmokeFixture): Promise<void>
 	);
 }
 
-async function prepareFixture(dbPath: string): Promise<SmokeFixture> {
+async function prepareFixture(dbPath: string, settingsPath: string): Promise<SmokeFixture> {
 	return withStore(dbPath, MIXED_DEVICE, async (store) => {
 		seedTopology(store);
 		const nextFixture = createMixedMemories(store);
@@ -1061,7 +1164,9 @@ async function prepareFixture(dbPath: string): Promise<SmokeFixture> {
 		assert(scopes.work === ACME_SCOPE, `work memory scope mismatch: ${scopes.work}`);
 		assert(scopes.oss === OSS_SCOPE, `OSS memory scope mismatch: ${scopes.oss}`);
 		assert(scopes.local === LOCAL_SCOPE, `local memory scope mismatch: ${scopes.local}`);
-		assertOutboundSync(store, nextFixture);
+		// The mappings file these memories. With a coordinator, only its records would.
+		await joinCoordinator(store, settingsPath);
+		await assertOutboundSync(store, nextFixture, settingsPath);
 		// Raw coordinator membership rows alone must not grant read access; local notes need none.
 		const unproven = visibleTitles(store);
 		assertSameSet(unproven, [nextFixture.titles.local], "unproven coordinator memberships");
@@ -1082,8 +1187,9 @@ async function main(): Promise<void> {
 	rmSync(dbPath, { force: true });
 	mkdirSync(dirname(dbPath), { recursive: true });
 	prepareSigningKeys(dbPath);
+	const settingsPath = useOwnSettings(dbPath);
 	initDatabase(dbPath);
-	const fixture = await prepareFixture(dbPath);
+	const fixture = await prepareFixture(dbPath, settingsPath);
 
 	await assertViewerSyncState(fixture, false);
 	await assertStoreSurfaces(fixture, MIXED_DEVICE, allExpectedTitles(fixture.titles));
@@ -1094,10 +1200,11 @@ async function main(): Promise<void> {
 	await assertStoreSurfaces(fixture, MALICIOUS_PEER, []);
 	await assertStoreSurfaces(fixture, GROUP_ONLY_PEER, []);
 	await assertWrongSigningKeyDenied(fixture);
-	await assertMcpWriteGuard(fixture);
+	await withoutCoordinator(settingsPath, () => assertMcpWriteGuard(fixture));
 	await assertHostilePeerFixtures(fixture);
 	await assertStoreSurfaces(fixture, WORK_PEER, []);
 	await assertViewerSyncState(fixture, true);
+	await assertOutsideWriteStaysLocal(fixture);
 
 	console.log(
 		JSON.stringify(
