@@ -89,6 +89,7 @@ export {
 	type RelayWebSocketRuntimeHandle,
 	type RelayWebSocketRuntimeOptions,
 } from "../relay-websocket-runtime.js";
+export { noteCurrentPeerVersion, noteOlderPeerVersion } from "../sync-outdated-peers.js";
 export type {
 	SyncPeerReachabilityResolver,
 	SyncReachabilityOptions,

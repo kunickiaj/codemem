@@ -40,6 +40,7 @@ import {
 	type CoordinatorAuthSessionSignOutResult,
 	type CoordinatorAuthSessionStore,
 } from "./coordinator-auth-session-contract.js";
+import { isOrdinaryAttemptId } from "./coordinator-invitation-link-attempt-id.js";
 
 export * from "./coordinator-auth-session-contract.js";
 
@@ -423,7 +424,7 @@ export class AuthSessionOperations
 	): Promise<CoordinatorAuthLinkSessionPreserveResult> {
 		const c = captureBrowserConfig(config);
 		const i = captureIssue(input, ["attemptId", "binderHash"]);
-		if (!c || !i || !isAuthControllerId(i.attemptId) || !isHash(i.binderHash))
+		if (!c || !i || !isOrdinaryAttemptId(i.attemptId) || !isHash(i.binderHash))
 			return rejected("invalid_input");
 		if (!c.enabled) return rejected("auth_config_changed");
 		const now = sessionNow(this.clock);
@@ -483,7 +484,7 @@ export class AuthSessionOperations
 	): Promise<CoordinatorAuthSessionIssueResult> {
 		const c = captureBrowserConfig(config);
 		const i = captureIssue(input, ["attemptId", "binderHash"]);
-		if (!c || !i || !isAuthControllerId(i.attemptId) || !isHash(i.binderHash))
+		if (!c || !i || !isOrdinaryAttemptId(i.attemptId) || !isHash(i.binderHash))
 			return rejected("invalid_input");
 		if (!c.enabled) return rejected("auth_config_changed");
 		const now = sessionNow(this.clock);

@@ -488,7 +488,7 @@ describe("upgrading a store", () => {
 		const before = [clean, visited, changed].map(row);
 
 		expect(applySchemaMigrations(fixture.store.db, stepsForOpenStore)).toEqual([
-			35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+			35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
 		]);
 		expect(applySchemaMigrations(fixture.store.db)).toEqual([]);
 
@@ -612,16 +612,16 @@ describe("a process of an earlier release that has the store open", () => {
 	});
 });
 
-it("doesn't mark the creator's copy for one merged into another Space", async () => {
+it("marks the creator's copy that a merged snapshot takes to another Space", async () => {
 	await enrollWithPeer();
 	const id = remember();
 	const op = snapshotItem(peerOp(id, { scope_id: OTHER_SPACE }));
 	const payload = { ...JSON.parse(op.payload_json), scope_id: OTHER_SPACE };
 	const item = { ...op, payload_json: JSON.stringify(payload) };
 
-	expect(receiveSnapshot(mergeBootstrapSnapshot, [item], OTHER_SPACE).applied).toBe(1);
+	receiveSnapshot(mergeBootstrapSnapshot, [item], OTHER_SPACE);
 
 	expect(factRows("memory_foreign_revisions")).toHaveLength(1);
-	expect(marks()).toEqual([]);
-	expect(canShare(id)).toBe(true);
+	expect(marks()).toHaveLength(1);
+	expect(canShare(id)).toBe(false);
 });

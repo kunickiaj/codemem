@@ -581,35 +581,37 @@ it("leaves a memory created here in its session when another device sends a newe
 	expect(session.all()).toEqual([{ id: authoredId, rev: 3, cwd: "/fixture" }]);
 });
 
-describe("what a snapshot still adds beside a copy that this device changed", () => {
+describe("a snapshot after this device changed its copy", () => {
 	const added = { rev: 1, active: 1, visibility: "shared", body_text: SHARED_TEXT };
 
-	it.each(["private", "moved"])("a later version than the %s copy", (state) => {
+	it.each(["private", "moved"])("replaces the %s copy with a later version", (state) => {
 		const { author, second, copyId } = devices;
 		if (state === "private") second.updateMemoryVisibility(copyId, "private");
 		else second.reassignMemoryScope(copyId, OTHER_SPACE);
 		const [mine] = rows(second);
 
 		const later = atClock(9, LATER, author.deviceId);
-		expect(mergeSnapshot(author, second, later)).toMatchObject({ applied: 1, deleted: 0 });
+		mergeSnapshot(author, second, later);
 
-		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 9 })]);
+		expect(rows(second)).toEqual([expect.objectContaining({ ...added, id: mine?.id, rev: 9 })]);
 	});
 
-	it("a version for a shared copy that is already beside the private one", () => {
+	it("lists a version that could be for one of two copies", () => {
 		const { author, second, copyId } = devices;
 		second.updateMemoryVisibility(copyId, "private");
 		second.db.prepare("UPDATE memory_items SET rev = 5").run();
 		addSibling(second, { rev: 1, visibility: "shared" });
-		const [mine] = rows(second);
+		const before = rows(second);
 
 		const between = atClock(3, LATER, author.deviceId);
-		expect(mergeSnapshot(author, second, between)).toMatchObject({ applied: 1, deleted: 0 });
+		expect(mergeSnapshot(author, second, between)).toMatchObject({ applied: 0, deleted: 0 });
 
-		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 3 })]);
+		expect(rows(second)).toEqual(before);
+		const listed = second.db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+		expect(listed).toEqual(["two_copies"]);
 	});
 
-	it("a version that takes the place of the shared copy when the Space is replaced", () => {
+	it("gives the shared copy a version older than the private one when it replaces the Space", () => {
 		const { author, second, copyId } = devices;
 		second.updateMemoryVisibility(copyId, "private");
 		second.db.prepare("UPDATE memory_items SET rev = 5").run();
@@ -622,7 +624,7 @@ describe("what a snapshot still adds beside a copy that this device changed", ()
 		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 3 })]);
 	});
 
-	it("another device's deletion that is older than the private copy", () => {
+	it("adds another device's deletion that is older than the private copy", () => {
 		const { author, authoredId, second, copyId } = devices;
 		second.forget(copyId);
 		author.updateMemoryVisibility(authoredId, "private");
@@ -637,25 +639,25 @@ describe("what a snapshot still adds beside a copy that this device changed", ()
 		expect(rows(author)).toEqual([mine, expect.objectContaining(deletion)]);
 	});
 
-	/** The copy in another Space has a newer version, but no move by this device put it there. */
+	/** The copy in another Space has a newer version, though no move by this device put it there. */
 	it.each<[string, string]>([
 		["was never moved", "json_remove(metadata_json, '$.last_scope_reassignment')"],
 		[
 			"was last changed by another device",
 			"json_set(metadata_json, '$.clock_device_id', 'device-newcomer')",
 		],
-	])("the version for this Space when the copy elsewhere %s", (_name, metadata) => {
+	])("adds no older version when the copy elsewhere %s", (_name, metadata) => {
 		const { author, second, copyId } = devices;
 		second.reassignMemoryScope(copyId, OTHER_SPACE);
 		second.db.prepare(`UPDATE memory_items SET metadata_json = ${metadata}`).run();
 		const [elsewhere] = rows(second);
 
-		expect(mergeSnapshot(author, second)).toMatchObject({ applied: 1, deleted: 0 });
+		expect(mergeSnapshot(author, second)).toMatchObject({ applied: 0, deleted: 0 });
 
-		expect(rows(second)).toEqual([elsewhere, expect.objectContaining(added)]);
+		expect(rows(second)).toEqual([elsewhere]);
 	});
 
-	it("another memory", () => {
+	it("adds another memory", () => {
 		const { author, second, copyId } = devices;
 		second.updateMemoryVisibility(copyId, "private");
 		const [mine] = rows(second);

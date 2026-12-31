@@ -744,7 +744,7 @@ it.each([
 
 it.each([
 	["ops", 3, 2],
-	["ops", 5, 2],
+	["ops", 5, 1],
 	["snapshot merge", 3, 2],
 	["snapshot merge", 5, 1],
 ] as const)(
@@ -1240,6 +1240,38 @@ it("refuses a move of a local-only copy, also when another device has used the c
 	expect(arrive()).toEqual(refused);
 	expect(scopeOf(id)).toBe(source);
 });
+
+it.each(["ops", "snapshot merge"])(
+	"removes the moved copies with a deletion, except one that is local only (%s)",
+	async (path) => {
+		await announce();
+		const [kept, moved] = [source, boundary].map((scope) =>
+			memory({ id: "received-copy", scope, origin: peer }),
+		);
+		db()
+			.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+				VALUES ('received-copy', ?, 'local_creation', ?)`)
+			.run(peer, now);
+		db()
+			.prepare("UPDATE replication_scopes SET authority_type = 'local' WHERE scope_id = ?")
+			.run(source);
+		const said = { origin_device_id: peer, visibility: "shared", inactive_kind: "deleted" };
+		const payload_json = JSON.stringify(said);
+		const clock = { clock_rev: 3, clock_updated_at: now, clock_device_id: peer };
+		const item = { entity_id: "received-copy", op_type: "delete" as const, payload_json, ...clock };
+		if (path === "ops") {
+			const envelope = { op_id: "deleted", entity_type: "memory_item", device_id: peer };
+			const op = { ...item, ...envelope, created_at: now, scope_id: boundary };
+			applyReplicationOps(db(), [op], self, undefined, asPeer());
+		} else {
+			const reset = { ...getSyncResetState(db(), boundary), scope_id: boundary };
+			const required = { reset_required: true, reason: "generation_mismatch" } as const;
+			mergeBootstrapSnapshot(db(), peer, [item], { ...reset, ...required });
+		}
+		const live = db().prepare("SELECT id FROM memory_items WHERE active = 1").pluck().all();
+		expect({ live, moved: live.includes(moved) }).toEqual({ live: [kept], moved: false });
+	},
+);
 
 it("applies the creator's boundary op beside a same-key row in a local-only scope", async () => {
 	await announce();

@@ -11,7 +11,7 @@ import {
 	type RequestJsonExecutor,
 } from "./sync-http-client.js";
 import { writeWithoutWaiting } from "./sync-locked-store.js";
-import { isOutdatedPeerError } from "./sync-outdated-peers.js";
+import { isOutdatedPeerError, noteCurrentPeerVersion } from "./sync-outdated-peers.js";
 import {
 	type SyncPassOptions,
 	type SyncResult,
@@ -385,6 +385,7 @@ function recordRelayOutcome(db: Database, peerDeviceId: string, result: SyncScop
 			`UPDATE sync_peers SET last_sync_at = ?, last_seen_at = ?, last_error = NULL,
 			relay_retry_after = NULL, relay_rejections = 0 WHERE peer_device_id = ?`,
 		).run(now, now, peerDeviceId);
+		noteCurrentPeerVersion(db, peerDeviceId);
 		return;
 	}
 	if (result.relayFailureReason !== "relay_rejected") return;

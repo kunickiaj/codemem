@@ -2013,19 +2013,20 @@ Sync between devices that you paired without a coordinator is not affected.
   - Changes in Spaces that you can't see now are one number, without devices, names or times.
     No device is shown as incomplete because of them, but `codemem status` and `sync doctor`
     still report sync as incomplete.
-  - The list starts when you upgrade. A skipped move, a change that couldn't be read, one that
-    arrived without a title or text and one that failed the check leave the list once the same
-    device brings the memory into that Space, at that version or a later one. A change to a memory
-    also leaves the list once a deletion by the memory's author was applied, unless the change
-    couldn't be read or failed the check. Other changes stay listed even if a later one succeeds.
+  - The list starts when you upgrade. A version of a memory that wasn't applied leaves the list
+    once the same device brings the memory into that Space, at that version or a later one. It also
+    leaves the list once a deletion by the memory's author was applied, unless the version couldn't
+    be read or failed the check. Other entries, such as a move out of a Space, stay listed even if a
+    later change succeeds.
   - A memory that failed the check has one open entry in a Space for each device that sent it and
     each device that wrote a version of it, at the latest version. An entry also ends when another
     device brings that version, or a later one by the same writer, into that Space. There can be more
     than one entry when a version came with different times, when an earlier release listed it, or
     when you marked an older entry as seen.
 - `codemem sync duplicates` lists the memories this device stores more than once in one scope,
-  with the row ID of each copy. Sync sends, serves and applies none of their copies. Remove all
-  but one copy, and sync uses the one that is left again.
+  with the row ID of each copy. Sync sends and serves none of their copies. A version
+  from another device that is newer than all of them can replace them with one copy. Otherwise remove
+  all but one copy, and sync uses the one that is left again.
 - `codemem sync duplicates --all-spaces` lists the memories you can read here that are stored more
   than once in any Spaces. For each copy it shows the row ID, the title, the Space, whether the copy
   is in use, forgotten, Only me or left behind by a move, and whether this device wrote it. Compare

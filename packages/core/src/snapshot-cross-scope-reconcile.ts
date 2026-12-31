@@ -36,6 +36,8 @@ export type CrossScopeDecision =
 	| { kind: "replace"; memoryIds: number[]; originDeviceId: string | null };
 
 export interface CrossScopeSnapshotContext {
+	/** Whether a record links the item's Space with one where this device has a row of the memory. */
+	links(item: SyncMemorySnapshotItem, itemScopeId: string): boolean;
 	decide(item: SyncMemorySnapshotItem, itemScopeId: string): CrossScopeDecision;
 	omittedOrigin(item: SyncMemorySnapshotItem, itemScopeId: string): SnapshotMoveOrigin;
 }
@@ -60,6 +62,7 @@ interface Party {
 const APPLY: CrossScopeDecision = { kind: "apply" };
 const UNKNOWN_ORIGIN: SnapshotMoveOrigin = { kind: "apply", origin: null };
 const NO_RECORDS: CrossScopeSnapshotContext = {
+	links: () => false,
 	decide: () => APPLY,
 	omittedOrigin: () => UNKNOWN_ORIGIN,
 };
@@ -196,6 +199,19 @@ class RecordedMoves implements CrossScopeSnapshotContext {
 			this.isProvenMember(this.serving, copy.scope_id ?? "");
 		if (trustedSource && itemIsNewer(item, copy)) return "replace";
 		return this.receiverLeftScopeOf(copy) ? "leave" : "hold_back";
+	}
+
+	links({ entity_id }: SyncMemorySnapshotItem, itemScopeId: string): boolean {
+		const spaces = this.db
+			.prepare("SELECT DISTINCT scope_id FROM memory_items WHERE import_key = ? AND scope_id != ?")
+			.pluck()
+			.all(entity_id, itemScopeId) as string[];
+		return this.records.some((record) => {
+			const sources = [record.sourceScopeId, ...record.additionalSourceScopeIds];
+			if (record.boundaryScopeId === itemScopeId)
+				return spaces.some((scopeId) => sources.includes(scopeId));
+			return sources.includes(itemScopeId) && spaces.includes(record.boundaryScopeId);
+		});
 	}
 
 	decide(item: SyncMemorySnapshotItem, itemScopeId: string): CrossScopeDecision {

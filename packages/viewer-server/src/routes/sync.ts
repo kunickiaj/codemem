@@ -3489,8 +3489,9 @@ function checkedCurrentPeerKey(
 /**
  * Why a request is refused even though its signature verifies: it asks for sync
  * data in plaintext, or for the earlier encrypted protocol. Auth applies it after
- * the signature check and before it records any nonce or signature version, so a
- * refusal changes nothing and only the device itself can learn the reason.
+ * the signature check and before it records any nonce or signature version, so
+ * only the device itself can learn the reason. The earlier-protocol refusal then
+ * records the nonce alone, to note the device from a request it hasn't seen.
  */
 type VerifiedRefusal = "transport_downgrade_refused" | "peer_upgrade_required";
 
@@ -3581,12 +3582,13 @@ export function authorizeDirectNoiseUpgrade(
 /**
  * The pinned device that signed an upgrade to the earlier encrypted protocol, or
  * null when nothing proves who sent it. It passes the same checks as a current
- * upgrade, is never admitted, and records nothing.
+ * upgrade and is never admitted. `firstUse` records the nonce, and is false for a
+ * request that was seen before, so a copy of it proves nothing again.
  */
 export function verifiedEarlierDevice(
 	store: MemoryStore,
 	request: { method: string; url: string; header(name: string): string | undefined },
-): string | null {
+): { deviceId: string; firstUse: () => boolean } | null {
 	const auth = authorizeSyncRequest(
 		store,
 		request,
@@ -3594,9 +3596,16 @@ export function verifiedEarlierDevice(
 		REQUIRE_DIRECT_SIGNATURE,
 		"peer_upgrade_required",
 	);
-	if (auth.reason === "peer_upgrade_required") return auth.deviceId;
-	logDirectPeerAuthDiagnostic(auth.reason);
-	return null;
+	if (auth.reason !== "peer_upgrade_required") {
+		logDirectPeerAuthDiagnostic(auth.reason);
+		return null;
+	}
+	const { deviceId } = auth;
+	const nonce = request.header("X-Opencode-Nonce") ?? "";
+	return {
+		deviceId,
+		firstUse: () => !recordSyncAuthNonce(store, deviceId, nonce, new Date().toISOString()),
+	};
 }
 
 function bootstrapPayloadRecord(value: unknown): value is Record<string, unknown> {
@@ -4667,7 +4676,7 @@ function peerUpdateHintFields(store: MemoryStore, peerId: string) {
 
 /** The refusal code names no address, so it is shown with diagnostics hidden. */
 function peerRefusalFields(row: Record<string, unknown>) {
-	if (isOutdatedPeerError(row.latest_attempt_error))
+	if (row.older_version_seen_at || isOutdatedPeerError(row.latest_attempt_error))
 		return { direct_sync_refusal: "peer_outdated", has_error: true };
 	return {
 		direct_sync_refusal: directSyncRefusalCode(row.last_error),
@@ -5561,7 +5570,7 @@ function readViewerBinding(dbPath: string): { host: string; port: number } | nul
 
 const PEERS_QUERY = `
 	SELECT p.peer_device_id, p.name, p.pinned_fingerprint, p.public_key, p.addresses_json,
-	       p.last_seen_at, p.last_sync_at, p.last_error,
+	       p.last_seen_at, p.last_sync_at, p.last_error, p.older_version_seen_at,
 	       ${LATEST_PEER_ATTEMPT_ERROR_SQL} AS latest_attempt_error,
 	       CASE WHEN p.explicit_pairing_fingerprint = p.pinned_fingerprint
 	            THEN p.explicit_pairing_saved_at END AS pairing_saved_at,

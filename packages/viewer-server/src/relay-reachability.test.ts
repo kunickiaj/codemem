@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Database } from "@codemem/core";
+import { noteOlderPeerVersion, outdatedPeers } from "@codemem/core";
 import {
 	approveRelayServiceKey,
 	reconcileRelayServicePin,
@@ -14,7 +15,7 @@ import {
 } from "../../core/src/relay-peer-client-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
-import { createViewerRelayReachability } from "./relay-reachability.js";
+import { createViewerRelayReachability, serveRelayInbound } from "./relay-reachability.js";
 import {
 	CLOSED_LOOPBACK_URL,
 	COORDINATOR,
@@ -168,6 +169,20 @@ async function twoTeams() {
 }
 
 const sourceChecks = (relay: TeamRelay) => relay.checks.length;
+
+it("stops naming a device as outdated once it opens a relay channel", async () => {
+	const f = await passFixture();
+	cleanups.push(() => f.cleanup());
+	const peer = f.remote.localDeviceId;
+	noteOlderPeerVersion(f.client.db, peer);
+	const serve = vi.fn(async () => {});
+	const inbound = serveRelayInbound({ options: { store: f.client }, dispatch: vi.fn() });
+
+	await inbound({} as never, { peerDeviceId: peer, serve } as never);
+
+	expect(serve).toHaveBeenCalledTimes(1);
+	expect(outdatedPeers(f.client.db)).toEqual([]);
+});
 
 describe("viewer relay reachability", () => {
 	it("relays each team's peer through that team's client when direct sync fails", async () => {

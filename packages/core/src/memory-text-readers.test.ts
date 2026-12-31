@@ -43,6 +43,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/schema.ts",
 	],
 	"stores, moves or sends copies, by the rules for sending": [
+		"core/src/arriving-text-copy.ts",
 		"core/src/coordinator-free-lane.ts",
 		"core/src/exchange-sealed-position.ts",
 		"core/src/exchange-passed.ts",
@@ -63,6 +64,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/project-scope-resume.ts",
 		"core/src/project-space-refile.ts",
 		"core/src/project-space-send.ts",
+		"core/src/received-copy.ts",
 		"core/src/received-memory-evidence.ts",
 		"core/src/replication-backfill-state.ts",
 		"core/src/replication-backfill.ts",

@@ -1788,7 +1788,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			this.accountChangeBackend,
 			options.authClock,
 		);
-		this.authLinks = new AuthLinkOperations(authBackend, options.authClock);
+		this.authLinks = new AuthLinkOperations(authBackend, options.authClock, undefined, {
+			checkTemp: true,
+		});
 		this.accountLinkStatus = new AccountLinkStatusOperations(authBackend, options.authClock);
 		this.accountOwnerTarget = new AccountOwnerTargetOperations(authBackend, this);
 		this.authSessions = new AuthSessionOperations(authBackend, options.authClock);

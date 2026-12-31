@@ -322,7 +322,7 @@ it("keeps the live copy's workspace and placement when the edit names the same",
 	expect(storedPlacementId(store.db, live)).toBe(PLACEMENT);
 });
 
-describe.each(Object.entries(HIDDEN_ELSEWHERE))("beside a copy that %s", (_how, hide) => {
+describe.each(Object.entries(HIDDEN_ELSEWHERE))("beside a copy that %s", (how, hide) => {
 	it.each(directions)("leaves out an edit for the live copy in $liveSpace", (spaces) => {
 		const arranged = given(hide, [spaces.liveSpace, spaces.forgottenSpace]);
 		// A snapshot can store the hidden copy as a new row.
@@ -331,9 +331,25 @@ describe.each(Object.entries(HIDDEN_ELSEWHERE))("beside a copy that %s", (_how, 
 			expect.objectContaining({ scope_id: spaces.forgottenSpace, active: 0 }),
 		);
 
-		expectNothingChanged(arranged, "upsert");
-		expectOnlyLiveDeleted(arranged);
+		if (!how.includes("hid as moved")) return expectNothingChanged(arranged, "upsert");
+		// That row has no text and doesn't say that the memory was deleted.
+		expect(push(arranged.op, arranged.payload)).toMatchObject({ applied: 1, errors: [] });
+		expect(row(arranged.live)).toMatchObject({ body_text: "edited text" });
 	});
+
+	it.each(directions)("a deletion removes only the live copy in $liveSpace", (spaces) => {
+		expectOnlyLiveDeleted(given(hide, [spaces.liveSpace, spaces.forgottenSpace]));
+	});
+});
+
+it.each([1, -1])("an edit replaces a live and a forgotten copy in one Space (ID %i)", (sign) => {
+	const { live, forgotten, op, payload } = given();
+	set(forgotten, `scope_id = '${WORK}'`);
+	set(live, `id = ${sign * live}`);
+
+	expect(push(op, payload)).toMatchObject({ applied: 1, errors: [] });
+
+	expect(rows()).toEqual([expect.objectContaining({ body_text: "edited text", active: 1 })]);
 });
 
 it("compares the change with the live copy only", () => {
@@ -411,14 +427,6 @@ const EITHER: Case[] = [
 			payload.scope_id = "local-default";
 		},
 	],
-	[
-		"both copies are in one Space, the live one listed first",
-		({ live, forgotten }) => {
-			set(forgotten, `scope_id = '${WORK}'`);
-			set(live, "id = -1");
-		},
-	],
-	["both copies are in one Space", ({ forgotten }) => set(forgotten, `scope_id = '${WORK}'`)],
 ];
 
 /** What leaves in doubt how the other copy was hidden, or that both are the same author's. */
@@ -516,6 +524,14 @@ const EDITS: Case[] = [
 ];
 
 const DELETIONS: Case[] = [
+	[
+		"both copies are in one Space, the live one listed first",
+		({ live, forgotten }) => {
+			set(forgotten, `scope_id = '${WORK}'`);
+			set(live, "id = -1");
+		},
+	],
+	["both copies are in one Space", ({ forgotten }) => set(forgotten, `scope_id = '${WORK}'`)],
 	["its content can't be read", envelope({ payload_json: "{" })],
 	["its content names another Space", envelope({ payload_json: `{"scope_id":"${HOME}"}` })],
 	["it is the old side of a move", envelope({ op_id: "~scope-reassign:b:0-delete" })],

@@ -27,6 +27,7 @@ import {
 	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
+import { besideStoredCopies } from "./stored-copies-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { setSyncDaemonPhase } from "./sync-daemon.js";
 import {
@@ -644,7 +645,7 @@ it("is uncertain about a copy left behind when the move's other side is stored b
 	expect(forgetAndCompare(forgetting)).toEqual(UNCERTAIN_UNCHANGED);
 });
 
-/** Adds a second copy in the Space a memory moved to, as a snapshot of that Space does. */
+/** Adds a second copy in the Space a memory moved to, as a snapshot of that Space did. */
 function receiveSnapshotCopy(held: Held, mover: Held, arrived: ReplicationOp): Held {
 	const { db } = held.store;
 	const { entity_id, payload_json, clock_rev, clock_updated_at, clock_device_id } = arrived;
@@ -655,7 +656,9 @@ function receiveSnapshotCopy(held: Held, mover: Held, arrived: ReplicationOp): H
 	const reset = { ...boundary, reset_required: true, reason: "missing_scope" } as const;
 	const sender = pairedSnapshotSender(db, held.store.deviceId, mover.store.deviceId);
 	const from = mover.store.deviceId;
-	const merged = mergeBootstrapSnapshot(db, from, [item], reset, undefined, sender);
+	const merged = besideStoredCopies(db, entity_id, () =>
+		mergeBootstrapSnapshot(db, from, [item], reset, undefined, sender),
+	);
 	expect(merged).toMatchObject({ ok: true, applied: 1 });
 	const find = db.prepare("SELECT id FROM memory_items WHERE scope_id = 'scope-b'").pluck();
 	return { store: held.store, id: find.get() as number };

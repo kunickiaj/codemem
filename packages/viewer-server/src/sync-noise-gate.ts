@@ -17,6 +17,8 @@ import {
 	type ManagedSnapshotLocalBoundary,
 	managedOperationPublisher,
 	managedSnapshotPublisher,
+	noteCurrentPeerVersion,
+	noteOlderPeerVersion,
 	PEER_HTTP_LIMITS,
 	parseDirectNoiseUpgradeTarget,
 	RELAY_NOISE_LIMITS,
@@ -176,14 +178,28 @@ function signedUpgrade(request: IncomingMessage) {
 	};
 }
 
+/** A note for status and Devices. The connection goes on without it when the store is busy. */
+function noteVersion(note: () => void): void {
+	try {
+		note();
+	} catch (error) {
+		console.warn("[sync] couldn't note a device's codemem version", error);
+	}
+}
+
 /**
  * The answer to an upgrade in the earlier protocol. Only a paired device that
  * signed it learns that it must update, and that signature is what lets this
  * device name it. Anyone else gets the usual auth refusal.
  */
 function refuseEarlier(context: GateContext, request: IncomingMessage): GateRefusal {
-	const deviceId = verifiedEarlierDevice(context.options.storeFactory(), signedUpgrade(request));
-	if (!deviceId) return new GateRefusal(401, "unauthorized");
+	const store = context.options.storeFactory();
+	const earlier = verifiedEarlierDevice(store, signedUpgrade(request));
+	if (!earlier) return new GateRefusal(401, "unauthorized");
+	const { deviceId } = earlier;
+	noteVersion(() => {
+		if (earlier.firstUse()) noteOlderPeerVersion(store.db, deviceId);
+	});
 	if (!context.reportedEarlier.has(deviceId)) {
 		context.reportedEarlier.add(deviceId);
 		console.warn(
@@ -286,6 +302,7 @@ async function handshake(
 		secured.duplex.destroy();
 		throw new Error("Peer key changed during the handshake");
 	}
+	noteVersion(() => noteCurrentPeerVersion(store.db, peer.deviceId));
 	return secured.duplex;
 }
 

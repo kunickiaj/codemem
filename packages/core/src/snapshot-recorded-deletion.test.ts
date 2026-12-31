@@ -220,14 +220,19 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 	});
 
 	it.each([
-		{ named: "writer", item: { writer: MEMBER, origin: CREATOR } },
-		{ named: "origin", item: { writer: CREATOR, origin: MEMBER } },
-	])("ignores another member's deletion when the item names that member as $named", ({ item }) => {
+		{
+			named: "writer",
+			item: { writer: MEMBER, origin: CREATOR },
+			// Only a merge follows the rules of a change.
+			kept: apply === mergeBootstrapSnapshot ? [] : ["Revision 3"],
+		},
+		{ named: "origin", item: { writer: CREATOR, origin: MEMBER }, kept: ["Revision 3"] },
+	])("applies a member's deletion only to that member's own text ($named)", ({ item, kept }) => {
 		receiveDeletion(4, { writer: MEMBER });
 
 		receiveSnapshot([version(3, item)]);
 
-		expect(stored()).toEqual(["Revision 3"]);
+		expect(stored()).toEqual(kept);
 	});
 
 	it.each([
