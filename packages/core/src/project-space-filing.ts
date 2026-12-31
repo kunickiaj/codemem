@@ -89,7 +89,8 @@ export function approvedRemoteForm(identity: string | null | undefined): string 
 	return [host.toLowerCase(), ...segments].join("/");
 }
 
-function sessionRemote(session: SessionProjectEvidence): string | null {
+/** The approved-remote form of the remote a session ran in, or null without one. */
+export function sessionRemote(session: SessionProjectEvidence): string | null {
 	return (
 		approvedRemoteForm(session.gitRemote) ??
 		approvedRemoteForm(repositoryIdentityFromMetadata(session.metadataJson))
@@ -159,27 +160,61 @@ export function memoryFilingCheck(
 	return record.approvedRemotes.includes(remote) ? "passes" : "fails";
 }
 
-/**
- * The Spaces the configured groups record for this Project, among those this device is in. A
- * reserved Space is kept, so that a record naming one leaves no single place to file the memory. So
- * is one whose coordinator refuses this device now, or the memory would go to another group's Space.
- */
-function memberRecordScopes(
+/** Why a session's new memory stays in Local only on a device with a coordinator. */
+export type ProjectHold =
+	| "no_project"
+	| "no_record"
+	| "groups_disagree"
+	| "no_access"
+	| "refused"
+	| "folder_name"
+	| "remote_not_approved";
+
+export interface ProjectFilingDecision extends ProjectFiling {
+	/** Null when the record files the memory in its Space. */
+	hold: ProjectHold | null;
+	/** The record the Project's groups agree on, when this device can use or name one. */
+	record: CachedProjectSpace | null;
+}
+
+interface RecordLookup {
+	config: CoordinatorSyncConfig;
+	/** Reads a group's cached records. A report that decides many Projects reads each group once. */
+	readRecords?: typeof readCachedProjectSpaces;
+}
+
+/** The record each configured group caches for this Project. */
+function groupRecords(
 	db: Database,
-	input: SpaceAccess & { project: string; config: CoordinatorSyncConfig },
+	{ project, config, readRecords = readCachedProjectSpaces }: RecordLookup & { project: string },
 ): CachedProjectSpace[] {
-	const coordinatorId = authorityId(input.config.syncCoordinatorUrl);
-	const found: CachedProjectSpace[] = [];
-	for (const groupId of new Set(input.config.syncCoordinatorGroups.map((group) => group.trim()))) {
-		if (!groupId) continue;
-		const authority = { coordinatorId, groupId };
-		const record = readCachedProjectSpaces(db, authority).get(input.project);
-		if (!record) continue;
-		const { scopeId } = record;
-		if (isReservedSpaceId(scopeId) || input.canWrite(scopeId) || input.isRefused(scopeId))
-			found.push(record);
-	}
-	return found;
+	const coordinatorId = authorityId(config.syncCoordinatorUrl);
+	const groups = new Set(config.syncCoordinatorGroups.map((group) => group.trim()));
+	return [...groups].filter(Boolean).flatMap((groupId) => {
+		return readRecords(db, { coordinatorId, groupId }).get(project) ?? [];
+	});
+}
+
+/**
+ * The record that decides where this Project files, or why none does. Only records of Spaces this
+ * device is in count. A reserved Space is kept, so that a record naming one leaves no single place
+ * to file the memory. So is one whose coordinator refuses this device now, or the memory would go
+ * to another group's Space.
+ */
+function decidingRecord(
+	db: Database,
+	input: SpaceAccess & RecordLookup & { project: string },
+): CachedProjectSpace | ProjectHold {
+	const all = groupRecords(db, input);
+	const records = all.filter(
+		({ scopeId }) =>
+			isReservedSpaceId(scopeId) || input.canWrite(scopeId) || input.isRefused(scopeId),
+	);
+	const [record] = records;
+	if (!record) return all.length > 0 ? "no_access" : "no_record";
+	// Two groups that put one Project in different Spaces leave no single place to file it.
+	if (new Set(records.map(({ scopeId }) => scopeId)).size !== 1) return "groups_disagree";
+	return isReservedSpaceId(record.scopeId) ? "no_record" : record;
 }
 
 export interface SpaceAccess {
@@ -193,28 +228,36 @@ export interface SpaceAccess {
 }
 
 /**
- * Files a session's new memory by its Project record. Returns null without a coordinator, where
- * Local only is the one Space and capture keeps its current behavior.
+ * Where a session's new memory files, and why it stays on this device when it does. Returns null
+ * without a coordinator, where Local only is the one Space and capture keeps its current behavior.
  */
+export function decideProjectFiling(
+	db: Database,
+	input: SpaceAccess & RecordLookup & { session: SessionProjectEvidence },
+): ProjectFilingDecision | null {
+	if (!coordinatorEnabled(input.config)) return null;
+	const nameSource = sessionProjectNameSource(input.session);
+	const project = input.session.project?.trim();
+	const held = (hold: ProjectHold, record: CachedProjectSpace | null = null) => ({
+		scopeId: LOCAL_DEFAULT_SCOPE_ID,
+		nameSource,
+		hold,
+		record,
+	});
+	if (!project || !nameSource) return held("no_project");
+	const record = decidingRecord(db, { ...input, project });
+	if (typeof record === "string") return held(record);
+	if (!input.canWrite(record.scopeId)) return held("refused", record);
+	if (!passesFilingCheck(record, input.session, nameSource))
+		return held(nameSource === "folder" ? "folder_name" : "remote_not_approved", record);
+	return { scopeId: record.scopeId, nameSource, hold: null, record };
+}
+
+/** Files a session's new memory by its Project record. Returns null without a coordinator. */
 export function fileByProjectRecord(
 	db: Database,
 	input: SpaceAccess & { session: SessionProjectEvidence; config: CoordinatorSyncConfig },
 ): ProjectFiling | null {
-	if (!coordinatorEnabled(input.config)) return null;
-	const nameSource = sessionProjectNameSource(input.session);
-	const project = input.session.project?.trim();
-	const held = { scopeId: LOCAL_DEFAULT_SCOPE_ID, nameSource };
-	if (!project || !nameSource) return held;
-	const records = memberRecordScopes(db, {
-		project,
-		canWrite: input.canWrite,
-		isRefused: input.isRefused,
-		config: input.config,
-	});
-	// Two groups that put one Project in different Spaces leave no single place to file it.
-	if (new Set(records.map((record) => record.scopeId)).size !== 1) return held;
-	const [record] = records;
-	if (!record || isReservedSpaceId(record.scopeId) || !input.canWrite(record.scopeId)) return held;
-	if (!passesFilingCheck(record, input.session, nameSource)) return held;
-	return { scopeId: record.scopeId, nameSource };
+	const decision = decideProjectFiling(db, input);
+	return decision && { scopeId: decision.scopeId, nameSource: decision.nameSource };
 }

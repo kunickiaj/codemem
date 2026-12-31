@@ -1841,6 +1841,8 @@ Normal sharing uses product terms:
 - A **Space** is a set of devices that receive the same Projects. A Project is in one Space, and moving it to another Space changes which devices receive it. See [When do I need a Space?](sharing-guide.md#when-do-i-need-a-space).
 - Each device has its own Space for Projects not assigned to another Space. Its name says who receives it. Without a coordinator, it is **Paired devices**: devices paired with `codemem sync pair` receive its shared memories. Once a coordinator is configured, it is **This device only**, and its memories stay on this device.
 
+With a coordinator, a new memory goes to a Space only when the coordinator has a Project record for it and the Project's name passes that record's check. `codemem sync doctor` names a Project whose new memories stay on this device although a mapping here names a Space for it, or this device's earlier shared memories of it are in one. It counts those memories for the last 30 days and says what to do: an admin chooses the Project's Space, approves its Git remote or gives this device access, or you confirm a name taken from a folder with `CODEMEM_PROJECT`. A Project that was never shared, one whose record an admin removed, or one you keep in **This device only** isn't listed. The report only reads. It doesn't move or share anything.
+
 Advanced screens and diagnostics may call a Space a **Sharing domain**, a coordinator group an administrative container, and the stored boundary a `scope_id`. Those internal terms explain enforcement; users do not need them to share a Project or add a device. Coordinator-group membership alone never grants Project access.
 
 Project filters narrow an already-authorized peer; they never grant Project access.
