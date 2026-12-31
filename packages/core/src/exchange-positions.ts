@@ -2,6 +2,7 @@ import type { Database } from "./db.js";
 import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
 import { EXCHANGE_POSITIONS_COUNT_SQL } from "./exchange-log.js";
 import { addExchangeTriggers } from "./exchange-schema.js";
+import { clearExchangeWaiting, deleteExchangeWaiting } from "./exchange-waiting.js";
 import { pairingStillExists } from "./pairing-instance.js";
 
 /*
@@ -156,9 +157,34 @@ export function forgetExchangePositions(
 	);
 }
 
+/**
+ * Refuses the Space pages that were asked for before, and keeps what was read. For applied cleanup
+ * notices: a page that the peer built earlier must not bring a copy back.
+ */
+export function refuseSpacePagesInFlight(db: Database, peerDeviceId: string): void {
+	db.prepare(`UPDATE exchange_positions SET attempt = attempt + 1
+		WHERE peer_device_id = ? AND stream LIKE 'space:%'`).run(peerDeviceId);
+}
+
+/**
+ * Lets a stream try its waiting changes again. Reading ahead returns to the position, and the
+ * entries are built anew on the way, so a later removal can't come before an earlier one.
+ */
+export function goBackToPosition(
+	db: Database,
+	{ peerDeviceId, stream }: { peerDeviceId: string; stream: ExchangeStream },
+): void {
+	db.transaction(() => {
+		clearExchangeWaiting(db, { peerDeviceId, stream });
+		db.prepare(`UPDATE exchange_positions SET look_ahead = NULL, attempt = attempt + 1
+			WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
+	}).immediate();
+}
+
 /** For a pairing that is deleted. Pairing again starts over. */
 export function deleteExchangePositions(db: Database, peerDeviceId: string): void {
 	db.prepare("DELETE FROM exchange_positions WHERE peer_device_id = ?").run(peerDeviceId);
+	deleteExchangeWaiting(db, peerDeviceId);
 }
 
 /**

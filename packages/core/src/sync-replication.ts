@@ -436,7 +436,11 @@ export function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPaylo
  * so the peer accepts the notice by the same rule. It names the placement the
  * move ended, which the old side records. Other moves are unchanged.
  */
-function outboundOldSideMove(
+/**
+ * The old side of a move out of Local only, as this peer may see it now: unchanged for a member of
+ * the new Space, and a cleanup notice for everyone else. Every other change is returned as it is.
+ */
+export function outboundOldSideMove(
 	db: Database,
 	op: ReplicationOp,
 	peerDeviceId: string | null,
@@ -4942,6 +4946,11 @@ export interface InboundScopeValidationOptions {
 export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	/** Authenticated transport peer, for durable applied-mutation accounting. */
 	activityPeerDeviceId?: string;
+	/**
+	 * The copy that a cleanup notice without a matching placement means (exchange-notices.ts).
+	 * Without it, the first copy with the memory's key is taken.
+	 */
+	cleanupCopyId?: number;
 	/** Keep incoming requests from resolving failures owned by local cursor retries. */
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: {
@@ -7264,6 +7273,7 @@ function applyAccessCleanupForLocalDevice(
 	// A notice for another device says nothing about this device's copy, whoever sent it here.
 	if (!accessCleanupTargetsPeer(op, context.localDeviceId)) return false;
 	const named = copyNamedByCreator(db, op, cleanup, inboundSender(context.options));
+	const copyId = named ?? context.options.cleanupCopyId ?? null;
 	const existing = d
 		.select({
 			id: schema.memoryItems.id,
@@ -7272,9 +7282,9 @@ function applyAccessCleanupForLocalDevice(
 		})
 		.from(schema.memoryItems)
 		.where(
-			named === null
+			copyId === null
 				? eq(schema.memoryItems.import_key, op.entity_id)
-				: eq(schema.memoryItems.id, named),
+				: eq(schema.memoryItems.id, copyId),
 		)
 		.limit(1)
 		.get();
