@@ -11,9 +11,10 @@
  * moved.
  *
  * No answers are kept past a transaction. A rolled-back schema change puts the counter back, and
- * another connection's change could then bring it to the value the rolled-back answers were
- * stored under. Inside a transaction, answers are remembered only for the length of one
- * `rememberingSchemaLookups` call, and still forgotten whenever the counter moves.
+ * the next change then brings it to the value the rolled-back answers were stored under. Inside a
+ * transaction, answers are remembered only for the length of one `rememberingSchemaLookups` call,
+ * and only while the counter reads what it read when that call began. That value means the schema
+ * of that moment, because the counter can only return to it when every later change was undone.
  */
 import type { Database, Statement } from "better-sqlite3";
 
@@ -24,7 +25,7 @@ interface SchemaLookups {
 }
 
 const lookupsByConnection = new WeakMap<Database, SchemaLookups>();
-/** Set while `rememberingSchemaLookups` runs: the answers it may use inside a transaction. */
+/** Set while `rememberingSchemaLookups` runs: answers for the schema it began with. */
 const lookupsForThisCall = new WeakMap<Database, SchemaLookups>();
 
 function emptyLookups(db: Database): SchemaLookups {
@@ -41,7 +42,9 @@ function emptyLookups(db: Database): SchemaLookups {
  */
 export function rememberingSchemaLookups<T>(db: Database, work: () => T): T {
 	if (lookupsForThisCall.has(db)) return work();
-	lookupsForThisCall.set(db, emptyLookups(db));
+	const lookups = emptyLookups(db);
+	lookups.schemaVersion = Number(lookups.readSchemaVersion.get());
+	lookupsForThisCall.set(db, lookups);
 	try {
 		return work();
 	} finally {
@@ -70,9 +73,13 @@ const columnQuery = transactionLookup("SELECT 1 FROM pragma_table_info(?) WHERE 
 
 /** The answers that hold for the schema as it is now, or null when none may be kept. */
 function currentAnswers(db: Database): Map<string, boolean> | null {
-	let lookups = db.inTransaction ? lookupsForThisCall.get(db) : lookupsByConnection.get(db);
+	if (db.inTransaction) {
+		const scoped = lookupsForThisCall.get(db);
+		if (!scoped || Number(scoped.readSchemaVersion.get()) !== scoped.schemaVersion) return null;
+		return scoped.answers;
+	}
+	let lookups = lookupsByConnection.get(db);
 	if (!lookups) {
-		if (db.inTransaction) return null;
 		lookups = emptyLookups(db);
 		lookupsByConnection.set(db, lookups);
 	}

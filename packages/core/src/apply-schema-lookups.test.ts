@@ -52,9 +52,13 @@ it("asks whether a table exists once per apply, however many changes it holds", 
 		return scan(text);
 	});
 
-	const result = applyReplicationOps(db, [1, 2, 3].map(arriving), "dev-local", scanner, {
-		...pairedSender(db, "dev-remote"),
-	});
+	const sender = pairedSender(db, "dev-remote");
+	// A store's first apply still sets up tables, and keeps no answers once it has.
+	applyReplicationOps(db, [arriving(0)], "dev-local", scanner, sender);
+	get.mockClear();
+	scans.mockClear();
+
+	const result = applyReplicationOps(db, [1, 2, 3].map(arriving), "dev-local", scanner, sender);
 	const asked = get.mock.calls.filter(([table]) => table === "probe").length;
 	get.mockRestore();
 	db.close();

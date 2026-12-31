@@ -213,6 +213,20 @@ describe("rememberingSchemaLookups", () => {
 		);
 	});
 
+	it("forgets a rolled-back table when the next change reuses the counter", () => {
+		rememberingSchemaLookups(db, () =>
+			db.transaction(() => {
+				db.exec("SAVEPOINT edit");
+				db.exec("CREATE TABLE draft(id INTEGER PRIMARY KEY)");
+				expect(tableExists(db, "draft")).toBe(true);
+				db.exec("ROLLBACK TO edit");
+				// Another change before the next question brings the counter back to the same value.
+				db.exec("CREATE TABLE other(id INTEGER PRIMARY KEY)");
+				expect(tableExists(db, "draft")).toBe(false);
+			})(),
+		);
+	});
+
 	it("sees a schema change made between two calls", () => {
 		const ask = () => db.transaction(() => columnExists(db, "notes", "body"))();
 
