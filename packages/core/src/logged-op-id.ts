@@ -23,26 +23,29 @@ export function loggedOpId(db: Database, change: Change): { id: string; logged: 
 	const { op_id: opId, device_id: deviceId } = change;
 	const suffix = `~${deviceId}`;
 	const extended = `${opId}${suffix}`;
-	const candidates = db
-		.prepare(`SELECT op_id, device_id, entity_id, op_type, clock_rev FROM replication_ops
-			WHERE op_id = ? OR (op_id >= ? AND op_id < ?)`)
-		.all(opId, extended, `${extended}${LAST}`) as Required<Change>[];
-	const taken = new Map(candidates.map((logged) => [logged.op_id, logged]));
-	for (const [id, logged] of taken) {
+	// SQLite compares by the types of the columns, so a field that a peer sent as another type equals
+	// what was stored for it.
+	const taken = new Map(
+		db
+			.prepare<unknown[], [id: string, isSameChange: number]>(`SELECT op_id,
+				device_id = ? AND entity_id = ? AND op_type = ? AND clock_rev = COALESCE(?, clock_rev)
+				FROM replication_ops WHERE op_id = ? OR (op_id >= ? AND op_id < ?)`)
+			.raw()
+			.all(
+				deviceId,
+				change.entity_id,
+				change.op_type,
+				change.clock_rev ?? null,
+				opId,
+				extended,
+				`${extended}${LAST}`,
+			),
+	);
+	for (const [id, isSameChange] of taken) {
 		const repeats = (id.length - opId.length) / suffix.length;
-		if (id === opId + suffix.repeat(repeats) && isSameChange(logged, change))
-			return { id, logged: true };
+		if (isSameChange && id === opId + suffix.repeat(repeats)) return { id, logged: true };
 	}
 	let id = opId;
 	while (taken.has(id)) id += suffix;
 	return { id, logged: false };
-}
-
-function isSameChange(logged: Required<Change>, change: Change): boolean {
-	return (
-		logged.device_id === change.device_id &&
-		logged.entity_id === change.entity_id &&
-		logged.op_type === change.op_type &&
-		(change.clock_rev === undefined || logged.clock_rev === change.clock_rev)
-	);
 }

@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { loggedOpId } from "./logged-op-id.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import { applyReplicationOps, loadReplicationOpsSince } from "./sync-replication.js";
 import { initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
@@ -140,6 +141,36 @@ it.each([
 	const before = [log(db), outcome(db)];
 	expect(send(db, deletion)).toMatchObject({ applied: 0, skipped: 1, errors: [] });
 	expect([log(db), outcome(db)]).toEqual(before);
+});
+
+it.each([
+	["a revision written as text", "2"],
+	["a revision written as text with a fraction", "2.0"],
+	["a revision with a fraction", 2.5],
+	["a revision above the safe range", 2 ** 60],
+	["a revision that is no number", "two"],
+])("logs a deletion with %s once, however often it arrives", (_what, revision) => {
+	const db = store();
+	send(db, op(SECOND, 1, { id: "text" }));
+	const deletion = { ...op(SECOND, 2, { id: SHARED_ID, type: "delete" }), clock_rev: revision };
+
+	for (let i = 0; i < 4; i++) send(db, deletion as ReplicationOp);
+
+	expect(log(db)).toHaveLength(2);
+});
+
+it.each([
+	["device", { device_id: FIRST }],
+	["memory", { entity_id: "key:other" }],
+	["type", { op_type: "delete" }],
+	["revision", { clock_rev: 2 }],
+])("doesn't take a change for a logged one that differs only in its %s", (_what, other) => {
+	const db = store();
+	const change = op(SECOND, 1, { id: SHARED_ID });
+	send(db, change);
+
+	expect(loggedOpId(db, change)).toEqual({ id: SHARED_ID, logged: true });
+	expect(loggedOpId(db, { ...change, ...other }).logged).toBe(false);
 });
 
 it("lists a skipped change unless the same device's change was applied", () => {
