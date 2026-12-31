@@ -80,7 +80,13 @@ it("lets only tests use version 3", () => {
 		)
 		.filter((path) => /\.tsx?$/.test(path) && !/\.test\.|test-fixtures/.test(path))
 		.filter((path) => /NEXT_PEER_STREAM|peer-stream\/3|\/v3\//.test(readSource(path)));
-	expect(users).toEqual(["core/src/direct-noise-upgrade.ts"]);
+	// The last two name the exchange's path, which is answered only where a handler is given.
+	// Only tests give one.
+	expect(users.sort()).toEqual([
+		"core/src/direct-noise-upgrade.ts",
+		"core/src/exchange-channel.ts",
+		"viewer-server/src/sync-channel-dispatch.ts",
+	]);
 
 	function readSource(path: string) {
 		return readFileSync(join(packages, path), "utf8");

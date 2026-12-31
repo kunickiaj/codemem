@@ -539,8 +539,12 @@ it("is used by nothing but its schema step, unpairing, status and tests", () => 
 			),
 		);
 	expect(users.sort()).toEqual([
+		// Carries the exchange over relay. Nothing outside tests gives it a handler.
+		"core/src/internal/relay-runtime.ts",
 		"core/src/operational-status.ts",
 		"core/src/pairing-removal.ts",
 		"core/src/schema-migrations.ts",
+		// Carries the exchange over either connection, in the same way.
+		"viewer-server/src/sync-channel-dispatch.ts",
 	]);
 });

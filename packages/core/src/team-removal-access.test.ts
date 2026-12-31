@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
 	adoptedCoordinator,
+	claimedInvitation,
 	giveOwner,
 	storeRoster,
 } from "./adopted-coordinator-test-fixture.js";
@@ -224,4 +225,82 @@ it("still shows a Space that is shared with the removed person directly", async 
 		error: "member_already_removed",
 		accessChecked: true,
 	});
+});
+
+const invite = (id: string, kind?: "team" | "space") =>
+	claimedInvitation(coordinator, { groupId: GROUP, identityId: "ada" }, { id, kind });
+
+it("cancels the person's email invitations, also one that arrives after the preview", async () => {
+	const states = [invite("first"), invite("to-a-space", "space")];
+	const preview = await ready();
+	expect(preview.emailInvitations).toEqual({ checked: true, cancelled: 1, spacesOpen: 1 });
+	expect(states.map((state) => state())).toEqual(["claimed", "claimed"]);
+
+	states.push(invite("second"));
+	expect(await commit(preview)).toMatchObject({
+		state: "removed",
+		emailInvitations: { checked: true, cancelled: 2, spacesOpen: 1 },
+	});
+	expect(states.map((state) => state())).toEqual(["cancelled", "claimed", "cancelled"]);
+});
+
+it("cancels an email invitation that an earlier removal left open", async () => {
+	await commit(await ready(), [
+		{ scopeId: "listed", deviceId: "phone", decision: "take_out" as never },
+	]);
+	coordinator.db.exec("DELETE FROM coordinator_space_audience_entries WHERE kind = 'identity'");
+	const state = invite("left-open");
+
+	const preview = await ready();
+	expect(preview).toMatchObject({ alreadyRemoved: true, emailInvitations: { cancelled: 1 } });
+	expect(await commit(preview, [])).toMatchObject({ emailInvitations: { cancelled: 1 } });
+	expect(state()).toBe("cancelled");
+});
+
+it("can be run again when the coordinator couldn't check what an earlier removal left open", async () => {
+	await commit(await ready(), [
+		{ scopeId: "listed", deviceId: "phone", decision: "take_out" as never },
+	]);
+	coordinator.db.exec("DELETE FROM coordinator_space_audience_entries WHERE kind = 'identity'");
+	const state = invite("left-open");
+	const send = coordinator.fetch.getMockImplementation();
+	sayAboutInvitations({ checked: false });
+
+	const preview = await ready();
+	expect(preview).toMatchObject({ alreadyRemoved: true, emailInvitations: { checked: false } });
+	coordinator.fetch.mockImplementation(send as never);
+	expect(await commit(preview, [])).toMatchObject({
+		state: "removed",
+		emailInvitations: { checked: true, cancelled: 1 },
+	});
+	expect(state()).toBe("cancelled");
+});
+
+/** Changes what the coordinator says about invitations, in the preview and in the answer. */
+function sayAboutInvitations(invitations: unknown) {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const answer = (await send?.(url, init)) as Response;
+		if (init.method !== "POST" || !/\/team-member-removals(\/preview)?$/u.test(url)) return answer;
+		return Response.json({ ...(await answer.json()), invitations }, { status: answer.status });
+	});
+}
+
+it.each([
+	["an older coordinator says nothing", undefined, undefined],
+	["the coordinator couldn't check", { checked: false }, { checked: false }],
+	[
+		"the numbers can't be read",
+		{ checked: true, cancelled: -1, spaces_open: 0 },
+		{ checked: false },
+	],
+	["a number is missing", { checked: true, cancelled: 1 }, { checked: false }],
+])("removes the person when %s about email invitations", async (_name, said, shown) => {
+	sayAboutInvitations(said);
+	const preview = await ready();
+	expect(preview.emailInvitations).toEqual(shown);
+	const result = await commit(preview);
+	expect(result.state).toBe("removed");
+	expect(result).toMatchObject(shown ? { emailInvitations: shown } : {});
+	expect("emailInvitations" in result).toBe(shown !== undefined);
 });

@@ -315,3 +315,18 @@ describe("a pair without a coordinator", () => {
 		}).toEqual(expected);
 	});
 });
+
+it("derives no deletion for a copy that is stored twice, while the logged deletion goes out", () => {
+	insertGateMemory(db, { deleted: true });
+	const picked = pick(REMOVALS["a deletion"]);
+	const derived = () => {
+		const { items } = loadMemorySnapshotPageForPeer(db, snapshotOptions);
+		return items.filter((item) => item.op_type === "delete").map((item) => item.entity_id);
+	};
+	expect(derived()).toEqual([KEY]);
+
+	insertGateMemory(db, { deleted: true });
+
+	expect(derived()).toEqual([]);
+	expect(opsStillSendableToPeer(db, picked, GATE_PEER, GATE_LOCAL)).toEqual(picked);
+});

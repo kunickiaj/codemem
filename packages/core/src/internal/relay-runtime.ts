@@ -12,6 +12,13 @@ export {
 	isEarlierDirectNoiseUpgrade,
 	parseDirectNoiseUpgradeTarget,
 } from "../direct-noise-upgrade.js";
+export { EXCHANGE_PATH_PREFIX } from "../exchange-channel.js";
+export { type ExchangeSearchWork, updateExchangeSearch } from "../exchange-search.js";
+export {
+	createExchangeServer,
+	type ExchangeReply,
+	type ExchangeServer,
+} from "../exchange-serve.js";
 export {
 	type LegacySourceCutoffSelection,
 	requireLegacySourceAdmission,

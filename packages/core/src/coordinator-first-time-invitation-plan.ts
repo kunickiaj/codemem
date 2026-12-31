@@ -14,6 +14,7 @@ import {
 } from "./coordinator-first-time-invitation-checks.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
+	explainEndedInvitation,
 	type PersonApprovalClaim,
 	readPersonApprovalEvidence,
 } from "./coordinator-person-invitation-approval.js";
@@ -264,7 +265,8 @@ export function firstTimeInvitationPlanner(
 		plan: async (request: PersonTeamApprovalRequest) => {
 			// A Space destination gets its own planner.
 			if (request.destinationKind !== "team") return refuse("space_approval_unsupported");
-			return planTeamInvitation(context, request);
+			const planned = await planTeamInvitation(context, request);
+			return explainEndedInvitation(invitations, request, planned);
 		},
 	};
 }

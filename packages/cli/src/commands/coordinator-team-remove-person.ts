@@ -34,6 +34,8 @@ import {
 import {
 	deviceNames,
 	disputedQuestion,
+	emailInvitationsDone,
+	emailInvitationsUnchecked,
 	incompleteText,
 	keptText,
 	PROJECTS_UNCHECKED,
@@ -148,6 +150,15 @@ function requireKnownSpaces({ ownEntries }: TeamMemberRemovalPreview, keep: read
 
 type Recorded = Exclude<TeamMemberRemovalCommitResult, { state: "rejected" }>;
 
+function reportEmailInvitations(
+	{ emailInvitations }: Recorded,
+	preview: TeamMemberRemovalPreview,
+): void {
+	if (!emailInvitations) return;
+	if (emailInvitations.checked) p.log.info(emailInvitationsDone(emailInvitations), say);
+	else p.log.warn(emailInvitationsUnchecked(personName(preview)), say);
+}
+
 function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
 	const labels = new Map(preview.ownEntries?.spaces.map((space) => [space.scopeId, space.label]));
 	const open = result.invitations.filter(({ result: state }) => state === "unknown");
@@ -159,6 +170,7 @@ function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
 	const accepted = result.invitations.filter(({ result: state }) => state === "accepted");
 	if (accepted.length > 0)
 		p.log.warn("Somebody accepted an invitation meanwhile. Check the Team's members.", say);
+	reportEmailInvitations(result, preview);
 	if (!result.appliedHere)
 		p.log.warn("This device applies the removal the next time it syncs.", say);
 	const { ownEntries = null, teamAccess } = result;
@@ -182,7 +194,8 @@ async function remove(request: Request, preview: TeamMemberRemovalPreview): Prom
 	const ownEntryDecisions = await decide(preview, options.keepSpace ?? []);
 	const invitations = preview.pendingInvitations.map(({ inviteId }) => inviteId);
 	const isRevoking =
-		invitations.length > 0 && (await confirmed("Revoke the Team's unused invitations too?", true));
+		invitations.length > 0 &&
+		(await confirmed("Revoke the Team's unused invitation links too?", true));
 	const count = ownEntryDecisions.filter(({ decision }) => decision === "take_out").length;
 	const isEnding = count > 0 || (preview.teamAccess?.ended ?? 0) > 0;
 	const ending = isEnding ? " and end their devices' access to these Spaces" : "";
@@ -207,10 +220,36 @@ async function remove(request: Request, preview: TeamMemberRemovalPreview): Prom
 	report(result, preview);
 }
 
+const ids = (devices: readonly { readonly deviceId: string }[]) =>
+	devices.map(({ deviceId }) => deviceId);
+
+const teamAccessJson = (access: NonNullable<TeamMemberRemovalPreview["teamAccess"]>) => ({
+	ended: access.ended,
+	spaces: access.spaces.map(({ scopeId, ends, throughOthers }) => ({
+		scope_id: scopeId,
+		ends: ids(ends),
+		through_other_teams: ids(throughOthers),
+	})),
+	other_teams_keep: access.otherTeamsKeep,
+	lost: access.lost.map(({ scopeId, deviceId, problems }) => ({
+		scope_id: scopeId,
+		device_id: deviceId,
+		problems,
+	})),
+	truncated: access.isTruncated,
+	shared_directly_scope_ids: access.sharedDirectly.map(({ scopeId }) => scopeId),
+});
+
+/** Null when the coordinator says nothing about them. */
+function emailInvitationsJson({ emailInvitations }: TeamMemberRemovalPreview) {
+	if (!emailInvitations) return null;
+	if (!emailInvitations.checked) return { checked: false };
+	const { cancelled, spacesOpen } = emailInvitations;
+	return { checked: true, cancelled, spaces_open: spacesOpen };
+}
+
 function previewJson(preview: TeamMemberRemovalPreview) {
 	const { ownEntries, teamAccess } = preview;
-	const ids = (devices: readonly { readonly deviceId: string }[]) =>
-		devices.map(({ deviceId }) => deviceId);
 	return {
 		team_id: preview.teamId,
 		identity_id: preview.identityId,
@@ -246,24 +285,8 @@ function previewJson(preview: TeamMemberRemovalPreview) {
 					archived_scope_ids: ownEntries.archivedSpaces.map(({ scopeId }) => scopeId),
 				}
 			: null,
-		team_access: teamAccess
-			? {
-					ended: teamAccess.ended,
-					spaces: teamAccess.spaces.map(({ scopeId, ends, throughOthers }) => ({
-						scope_id: scopeId,
-						ends: ids(ends),
-						through_other_teams: ids(throughOthers),
-					})),
-					other_teams_keep: teamAccess.otherTeamsKeep,
-					lost: teamAccess.lost.map(({ scopeId, deviceId, problems }) => ({
-						scope_id: scopeId,
-						device_id: deviceId,
-						problems,
-					})),
-					truncated: teamAccess.isTruncated,
-					shared_directly_scope_ids: teamAccess.sharedDirectly.map(({ scopeId }) => scopeId),
-				}
-			: null,
+		team_access: teamAccess ? teamAccessJson(teamAccess) : null,
+		email_invitations: emailInvitationsJson(preview),
 	};
 }
 

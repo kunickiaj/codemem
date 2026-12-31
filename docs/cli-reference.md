@@ -438,8 +438,16 @@ it says so. In both cases it exits with status 1. Outside a terminal and with
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
 remove a person from a Team permanently. It shows their devices and the Team's unused
-invitations, then asks before it changes anything. The removal is the same as
+invitation links, then asks before it changes anything. The removal is the same as
 **Remove member** in the Viewer.
+
+When the coordinator manages access, the removal also cancels the person's pending email
+invitations, including those to other Teams in the same coordinator group. The preview
+says how many it will cancel, and the result says how many it cancelled. An invitation to
+an address that isn't connected to the person's account stays open, and so does an email
+invitation to a Space. If the coordinator couldn't check them, the command says so. With
+`--json`, `email_invitations` holds the numbers, or `null` when the coordinator says nothing
+about them.
 
 When the coordinator manages access, it also ends the direct access that
 the person's devices have. Spaces with the Team's Projects are included,

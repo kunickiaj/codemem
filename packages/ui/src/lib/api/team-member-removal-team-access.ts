@@ -42,6 +42,22 @@ export interface EndedTeamAccess {
 	isTruncated: boolean;
 }
 
+/** The invitations that name the person by email. The coordinator gives only numbers. */
+export type EmailInvitations =
+	| {
+			checked: true;
+			/** How many the removal cancels, or has just cancelled. */
+			cancelled: number;
+			/** How many of the person's invitations to a Space stay open. */
+			spacesOpen: number;
+	  }
+	| { checked: false };
+
+export const isEmailInvitations = (value: unknown): value is EmailInvitations =>
+	isObject(value) &&
+	(value.checked === false ||
+		(value.checked === true && isCount(value.cancelled) && isCount(value.spacesOpen)));
+
 const isDevice = (value: unknown): value is NamedDevice =>
 	isObject(value) && isText(value.deviceId) && typeof value.displayName === "string";
 

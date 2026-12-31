@@ -1,5 +1,6 @@
 /** The words for removing a person from a Team. */
 import type {
+	EmailInvitations,
 	EndedTeamAccess,
 	OwnEntriesResult,
 	SpaceDevice,
@@ -118,14 +119,68 @@ function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): strin
 	];
 }
 
+const emailInvitations = (count: number) =>
+	`${count} email ${count === 1 ? "invitation" : "invitations"}`;
+const toSpaces = (count: number) =>
+	`${emailInvitations(count)} to ${count === 1 ? "a Space" : "Spaces"}`;
+
+function cancelledText(
+	{ cancelled, spacesOpen }: { cancelled: number; spacesOpen: number },
+	person: string,
+): string {
+	if (cancelled > 0)
+		return `${emailInvitations(cancelled)} for ${person} will be cancelled, including any to other Teams.`;
+	if (spacesOpen > 0) return `No email invitations for ${person} will be cancelled.`;
+	return `The coordinator found no pending email invitations for ${person}.`;
+}
+
+/** What the removal does with invitations that name the person by email. */
+function emailInvitationsText(invitations: EmailInvitations, person: string): string {
+	if (!invitations.checked)
+		return `The coordinator couldn't check email invitations for ${person}. Pending ones may stay open.`;
+	const { spacesOpen } = invitations;
+	return [
+		cancelledText(invitations, person),
+		...(spacesOpen > 0
+			? [`${toSpaces(spacesOpen)} ${spacesOpen === 1 ? "stays" : "stay"} open.`]
+			: []),
+		`An invitation to an address that isn't connected to ${person}'s account stays open.`,
+	].join("\n");
+}
+
+/** The numbers after the removal, which can differ from the preview. */
+export function emailInvitationsDone({
+	cancelled,
+	spacesOpen,
+}: Extract<EmailInvitations, { checked: true }>): string {
+	const open =
+		spacesOpen > 0
+			? `\n${toSpaces(spacesOpen)} ${spacesOpen === 1 ? "is" : "are"} still open.`
+			: "";
+	return `Email invitations cancelled: ${cancelled}${open}`;
+}
+
+export const emailInvitationsUnchecked = (person: string) =>
+	`The coordinator couldn't check email invitations for ${person}. Pending ones may still be open.`;
+
+function removalTitle(preview: TeamMemberRemovalPreview): string {
+	const { alreadyRemoved, ownEntries, teamAccess } = preview;
+	const person = personName(preview);
+	const team = plain(preview.teamName);
+	if (!alreadyRemoved) return `Remove ${person} from ${team}`;
+	const hasAccess =
+		ownEntries?.spaces.length || teamAccess?.ended || teamAccess?.sharedDirectly.length;
+	if (hasAccess)
+		return `${person} is already removed from ${team}, but some Spaces are still shared with them or their devices.`;
+	const has = preview.emailInvitations?.checked === false ? "may still have" : "still has";
+	return `${person} is already removed from ${team}, but ${has} pending email invitations.`;
+}
+
 export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 	const { ownEntries, pendingInvitations, devices } = preview;
 	const spaces = ownEntries?.spaces ?? [];
-	const person = plain(preview.displayName);
 	return [
-		preview.alreadyRemoved
-			? `${person} is already removed from ${plain(preview.teamName)}, but some Spaces are still shared with them or their devices.`
-			: `Remove ${person} from ${plain(preview.teamName)}`,
+		removalTitle(preview),
 		...block(
 			"Their devices:",
 			devices.map(({ displayName, deviceId }) => withId(displayName, deviceId)),
@@ -156,8 +211,11 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 			"Archived Spaces can't be checked. Check who has access before you use one again:",
 			(ownEntries?.archivedSpaces ?? []).map(spaceName),
 		),
+		...(preview.emailInvitations
+			? [emailInvitationsText(preview.emailInvitations, personName(preview))]
+			: []),
 		...block(
-			"Invitations to this Team that nobody has used yet:",
+			"Invitation links to this Team that nobody has used yet. Revoke any that they could use to rejoin:",
 			pendingInvitations.map(({ inviteId, expiresAt }) => `${plain(inviteId)}, until ${expiresAt}`),
 		),
 	].join("\n\n");
