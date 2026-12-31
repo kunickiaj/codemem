@@ -478,7 +478,6 @@ const OTHER_UPDATES: Case[] = [
 	["it names a number where the Space copy names nobody", people(null, 5)],
 	["it names the Space copy's person as a number", people("5", 5)],
 	["a third copy is stored", ({ db }) => void copy(db, "next-space")],
-	["both copies are in the Space", set("inReview", `scope_id = '${SPACE}'`)],
 	[
 		"neither copy is in the Space",
 		(given) => {
@@ -645,6 +644,15 @@ describe("an edit pushed by the author", () => {
 		expect([all(), stored(db, inSpace), stored(db, inReview)]).toEqual(before);
 		expect(result).toMatchObject({ applied: 0, skipped: 1, conflicts: 0, errors: [] });
 		expect(progress(db, "edit")).toEqual({ recorded: 0, receipts: 0 });
+	});
+
+	it("replaces both copies when both are older and in the Space", () => {
+		const given = pushed();
+		set("inReview", `scope_id = '${SPACE}'`)(given);
+
+		expect(push(given)).toMatchObject({ applied: 1, skipped: 0, errors: [] });
+		expect(copyIds(given.db)).toEqual([given.inSpace]);
+		expect(spaceCopy(given.db)).toMatchObject({ rev: 4, body_text: "edited text" });
 	});
 
 	/** Changes that nothing shows the author sent. They are refused, where others are skipped. */

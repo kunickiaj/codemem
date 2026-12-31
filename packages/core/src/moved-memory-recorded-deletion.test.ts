@@ -609,13 +609,21 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 	});
 });
 
-describe.each([
-	["merged", mergeBootstrapSnapshot],
-	["replacing", applyBootstrapSnapshot],
-])("a version without an origin when both moves fit, in a %s snapshot", (_what, apply) => {
-	const arrives = bySnapshot(apply);
+describe("a version without an origin when both moves fit", () => {
+	const arrives = bySnapshot(applyBootstrapSnapshot);
 
-	it("still updates the copy in its own Space", async () => {
+	it("changes nothing in a merged snapshot, because several copies could be meant", async () => {
+		await moveProject([MOVED_TO, SECOND]);
+		const copies = [MOVED_TO, SECOND, SOURCE].map((scopeId) => [scopeId, 2]);
+		for (const scopeId of [SOURCE, MOVED_TO, SECOND]) holdCopy(scopeId, 2);
+		bySnapshot(mergeBootstrapSnapshot)(SOURCE, 3, { origin: "" });
+		expect(live()).toEqual(copies);
+		expect(db.prepare("SELECT reason FROM unapplied_changes").pluck().all()).toEqual([
+			"two_copies",
+		]);
+	});
+
+	it("still updates the copy in its own Space in a replacing snapshot", async () => {
 		await moveProject([MOVED_TO, SECOND]);
 		for (const scopeId of [SOURCE, MOVED_TO, SECOND]) holdCopy(scopeId, 2);
 		arrives(SOURCE, 3, { origin: "" });
@@ -626,7 +634,11 @@ describe.each([
 		]);
 	});
 
-	it("is no longer listed once the next version arrives in that Space", async () => {
+	it.each([
+		["merged", mergeBootstrapSnapshot],
+		["replacing", applyBootstrapSnapshot],
+	])("is no longer listed once a %s snapshot brings the next version", async (_what, apply) => {
+		const arrives = bySnapshot(apply);
 		await moveProject([MOVED_TO, SECOND]);
 		for (const scopeId of [MOVED_TO, SECOND]) holdCopy(scopeId, 2);
 		arrives(SOURCE, 3);
@@ -639,7 +651,7 @@ describe.each([
 		expect(listed.all()).toEqual([]);
 	});
 
-	it("is stored as before when nothing proves the creator", async () => {
+	it("is stored by a replacing snapshot when nothing proves the creator", async () => {
 		const key = "memory-without-a-creator";
 		await moveProject([MOVED_TO, SECOND]);
 		for (const scopeId of [MOVED_TO, SECOND]) holdCopy(scopeId, 2, { key });

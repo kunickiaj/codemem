@@ -1157,10 +1157,10 @@ it("does not activate for v1 or fall back to a snapshot on an opted-in empty cur
 	expect(requestExecutor).not.toHaveBeenCalled();
 });
 
-/** Two stored copies of a memory in one Space, so a change to it has no clear target. */
+/** Two stored copies of a memory in one Space, one of them newer than a change to it. */
 function storeTwice(db: Db, key: string, author: string) {
 	const session = insertTestSession(db);
-	for (const rev of [0, 0])
+	for (const rev of [0, 99])
 		db.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,
 			scope_id,import_key,origin_device_id,visibility,rev)
 			VALUES (?,'discovery','Old title','Old body',?,?,?,?,?,'shared',?)`).run(

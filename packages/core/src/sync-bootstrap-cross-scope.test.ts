@@ -668,12 +668,23 @@ describe.each(SNAPSHOT_PATHS)(
 			return apply(db, from, [snapshotItem(scopeId, rev)], resetInfo(scopeId));
 		}
 
-		it("still adds the copy next to the older one, as before", () => {
+		/** A merge moves the copy, as a change does. A first pull adds the new one beside it. */
+		const expected = apply === mergeBootstrapSnapshot ? [movedCopy] : [movedCopy, olderCopy];
+
+		it("takes the older copy along only in a merge", () => {
 			holdCopy({ scopeId: SOURCE });
 
 			pull(AUTHOR);
 
-			expect(copies()).toEqual([movedCopy, olderCopy]);
+			expect(copies()).toEqual(expected);
+		});
+
+		it("delivers past a row that a move left at the same version", () => {
+			holdCopy({ scopeId: SOURCE, active: false, rev: 3, updatedAt: SNAPSHOT_TIME });
+
+			pull(AUTHOR);
+
+			expect(copies()).toContainEqual(movedCopy);
 		});
 
 		it("still delivers a memory whose older copy was tombstoned by a share", () => {
@@ -690,7 +701,7 @@ describe.each(SNAPSHOT_PATHS)(
 
 			pull(AUTHOR);
 
-			expect(copies()).toHaveLength(2);
+			expect(copies()).toEqual(expected);
 		});
 	},
 );

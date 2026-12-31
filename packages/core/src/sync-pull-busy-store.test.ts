@@ -259,9 +259,12 @@ it("cleanup with nothing to delete leaves the write lock alone", () => {
 	expect(statements.filter((sql) => /^BEGIN IMMEDIATE/i.test(sql))).toEqual([]);
 });
 
-/** Two copies of the memory the peer's ops name, so that a change to it has no clear target. */
+/** Copies in two Spaces of the memory the peer's ops name, so a change to it has no clear target. */
 function storeTwice() {
-	for (const title of ["First", "Second"])
+	for (const [title, scope] of [
+		["First", "another-space"],
+		["Second", SHARED],
+	])
 		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
 			import_key, rev, visibility, scope_id, origin_device_id, metadata_json)
 			VALUES (?, 'discovery', ?, 'body', ?, ?, 'peer-memory', 1, 'shared', ?, ?, '{}')`).run(
@@ -269,7 +272,7 @@ function storeTwice() {
 			title,
 			T,
 			T,
-			SHARED,
+			scope,
 			PEER,
 		);
 }

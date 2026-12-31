@@ -632,7 +632,7 @@ const sent = (opType: string) =>
 
 describe("the entry of a move that was not applied", () => {
 	it.each([
-		["another reason", "reason = 'two_copies'"],
+		["a reason that this version doesn't know", "reason = 'from_a_later_version'"],
 		["another Space", `stream = '${FIRST}'`],
 		["no Space", "stream = ''"],
 		["another device", "peer_device_id = 'another-device'"],

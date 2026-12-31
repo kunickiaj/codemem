@@ -280,10 +280,13 @@ function breakOn(title: string, message: string): () => void {
 	return () => reader.exec(`DROP TRIGGER ${name}`);
 }
 
-/** Two stored copies of one memory, so that a change can't tell which it is for. */
-function twoCopies(key: string): () => void {
+/**
+ * Two copies of one memory, so that a change can't tell which it is for. A text replaces two in its
+ * own Space, and a deletion removes the only one there, so each needs the other setup.
+ */
+function twoCopies(key: string, secondSpace = OTHER_SPACE): () => void {
 	addMemory(reader, key, "copy one");
-	const second = addMemory(reader, key, "copy two");
+	const second = addMemory(reader, key, "copy two", secondSpace);
 	reader.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(key);
 	return () => reader.prepare("DELETE FROM memory_items WHERE id = ?").run(second);
 }
@@ -402,7 +405,7 @@ describe("a change that waits for a copy to be picked", () => {
 
 	it("waits for a deletion too, and removes the memory once one copy is left", async () => {
 		const gone = written("peer text", TWO);
-		const pickOne = twoCopies(TWO);
+		const pickOne = twoCopies(TWO, SPACE);
 		remove(gone.id);
 		await apply();
 		expect(waiting(TWO)?.reason).toBe("two_copies");
