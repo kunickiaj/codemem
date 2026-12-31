@@ -7,7 +7,7 @@ import {
 import type { IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { authLinkLiveGenerationSql } from "./coordinator-auth-link-liveness.js";
-import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
+import { type AuthRead, requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	type AudienceReading,
 	changedAccounts,
@@ -20,9 +20,11 @@ import {
 } from "./coordinator-space-membership-write.js";
 
 /**
- * Gives a device the memberships that a Team entry admits it to, after an event that can make
- * this true. It only adds. In an adopted group, a Space gets the device when all of this holds:
- * - a Team that the Space names admits the device, and no Team of the Space refuses it
+ * Gives a device the memberships that a Team or a direct share admits it to, after an event that
+ * can make this true. It only adds. In an adopted group, a Space gets the device when all of this
+ * holds:
+ * - a Team that the Space names admits the device, or the Space names the device's person
+ *   directly. No Team of the Space refuses it
  * - the device's person wasn't removed from any Team of the Space. Another Team can still admit
  *   them, but an admin decides that in an edit
  * - the device never had a membership there, not even one that was revoked
@@ -32,8 +34,12 @@ import {
  * - an audience or roster edit has added a device in the group before. That edit had the admin's
  *   word that every admin device runs 0.55 or newer, which an event can't ask for
  *
- * A person entry or the device's own entry doesn't count. The device then waits for the next edit,
- * and so it does whenever something here fails.
+ * A direct share also asks the Teams of the group, whether or not the Space names them:
+ * - the person is on a Team that takes all devices. So a person on no such Team waits for an edit
+ * - no Team excludes the device or has a denial for it
+ *
+ * The device's own entry doesn't count. The device then waits for the next edit, and so it does
+ * whenever something here fails.
  *
  * This runs in a transaction or batch of its own, after the event's own write. A problem with an
  * audience must not make a sign-in or an enrollment fail. So it must never use what the event
@@ -71,13 +77,18 @@ const ACCOUNT_LINKED_SQL = `EXISTS (SELECT 1 FROM main.coordinator_device_owners
 	  AND b.provenance = 'owner_enrollment'
 	  AND ${authLinkLiveGenerationSql({ link: "l", connections: true, storedTables: true })})`;
 
-/** Active Spaces of the group that name a Team of the device's person, and never had the device. */
+/**
+ * Active Spaces of the group that name the device's person, directly or through a Team, and never
+ * had the device.
+ */
 const spacesToCheck = (groupId: string, deviceId: string): IdSource => ({
 	sql: `SELECT x.scope_id FROM main.coordinator_space_audience_entries x
 	 JOIN main.coordinator_scopes s ON s.scope_id = x.scope_id
-	 JOIN main.coordinator_team_members p ON p.team_id = x.subject_id
-	 JOIN main.enrolled_devices e ON e.group_id = s.group_id AND e.identity_id = p.identity_id
-	 WHERE x.kind = 'team' AND s.status = 'active' AND s.group_id = ? AND e.device_id = ?
+	 JOIN main.enrolled_devices e ON e.group_id = s.group_id
+	 WHERE ((x.kind = 'identity' AND x.subject_id = e.identity_id)
+	   OR (x.kind = 'team' AND EXISTS (SELECT 1 FROM main.coordinator_team_members p
+	    WHERE p.team_id = x.subject_id AND p.identity_id = e.identity_id)))
+	  AND s.status = 'active' AND s.group_id = ? AND e.device_id = ?
 	  AND NOT EXISTS (SELECT 1 FROM main.coordinator_scope_memberships m
 	   WHERE m.scope_id = x.scope_id AND m.device_id = e.device_id)
 	  AND ${ACCOUNT_LINKED_SQL}`,
@@ -90,9 +101,35 @@ const teamsOf = ({ sql, values }: IdSource): IdSource => ({
 	values,
 });
 
+/**
+ * Whether the group's Teams let the device have a Space that names its person directly. It looks
+ * at every Team of the group, and the write checks the answer again.
+ */
+const directShareRead = (groupId: string, deviceId: string): AuthRead => ({
+	sql: `SELECT json_object('open',
+	 EXISTS (SELECT 1 FROM main.enrolled_devices e
+	  JOIN main.coordinator_team_members p ON p.identity_id = e.identity_id
+	  JOIN main.coordinator_team_group_bindings g ON g.team_id = p.team_id AND g.group_id = e.group_id
+	  JOIN main.coordinator_teams t ON t.team_id = p.team_id
+	  WHERE e.group_id = ? AND e.device_id = ?
+	   AND t.revision > 0 AND t.device_mode = 'person_all_devices'
+	   AND NOT EXISTS (SELECT 1 FROM main.coordinator_team_member_removals r
+	    WHERE r.group_id = g.group_id AND r.team_id = p.team_id AND r.identity_id = p.identity_id))
+	 AND NOT EXISTS (SELECT 1 FROM main.coordinator_team_device_choices c
+	  JOIN main.coordinator_team_group_bindings g ON g.team_id = c.team_id
+	  WHERE g.group_id = ? AND c.device_id = ? AND c.decision = 'excluded')
+	 AND NOT EXISTS (SELECT 1 FROM main.coordinator_team_recovery_denials d
+	  WHERE d.group_id = ? AND d.device_id = ?)) AS row`,
+	values: [groupId, deviceId, groupId, deviceId, groupId, deviceId],
+});
+
+const personOf = ({ snapshot }: SpaceEvidence, deviceId: string) =>
+	snapshot.enrollments.find((row) => row.deviceId === deviceId)?.identityId;
+
 /** Whether the device's person was removed from any Team that the Space names. */
-function personRemoved({ snapshot, entries }: SpaceEvidence, deviceId: string): boolean {
-	const person = snapshot.enrollments.find((row) => row.deviceId === deviceId)?.identityId;
+function personRemoved(space: SpaceEvidence, deviceId: string): boolean {
+	const person = personOf(space, deviceId);
+	const { snapshot, entries } = space;
 	return snapshot.teams.some(
 		({ teamId, removedIdentityIds }) =>
 			entries.some((entry) => entry.kind === "team" && entry.teamId === teamId) &&
@@ -100,16 +137,26 @@ function personRemoved({ snapshot, entries }: SpaceEvidence, deviceId: string): 
 	);
 }
 
-/** What the Space's Teams give the device, by the rules of an edit, or null when it has to wait. */
+/** The entries of the Space that an event counts for the device. */
+function countedEntries(space: SpaceEvidence, deviceId: string, directShares: boolean) {
+	const person = personOf(space, deviceId);
+	return space.entries.filter(
+		(entry) =>
+			entry.kind === "team" ||
+			(directShares && entry.kind === "identity" && entry.identityId === person),
+	);
+}
+
+/** What the Space gives the device, by the rules of an edit, or null when it has to wait. */
 async function gainIn(
 	space: SpaceEvidence,
 	deviceId: string,
-	hasKey: KeyCheck,
+	{ hasKey, directShares }: { hasKey: KeyCheck; directShares: boolean },
 ): Promise<SpaceMembershipChanges | null> {
 	if (personRemoved(space, deviceId)) return null;
-	const { scopeId, snapshot, entries } = space;
-	const teams = entries.filter(({ kind }) => kind === "team");
-	const lists = await deriveSpaceMembers(onlyAbout(deviceId, snapshot), teams, hasKey);
+	const { scopeId, snapshot } = space;
+	const entries = countedEntries(space, deviceId, directShares);
+	const lists = await deriveSpaceMembers(onlyAbout(deviceId, snapshot), entries, hasKey);
 	if (lists.kind !== "complete" || !lists.gains.includes(deviceId)) return null;
 	const active = snapshot.members.filter(({ status }) => status === "active");
 	return {
@@ -123,11 +170,12 @@ async function gainIn(
 
 async function gainsIn(reading: AudienceReading, deviceId: string) {
 	if (changedAccounts(reading, [deviceId]).length > 0) return [];
-	const hasKey = keyCheck();
+	const [teams] = (reading.extras[0] ?? []) as { open: number }[];
+	const rules = { hasKey: keyCheck(), directShares: teams?.open === 1 };
 	const gains: SpaceMembershipChanges[] = [];
 	for (const header of reading.headers) {
 		const found = reading.space(header);
-		const gain = found && (await gainIn(found, deviceId, hasKey));
+		const gain = found && (await gainIn(found, deviceId, rules));
 		if (gain) gains.push(gain);
 	}
 	return gains;
@@ -139,7 +187,8 @@ async function grantInGroup(
 	{ event, deviceId }: DeviceEvent,
 ): Promise<void> {
 	const spaces = spacesToCheck(groupId, deviceId);
-	const target = { groupId, spaces, teams: teamsOf(spaces) };
+	const extras = [directShareRead(groupId, deviceId)];
+	const target = { groupId, spaces, teams: teamsOf(spaces), extras };
 	for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
 		const reading = await readAudiences(backend, target, { checkTemp: backend.checkTemp });
 		if (typeof reading === "string" || !reading.hasAdded) return;

@@ -77,7 +77,7 @@ const LATER_DEVICES: Record<SharedTeam["deviceMode"], string> = {
 };
 
 export const NEW_DEVICE_OF_PERSON =
-	"A person's new device gets access only when an admin shares the Space with the person again.";
+	"A person's new device usually gets access when they sign in on it. If it's missing, share the Space with the person again.";
 export const KEEP_WITH_ADD_DEVICE =
 	"To keep a device that would lose access, name it with --add-device in the same command.";
 
