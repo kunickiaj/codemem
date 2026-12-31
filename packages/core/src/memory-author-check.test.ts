@@ -391,6 +391,9 @@ describe("a change with evidence", () => {
 const older = (scope_id: string) =>
 	change(MIA, TOMS, { op_type: "delete", clock_rev: 2, scope_id });
 
+/** Mia's move that loses to the held copy, and would still take that copy along. */
+const olderMove = (id = TOMS) => moveSide(MIA, id, "old", { clock_rev: 2 });
+
 describe("a removal that the author didn't send", () => {
 	const notice = (id: string) =>
 		change(MIA, id, {
@@ -418,6 +421,7 @@ describe("a removal that the author didn't send", () => {
 	it.each([
 		["a newer deletion", SPACE, () => change(MIA, TOMS, { op_type: "delete" })],
 		["an older deletion of a moved copy", BOUNDARY, () => older(BOUNDARY)],
+		["an older deletion of a copy that hasn't moved", SPACE, () => older(BOUNDARY)],
 		["a move out of a moved copy", BOUNDARY, () => moveSide(MIA, TOMS, "old")],
 	])("does what it did before in a moved Project: %s", (_, scope_id, op) => {
 		recordPair(db);
@@ -426,7 +430,6 @@ describe("a removal that the author didn't send", () => {
 	});
 
 	it.each([
-		["an older deletion", () => older(BOUNDARY), "deletion"],
 		["a move out", () => moveSide(MIA, TOMS, "old"), "move_old"],
 		["an older move out", () => moveSide(MIA, TOMS, "old", { clock_rev: 2 }), "move_old"],
 	])("does nothing where it would file the live copy elsewhere: %s", (_, op, kind) => {
@@ -482,7 +485,7 @@ describe("a removal in a moved Project", () => {
 			recordPair(db);
 			holdAsMias();
 			const legacySourceInbound = { scopeIds: new Set([SPACE]), scopeId: BOUNDARY };
-			const ops = [older(BOUNDARY), next()];
+			const ops = [olderMove(), next()];
 			check.on = false;
 			expect(() => receive(db, MIA, ops, { legacySourceInbound })).toThrow("transfer_paused");
 			check.on = true;
@@ -503,7 +506,11 @@ describe("a removal in a moved Project", () => {
 				admission: { sourceScopeId: SPACE, generation: 0 },
 			};
 			const first = change(MIA, id, { payload: text(MIA) });
-			const late = change(MIA, id, { op_type: "delete", clock_rev: 2, scope_id: BOUNDARY });
+			// A removal that an earlier release wrote for a move. It files the copy elsewhere too.
+			const late = change(MIA, id, {
+				...{ op_type: "delete", clock_rev: 2, scope_id: BOUNDARY },
+				op_id: "~scope-reassign:late",
+			});
 			const ops = [first, late, next()];
 			check.on = false;
 			expect(() => receive(db, MIA, ops, { legacySourceInbound })).toThrow("transfer_paused");
@@ -527,9 +534,9 @@ describe("a removal in a moved Project", () => {
 			scope_id: BOUNDARY,
 		});
 		check.on = false;
-		expect(receive(db, MIA, [older(BOUNDARY), next])).toMatchObject({ applied: 0, rejected: 1 });
+		expect(receive(db, MIA, [olderMove(), next])).toMatchObject({ applied: 0, rejected: 1 });
 		check.on = true;
-		expect(receive(db, MIA, [older(BOUNDARY), next])).toMatchObject({
+		expect(receive(db, MIA, [olderMove(), next])).toMatchObject({
 			applied: 1,
 			rejected: 0,
 			refused: 1,
@@ -551,7 +558,7 @@ describe("a removal in a moved Project", () => {
 		// Nothing shows who created this memory, so Mia's text is hers by her own claim.
 		const id = "memory-without-a-creator";
 		const first = change(MIA, id, { payload: text(MIA) });
-		const late = change(MIA, id, { op_type: "delete", clock_rev: 2, scope_id: BOUNDARY });
+		const late = olderMove(id);
 		const ops = [first, late, behind()];
 		expect(receive(db, MIA, ops)).toMatchObject({ applied: 2, skipped: 0, errors: [], refused: 1 });
 		expect(live(id)).toEqual([{ title: "New title", scope_id: SPACE }]);
