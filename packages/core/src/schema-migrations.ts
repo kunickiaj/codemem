@@ -11,6 +11,7 @@
 
 import type { Database } from "better-sqlite3";
 import { addAccessStateColumns } from "./access-state-schema.js";
+import { addCopiesSetAsideSchema } from "./copies-set-aside-schema.js";
 import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import {
 	addExchangeFailureSchema,
@@ -1383,6 +1384,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "older_version_seen",
 		// Earlier releases ignore the column and the triggers.
 		up: (db) => addOlderVersionSchema(db),
+	},
+	{
+		id: 57,
+		name: "memory_copies_set_aside",
+		// Earlier releases ignore the table and show the copy.
+		up: (db) => addCopiesSetAsideSchema(db),
 	},
 ];
 
