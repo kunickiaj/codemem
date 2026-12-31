@@ -1615,6 +1615,21 @@ describe.each(WAYS)("this device's filter for the peer, %s", (_way, receive, rec
 });
 
 // Nothing shows that the third device wrote its memory, so a row that the filter takes is listed.
+it("lists a row that can't be read and stores the others, with a filter set", async () => {
+	written("readable");
+	filter([], ["orchard"]);
+	begin();
+	await removals();
+	const { step, answer } = rowsPage();
+	const unreadable = { ...answer.items[0], entity_id: "key:unreadable", payload_json: {} };
+	const items = [...answer.items, unreadable as unknown as (typeof answer.items)[number]];
+
+	expect(rows({ step, answer: { ...answer, items } }).stopped).toBeNull();
+
+	expect(titles()).toContain("readable");
+	expect(listed()).toEqual([{ reason: "unreadable", kind: expect.any(String) }]);
+});
+
 it("asks the filter about a row whose move isn't out of this Space", async () => {
 	const moved = written("moved");
 	await apply();

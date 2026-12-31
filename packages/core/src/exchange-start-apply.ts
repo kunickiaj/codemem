@@ -9,6 +9,7 @@ import type { SecretScanner } from "./secret-scanner.js";
 import {
 	type BootstrapApplicationOptions,
 	type BootstrapResult,
+	isReadableItem,
 	mergeBootstrapSnapshot,
 } from "./sync-bootstrap.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
@@ -85,6 +86,7 @@ function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotIt
 /**
  * The rows that this device's own filter takes, asked as for a change of a page. A row that it
  * refuses is passed: it isn't stored, listed or counted, and a copy stored here stays as it is.
+ * A row that can't be read can't be asked about. The merge lists it and stores nothing for it.
  */
 function receivable(
 	db: Database,
@@ -92,7 +94,9 @@ function receivable(
 	items: SyncMemorySnapshotItem[],
 ): SyncMemorySnapshotItem[] {
 	const scopeId = spaceOf(input.reading);
-	const moved = new Set(items.filter((item) => isMoveOldSide(db, scopeId, item)));
+	const unasked = new Set(
+		items.filter((item) => !isReadableItem(item) || isMoveOldSide(db, scopeId, item)),
+	);
 	const rows = new Map(
 		items.map((item) => {
 			const change = asChange(scopeId, item);
@@ -102,9 +106,9 @@ function receivable(
 			return [asked, item];
 		}),
 	);
-	const asked = [...rows].filter(([, item]) => !moved.has(item)).map(([change]) => change);
+	const asked = [...rows].filter(([, item]) => !unasked.has(item)).map(([change]) => change);
 	const taken = new Set(takenFromPeer(db, input, asked).map((op) => rows.get(op)));
-	return items.filter((item) => moved.has(item) || taken.has(item));
+	return items.filter((item) => unasked.has(item) || taken.has(item));
 }
 
 /** The rows that are left to merge, and what to merge them with. */
