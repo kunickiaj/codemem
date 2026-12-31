@@ -4,7 +4,6 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import net from "node:net";
 
 import * as p from "@clack/prompts";
 import {
@@ -61,6 +60,7 @@ import { desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { keepSecretChecked } from "../admin-secret-options.js";
 import { helpStyle } from "../help-style.js";
+import { isPortOpen } from "../port-probe.js";
 import {
 	addConfigOption,
 	addDbOption,
@@ -146,21 +146,6 @@ function resolvePeerMatch(
 		.all();
 	if (byName.length > 1) return "ambiguous";
 	return byName[0] ?? null;
-}
-
-async function portOpen(host: string, port: number): Promise<boolean> {
-	return new Promise((resolve) => {
-		const socket = net.createConnection({ host, port });
-		const done = (ok: boolean) => {
-			socket.removeAllListeners();
-			socket.destroy();
-			resolve(ok);
-		};
-		socket.setTimeout(300);
-		socket.once("connect", () => done(true));
-		socket.once("timeout", () => done(false));
-		socket.once("error", () => done(false));
-	});
 }
 
 function readViewerBinding(dbPath: string): { host: string; port: number } | null {
@@ -495,7 +480,7 @@ async function checkDoctorPeers(
 async function doctorPeerReach(address: string): Promise<"ok" | "unreachable" | "unknown"> {
 	const endpoint = parseStoredAddressEndpoint(address);
 	if (!endpoint) return "unknown";
-	return (await portOpen(endpoint.host, endpoint.port)) ? "ok" : "unreachable";
+	return (await isPortOpen(endpoint.host, endpoint.port)) ? "ok" : "unreachable";
 }
 
 /** The last lines of the text report: transport problems, then the verdict. */
@@ -674,7 +659,7 @@ doctorCmd.action(
 			const viewerBinding = readViewerBinding(dbPath);
 
 			const reachable = viewerBinding
-				? await portOpen(viewerBinding.host, viewerBinding.port)
+				? await isPortOpen(viewerBinding.host, viewerBinding.port)
 				: false;
 
 			if (!reachable) issues.push("daemon not running");
