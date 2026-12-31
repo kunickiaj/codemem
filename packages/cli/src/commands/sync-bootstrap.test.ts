@@ -502,6 +502,33 @@ it("fetches a Space again when a cleanup notice arrives during the copy, then gi
 	expect(process.exitCode).toBe(1);
 });
 
+it("doesn't store a memory that a notice removed, when the peer still sends it", async () => {
+	const s = await sharing();
+	remember(s.store, "Kept");
+	const key = s.store.db
+		.prepare("SELECT import_key FROM memory_items WHERE id = ?")
+		.pluck()
+		.get(s.seeded) as string;
+	let fetches = 0;
+	// The peer hasn't heard from the author, so its next page holds the memory too.
+	channel.onSnapshot = () => {
+		if (++fetches > 1) return;
+		recordAccessCleanupOp(s.worker.db, {
+			importKey: key,
+			deviceId: s.localDeviceId,
+			cleanupScopeId: SCOPE,
+			clockRev: 2,
+			clockUpdatedAt: NOW,
+		});
+	};
+
+	await s.bootstrap();
+
+	expect(fetches).toBe(2);
+	expect(titles(s.worker)).toEqual(["Kept"]);
+	expect(s.result()).toMatchObject({ ok: true, applied: 1 });
+});
+
 it("says what failed when the seed can't serve a page", async () => {
 	const s = await sharing();
 	channel.onSnapshot = () => {

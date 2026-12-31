@@ -1065,6 +1065,11 @@ interface ScopedSnapshotAccess {
 	legacySourceScopeIds?: ReadonlySet<string>;
 	/** Set for a copy that runs outside a sync pass: see `lastReceivedCleanup`. */
 	cleanupAtStart?: number;
+	/**
+	 * Set for a copy that runs outside a sync pass: the last cleanup notice received before the
+	 * command began. What a later notice removes isn't stored again: see `withoutRemovedSince`.
+	 */
+	noticesAtStart?: number;
 	/** For a Space copy: whether the peer counts as removed from sharing by now. */
 	peerRemoved?: () => boolean;
 }
@@ -1195,6 +1200,7 @@ function mergeScopeSnapshot(
 		keepPosition = false,
 	}: RecordsRead & { finalPage?: boolean; pagedMerge?: boolean; keepPosition?: boolean },
 ) {
+	const offered = withoutRemovedSince(db, access, items);
 	const application = {
 		...scopedSnapshotApplication(db, access),
 		recordsReadSinceArrival,
@@ -1204,7 +1210,7 @@ function mergeScopeSnapshot(
 		...(keepPosition && { cursorPolicy: "preserve" as const }),
 	};
 	return pausedOnRefusal(
-		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
+		mergeBootstrapSnapshot(db, access.peerDeviceId, offered, resetInfo, scanner, application),
 		access.scopeId,
 	);
 }
@@ -3922,6 +3928,29 @@ function lastReceivedCleanup(db: Database, localDeviceId: string): number {
 	return Number(row ?? 0);
 }
 
+/**
+ * The page without the memories that a cleanup notice removed from the Space since the command
+ * began. The peer can still hold such a memory, because it syncs with the author on its own, so
+ * fetching again doesn't show that it is gone. The notice is read before the write, and a notice
+ * that arrives in between refuses the write (`cleanupAtStart`).
+ */
+function withoutRemovedSince(
+	db: Database,
+	{ noticesAtStart, scopeId, localDeviceId }: ScopedSnapshotAccess,
+	items: SyncMemorySnapshotItem[],
+): SyncMemorySnapshotItem[] {
+	if (noticesAtStart === undefined) return items;
+	const rows = db
+		.prepare(
+			`SELECT entity_id FROM replication_ops WHERE rowid > ? AND op_type = ?
+			 AND device_id IS NOT ? AND json_extract(payload_json, '$.cleanup_scope_id') = ?`,
+		)
+		.pluck()
+		.all(noticesAtStart, ACCESS_CLEANUP_OP_TYPE, localDeviceId, scopeId) as string[];
+	const removed = new Set(rows);
+	return items.filter((item) => item.op_type !== "upsert" || !removed.has(item.entity_id));
+}
+
 /** The memories of a Space that can be read here, each with its version. */
 function liveMemories(db: Database, scopeId: string): Map<string, string> {
 	const rows = db
@@ -3945,11 +3974,13 @@ function changedMemories(before: Map<string, string>, after: Map<string, string>
 async function attemptSpaceMerge(
 	db: Database,
 	options: ScopedPeerPullOptions,
+	noticesAtStart: number,
 ): Promise<Pick<PeerSpaceMerge, "skipped" | "detail"> & { cleanupArrived?: boolean }> {
 	const scopeId = options.scope.scope_id;
 	const access: ScopedSnapshotAccess = {
 		...scopedSnapshotAccess(options),
 		cleanupAtStart: lastReceivedCleanup(db, options.deviceId),
+		noticesAtStart,
 		// Another process can record the removal while a page is on its way.
 		peerRemoved: () => isRemovedFromSharing(db, access.peerDeviceId),
 	};
@@ -3992,13 +4023,14 @@ const isRemovedFromSharing = (db: Database, peerDeviceId: string) =>
 async function mergeSpaceFromPeer(
 	db: Database,
 	options: ScopedPeerPullOptions,
+	noticesAtStart: number,
 ): Promise<PeerSpaceMerge> {
 	const { scope } = options;
 	const scopeId = scope.scope_id;
 	const before = liveMemories(db, scopeId);
-	let outcome = await attemptSpaceMerge(db, options);
+	let outcome = await attemptSpaceMerge(db, options, noticesAtStart);
 	for (let refetch = 0; outcome.cleanupArrived && refetch < MAX_REFETCHES; refetch++)
-		outcome = await attemptSpaceMerge(db, options);
+		outcome = await attemptSpaceMerge(db, options, noticesAtStart);
 	const { skipped, detail } = outcome;
 	const label = scope.label?.trim() || scopeId;
 	// Pages stored before a failure are counted: they stay.
@@ -4022,19 +4054,19 @@ export async function mergeSpacesFromPeer(
 	// A sync stops at a status without one, so this does too.
 	if (!parsePeerResetBoundary(options.statusPayload))
 		return { spaces: [], refused: "peer status missing sync_reset boundary" };
+	const noticesAtStart = lastReceivedCleanup(db, options.deviceId);
 	const spaces: PeerSpaceMerge[] = [];
 	for (const scope of parseAuthorizedScopes(options.statusPayload.authorized_scopes)) {
 		// A peer still advertises a Project this device left; sync doesn't pull it either.
 		if (isProjectScopeWithdrawn(db, scope.scope_id)) continue;
-		spaces.push(
-			await mergeSpaceFromPeer(db, {
-				...options,
-				scope,
-				limit: options.pageSize ?? BOOTSTRAP_PAGE_SIZE,
-				snapshotPageSize: options.pageSize,
-				deviceAnswers: readDeviceAnswers(db),
-			}),
-		);
+		const pull = {
+			...options,
+			scope,
+			limit: options.pageSize ?? BOOTSTRAP_PAGE_SIZE,
+			snapshotPageSize: options.pageSize,
+			deviceAnswers: readDeviceAnswers(db),
+		};
+		spaces.push(await mergeSpaceFromPeer(db, pull, noticesAtStart));
 	}
 	return { spaces };
 }

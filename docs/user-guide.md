@@ -2037,7 +2037,8 @@ Sync between devices that you paired without a coordinator is not affected.
   device doesn't have it, and a memory you hid stays hidden. A memory with the same version on both
   devices is not overwritten, so the command doesn't repair a damaged copy. It doesn't change what
   sync has read, so later changes and notices still arrive. If a sync brings a removal notice while a
-  Space is being copied, the command fetches that Space again, up to three times. If notices keep
+  Space is being copied, the command fetches that Space again, up to three times, and doesn't store
+  what a notice removed, even when the other device still sends it. If notices keep
   arriving, or the pairing changes, it stops and asks you to run it again. Memories that it already
   merged stay.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
