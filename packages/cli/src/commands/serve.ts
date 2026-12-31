@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import net, { type Socket } from "node:net";
+import type { Socket } from "node:net";
 import { dirname, join } from "node:path";
 import * as p from "@clack/prompts";
 import {
@@ -41,6 +41,7 @@ import { keepSecretChecked } from "../admin-secret-options.js";
 import { forwardChildStderr } from "../child-stderr-forward.js";
 import { helpStyle } from "../help-style.js";
 import { ObserverRuntimeController } from "../observer-runtime-controller.js";
+import { isPortOpen } from "../port-probe.js";
 import { privateViewerSocket } from "../recall-socket.js";
 import {
 	addConfigOption,
@@ -278,21 +279,6 @@ async function lookupViewerPidFromStats(host: string, port: number): Promise<num
 	} catch {
 		return null;
 	}
-}
-
-async function isPortOpen(host: string, port: number): Promise<boolean> {
-	return new Promise((resolve) => {
-		const socket = net.createConnection({ host, port });
-		const done = (open: boolean) => {
-			socket.removeAllListeners();
-			socket.destroy();
-			resolve(open);
-		};
-		socket.setTimeout(300);
-		socket.once("connect", () => done(true));
-		socket.once("timeout", () => done(false));
-		socket.once("error", () => done(false));
-	});
 }
 
 /** Released OpenCode plugins look for "Viewer already running" to know they launched nothing. */
