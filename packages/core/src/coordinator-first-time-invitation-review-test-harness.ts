@@ -15,6 +15,7 @@ import {
 	firstTimeInvitationReviewOperations,
 } from "./coordinator-first-time-invitation-review.js";
 import { newDevice, type Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
+import { ENDED } from "./coordinator-person-invitation-team-approval-test-harness.js";
 
 type Run = (test: (setup: Setup) => Promise<void>) => Promise<void>;
 type Statements = Parameters<NonNullable<AuthLinkBackend["batch"]>>[0];
@@ -425,7 +426,8 @@ function registerRaces(run: Run) {
 			const seen = await previewed(context);
 			// A shrunk plan is still approvable, so the refusal is about the plan itself.
 			const hooks = { beforeSave: () => change(context) };
-			expect(await stage(context, seen, hooks)).toMatchObject({ reason });
+			const refused = await stage(context, seen, hooks);
+			expect(refused).toMatchObject(reason === ENDED.reason ? ENDED : { reason });
 			expect(await rows(context)).toEqual([]);
 		}),
 	);
@@ -508,7 +510,7 @@ function registerStorage(run: Run) {
 			await staged(context);
 			await cancel(context);
 			expect(await listed(context)).toMatchObject({ state: "cancelled" });
-			expect(await preview(context)).toMatchObject({ reason: "claim_not_approvable" });
+			expect(await preview(context)).toMatchObject(ENDED);
 			expect(await clearDead(context)).toBe(true);
 			expect(await rows(context)).toEqual([]);
 		}));

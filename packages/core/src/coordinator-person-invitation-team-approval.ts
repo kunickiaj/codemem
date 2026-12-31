@@ -21,6 +21,7 @@ import {
 } from "./coordinator-filed-projects.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
+	explainEndedInvitation,
 	type PersonApprovalClaim,
 	readPersonApprovalEvidence,
 } from "./coordinator-person-invitation-approval.js";
@@ -353,12 +354,14 @@ export function personTeamApprovalOperations(
 	return {
 		preview: async (request) => {
 			const approval = await planApproval(context, request);
-			if (approval.kind === "refused") return approval;
+			if (approval.kind === "refused")
+				return explainEndedInvitation(invitations, request, approval);
 			const { digest, device, identityId, planned } = approval;
 			const reviewedProjects = await filedProjectsOf(atomic, request.groupId, planned.plan);
 			const { plan } = planned;
 			return { kind: "preview", digest, device, identityId, plan, reviewedProjects };
 		},
-		commit: (request) => commitApproval(context, request),
+		commit: async (request) =>
+			explainEndedInvitation(invitations, request, await commitApproval(context, request)),
 	};
 }

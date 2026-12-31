@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
 	adoptedCoordinator,
+	claimedInvitation,
 	giveOwner,
 	limiterWithClock,
 	storeRoster,
@@ -301,6 +302,7 @@ it("prints the preview as JSON", async () => {
 			truncated: false,
 			shared_directly_scope_ids: [],
 		},
+		email_invitations: { checked: true, cancelled: 0, spaces_open: 0 },
 	});
 	expect(access()).toEqual(UNCHANGED);
 });
@@ -477,4 +479,71 @@ it("gives no count when the Spaces couldn't be read again", () => {
 	expect(text).toContain("At least these devices may still have access:");
 	expect(text).not.toMatch(/\d devices? may/);
 	expect(incompleteText(null, new Map())).not.toMatch(/\d devices?/);
+});
+
+const inviteAda = (id: string, kind?: "team" | "space") =>
+	claimedInvitation(coordinator, { groupId: GROUP, identityId: "ada" }, { id, kind });
+
+it("says how many email invitations the removal cancels, before and after", async () => {
+	inviteAda("to-a-team");
+	inviteAda("to-a-space", "space");
+	mocks.confirm.mockImplementation(async ({ message }) => {
+		if (message.startsWith("Remove Ada")) inviteAda("late");
+		return true;
+	});
+
+	const text = await removePerson();
+
+	expect(text).toContain(
+		"1 email invitation for Ada will be cancelled, including any to other Teams.\n1 email invitation to a Space stays open.\nAn invitation to an address that isn't connected to Ada's account stays open.",
+	);
+	expect(text).toContain(
+		"Email invitations cancelled: 2\n1 email invitation to a Space is still open.",
+	);
+	expect(text).toContain("Ada is removed.");
+});
+
+it("says when no email invitation was found, and that others can be open", async () => {
+	const text = await removePerson();
+	expect(text).toContain("The coordinator found no pending email invitations for Ada.");
+	expect(text).toContain("isn't connected to Ada's account stays open.");
+	expect(text).toContain("Email invitations cancelled: 0");
+	expect(text).not.toMatch(/email invitations? to /);
+});
+
+it("says when the coordinator couldn't check email invitations", async () => {
+	coordinator.db.exec("DROP TABLE coordinator_person_invitation_sign_ins");
+
+	const text = await removePerson();
+
+	const unchecked = "The coordinator couldn't check email invitations for Ada. Pending ones may";
+	expect(text).toContain(`${unchecked} stay open.`);
+	expect(text).toContain(`${unchecked} still be open.`);
+	expect(text).not.toContain("Email invitations cancelled");
+	expect(text).toContain("Ada is removed.");
+});
+
+it("finishes a removal that left only an email invitation open", async () => {
+	await removePerson();
+	const state = inviteAda("left-open");
+
+	const text = await removePerson();
+
+	expect(text).toContain(
+		"Ada is already removed from Core, but still has pending email invitations.",
+	);
+	expect(text).toContain("Email invitations cancelled: 1");
+	expect(state()).toBe("cancelled");
+});
+
+it("runs a removal again when email invitations couldn't be checked", async () => {
+	await removePerson();
+	coordinator.db.exec("DROP TABLE coordinator_person_invitation_sign_ins");
+
+	const text = await removePerson();
+
+	expect(text).toContain(
+		"Ada is already removed from Core, but may still have pending email invitations.",
+	);
+	expect(text).toContain("The coordinator couldn't check email invitations for Ada.");
 });
