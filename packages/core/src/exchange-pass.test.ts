@@ -1,0 +1,510 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { toJson } from "./db.js";
+import { NOTICE_LARGEST_BYTES } from "./exchange-notices.js";
+import { newExchangeMemory, runExchangePass } from "./exchange-pass.js";
+import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
+import { spaceStream } from "./exchange-positions.js";
+import { createExchangeServer } from "./exchange-serve.js";
+import { countExchangeWaiting } from "./exchange-waiting.js";
+import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "./scope-membership-cache-test-fixtures.js";
+import {
+	recordAccessCleanupOp,
+	recordReplicationOp,
+	setReplicationCursor,
+} from "./sync-replication.js";
+import { initTestSchema, insertTestPeer } from "./test-utils.js";
+
+const COORDINATOR = "https://coordinator.example.test";
+const GROUP = "group-1";
+/** The device that runs the pass, and the one that answers it. */
+const CALLER = "recipient";
+const PEER = "owner";
+const NOW = "2026-07-20T14:00:00.000Z";
+const SPACE = "managed";
+const SECOND = "other";
+const SPACES = [SPACE, SECOND];
+
+type Store = InstanceType<typeof Database>;
+
+let dir: string;
+let caller: Store;
+let peer: Store;
+let made = 0;
+let sent: ExchangeRequestKind[] = [];
+let memory = newExchangeMemory();
+
+const deviceOf = (db: Store) => (db === caller ? CALLER : PEER);
+const other = (db: Store) => (db === caller ? peer : caller);
+const nextTime = () => new Date(Date.parse(NOW) + ++made).toISOString();
+
+async function store(local: string, remote: string): Promise<Store> {
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	recordTestLocalIdentity(db, local);
+	insertTestPeer(db, remote);
+	for (const space of SPACES) {
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+			space,
+			space,
+			GROUP,
+			NOW,
+			NOW,
+		);
+		for (const deviceId of [CALLER, PEER])
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+					membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				space,
+				deviceId,
+				NOW,
+			);
+	}
+	await refreshTestScopeRows(db, {}, { keysDir: join(dir, local) });
+	await confirmTestProjectSpaces(db, {
+		coordinatorUrl: COORDINATOR,
+		groupId: GROUP,
+		records: { garden: SPACE, shed: SECOND },
+	});
+	return db;
+}
+
+interface Added {
+	key?: string;
+	space?: string;
+	body?: string;
+}
+
+/** A copy of a memory that `author` wrote. */
+function addCopy(db: Store, author: string, title: string, added: Added = {}): number {
+	const { key = `key:${title}`, space = SPACE, body = "body" } = added;
+	const project = space === SPACE ? "garden" : "shed";
+	const session = db
+		.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
+			VALUES (?, '', ?, 'user', 'test', ?)`)
+		.run(NOW, project, toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" })).lastInsertRowid;
+	return Number(
+		db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+					import_key, rev, active, visibility, workspace_id, workspace_kind, scope_id,
+					origin_device_id, project, metadata_json)
+				VALUES (?, 'discovery', ?, ?, ?, ?, ?, 1, 1, 'shared', ?, 'shared', ?, ?, ?, ?)`)
+			.run(
+				session,
+				title,
+				body,
+				NOW,
+				NOW,
+				key,
+				space,
+				space,
+				author,
+				project,
+				toJson({ clock_device_id: author }),
+			).lastInsertRowid,
+	);
+}
+
+/** Files the change after the ones before it. */
+function record(db: Store, memoryId: number, opType: "upsert" | "delete" = "upsert"): string {
+	const opId = recordReplicationOp(db, { memoryId, opType, deviceId: deviceOf(db) });
+	db.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?").run(nextTime(), opId);
+	return opId;
+}
+
+const titles = (db: Store, space = SPACE) =>
+	new Set(
+		db
+			.prepare("SELECT title FROM memory_items WHERE active = 1 AND scope_id = ?")
+			.pluck()
+			.all(space) as string[],
+	);
+
+/** Each side has read the other's log up to one change, as after an upgrade. */
+function seed(): void {
+	for (const reader of [caller, peer]) {
+		const writer = other(reader);
+		for (const space of SPACES) {
+			const opId = record(writer, addCopy(writer, deviceOf(writer), `seed-${space}`, { space }));
+			const createdAt = writer
+				.prepare("SELECT created_at FROM replication_ops WHERE op_id = ?")
+				.pluck()
+				.get(opId) as string;
+			setReplicationCursor(
+				reader,
+				deviceOf(writer),
+				{ lastApplied: `${createdAt}|${opId}` },
+				space,
+			);
+		}
+	}
+}
+
+/** How `from` reaches the answering side of the other store. */
+function sendTo(answering: Store): ExchangeSend {
+	const serve = createExchangeServer({
+		db: answering,
+		localDeviceId: deviceOf(answering),
+		localPublicKey: CANONICAL_PUBLIC_KEY,
+		keysDir: join(dir, deviceOf(answering)),
+	});
+	const from = { deviceId: deviceOf(other(answering)), publicKey: CANONICAL_PUBLIC_KEY };
+	return async (kind, body) => {
+		sent.push(kind);
+		const answer = await serve(from, kind, body);
+		const reply = answer.recheck?.() ?? { status: answer.status, body: answer.body };
+		answer.release?.();
+		return JSON.parse(JSON.stringify(reply));
+	};
+}
+
+type Extra = Partial<Parameters<typeof runExchangePass>[0]>;
+
+function passFrom(db: Store, extra: Extra = {}) {
+	sent = [];
+	return runExchangePass({
+		db,
+		localDeviceId: deviceOf(db),
+		localPublicKey: CANONICAL_PUBLIC_KEY,
+		peer: { deviceId: deviceOf(other(db)), publicKey: CANONICAL_PUBLIC_KEY },
+		send: extra.send ?? sendTo(other(db)),
+		memory,
+		keysDir: join(dir, deviceOf(db)),
+		...extra,
+	});
+}
+
+const pass = (extra: Extra = {}) => passFrom(caller, extra);
+
+const streamOf = (db: Store, stream = spaceStream(SPACE)) => ({
+	peerDeviceId: deviceOf(other(db)),
+	pairingInstanceId: readPairingInstanceId(db, deviceOf(other(db))) ?? "",
+	stream,
+});
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-exchange-pass-"));
+	const config = join(dir, "config.json");
+	writeFileSync(
+		config,
+		JSON.stringify({ sync_coordinator_url: COORDINATOR, sync_coordinator_group: GROUP }),
+	);
+	vi.stubEnv("CODEMEM_CONFIG", config);
+	memory = newExchangeMemory();
+	caller = await store(CALLER, PEER);
+	peer = await store(PEER, CALLER);
+	seed();
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	caller.close();
+	peer.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a pass that can't go on", () => {
+	const answering =
+		(kind: ExchangeRequestKind, body: Record<string, unknown>): ExchangeSend =>
+		async (asked, request) =>
+			asked === kind ? { status: 200, body } : sendTo(peer)(asked, request);
+
+	it.each([
+		["later", "later"],
+		["unsupported", "protocol"],
+	])("ends when the peer says %s", async (answer, ended) => {
+		const result = await pass({ send: answering("authorize", { answer }) });
+
+		expect(result).toMatchObject({ ended, notices: null, spaces: [] });
+	});
+
+	it("ends when the pairing is deleted while it runs", async () => {
+		const send = sendTo(peer);
+
+		const result = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "notices") caller.prepare("DELETE FROM sync_peers").run();
+				return reply;
+			},
+		});
+
+		expect(result).toMatchObject({ ended: "unpaired", spaces: [] });
+	});
+
+	it("starts nothing after its deadline", async () => {
+		let time = 0;
+		const send = sendTo(peer);
+
+		const result = await pass({
+			now: () => time,
+			deadline: 60_000,
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				time = 60_000;
+				return reply;
+			},
+		});
+
+		expect(result.ended).toBe("deadline");
+		expect(sent).toEqual(["authorize"]);
+	});
+
+	it.each(["authorize", "notices"] as const)(
+		"ends when its %s request can't be sent",
+		async (kind) => {
+			const send = sendTo(peer);
+
+			const result = await pass({
+				send: async (asked, body) => {
+					if (asked === kind) throw new Error("connection_lost");
+					return send(asked, body);
+				},
+			});
+
+			expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
+		},
+	);
+
+	it("ends the same way when `send` throws before it returns anything", async () => {
+		const result = await pass({
+			send: () => {
+				throw new Error("connection_closed");
+			},
+		});
+
+		expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
+	});
+});
+
+describe("what the peer says about the Spaces", () => {
+	it("refuses an answer that names a Space twice, after the cleanup", async () => {
+		addCopy(caller, PEER, "received");
+		caller
+			.prepare(
+				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+			)
+			.run(SECOND, CALLER);
+		const send = sendTo(peer);
+
+		const result = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				const spaces = reply.body.spaces as unknown[];
+				if (kind === "authorize") reply.body.spaces = [...spaces, ...spaces];
+				return reply;
+			},
+		});
+
+		expect(result).toMatchObject({ ended: "protocol", spaces: [] });
+		expect(sent).toEqual(["authorize"]);
+	});
+
+	it("reads none of an answer that has more entries than the Spaces it named", async () => {
+		const send = sendTo(peer);
+		let looked = false;
+
+		const result = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "authorize")
+					(reply.body.spaces as unknown[]).push({
+						get space() {
+							looked = true;
+							return SPACE;
+						},
+					});
+				return reply;
+			},
+		});
+
+		expect(result.ended).toBe("protocol");
+		expect(looked).toBe(false);
+	});
+});
+
+describe("access that ended", () => {
+	const revoke = () =>
+		caller
+			.prepare(
+				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+			)
+			.run(SPACE, CALLER);
+
+	it("takes them at the end also when the peer had left the Space before", async () => {
+		addCopy(caller, PEER, "received");
+		caller
+			.prepare(
+				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+			)
+			.run(SPACE, PEER);
+		const send = sendTo(peer);
+
+		await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "notices") revoke();
+				return reply;
+			},
+		});
+
+		expect(titles(caller)).not.toContain("received");
+	});
+
+	it("takes them at the end when it ended during the pass", async () => {
+		addCopy(caller, PEER, "received");
+		const send = sendTo(peer);
+
+		await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "authorize") revoke();
+				return reply;
+			},
+		});
+
+		expect(titles(caller)).not.toContain("received");
+	});
+});
+
+describe("cleanup notices", () => {
+	/** A copy that `holder` has of the other's memory, and the notice that removes it. */
+	function noticed(holder: Store, key: string): void {
+		const writer = other(holder);
+		addCopy(holder, deviceOf(writer), "to remove", { key });
+		notice(writer, key);
+	}
+
+	function notice(writer: Store, key: string): void {
+		const opId = recordAccessCleanupOp(writer, {
+			importKey: key,
+			deviceId: deviceOf(writer),
+			cleanupScopeId: SPACE,
+			targetPeerDeviceId: deviceOf(other(writer)),
+			clockRev: 2,
+			clockUpdatedAt: NOW,
+		});
+		writer
+			.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?")
+			.run(nextTime(), opId);
+	}
+
+	it("go both ways in the same pass", async () => {
+		noticed(caller, "key:mine");
+		noticed(peer, "key:theirs");
+
+		const result = await pass();
+
+		expect(result.notices).toBe("done");
+		expect(titles(caller)).not.toContain("to remove");
+		expect(titles(peer)).not.toContain("to remove");
+		expect(result.deletedMemoryIds).toHaveLength(1);
+	});
+
+	it("are read from the start again when the peer's filter for this device changed", async () => {
+		noticed(caller, "key:first");
+		await pass();
+		peer
+			.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+			.run(toJson(["another"]), CALLER);
+		noticed(caller, "key:second");
+
+		await pass();
+
+		expect(titles(caller)).not.toContain("to remove");
+		expect((await pass()).notices).toBe("done");
+	});
+
+	it("says what was removed before a later request couldn't be sent", async () => {
+		noticed(caller, "key:mine");
+		noticed(peer, "key:theirs");
+		const send = sendTo(peer);
+		let asked = 0;
+
+		const result = await pass({
+			send: async (kind, body) => {
+				if (kind === "notices" && ++asked === 2) throw new Error("connection_lost");
+				return send(kind, body);
+			},
+		});
+
+		expect(result.ended).toBe("send_failed");
+		expect(result.deletedMemoryIds).toHaveLength(1);
+	});
+
+	it("that wait on the answering side are tried again when only this device calls", async () => {
+		addCopy(peer, CALLER, "copy one", { key: "key:two" });
+		const second = addCopy(peer, CALLER, "copy two", { key: "key:two" });
+		notice(caller, "key:two");
+		expect((await pass()).notices).toBe("waiting");
+		const waiting = () => countExchangeWaiting(peer, streamOf(peer, "notices"));
+		expect(waiting()).toBe(1);
+		peer.prepare("DELETE FROM memory_items WHERE id = ?").run(second);
+		peer.prepare("UPDATE exchange_waiting SET tried_at = ?").run("2026-01-01T00:00:00.000Z");
+
+		await pass();
+		await pass();
+
+		expect(waiting()).toBe(0);
+		expect(titles(peer)).not.toContain("copy one");
+	});
+
+	describe("that are too large for a request", () => {
+		const HUGE = `key:${"k".repeat(NOTICE_LARGEST_BYTES)}`;
+
+		it("are passed and recorded, and the ones behind them arrive", async () => {
+			noticed(peer, HUGE);
+			addCopy(peer, CALLER, "small", { key: "key:small" });
+			notice(caller, "key:small");
+
+			const result = await pass();
+
+			expect(result.ended).toBeNull();
+			expect(titles(peer)).toEqual(new Set(["to remove", "seed-managed"]));
+			expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([
+				{ peer_device_id: PEER, name: PEER, count: 1 },
+			]);
+		});
+
+		it("each get their turn when this device answers", async () => {
+			noticed(peer, HUGE);
+			noticed(peer, `${HUGE}-2`);
+			await pass();
+			const left = () =>
+				peer
+					.prepare("SELECT COUNT(*) FROM memory_items WHERE title = 'to remove' AND active = 1")
+					.pluck()
+					.get();
+			expect(left()).toBe(2);
+			memory = newExchangeMemory();
+
+			await passFrom(peer);
+			await passFrom(peer);
+
+			expect(left()).toBe(0);
+		});
+
+		it("go when this device answers instead", async () => {
+			noticed(peer, HUGE);
+			await pass();
+			expect(titles(peer)).toContain("to remove");
+			memory = newExchangeMemory();
+
+			await passFrom(peer);
+
+			expect(titles(peer)).not.toContain("to remove");
+		});
+	});
+});
