@@ -144,15 +144,54 @@ export function noteUnappliedSnapshotItem(
 	item: UnappliedItem,
 	reason: UnappliedReason,
 ): void {
-	note(db, source, "pending", () => ({
+	note(db, source, "pending", () => snapshotItemFields(db, item, reason));
+}
+
+function snapshotItemFields(
+	db: Database,
+	item: UnappliedItem,
+	reason: UnappliedReason,
+): ObservedFields {
+	return {
 		...itemFields(db, item),
 		change:
 			reason === "author_not_checked"
 				? refusedVersion(item)
 				: token("change", JSON.stringify(changeParts(item))),
 		reason,
-	}));
+	};
 }
+
+/**
+ * Lists snapshot items in the caller's transaction, before it moves the read position past them.
+ * False when one of them can't be listed. Then none is, and the position must stay.
+ */
+export function listUnappliedSnapshotItems(
+	db: Database,
+	{ peerDeviceId, stream, path }: UnappliedSource,
+	items: readonly UnappliedItem[],
+	reason: UnappliedReason,
+): boolean {
+	if (!peerDeviceId || !db.inTransaction) return false;
+	const instance = currentPairing(db, peerDeviceId) ?? "";
+	const now = new Date().toISOString();
+	const list = db.transaction(() => {
+		for (const item of items) {
+			const fields = snapshotItemFields(db, item, reason);
+			if (!storeRow(db, { ...fields, peer: peerDeviceId, instance, stream, path }, now))
+				throw new ListFull();
+		}
+	});
+	try {
+		list();
+		return true;
+	} catch (error) {
+		if (!(error instanceof ListFull)) warn(error);
+		return false;
+	}
+}
+
+class ListFull extends Error {}
 
 /** The kinds of change that a live copy in the same Space settles. A move out or a deletion isn't. */
 const ARRIVES: readonly UnappliedKind[] = ["move_new", "content"];
@@ -160,6 +199,7 @@ const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
 	"several_copies",
 	"copies_not_settled",
 	"unclear_move",
+	"unclear_placement",
 	"author_not_checked",
 	"unreadable",
 	"without_text",
@@ -500,13 +540,14 @@ function store(db: Database, { pending, refused, overflowed }: Frame): void {
 	}
 }
 
-function storeRow(db: Database, seen: Observation, now: string): void {
+/** False when the list has no room, which it then says. */
+function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
 	const known = db
 		.prepare(`UPDATE unapplied_changes SET last_seen_at = ? WHERE peer_device_id = ?
 			AND pairing_instance = ? AND stream = ? AND change_token IN (?, ?)`)
 		.run(now, ...identity, seen.earlierChange ?? seen.change);
-	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return;
+	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
 	const count = (sql: string, ...values: string[]) =>
 		db
 			.prepare(sql)
@@ -517,7 +558,7 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 			MAX_ROWS_PER_PEER || count("SELECT COUNT(*) FROM unapplied_changes") >= MAX_ROWS;
 	if (full) {
 		markPeer(db, seen, now);
-		return;
+		return false;
 	}
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
 			change_token, key_token, writer_token, kind, reason, path, version, changed_at, copy_ids,
@@ -534,6 +575,7 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 		now,
 		now,
 	);
+	return true;
 }
 
 /**

@@ -623,7 +623,7 @@ describe("a refused unit", () => {
 		expect(rows()).toMatchObject([{ copy_ids: JSON.stringify(ids) }]);
 	});
 
-	it("names only the copies of the memory that made a snapshot be refused", () => {
+	it("names only the copies of the memory that a snapshot left out", () => {
 		grantScope("scope-a");
 		const ids = twoCopies();
 		copy(db, "key:neighbour");
@@ -642,8 +642,10 @@ describe("a refused unit", () => {
 			reason: "generation_mismatch",
 		});
 
-		expect(result.error).toBe("copy_placement_unclear");
-		expect(rows()).toMatchObject([{ kind: "snapshot", copy_ids: JSON.stringify(ids) }]);
+		expect(result.error).toBeUndefined();
+		expect(rows()).toMatchObject([
+			{ kind: "content", reason: "unclear_placement", copy_ids: JSON.stringify(ids) },
+		]);
 	});
 });
 
