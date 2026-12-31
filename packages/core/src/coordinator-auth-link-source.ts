@@ -14,6 +14,7 @@ import {
 	CONNECTION_BIRTHS_SQL,
 } from "./coordinator-auth-link-provenance.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import { isReservedAttemptId } from "./coordinator-invitation-link-attempt-id.js";
 
 interface SourceRow extends AuthLinkAttemptAuthorityRow {
 	prior_link_id?: string | null;
@@ -50,7 +51,8 @@ export async function captureAuthLinkBrowserSource(
 			i.attemptId ?? null,
 		],
 	});
-	if (!row?.attempt_id) return { sql: "0 = 1", values: [] };
+	// The ordinary browser never continues a first-time invitation's attempt.
+	if (!row?.attempt_id || isReservedAttemptId(row.attempt_id)) return { sql: "0 = 1", values: [] };
 	return captureAuthLinkSource(backend, row.attempt_id, c, now, "a");
 }
 
