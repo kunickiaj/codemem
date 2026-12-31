@@ -208,6 +208,20 @@ describe.each(TRANSPORTS)("the exchange over $transport", ({ direct, sender }) =
 		await vi.waitFor(() => expect(f.release).toHaveBeenCalledTimes(peers.length));
 	}, 60_000);
 
+	it("writes no request that is held back once its connection is open", async () => {
+		// Arrange.
+		const f = await twoDevices();
+		const send = await sender(f);
+		const hold = () => {
+			throw new Error("held back");
+		};
+		// Act.
+		const reply = send("authorize", new TextEncoder().encode('{"spaces":[]}'), undefined, hold);
+		// Assert.
+		await expect(reply).rejects.toThrow();
+		expect(f.exchange).not.toHaveBeenCalled();
+	});
+
 	it("gives rows of other devices only to a direct peer", async () => {
 		// Arrange.
 		const f = await twoDevices();

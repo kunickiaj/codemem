@@ -138,6 +138,35 @@ describe("refreshProjectSpaceCache", () => {
 		expect(readCachedProjectSpaces(db, AUTHORITY).has("garden-api")).toBe(true);
 		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
 	});
+
+	it.each(["answers", "fails"])(
+		"stores nothing from a read that was stopped and then %s",
+		async (how) => {
+			await refreshProjectSpaceCache(
+				db,
+				AUTHORITY,
+				async ({ nonce }) => page(nonce, { records: [garden("space-personal")] }),
+				clock,
+			);
+			const gone = new AbortController();
+
+			const result = await refreshProjectSpaceCache(
+				db,
+				AUTHORITY,
+				async ({ nonce }) => {
+					gone.abort();
+					if (how === "fails") throw new Error("aborted");
+					return page(nonce, {});
+				},
+				() => "2026-12-19T01:00:00.000Z",
+				gone.signal,
+			);
+
+			expect(result.status).toBe("stale");
+			expect(readCachedProjectSpaces(db, AUTHORITY).has("garden-api")).toBe(true);
+			expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBe(clock());
+		},
+	);
 });
 
 describe("a refresh that reaches the page limit", () => {

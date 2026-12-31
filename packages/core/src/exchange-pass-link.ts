@@ -9,11 +9,15 @@ import { type ExchangePeer, type ExchangeReply, pinnedPairing } from "./exchange
 
 export type ExchangeRequestKind = "authorize" | "read" | "write" | "notices";
 
-/** `signal` aborts when the pass stops waiting for the answer. */
+/**
+ * `signal` aborts when the pass stops waiting for the answer. `beforeWrite` is called once the
+ * connection is open, right before the request is written, and throws when it may not go any more.
+ */
 export type ExchangeSend = (
 	kind: ExchangeRequestKind,
 	body: Uint8Array,
 	signal?: AbortSignal,
+	beforeWrite?: () => void,
 ) => Promise<ExchangeReply>;
 
 /** Why a pass ended before it had done everything. */
@@ -23,7 +27,7 @@ export type PassEnd =
 	| "deadline"
 	/** A request got no answer in time. */
 	| "timeout"
-	/** The pairing or the peer's pinned key changed. */
+	/** The pairing or the peer's pinned key changed, or the peer may not be contacted any more. */
 	| "unpaired"
 	| "unauthorized"
 	/** The peer doesn't speak this exchange as this device does. */
@@ -35,6 +39,14 @@ export class PassEndedError extends Error {
 	constructor(readonly end: PassEnd) {
 		super(`exchange_pass_${end}`);
 		this.name = "PassEndedError";
+	}
+}
+
+/** A request that wasn't written, because what it carries may not go any more. */
+export class PageWithdrawnError extends Error {
+	constructor() {
+		super("exchange_page_withdrawn");
+		this.name = "PageWithdrawnError";
 	}
 }
 
@@ -56,6 +68,8 @@ export interface PassLink {
 	now: () => number;
 	/** Nothing is sent from this time on. */
 	deadline: number;
+	/** Whether the caller may still contact the peer. */
+	maySend?: () => boolean;
 }
 
 export const encodeRequest = (body: Record<string, unknown>): Uint8Array =>
@@ -76,6 +90,7 @@ async function sendInTime(
 	{ send, now, deadline }: PassLink,
 	kind: ExchangeRequestKind,
 	body: Uint8Array,
+	beforeWrite: () => void,
 ): Promise<ExchangeReply> {
 	// Looked at here, right before the send, so that a request is never made for a time that passed.
 	const left = deadline - now();
@@ -86,24 +101,37 @@ async function sendInTime(
 		signal.addEventListener("abort", () => reject(new PassEndedError(end)), { once: true });
 	});
 	// A `send` that throws before it returns a promise is a failed send too.
-	const sent = (async () => send(kind, body, signal))().catch((error: unknown) => {
+	const sent = (async () => send(kind, body, signal, beforeWrite))().catch((error: unknown) => {
 		throw new SendFailedError(error);
 	});
 	return Promise.race([sent, stopped]);
 }
 
-/** Sends one request and returns the answer's body, while the pairing is still the one. */
+/**
+ * Sends one request and returns the answer's body, while the pairing is still the one.
+ * `stillSendable` says whether what the request carries may still go.
+ */
 export async function ask(
 	link: PassLink,
 	kind: ExchangeRequestKind,
 	body: Uint8Array | Record<string, unknown>,
+	stillSendable?: () => boolean,
 ): Promise<Record<string, unknown>> {
-	const { db, peer, pairingInstanceId } = link;
-	const pinned = () => pinnedPairing(db, peer) === pairingInstanceId;
-	if (!pinned()) throw new PassEndedError("unpaired");
+	const { db, peer, pairingInstanceId, maySend = () => true } = link;
+	const mayAsk = () => pinnedPairing(db, peer) === pairingInstanceId && maySend();
+	if (!mayAsk()) throw new PassEndedError("unpaired");
 	const bytes = body instanceof Uint8Array ? body : encodeRequest(body);
-	const reply = await sendInTime(link, kind, bytes);
-	if (!pinned()) throw new PassEndedError("unpaired");
+	let held: Error | undefined;
+	// Asked again once the connection is open, because waiting for it can take long.
+	const beforeWrite = () => {
+		if (!mayAsk()) held = new PassEndedError("unpaired");
+		else if (stillSendable && !stillSendable()) held = new PageWithdrawnError();
+		if (held) throw held;
+	};
+	const reply = await sendInTime(link, kind, bytes, beforeWrite).catch((error: unknown) => {
+		throw held ?? error;
+	});
+	if (!mayAsk()) throw new PassEndedError("unpaired");
 	const end = REFUSED[reply.status];
 	if (end) throw new PassEndedError(end);
 	if (reply.status !== 200) throw new ExchangeRequestError(reply.status);

@@ -899,6 +899,19 @@ describe("removal notices for a Project that left a Space", () => {
 		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
 	});
 
+	it("keeps the last confirmation when the caller stops the refresh", async () => {
+		await recordProjects(RECORDS);
+		const confirmed = projectSpaceCacheConfirmedAt(db, AUTHORITY);
+		vi.stubEnv("CODEMEM_KEYS_DIR", join(dir, "keys"));
+		const gone = new AbortController();
+		gone.abort();
+
+		await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys"), signal: gone.signal });
+
+		expect(confirmed).toEqual(expect.any(String));
+		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBe(confirmed);
+	});
+
 	it("waits for records a full refresh confirms before applying a notice", async () => {
 		seedCopies();
 		await recordProjects(RECORDS);

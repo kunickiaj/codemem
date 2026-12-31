@@ -117,6 +117,14 @@ it.each([
 	expect(directions()).toEqual({ send: "exchange_failed", receive: "exchange_failed" });
 });
 
+it("records how many changes the pass stored and sent", () => {
+	record(pass({ opsIn: 3, opsOut: 2 }));
+
+	expect(db.prepare("SELECT ops_in, ops_out FROM sync_attempts").all()).toEqual([
+		{ ops_in: 3, ops_out: 2 },
+	]);
+});
+
 it("keeps the transport's reason, by which an outdated peer is named", () => {
 	const reason =
 		"noise_rejected: peer refused the encrypted connection (status 400); plaintext refused";
