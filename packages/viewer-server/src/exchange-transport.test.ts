@@ -281,6 +281,42 @@ describe("the exchange on a channel", () => {
 		});
 	});
 
+	it("frees the device's turn when noting the search work fails", async () => {
+		// Arrange.
+		const f = await twoDevices();
+		let failing = true;
+		const dispatch = createSyncChannelDispatcher({
+			storeFactory: () => {
+				if (failing) throw new Error("store unavailable");
+				return f.remote.storeFactory();
+			},
+			exchange: (async (...request: Parameters<ExchangeServer>) => ({
+				...(await f.exchange(...request)),
+				upsertMemoryIds: failing ? [1] : [],
+			})) as ExchangeServer,
+		});
+		const target = "/v3/exchange/authorize";
+		const ask = () =>
+			dispatch({
+				method: "POST",
+				headers: {},
+				bodyBytes: new TextEncoder().encode('{"spaces":[]}'),
+				peerPin: f.remote.peerPin,
+				peerDeviceId: f.remote.peerDeviceId,
+				signal: new AbortController().signal,
+				target,
+				url: `${RELAY_LOGICAL_ORIGIN}${target}`,
+			});
+		// Act.
+		const first = await ask();
+		failing = false;
+		const second = await ask();
+		// Assert.
+		expect(first.status).toBe(500);
+		expect(f.release).toHaveBeenCalledTimes(1);
+		expect(new TextDecoder().decode(second.bodyBytes)).not.toContain("later");
+	});
+
 	it.each([
 		["a request without the admitted device", { peerDeviceId: undefined }, 401],
 		["another method", { method: "GET" as const }, 404],
