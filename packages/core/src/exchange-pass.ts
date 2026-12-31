@@ -12,7 +12,14 @@ import {
 	SendFailedError,
 } from "./exchange-pass-link.js";
 import { exchangeNoticeLists } from "./exchange-pass-notices.js";
-import type { AuthorizedSpace, PassRun, StreamOutcome } from "./exchange-pass-space.js";
+import {
+	type AuthorizedSpace,
+	type PassRun,
+	readSpace,
+	type StreamOutcome,
+	spaceStep,
+	writeSpace,
+} from "./exchange-pass-space.js";
 import { startOverWithEveryPeer } from "./exchange-positions.js";
 import {
 	AUTHORIZE_BODY_LIMIT,
@@ -29,21 +36,27 @@ import type { SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 /*
- * One pass of the single exchange with one peer: authorize, the cleanup after lost access, and
- * cleanup notices both ways. The Spaces aren't read or written yet. Nothing outside tests calls
- * this.
+ * One pass of the single exchange with one peer: authorize, the cleanup after lost access, cleanup
+ * notices both ways, and then the Spaces, each read and written. Nothing outside tests calls this
+ * yet.
  */
+
+/** A Space whose page this device refused isn't read again for this long. */
+export const REFUSED_SPACE_WAIT_MS = 60 * 60_000;
 
 /** What passes with all peers remember between them. It is lost on restart. */
 export interface ExchangeMemory {
 	/** When each peer's Space last had its turn, as a count of turns. */
 	turns: Map<string, number>;
 	turn: number;
+	/** When this device last refused a page of the Space. */
+	refused: Map<string, number>;
 }
 
 export const newExchangeMemory = (): ExchangeMemory => ({
 	turns: new Map(),
 	turn: 0,
+	refused: new Map(),
 });
 
 export interface ExchangePassOptions {
@@ -126,6 +139,26 @@ function readAuthorization(reply: Record<string, unknown>, spaces: readonly stri
 	return { peerLogId, peerPairingInstanceId, authorized };
 }
 
+/** One Space's turn: the peer's changes first, then this device's. */
+async function exchangeSpace(
+	run: PassRun,
+	space: AuthorizedSpace,
+	{ memory, peer, now }: ExchangePassOptions & { now: () => number },
+): Promise<ExchangePassResult["spaces"][number]> {
+	const key = keyOf(peer, space.space);
+	memory.turns.set(key, ++memory.turn);
+	const refusedAt = memory.refused.get(key);
+	const resting = refusedAt !== undefined && now() - refusedAt < REFUSED_SPACE_WAIT_MS;
+	const read = resting
+		? { outcome: "refused" as const }
+		: await spaceStep(() => readSpace(run, space));
+	if (!resting && read.outcome === "refused") memory.refused.set(key, now());
+	else if (!resting) memory.refused.delete(key);
+	const written = await spaceStep(() => writeSpace(run, space));
+	const error = read.error ?? written.error;
+	return { space: space.space, in: read.outcome, out: written.outcome, ...(error && { error }) };
+}
+
 interface Pass {
 	options: ExchangePassOptions & { now: () => number };
 	link: PassLink;
@@ -182,6 +215,8 @@ async function exchange(pass: Pass, shared: Iterable<string>): Promise<void> {
 			if (error instanceof ExchangeRequestError) return "failed" as const;
 			throw error;
 		});
+		for (const space of answered.authorized)
+			result.spaces.push(await exchangeSpace(run, space, options));
 	} finally {
 		// Access that ended during the pass takes its copies now, and no later.
 		if (spaceRecordsMark(db, localDeviceId) !== before) await cleanUpReceivedCopies(db, cleanup);

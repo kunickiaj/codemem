@@ -1,12 +1,32 @@
 import type { Database } from "./db.js";
-import type { ApplyPace } from "./exchange-apply.js";
-import type { PassLink } from "./exchange-pass-link.js";
-import type { SpaceAccess } from "./exchange-serve.js";
-import type { PlaceForWriter } from "./exchange-serve-write.js";
+import { readDeviceAnswers } from "./device-answers.js";
+import { type ApplyPace, applySpacePage, goBackIfDue, type PageStop } from "./exchange-apply.js";
+import { exchangeFilterHash, nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
+import { ask, encodeRequest, PassEndedError, type PassLink } from "./exchange-pass-link.js";
+import {
+	ExchangePositionRefusedError,
+	type ExchangeReading,
+	openExchangeStream,
+	spaceStream,
+} from "./exchange-positions.js";
+import { REQUEST_BODY_LIMIT, type SpaceAccess } from "./exchange-serve.js";
+import {
+	type PlaceForWriter,
+	placeForWriter,
+	readWrittenPage,
+	writesContent,
+} from "./exchange-serve-write.js";
+import { countExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import type { ApplyReplicationOpsOptions } from "./sync-replication.js";
 
-/* What the steps of one pass share. */
+/*
+ * One Space of one pass: the peer's changes are read and applied, then this device's own are written
+ * to the peer. While a change waits on the side that receives, only removals are taken from behind it.
+ */
+
+/** The most pages of one Space in one direction, so that the other Spaces get their turn. */
+export const PAGES_PER_SPACE = 10;
 
 /** How one stream of a pass ended. */
 export type StreamOutcome =
@@ -24,6 +44,7 @@ export type StreamOutcome =
 	| "too_large"
 	| "failed";
 
+/** What the steps of one pass share. */
 export interface PassRun {
 	link: PassLink;
 	db: Database;
@@ -49,4 +70,274 @@ export interface AuthorizedSpace {
 	space: string;
 	answer: Exclude<SpaceAccess, "no">;
 	place: PlaceForWriter;
+}
+
+/** Where to go on. Reading ahead has its own place, once it has one. */
+function fromFields(place: PlaceForWriter, ahead: boolean): Record<string, string> {
+	if (ahead && place.look_ahead) return { look_ahead: place.look_ahead };
+	if (place.position) return { position: place.position };
+	return place.older_cursor ? { older_cursor: place.older_cursor } : {};
+}
+
+const FROM_KINDS = {
+	look_ahead: "look_ahead",
+	position: "position",
+	older_cursor: "older",
+} as const;
+
+function fromOf(fields: Record<string, string>): SpaceReadFrom | null {
+	const [field] = Object.keys(fields) as (keyof typeof FROM_KINDS)[];
+	return field ? { kind: FROM_KINDS[field], value: fields[field] as string } : null;
+}
+
+const samePlace = (a: PlaceForWriter, b: PlaceForWriter, ahead: boolean) =>
+	JSON.stringify(fromFields(a, ahead)) === JSON.stringify(fromFields(b, ahead));
+
+/** An answer to a page request that carries no page. */
+function withoutPage(answer: unknown): StreamOutcome {
+	if (answer === "no") return "refused";
+	if (answer === "bad_position" || answer === "start_over") return answer;
+	throw new PassEndedError("protocol");
+}
+
+const STOPPED: Record<PageStop, StreamOutcome> = {
+	refused: "refused",
+	list_full: "waiting",
+	device_failed: "failed",
+};
+
+/** The stream of the peer's changes of one Space, and what one request of it needs. */
+interface Read {
+	run: PassRun;
+	space: AuthorizedSpace;
+	reading: ExchangeReading;
+}
+
+function openRead(run: PassRun, space: AuthorizedSpace): Read {
+	const { db, link } = run;
+	const stream = {
+		peerDeviceId: link.peer.deviceId,
+		pairingInstanceId: link.pairingInstanceId,
+		stream: spaceStream(space.space),
+	};
+	// Read before the position, so that an answer given during the pass refuses what follows.
+	const deviceAnswers = readDeviceAnswers(db);
+	const { attempt, savedPages } = openExchangeStream(db, stream, {
+		writerLogId: run.peerLogId,
+		acceptFilterHash: exchangeFilterHash(db, link.peer.deviceId),
+	});
+	return { run, space, reading: { ...stream, deviceAnswers, attempt, savedPages } };
+}
+
+/** Whether this device may still store what the peer sends in this Space. */
+function admits(run: PassRun, space: string, hasContent: boolean): boolean {
+	const access = run.access(space);
+	return access === "ready" || (access === "removals_only" && !hasContent);
+}
+
+interface Page {
+	ahead: boolean;
+	/** Where reading stood when the page was asked for. */
+	place: PlaceForWriter;
+}
+
+const readPlaceOf = ({ run, space }: Read): PlaceForWriter =>
+	placeForWriter(run.db, run.link.peer.deviceId, run.link.pairingInstanceId, space.space);
+
+async function requestPage(read: Read, { ahead, place }: Page) {
+	const { run, space, reading } = read;
+	const reply = await ask(run.link, "read", {
+		space: space.space,
+		attempt: reading.attempt,
+		pairing_instance_id: run.link.pairingInstanceId,
+		removals_only: ahead,
+		...fromFields(place, ahead),
+	});
+	if (reply.answer !== "page") return { outcome: withoutPage(reply.answer) };
+	const page = readWrittenPage(reply);
+	if (!page || reply.space !== space.space || reply.attempt !== reading.attempt)
+		throw new PassEndedError("protocol");
+	return { page, heldBack: reply.held_back === true };
+}
+
+/** Takes one page. Returns how the Space ended, or null with whether to read ahead from now on. */
+async function readPage(
+	read: Read,
+	asked: Page,
+): Promise<{ outcome: StreamOutcome } | { outcome: null; ahead: boolean }> {
+	const { run, space, reading } = read;
+	const { db, localDeviceId, scanner } = run;
+	const answer = await requestPage(read, asked);
+	if (!answer.page) return { outcome: answer.outcome };
+	const { page, heldBack } = answer;
+	const applied = await applySpacePage(db, {
+		reading,
+		page,
+		localDeviceId,
+		options: run.inbound,
+		scanner,
+		pace: run.pace,
+		admit: () => admits(run, space.space, writesContent(page.ops)),
+		// Kept by the run also when a later batch is refused.
+		vectorWork: run,
+	});
+	read.reading = applied.reading;
+	if (applied.stopped) {
+		if (applied.stopped === "list_full") goBackIfDue(db, reading);
+		return { outcome: STOPPED[applied.stopped] };
+	}
+	const waits = heldBack || countExchangeWaiting(db, reading) > 0;
+	if (!page.more) {
+		// Reading has reached the end, so what waits is tried again from the position, in order.
+		goBackIfDue(db, reading);
+		return { outcome: waits || asked.ahead ? "waiting" : "done" };
+	}
+	const ahead = asked.ahead || waits;
+	if (ahead === asked.ahead && samePlace(asked.place, readPlaceOf(read), ahead))
+		return { outcome: waits ? "waiting" : "more" };
+	return { outcome: null, ahead };
+}
+
+/** Reads and applies the peer's changes of one Space. */
+export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<StreamOutcome> {
+	const read = openRead(run, space);
+	let ahead = false;
+	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
+		const access = run.access(space.space);
+		if (access === "no") return "refused";
+		ahead ||= access !== "ready" || space.answer !== "ready";
+		const place = readPlaceOf(read);
+		// Forgotten, or gone back, since the Space was opened.
+		if (place.attempt !== read.reading.attempt) return "more";
+		const next = await readPage(read, { ahead, place });
+		if (next.outcome !== null) return next.outcome;
+		ahead = next.ahead;
+	}
+	return "more";
+}
+
+interface Write {
+	run: PassRun;
+	space: AuthorizedSpace;
+	place: PlaceForWriter;
+	/** Only removals are sent, from behind what waits. */
+	ahead: boolean;
+	/** A change can't go in a request, so it waits for the peer to read it. */
+	tooLarge?: boolean;
+}
+
+/** The next page of this device's log for the peer, and the request that carries it. */
+function buildWrite({ run, space, place, ahead }: Write) {
+	const { db, localDeviceId, keysDir, logId, link } = run;
+	const fields = fromFields(place, ahead);
+	const page = nextSpacePage(db, {
+		scopeId: space.space,
+		writer: { deviceId: localDeviceId, pairingInstanceId: link.pairingInstanceId },
+		reader: { deviceId: link.peer.deviceId, pairingInstanceId: run.peerPairingInstanceId },
+		from: fromOf(fields),
+		removalsOnly: ahead,
+		keysDir,
+	});
+	if (page.answer !== "page") return { outcome: page.answer };
+	const { ops, positions, more } = page;
+	const body = encodeRequest({
+		space: space.space,
+		attempt: place.attempt,
+		pairing_instance_id: link.pairingInstanceId,
+		log_id: logId,
+		...fields,
+		ops,
+		positions,
+		more,
+	});
+	return { page, body };
+}
+
+/** The place that the peer's answer names. */
+function writtenPlace(reply: Record<string, unknown>): PlaceForWriter {
+	const { attempt, position, look_ahead, older_cursor } = reply;
+	const text = (value: unknown) => value === undefined || typeof value === "string";
+	if (!Number.isSafeInteger(attempt) || !(position === null || typeof position === "string"))
+		throw new PassEndedError("protocol");
+	if (!text(look_ahead) || !text(older_cursor)) throw new PassEndedError("protocol");
+	return { attempt, position, look_ahead, older_cursor } as PlaceForWriter;
+}
+
+type Built = Exclude<ReturnType<typeof buildWrite>, { outcome: unknown }>["page"];
+
+/** How the Space goes on after the peer stored a page. */
+function afterStored(write: Write, page: Built, next: PlaceForWriter): StreamOutcome | null {
+	const reached = page.positions.findLast((place) => place.kind === "position")?.value;
+	// The peer's position went as far as the page allows, so nothing waits there.
+	const passed = reached !== undefined && next.position === reached && !page.heldBack;
+	if (!page.more) return write.ahead || !passed ? "waiting" : "done";
+	const ahead = write.ahead || !passed;
+	if (ahead === write.ahead && samePlace(write.place, next, ahead))
+		return ahead ? "waiting" : "more";
+	write.ahead = ahead;
+	return null;
+}
+
+/** Sends one page. Returns how the Space ended, or null to go on. */
+async function writePage(write: Write): Promise<StreamOutcome | null> {
+	const { run } = write;
+	const built = buildWrite(write);
+	if (!built.page) return built.outcome;
+	const { page, body } = built;
+	if (body.byteLength > REQUEST_BODY_LIMIT) {
+		if (write.ahead) return "too_large";
+		// The removals behind it still go.
+		write.tooLarge = true;
+		write.ahead = true;
+		return null;
+	}
+	const reply = await ask(run.link, "write", body);
+	if (reply.answer === "no") return "refused";
+	if (reply.answer === "removals_only") {
+		if (write.ahead) return "waiting";
+		write.ahead = true;
+		return null;
+	}
+	const next = writtenPlace(reply);
+	if (reply.answer === "full") return "waiting";
+	// The page wasn't built from where the peer is, so the next one is.
+	if (reply.answer === "stale") {
+		write.place = next;
+		return null;
+	}
+	if (reply.answer !== "stored") throw new PassEndedError("protocol");
+	const outcome = afterStored(write, page, next);
+	write.place = next;
+	return outcome;
+}
+
+/** Sends this device's changes of one Space. */
+export async function writeSpace(run: PassRun, space: AuthorizedSpace): Promise<StreamOutcome> {
+	const write: Write = { run, space, place: space.place, ahead: false };
+	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
+		const access = run.access(space.space);
+		if (access === "no") return "refused";
+		write.ahead ||= access !== "ready" || space.answer !== "ready";
+		const outcome = await writePage(write);
+		if (outcome === null) continue;
+		const sentAll = outcome === "waiting" || outcome === "done";
+		return write.tooLarge && sentAll ? "too_large" : outcome;
+	}
+	return "more";
+}
+
+/** A Space that fails doesn't stop the others. A change of pairing or protocol ends the pass. */
+export async function spaceStep(
+	step: () => Promise<StreamOutcome>,
+): Promise<{ outcome: StreamOutcome; error?: string }> {
+	try {
+		return { outcome: await step() };
+	} catch (error) {
+		if (error instanceof PassEndedError) throw error;
+		// The positions changed while the page was on its way. The next pass goes on from them.
+		if (error instanceof ExchangePositionRefusedError) return { outcome: "more" };
+		const message = error instanceof Error ? error.message : String(error);
+		if (message === "exchange_space_page_invalid") throw new PassEndedError("protocol");
+		return { outcome: "failed", error: message };
+	}
 }

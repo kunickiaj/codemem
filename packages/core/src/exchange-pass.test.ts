@@ -5,13 +5,15 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import { mustStartOverWithEveryPeer } from "./exchange-log.js";
 import { NOTICE_LARGEST_BYTES } from "./exchange-notices.js";
-import { newExchangeMemory, runExchangePass } from "./exchange-pass.js";
+import { newExchangeMemory, REFUSED_SPACE_WAIT_MS, runExchangePass } from "./exchange-pass.js";
 import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
-import { spaceStream } from "./exchange-positions.js";
+import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
 import { createExchangeServer } from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
+import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
@@ -124,6 +126,25 @@ function record(db: Store, memoryId: number, opType: "upsert" | "delete" = "upse
 	return opId;
 }
 
+function written(db: Store, title: string, added: Added = {}): number {
+	const id = addCopy(db, deviceOf(db), title, added);
+	record(db, id);
+	return id;
+}
+
+function edit(db: Store, id: number, title: string): void {
+	db.prepare("UPDATE memory_items SET title = ?, rev = rev + 1 WHERE id = ?").run(title, id);
+	record(db, id);
+}
+
+function remove(db: Store, id: number): void {
+	db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, rev = rev + 1 WHERE id = ?").run(
+		NOW,
+		id,
+	);
+	record(db, id, "delete");
+}
+
 const titles = (db: Store, space = SPACE) =>
 	new Set(
 		db
@@ -188,11 +209,28 @@ function passFrom(db: Store, extra: Extra = {}) {
 
 const pass = (extra: Extra = {}) => passFrom(caller, extra);
 
+const spaceResult = (result: Awaited<ReturnType<typeof pass>>, space = SPACE) =>
+	result.spaces.find((entry) => entry.space === space);
+
 const streamOf = (db: Store, stream = spaceStream(SPACE)) => ({
 	peerDeviceId: deviceOf(other(db)),
 	pairingInstanceId: readPairingInstanceId(db, deviceOf(other(db))) ?? "",
 	stream,
 });
+
+/**
+ * Two stored copies of the writer's memory, in two Spaces, so that a change of it can't tell which
+ * it is for.
+ */
+function twoCopies(reader: Store, key: string): () => void {
+	addCopy(reader, deviceOf(other(reader)), "copy one", { key });
+	const second = addCopy(reader, deviceOf(other(reader)), "copy two", { key, space: SECOND });
+	reader.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(key);
+	return () => reader.prepare("DELETE FROM memory_items WHERE id = ?").run(second);
+}
+
+/** Large enough that each takes a page of its own. */
+const LARGE = "x".repeat(500_000);
 
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "codemem-exchange-pass-"));
@@ -215,6 +253,112 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
+describe("a pass", () => {
+	it("brings each side the other's changes, and a second one finds nothing", async () => {
+		written(peer, "from the peer");
+		written(caller, "from the caller", { space: SECOND });
+
+		const result = await pass();
+
+		expect(result.ended).toBeNull();
+		expect(result.notices).toBe("done");
+		expect(result.spaces).toEqual([
+			{ space: SPACE, in: "done", out: "done" },
+			{ space: SECOND, in: "done", out: "done" },
+		]);
+		expect(titles(caller)).toContain("from the peer");
+		expect(titles(peer, SECOND)).toContain("from the caller");
+		expect(result.upsertMemoryIds).toHaveLength(1);
+		expect((await pass()).upsertMemoryIds).toHaveLength(0);
+	});
+
+	it("says what it stored of a page whose later batch was refused", async () => {
+		for (let index = 0; index < 45; index++) written(peer, `from the peer ${index}`);
+		const send = sendTo(peer);
+		let interrupted = false;
+
+		const result = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				// Runs while the apply lets other requests be answered, after its first batch.
+				if (kind === "read" && !interrupted) {
+					interrupted = true;
+					setImmediate(() => forgetExchangePositions(caller, { peerDeviceId: PEER }));
+				}
+				return reply;
+			},
+		});
+
+		expect(spaceResult(result)?.in).toBe("more");
+		expect(result.upsertMemoryIds).toHaveLength(20);
+	});
+
+	it("goes on over several pages", async () => {
+		for (const name of ["one", "two", "three"]) {
+			written(peer, `peer ${name}`, { body: LARGE });
+			written(caller, `caller ${name}`, { body: LARGE });
+		}
+
+		expect(spaceResult(await pass())).toEqual({ space: SPACE, in: "done", out: "done" });
+
+		expect(titles(caller)).toContain("peer three");
+		expect(titles(peer)).toContain("caller three");
+	});
+
+	it("takes a removal from behind a change that waits here", async () => {
+		const id = newId(PEER);
+		const release = twoCopies(caller, id);
+		const changed = written(peer, "peer one", { key: id });
+		const doomed = written(peer, "doomed");
+		await pass();
+		edit(peer, changed, "peer edit");
+		written(peer, "large one", { body: LARGE });
+		written(peer, "large two", { body: LARGE });
+		remove(peer, doomed);
+
+		const result = await pass();
+
+		expect(spaceResult(result)?.in).toBe("waiting");
+		expect(titles(caller)).not.toContain("doomed");
+		expect(titles(caller)).not.toContain("large two");
+		expect(countExchangeWaiting(caller, streamOf(caller))).toBe(1);
+		release();
+	});
+
+	it("sends a removal from behind a change that waits there", async () => {
+		const id = newId(CALLER);
+		twoCopies(peer, id);
+		const doomed = written(caller, "doomed");
+		await pass();
+		written(caller, "caller one", { key: id });
+		written(caller, "large one", { body: LARGE });
+		written(caller, "large two", { body: LARGE });
+		remove(caller, doomed);
+
+		const result = await pass();
+
+		expect(spaceResult(result)?.out).toBe("waiting");
+		expect(titles(peer)).not.toContain("doomed");
+		expect(titles(peer)).not.toContain("large two");
+	});
+
+	it("moves only removals while this device can't confirm its Project records", async () => {
+		const doomed = written(peer, "doomed");
+		await pass();
+		remove(peer, doomed);
+		written(peer, "new from the peer");
+		written(caller, "new from the caller");
+		caller.prepare("DELETE FROM project_space_cache_state").run();
+
+		const result = await pass();
+
+		expect(spaceResult(result)).toEqual({ space: SPACE, in: "waiting", out: "waiting" });
+		expect(titles(caller)).not.toContain("doomed");
+		expect(titles(caller)).not.toContain("new from the peer");
+		expect(titles(peer)).not.toContain("new from the caller");
+	});
+});
+
 describe("a pass that can't go on", () => {
 	const answering =
 		(kind: ExchangeRequestKind, body: Record<string, unknown>): ExchangeSend =>
@@ -225,9 +369,12 @@ describe("a pass that can't go on", () => {
 		["later", "later"],
 		["unsupported", "protocol"],
 	])("ends when the peer says %s", async (answer, ended) => {
+		written(peer, "from the peer");
+
 		const result = await pass({ send: answering("authorize", { answer }) });
 
 		expect(result).toMatchObject({ ended, notices: null, spaces: [] });
+		expect(titles(caller)).not.toContain("from the peer");
 	});
 
 	it("ends when the pairing is deleted while it runs", async () => {
@@ -287,16 +434,76 @@ describe("a pass that can't go on", () => {
 
 		expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
 	});
+
+	it("goes on with the next Space when one fails", async () => {
+		written(peer, "second", { space: SECOND });
+		const send = sendTo(peer);
+		let failed = false;
+
+		const result = await pass({
+			send: async (kind, body) => {
+				if (kind !== "read" || failed) return send(kind, body);
+				failed = true;
+				return { status: 500, body: {} };
+			},
+		});
+
+		expect(spaceResult(result)).toMatchObject({
+			in: "failed",
+			error: "exchange_request_failed_500",
+		});
+		expect(titles(caller, SECOND)).toContain("second");
+	});
+
+	it("ends at its deadline while a request gets no answer", async () => {
+		const send = sendTo(peer);
+
+		const result = await pass({
+			deadline: performance.now() + 200,
+			send: (kind, body) => (kind === "read" ? new Promise(() => {}) : send(kind, body)),
+		});
+
+		expect(result.ended).toBe("deadline");
+	});
+
+	it("sends nothing when its deadline passes while a request is put together", async () => {
+		let time = 0;
+		const encode = TextEncoder.prototype.encode;
+		const slow = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (
+			this: TextEncoder,
+			text?: string,
+		) {
+			// Only a read request names one Space and is encoded on its way out.
+			if (text?.includes('"space":')) time = 60_000;
+			return encode.call(this, text);
+		});
+
+		const result = await pass({ now: () => time, deadline: 60_000 });
+		slow.mockRestore();
+
+		expect(result.ended).toBe("deadline");
+		expect(sent).not.toContain("read");
+	});
+
+	it("ends on a page that isn't the one that was asked for", async () => {
+		const result = await pass({
+			send: answering("read", { answer: "page", space: "another", attempt: 1 }),
+		});
+
+		expect(result.ended).toBe("protocol");
+	});
 });
 
 describe("what the peer says about the Spaces", () => {
 	it("refuses an answer that names a Space twice, after the cleanup", async () => {
-		addCopy(caller, PEER, "received");
+		written(peer, "received");
+		await pass();
 		caller
 			.prepare(
 				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
 			)
 			.run(SECOND, CALLER);
+		written(peer, "in the other", { space: SECOND });
 		const send = sendTo(peer);
 
 		const result = await pass({
@@ -333,6 +540,62 @@ describe("what the peer says about the Spaces", () => {
 		expect(result.ended).toBe("protocol");
 		expect(looked).toBe(false);
 	});
+
+	it("takes the Spaces in its own order, whatever order the answer has", async () => {
+		const send = sendTo(peer);
+
+		const result = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "authorize") (reply.body.spaces as unknown[]).reverse();
+				return reply;
+			},
+		});
+
+		expect(result.spaces.map((entry) => entry.space)).toEqual([SPACE, SECOND]);
+	});
+});
+
+describe("whose turn it is", () => {
+	it("starts with the Space that waited longest", async () => {
+		await pass();
+		memory.turns.delete(`${PEER}\0${SECOND}`);
+
+		const result = await pass();
+
+		expect(result.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
+	});
+
+	it("doesn't read a Space again for an hour after refusing its page", async () => {
+		const setStatus = (status: string) =>
+			caller
+				.prepare("UPDATE scope_memberships SET status = ? WHERE scope_id = ? AND device_id = ?")
+				.run(status, SPACE, PEER);
+		written(peer, "refused");
+		let time = 0;
+		const send = sendTo(peer);
+		const reads: string[] = [];
+		const tracked: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (kind === "read") {
+				reads.push(JSON.parse(new TextDecoder().decode(body)).space);
+				// Access ends while the page is on its way.
+				if (reads.length === 1) setStatus("revoked");
+			}
+			return reply;
+		};
+		const again = () => pass({ now: () => time, send: tracked });
+		expect(spaceResult(await again())?.in).toBe("refused");
+		setStatus("active");
+
+		time = REFUSED_SPACE_WAIT_MS - 1;
+		expect(spaceResult(await again())?.in).toBe("refused");
+		expect(reads.filter((space) => space === SPACE)).toHaveLength(1);
+
+		time = REFUSED_SPACE_WAIT_MS;
+		expect(spaceResult(await again())?.in).toBe("done");
+		expect(titles(caller)).toContain("refused");
+	});
 });
 
 describe("access that ended", () => {
@@ -343,8 +606,22 @@ describe("access that ended", () => {
 			)
 			.run(SPACE, CALLER);
 
+	it("takes the received copies before anything is read, and keeps the other positions", async () => {
+		written(peer, "received");
+		await pass();
+		revoke();
+
+		const result = await pass();
+
+		expect(titles(caller)).not.toContain("received");
+		expect(result.spaces.map((entry) => entry.space)).toEqual([SECOND]);
+		expect(readPositionForPeer(caller, streamOf(caller)).position).toBeNull();
+		expect(mustStartOverWithEveryPeer(caller)).toBe(false);
+	});
+
 	it("takes them at the end also when the peer had left the Space before", async () => {
-		addCopy(caller, PEER, "received");
+		written(peer, "received");
+		await pass();
 		caller
 			.prepare(
 				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
@@ -364,7 +641,8 @@ describe("access that ended", () => {
 	});
 
 	it("takes them at the end when it ended during the pass", async () => {
-		addCopy(caller, PEER, "received");
+		written(peer, "received");
+		await pass();
 		const send = sendTo(peer);
 
 		await pass({
@@ -506,5 +784,28 @@ describe("cleanup notices", () => {
 
 			expect(titles(peer)).not.toContain("to remove");
 		});
+	});
+});
+
+describe("a change that no request can carry", () => {
+	it("doesn't hold up the removals behind it", async () => {
+		const doomed = written(caller, "doomed");
+		await pass();
+		written(caller, "huge", { body: "x".repeat(1_100_000) });
+		remove(caller, doomed);
+
+		expect(spaceResult(await pass())?.out).toBe("too_large");
+		expect(titles(peer)).not.toContain("doomed");
+		expect(spaceResult(await pass())?.out).toBe("too_large");
+	});
+
+	it("is left for the peer to read", async () => {
+		written(caller, "huge", { body: "x".repeat(1_100_000) });
+
+		expect(spaceResult(await pass())?.out).toBe("too_large");
+		expect(titles(peer)).not.toContain("huge");
+
+		await passFrom(peer);
+		expect(titles(peer)).toContain("huge");
 	});
 });
