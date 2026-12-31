@@ -3306,10 +3306,9 @@ describe("supersedePriorObserverSummaries", () => {
 	async function loadHelpers() {
 		const { supersedePriorObserverSummaries } = await import("./ingest-pipeline.js");
 		const { drizzle } = await import("drizzle-orm/better-sqlite3");
-		const schema = await import("./schema.js");
 		return {
 			supersede: supersedePriorObserverSummaries,
-			d: drizzle(store.db, { schema }),
+			d: drizzle(store.db),
 		};
 	}
 

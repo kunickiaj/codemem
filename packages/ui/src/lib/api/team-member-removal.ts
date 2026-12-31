@@ -14,7 +14,9 @@ import {
 	type SpaceDevice,
 } from "./team-member-removal-own-entries";
 import {
+	type EmailInvitations,
 	type EndedTeamAccess,
+	isEmailInvitations,
 	isEndedTeamAccess,
 	isTeamAccess,
 	type TeamAccess,
@@ -66,6 +68,8 @@ export interface TeamMemberRemovalPreview {
 	ownEntries?: OwnEntries;
 	/** What the coordinator ends when it records the removal. Only in such a group. */
 	teamAccess?: TeamAccess;
+	/** Left out when the coordinator says nothing about them. */
+	emailInvitations?: EmailInvitations;
 	/** Sent back with the decisions, so that the coordinator can remember what is kept. */
 	keepReview?: string;
 }
@@ -100,6 +104,8 @@ export interface TeamMemberRemovalCommit {
 	stillListed?: SpaceDevice[];
 	/** What the coordinator says it ended. Null when that couldn't be read. */
 	teamAccess?: EndedTeamAccess | null;
+	/** What the coordinator says it did with invitations that name the person by email. */
+	emailInvitations?: EmailInvitations;
 }
 
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
@@ -192,9 +198,11 @@ export async function previewTeamMemberRemoval(
 		failed(200);
 	const ownEntries = optional(payload.ownEntries, isOwnEntries);
 	const teamAccess = optional(payload.teamAccess, isTeamAccess);
+	const emailInvitations = optional(payload.emailInvitations, isEmailInvitations);
 	return {
 		...(ownEntries ? { ownEntries } : {}),
 		...(teamAccess ? { teamAccess } : {}),
+		...(emailInvitations ? { emailInvitations } : {}),
 		...(isText(payload.keepReview) ? { keepReview: payload.keepReview } : {}),
 		...(payload.alreadyRemoved === true ? { alreadyRemoved: true } : {}),
 		teamName: payload.teamName,
@@ -217,6 +225,7 @@ function parseCommit(payload: unknown): TeamMemberRemovalCommit {
 	const teamAccess =
 		payload.teamAccess === null ? null : optional(payload.teamAccess, isEndedTeamAccess);
 	const stillListed = optional(payload.stillListed, isSpaceDevices);
+	const emailInvitations = optional(payload.emailInvitations, isEmailInvitations);
 	return {
 		invitations,
 		...(stillListed ? { stillListed } : {}),
@@ -224,6 +233,7 @@ function parseCommit(payload: unknown): TeamMemberRemovalCommit {
 		...(payload.state === "incomplete" ? { incomplete: true } : {}),
 		...(ownEntries === undefined ? {} : { ownEntries }),
 		...(teamAccess === undefined ? {} : { teamAccess }),
+		...(emailInvitations ? { emailInvitations } : {}),
 	};
 }
 

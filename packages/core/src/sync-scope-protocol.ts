@@ -269,7 +269,7 @@ function listAuthorizedScopeMembershipsForPeer(
 		return [];
 	}
 
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const localMemberships = d
 		.select({
 			scope_id: schema.scopeMemberships.scope_id,

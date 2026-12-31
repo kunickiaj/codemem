@@ -346,7 +346,7 @@ function attachSessionFields(store: MemoryStore, items: Record<string, unknown>[
 	const readableIds = sessionIds.filter((id) => !withheld.has(id));
 	if (readableIds.length === 0) return;
 
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const rows = d
 		.select({
 			id: schema.sessions.id,
@@ -652,7 +652,7 @@ function sessionTotals(store: MemoryStore, project: string | null) {
 /** The artifacts of a session, or null when it has no readable memory or is withheld. */
 function sessionArtifacts(store: MemoryStore, sessionId: number) {
 	if (!sessionAllowsArtifactAccess(store, sessionId)) return null;
-	return drizzle(store.db, { schema })
+	return drizzle(store.db)
 		.select()
 		.from(schema.artifacts)
 		.where(eq(schema.artifacts.session_id, sessionId))
@@ -1217,7 +1217,7 @@ function registerForget(app: Hono, getStore: StoreFactory) {
 			return c.json(...forgetNotFound(forgetSafetyFilters(body)));
 		}
 
-		const row = drizzle(store.db, { schema })
+		const row = drizzle(store.db)
 			.select()
 			.from(schema.memoryItems)
 			.where(eq(schema.memoryItems.id, memoryId))

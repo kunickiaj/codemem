@@ -26,9 +26,12 @@ import {
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import {
 	type ArrivingVersion,
+	copyForDeletion,
+	type DeletedCopy,
 	decidedAgainst,
 	deletionRecorded,
 	maybeDeletedBesideOlder,
+	movedIntoItsSpace,
 	newestOfOlderCopies,
 	rowsNotMeant,
 } from "./arriving-text-copy.js";
@@ -719,7 +722,7 @@ function mirrorDefaultSyncResetStateToLegacy(
 	boundary: SyncResetBoundary,
 	updatedAt: string,
 ): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncResetState)
 		.values({
 			id: 1,
@@ -746,7 +749,7 @@ export function getSyncResetState(db: Database, scopeId?: string | null): SyncRe
 	ensureSyncResetStateTable(db);
 	const effectiveScopeId = normalizeSyncStateScopeId(scopeId);
 	const includeScopeId = shouldReturnScopeId(scopeId);
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const readExisting = () =>
 		d
 			.select()
@@ -804,7 +807,7 @@ export function setSyncResetState(
 				: normalizeCursor(updates.retained_floor_cursor),
 	};
 	if (includeScopeId) next.scope_id = effectiveScopeId;
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncResetStateV2)
 		.values({
 			scope_id: effectiveScopeId,
@@ -996,7 +999,7 @@ export function getReplicationCursor(
 	if (effectiveScopeId === DEFAULT_SYNC_SCOPE_ID) {
 		seedDefaultReplicationCursorFromLegacy(db);
 	}
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({
 			last_applied_cursor: schema.replicationCursorsV2.last_applied_cursor,
@@ -1085,7 +1088,7 @@ export function clearReplicationCursorLastApplied(
 		).run(now, peerDeviceId, effectiveScopeId, ...pairing.params);
 		return;
 	}
-	drizzle(db, { schema })
+	drizzle(db)
 		.update(schema.replicationCursorsV2)
 		.set({
 			last_applied_cursor: null,
@@ -1262,7 +1265,7 @@ function insertReplicationOp(
 		opId?: string;
 	},
 ): string {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const opId = opts.opId ?? randomUUID();
 	// Real time, for the memory's clock. The op's place in the stream is stamped at insert.
 	const now = opts.createdAt ?? new Date().toISOString();
@@ -1329,7 +1332,7 @@ function insertReplicationOp(
 
 function writeReplicationRow(
 	db: Database,
-	orm: ReturnType<typeof drizzle<typeof schema>>,
+	orm: ReturnType<typeof drizzle>,
 	row: typeof schema.replicationOps.$inferInsert,
 ): void {
 	accountCaptureWrite(db, orm.insert(schema.replicationOps).values(row).run());
@@ -1461,7 +1464,7 @@ function moveReassignedCopy(
 ): string | null {
 	return withNewPlacement(db, { memoryId, deviceId }, () => {
 		if (claims) claimLocalOrigin(db, memoryId, deviceId);
-		drizzle(db, { schema })
+		drizzle(db)
 			.update(schema.memoryItems)
 			.set({ scope_id, rev, updated_at, metadata_json })
 			.where(eq(schema.memoryItems.id, memoryId))
@@ -1488,7 +1491,7 @@ export function recordScopeReassignment(
 	) {
 		throw new Error("reassign_input_invalid");
 	}
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const existing = d
 		.select()
 		.from(schema.memoryItems)
@@ -1657,7 +1660,7 @@ export function recordAccessCleanupOp(
 		opId?: string;
 	},
 ): string {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const opId = opts.opId ?? randomUUID();
 	const now = opts.createdAt ?? new Date().toISOString();
 	const payload = {
@@ -1717,7 +1720,7 @@ export function loadReplicationOpsSince(
 	deviceId?: string,
 	scopeId?: string | null,
 ): [ReplicationOp[], string | null] {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const t = schema.replicationOps;
 	const conditions = [];
 	const scopeFilterRequested = scopeId !== undefined;
@@ -2258,7 +2261,7 @@ function isScanSpent(
 
 /** Reads a scope's snapshot rows in (import_key, id) order. Exported for its query-plan test. */
 export function scopedSnapshotRowsReader(db: Database, effectiveScopeId: string) {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	return (token: ReturnType<typeof parseSnapshotPageToken>, batchLimit: number) =>
 		d
 			.select({
@@ -2545,7 +2548,7 @@ export function pruneReplicationOps(
 	const maxDeleteOps = Math.max(1, Math.floor(options?.maxDeleteOps ?? Number.MAX_SAFE_INTEGER));
 	const maxRuntimeMs = Math.max(1, Math.floor(options?.maxRuntimeMs ?? Number.MAX_SAFE_INTEGER));
 	const scopeId = normalizeSyncStateScopeId(options?.scopeId);
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const cutoff = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString();
 	const startedAt = Date.now();
 	let deleted = 0;
@@ -2707,7 +2710,7 @@ export function bulkPruneReplicationOpsByAgeCutoff(
 	maxDeleteOps = Number.MAX_SAFE_INTEGER,
 	scopeIdInput?: string | null,
 ): ReplicationOpsPruneResult {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const scopeId = normalizeSyncStateScopeId(scopeIdInput);
 	const cutoff = new Date(
 		Date.now() - Math.max(1, Math.floor(maxAgeDays)) * 24 * 60 * 60 * 1000,
@@ -2788,7 +2791,7 @@ export function planReplicationOpsAgePrune(
 	maxAgeDays: number,
 	batchOps: number,
 ): ReplicationOpsAgePrunePlan {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const cutoff = new Date(
 		Date.now() - Math.max(1, Math.floor(maxAgeDays)) * 24 * 60 * 60 * 1000,
 	).toISOString();
@@ -2908,7 +2911,7 @@ export function effectiveSyncProjectFilters(
 	peerDeviceId: string | null,
 	config = readCodememConfigFile(),
 ): { include: string[]; exclude: string[] } {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const includeOverride = process.env.CODEMEM_SYNC_PROJECTS_INCLUDE;
 	const excludeOverride = process.env.CODEMEM_SYNC_PROJECTS_EXCLUDE;
 	const globalInclude =
@@ -5760,7 +5763,7 @@ export type LegacyImportKeyOutcome = "unchanged" | "migrated" | "blocked";
 
 /** The local device ID that legacy rows without a recorded origin are attributed to. */
 export function localReplicationDeviceId(db: Database): string {
-	const deviceRow = drizzle(db, { schema })
+	const deviceRow = drizzle(db)
 		.select({ device_id: schema.syncDevice.device_id })
 		.from(schema.syncDevice)
 		.limit(1)
@@ -5792,7 +5795,7 @@ export function migrateLegacyImportKeyForRow(
 	const canonical = canonicalLegacyImportKey(row, localDeviceId);
 	if (!canonical || canonical === current) return "unchanged";
 
-	const existing = drizzle(db, { schema })
+	const existing = drizzle(db)
 		.select({ id: schema.memoryItems.id })
 		.from(schema.memoryItems)
 		.where(eq(schema.memoryItems.import_key, canonical))
@@ -5812,7 +5815,7 @@ export function migrateLegacyImportKeyForRow(
  * `legacy:<device_id>:memory_item:<id>`.
  */
 export function migrateLegacyImportKeys(db: Database, limit = 2000): number {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const localDeviceId = localReplicationDeviceId(db);
 	if (!localDeviceId) return 0;
 
@@ -5878,7 +5881,7 @@ export function insertBackfillReplicationOp(
 	localDeviceId: string,
 	now: string,
 ): boolean {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const rowId = Number(row.id ?? 0);
 	if (!rowId) return false;
 
@@ -5937,7 +5940,7 @@ export function backfillReplicationOps(db: Database, limit = 200): number {
 
 	migrateLegacyImportKeys(db, 2000);
 
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const localDeviceId = localReplicationDeviceId(db);
 
 	const deletedRows = d
@@ -6334,7 +6337,10 @@ function moveRetiredCopyIds(db: Database, op: ReplicationOp, kept: readonly numb
 	const retired = candidates.filter((row) => retiredByOldSideMove(row, op.entity_id));
 	if (retired.length < candidates.length) return retired.map((row) => row.id);
 	const source = newSideSourceCopy(op, retired);
-	return source ? retired.filter((row) => row !== source).map((row) => row.id) : [];
+	if (source) return retired.filter((row) => row !== source).map((row) => row.id);
+	// The move's own version can also arrive as an ordinary text in the Space it moved to.
+	const arrived = op.op_type === "upsert" && retired.some((row) => row.rev === op.clock_rev);
+	return arrived && movedIntoItsSpace(db, arrivingVersion(op)) ? retired.map(({ id }) => id) : [];
 }
 
 /**
@@ -6868,6 +6874,32 @@ export function placeArrivingText(
 	return { kind: "update", copyId, replacedIds: target.replacedIds };
 }
 
+/**
+ * The copy that a deletion in a snapshot is for, when its Space holds no shared text of the memory.
+ * What a change leaves alone stays here too. A copy in another Space is removed only when
+ * `namesDeletion` is set and the sender may write there.
+ */
+export function placeArrivingDeletion(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	{
+		localDeviceId,
+		namesDeletion,
+		shared,
+	}: { localDeviceId: string; namesDeletion: boolean; shared: readonly number[] },
+): DeletedCopy {
+	const sender = inboundSender(options);
+	const mayDeleteIn = (scopeId: string | null) =>
+		namesDeletion &&
+		scopeId !== null &&
+		sender !== null &&
+		!isLocalOnlyScope(db, scopeId) &&
+		senderMayWriteNow(db, sender, scopeId, options);
+	const kept = untouchedCopyIds(db, op, options, localDeviceId);
+	return copyForDeletion(db, arrivingVersion(op), { kept, shared, mayDeleteIn });
+}
+
 /** Whether a recorded deletion or the user's own change to the memory goes against the op's text. */
 function decidedAgainstOp(
 	db: Database,
@@ -6892,7 +6924,7 @@ function readablePayload(
 	const payload = parseMemoryPayload(op, errors);
 	if (payload) return payload;
 	noteUnapplied(db, op, options, "unreadable");
-	insertReplicationOpRow(drizzle(db, { schema }), op);
+	insertReplicationOpRow(drizzle(db), op);
 	return null;
 }
 
@@ -7278,7 +7310,7 @@ function refuseReplicatedUpsert(
 	// A stale move is only a conflict, wherever the copy is now.
 	if (!unplaced && acceptsReplicatedUpsert(op, held, reassignment, move)) return null;
 	// Still record the op so we don't re-process it
-	insertReplicationOpRow(drizzle(db, { schema }), op);
+	insertReplicationOpRow(drizzle(db), op);
 	endSkippedEntry(db, op, options);
 	return "conflicts";
 }
@@ -7487,7 +7519,7 @@ function recordAppliedOp(
 	options: CheckedApplyOptions,
 	move: MoveArrivalPlan | null,
 ): void {
-	insertReplicationOpRow(drizzle(db, { schema }), op);
+	insertReplicationOpRow(drizzle(db), op);
 	const scopeId = inboundWriteScope(move, op);
 	if (op.op_type === "delete") {
 		endSkippedEntry(db, op, options);
@@ -8382,7 +8414,7 @@ function applyReplicationOpsInternal(
 	scanner: SecretScanner | undefined,
 	options: CheckedApplyOptions,
 ): ApplyResult {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	// Peer-shipped content goes through the same redaction policy as
 	// locally-authored writes. Callers that maintain their own scanner
 	// (typically a MemoryStore instance) should pass it so workspace-level

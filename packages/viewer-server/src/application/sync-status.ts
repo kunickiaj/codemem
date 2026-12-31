@@ -152,7 +152,7 @@ function traceSync<T>(label: string, operation: () => T): T {
 function readRetentionState(store: MemoryStore): RetentionState | undefined {
 	try {
 		return traceSync("retentionState", () =>
-			drizzle(store.db, { schema })
+			drizzle(store.db)
 				.select()
 				.from(schema.syncRetentionState)
 				.where(eq(schema.syncRetentionState.id, 1))
@@ -164,7 +164,7 @@ function readRetentionState(store: MemoryStore): RetentionState | undefined {
 }
 
 function readStatusRows(store: MemoryStore): StatusRows {
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const device = traceSync("deviceRow", () =>
 		d
 			.select({

@@ -1293,7 +1293,7 @@ export function importMemories(payload: ExportPayload, opts: ImportOptions = {})
 				dryRun: true,
 			};
 		}
-		const d = drizzle(db, { schema });
+		const d = drizzle(db);
 		const runImport = db.transaction(() => {
 			const deviceId = resolveImportDeviceId(db);
 			validateImportScopes(db, memoriesData, deviceId, opts.remapProject ?? null);

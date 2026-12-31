@@ -31,6 +31,8 @@ export interface PeerHttpServerResponse {
 	 * If it throws, nothing is sent.
 	 */
 	readonly recheck?: () => PeerHttpServerResponse | null;
+	/** Called once after `dispatch` answered, when the response is written or can't be. */
+	readonly release?: () => void;
 }
 
 export interface PeerHttpServerOptions {
@@ -274,7 +276,16 @@ async function dispatchRequest(
 		await dispatchOwnedResponse(options.ownedDispatch, dto, response, lifetime, completion);
 		return;
 	}
-	await writePeerResponse(response, await lifetime.wait(options.dispatch(dto)), lifetime);
+	const answering = options.dispatch(dto);
+	try {
+		await writePeerResponse(response, await lifetime.wait(answering), lifetime);
+	} finally {
+		// Also for an answer that arrives after the connection has failed.
+		void answering.then(
+			(answer) => answer.release?.(),
+			() => {},
+		);
+	}
 }
 
 function captureReply(result: PeerHttpServerResponse, lifetime: PeerHttpLifetime) {

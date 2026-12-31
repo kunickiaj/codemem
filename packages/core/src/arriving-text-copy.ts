@@ -46,8 +46,50 @@ const clockOf = (row: CopyRow): VersionClock => [
 	clockDeviceIdFromMetadataJson(row.metadata_json),
 ];
 
+/**
+ * What a deletion in a snapshot does when its Space holds no shared text of the memory: it removes
+ * the only copy, waits because several could be meant, or finds none that it may remove.
+ */
+export type DeletedCopy = { kind: "none" } | { kind: "unclear" } | { kind: "only"; id: number };
+
+export interface DeletionLimits {
+	/** Copies that the sender may not change. */
+	kept: readonly number[];
+	/** The shared rows in the deletion's Space. One with a text, or a newer one, settles it there. */
+	shared: readonly number[];
+	/** Whether the deletion may also remove a copy in this other Space. */
+	mayDeleteIn: (scopeId: string | null) => boolean;
+}
+
+/**
+ * The copy that such a deletion is for. Every copy with a text counts, because a change is unclear about the same ones. Only a live one
+ * that is older is removed.
+ */
+export function copyForDeletion(
+	db: Database,
+	{ key, scopeId, clock }: Omit<ArrivingVersion, "origin">,
+	{ kept, shared, mayDeleteIn }: DeletionLimits,
+): DeletedCopy {
+	const rows = copyRows(db, key);
+	const settled = rows.some(
+		(row) =>
+			shared.includes(row.id) && (row.blank === 0 || compareVersions(clock, clockOf(row)) < 0),
+	);
+	if (settled) return { kind: "none" };
+	const copies = rows.filter(({ id, blank }) => blank === 0 && !kept.includes(id));
+	const applies = (row: CopyRow) =>
+		row.active !== 0 &&
+		compareVersions(clock, clockOf(row)) > 0 &&
+		(row.scope_id === scopeId || mayDeleteIn(row.scope_id));
+	const [only, ...others] = copies;
+	if (!only || !copies.some(applies)) return { kind: "none" };
+	if (others.length === 0) return { kind: "only", id: only.id };
+	// With a private copy in the deletion's Space it stays as it is until a person picks one.
+	return { kind: copies.some((row) => row.scope_id === scopeId) ? "none" : "unclear" };
+}
+
 /** Whether the memory was deleted or only left the row's Space, or "inactive" if nothing tells. */
-function whyInactive(db: Database, key: string, row: CopyRow) {
+function inactiveEvidence(db: Database, key: string, row: CopyRow) {
 	return projectMoveDeletionEvidence(db, {
 		source: "row",
 		key,
@@ -55,8 +97,11 @@ function whyInactive(db: Database, key: string, row: CopyRow) {
 		origin: row.origin_device_id,
 		clock: clockOf(row),
 		metadata: fromJson(row.metadata_json),
-	}).kind;
+	});
 }
+
+const whyInactive = (db: Database, key: string, row: CopyRow) =>
+	inactiveEvidence(db, key, row).kind;
 
 /**
  * Whether the row is what the arriving version left behind in another Space. A deletion has a
@@ -66,6 +111,21 @@ function leftBehind(db: Database, version: ArrivingVersion, row: CopyRow): boole
 	if (row.active !== 0 || row.scope_id === version.scopeId) return false;
 	if (compareVersions(version.clock, clockOf(row)) !== 0) return false;
 	return !copyRemovedHere(db, row.id) && whyInactive(db, version.key, row) !== "deleted";
+}
+
+/**
+ * Whether a move that is recorded in the row took exactly this version into the version's Space. No
+ * copy of the memory may be newer. A row that was deleted, here or by its author, doesn't count.
+ */
+export function movedIntoItsSpace(db: Database, version: ArrivingVersion): boolean {
+	const rows = copyRows(db, version.key);
+	const left = rows.find((row) => {
+		if (!leftBehind(db, version, row)) return false;
+		const evidence = inactiveEvidence(db, version.key, row);
+		const marker = evidence.kind === "retracted" ? evidence.marker : undefined;
+		return marker?.new_scope_id === version.scopeId;
+	});
+	return left !== undefined && rows.every((row) => row === left || isOlder(row, version));
 }
 
 const isOlder = (row: CopyRow, { clock }: ArrivingVersion): boolean =>

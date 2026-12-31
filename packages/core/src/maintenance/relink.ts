@@ -265,7 +265,7 @@ function repointRelinkMemories(
 	db: Database,
 	options: { survivingSessionId: number; redundantSessionIds: number[] },
 ): number {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const survivingMemories = d
 		.select({ id: schema.memoryItems.id })
 		.from(schema.memoryItems)
@@ -290,7 +290,7 @@ function createRelinkBridge(db: Database, group: RawEventRelinkGroup, now: strin
 		.prepare(`SELECT json_extract(metadata_json, '$.session_context.opencodeSessionId') AS host_id
 		FROM sessions WHERE id = ?`)
 		.get(group.canonical_session_id) as { host_id: string | null } | undefined;
-	drizzle(db, { schema })
+	drizzle(db)
 		.insert(schema.opencodeSessions)
 		.values({
 			source: group.source,
@@ -313,7 +313,7 @@ export function applyRawEventRelinkPlanWithDb(
 	db: Database,
 	opts: RawEventRelinkApplyOptions = {},
 ): RawEventRelinkApplyResult {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const report = getRawEventRelinkReportFromDb(db, {
 		...opts,
 		limit: opts.limit ?? Number.MAX_SAFE_INTEGER,

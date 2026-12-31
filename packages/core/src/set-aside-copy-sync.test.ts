@@ -511,6 +511,68 @@ describe.each(ARRIVALS)("after a recorded move, %s", (how, send) => {
 	});
 });
 
+// Such a deletion doesn't say which copy it means, and a choice doesn't change that.
+describe.each(ARRIVALS.slice(0, 2))(
+	"a deletion for a Space without a shared copy, %s",
+	(how, send) => {
+		const listed = ", copies_not_settled";
+		// A snapshot stores the deletion as a row beside a private copy, so it has nothing to list.
+		const listedAsChange = how === "as a change" ? listed : "";
+
+		it.each<[string, Layout, string]>([
+			["both elsewhere", LAYOUTS["both elsewhere"], listed],
+			[
+				"in two other Spaces",
+				[
+					{ ...used, ...elsewhere },
+					{ ...aside, space: THIRD },
+				],
+				listed,
+			],
+			[
+				"used one private there",
+				[
+					{ ...used, ...isPrivate },
+					{ ...aside, ...elsewhere },
+				],
+				listedAsChange,
+			],
+			[
+				"other one private there",
+				[
+					{ ...used, ...elsewhere },
+					{ ...aside, ...isPrivate },
+				],
+				listedAsChange,
+			],
+		])("leaves the used copy and the other: %s", async (_where, layout, reason) => {
+			for (const writer of [AUTHOR, OWN]) {
+				db.close();
+				db = await openSharingStore();
+				holdTwo(layout);
+				send(writer, deletion(writer));
+				expect(shown(), writer).toBe(`(aside) + used${reason}`);
+			}
+		});
+
+		it.each([
+			["used copy", used, "sent text"],
+			["copy that was set aside", aside, "(sent text)"],
+		])(
+			"removes the %s when it is the only one, and a newer text keeps the choice",
+			(_which, copy, later) => {
+				holdTwo(LAYOUTS["both elsewhere"]);
+				db.prepare("DELETE FROM memory_items WHERE title != ?").run(copy.title);
+				send(AUTHOR, deletion());
+				expect(shown()).toBe("nothing");
+				const isLive = text(AUTHOR, { active: 1, deleted_at: null });
+				send(AUTHOR, { ...isLive, clock_rev: 6, clock_updated_at: at(6) });
+				expect(shown()).toBe(later);
+			},
+		);
+	},
+);
+
 describe("search vectors when the author's text goes to the used copy", () => {
 	it("stay for the copy that was set aside, with a change", () => {
 		holdTwo(LAYOUTS["both there"]);

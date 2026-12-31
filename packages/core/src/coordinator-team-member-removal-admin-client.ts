@@ -97,8 +97,34 @@ function removalAccess(value: unknown): TeamRemovalAccess | null {
 	};
 }
 
+/** The invitations that name the person by email. An older coordinator says nothing about them. */
+export type EmailInvitations =
+	| {
+			readonly checked: true;
+			/** How many the removal cancels, or has just cancelled. */
+			readonly cancelled: number;
+			/** How many of the person's invitations to a Space stay open. */
+			readonly spacesOpen: number;
+	  }
+	/** The coordinator couldn't check them, or its answer can't be read. */
+	| { readonly checked: false };
+
+const isCount = (value: unknown): value is number =>
+	Number.isSafeInteger(value) && (value as number) >= 0;
+
+function emailInvitations(value: unknown): { invitations?: EmailInvitations } {
+	if (value === undefined) return {};
+	const counts = capture(value, ["checked", "cancelled", "spaces_open"]);
+	const { checked, cancelled, spaces_open: spacesOpen } = counts ?? {};
+	if (checked !== true || !isCount(cancelled) || !isCount(spacesOpen))
+		return { invitations: { checked: false } };
+	return { invitations: { checked, cancelled, spacesOpen } };
+}
+
 export interface TeamRemovalPreview {
 	readonly access: TeamRemovalAccess;
+	/** The digest doesn't cover them. */
+	readonly invitations?: EmailInvitations;
 	/**
 	 * Names everything that the removal would end, also what `access` doesn't list. Null from an
 	 * older coordinator, which refuses a removal that is sent with one.
@@ -121,7 +147,7 @@ export async function coordinatorPreviewTeamMemberRemovalAction(
 	const access = removalAccess(payload?.access);
 	const digest = payload?.digest ?? null;
 	if (!access || !(digest === null || (typeof digest === "string" && digest))) invalid();
-	return { access, digest };
+	return { access, digest, ...emailInvitations(payload?.invitations) };
 }
 
 /**
@@ -146,6 +172,7 @@ export async function coordinatorRecordTeamMemberRemovalAction(
 	removal: CoordinatorTeamMemberRemoval;
 	groupAdopted: boolean;
 	access: TeamRemovalAccess | null;
+	invitations?: EmailInvitations;
 }> {
 	const { status, payload } = await adminRequest(target, "POST", "/v1/admin/team-member-removals", {
 		group_id: input.groupId,
@@ -187,6 +214,7 @@ export async function coordinatorRecordTeamMemberRemovalAction(
 		removal: removal as unknown as CoordinatorTeamMemberRemoval,
 		groupAdopted: payload?.access !== undefined,
 		access: removalAccess(payload?.access),
+		...emailInvitations(payload?.invitations),
 	};
 }
 
