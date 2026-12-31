@@ -1326,11 +1326,13 @@ describe("an arrival refused under records older than its sender's", () => {
 		const newer = { ...upsertOp("key:twice", "meadow", PEER), op_id: "op-newer", clock_rev: 3 };
 		const revisions = () => db.prepare("SELECT rev FROM memory_items").pluck().all();
 		await recordProjects(RECORDS);
+		const keepsThem = () => expect(revisions()).toEqual(older.map((op) => op.clock_rev));
 		expect(applyFromPeer([newer]).errors).toEqual([recheck(newer)]);
+		keepsThem();
 		laterConfirmation();
 		await recordProjects(RECORDS);
 		expect(applyFromPeer([newer])).toMatchObject({ applied: 0, skipped: 1, errors: [] });
-		expect(revisions()).toEqual(older.map((op) => op.clock_rev));
+		keepsThem();
 		await recordProjects({ ...RECORDS, meadow: SPACE_A });
 		expect(applyFromPeer([newer])).toMatchObject({ applied: 1, errors: [] });
 		expect(revisions()).toEqual([3]);

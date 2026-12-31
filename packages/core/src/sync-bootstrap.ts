@@ -818,6 +818,8 @@ interface SnapshotTarget {
 	deactivated: Array<{ id: number; updatedAt: string }>;
 	/** Copies that a merge updated where they are. */
 	updated: number[];
+	/** Copies that a merge deleted, whose vectors have to go too. */
+	removed: number[];
 }
 
 function snapshotTarget(
@@ -850,6 +852,7 @@ function snapshotTarget(
 		placements: new Map(),
 		refused: new Set(),
 		deactivated: [],
+		removed: [],
 		updated: [],
 	};
 }
@@ -1362,7 +1365,7 @@ function applyLegacySnapshotItem(
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
-	target.result.deleted += deleteStoredCopies(target.db, deletions);
+	removeCopies(target, deletions);
 	// A deletion is stored as an empty deleted row, also when the Space holds only a private copy that
 	// stays. Without the row, an older text in a later snapshot would be added to the Space again.
 	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
@@ -1498,6 +1501,11 @@ class TextNotListed extends Error {
 	}
 }
 
+function removeCopies(target: SnapshotTarget, ids: readonly number[]): void {
+	target.result.deleted += deleteStoredCopies(target.db, ids);
+	target.removed.push(...ids);
+}
+
 /** Merges a text into the copy that a change with the same text goes to. */
 function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
 	const { db, peerDeviceId, scopeId, authorCheck } = target;
@@ -1537,7 +1545,7 @@ function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number
 		return 0;
 	}
 	requireSnapshotCopyWrites(target, [copy.id, ...placed.replacedIds]);
-	target.result.deleted += deleteStoredCopies(db, placed.replacedIds);
+	removeCopies(target, placed.replacedIds);
 	return updateSnapshotCopy(target, item, copy);
 }
 
@@ -1648,7 +1656,7 @@ function updateSnapshotCopy(
 }
 
 /** Has the vectors of changed copies updated, and their missing ops prepared. */
-function followUpChangedCopies({ db, deactivated, updated }: SnapshotTarget): void {
+function followUpChangedCopies({ db, deactivated, updated, removed }: SnapshotTarget): void {
 	// A later item of the same snapshot can delete a copy that an earlier one updated.
 	const live = db
 		.prepare<[string], { id: number; updatedAt: string }>(`SELECT id, updated_at AS updatedAt
@@ -1656,7 +1664,7 @@ function followUpChangedCopies({ db, deactivated, updated }: SnapshotTarget): vo
 		.all(JSON.stringify(updated));
 	queueVectorBackfillForIncrementalSync(db, {
 		upsertMemoryIds: live.map(({ id }) => id),
-		deleteMemoryIds: deactivated.map(({ id }) => id),
+		deleteMemoryIds: [...removed, ...deactivated.map(({ id }) => id)],
 	});
 	const [earliest] = [...live, ...deactivated].map(({ updatedAt }) => updatedAt).sort();
 	if (earliest !== undefined) requestReplicationBackfillFrom(db, earliest);

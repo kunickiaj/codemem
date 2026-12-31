@@ -8220,7 +8220,15 @@ function newCopyPayload(
 function updatePayload(
 	db: Database,
 	op: ReplicationOp,
-	{ target, options }: { target: InboundTarget; options: ApplyReplicationOpsOptions },
+	{
+		target,
+		options,
+		opVectorWork,
+	}: {
+		target: InboundTarget;
+		options: ApplyReplicationOpsOptions;
+		opVectorWork: Map<number, "upsert" | "delete">;
+	},
 	errors: string[],
 ): MemoryPayload | null {
 	const payload = readablePayload(db, op, options, errors);
@@ -8231,6 +8239,7 @@ function updatePayload(
 	}
 	// Nothing refuses the text from here on, so the older copies beside it can go.
 	deleteStoredCopies(db, target.replacedIds);
+	for (const id of target.replacedIds) opVectorWork.set(id, "delete");
 	return payload;
 }
 
@@ -8399,7 +8408,7 @@ function applyReplicationOpsInternal(
 						}
 
 						// Update existing row from payload — skip if malformed
-						const payload = updatePayload(db, op, { target, options }, result.errors);
+						const payload = updatePayload(db, op, { target, options, opVectorWork }, result.errors);
 						if (!payload) {
 							result.skipped++;
 							continue;

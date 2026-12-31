@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getMaintenanceJob } from "./maintenance-jobs.js";
 import {
 	BOUNDARY,
 	change,
@@ -17,9 +18,11 @@ import {
 } from "./memory-author-check-test-fixtures.js";
 import { recordCopyRemovedHere } from "./memory-copy-provenance.js";
 import { storePlacementId } from "./memory-placement.js";
+import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { COPY_UNCLEAR_ERROR, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
-import type { SyncMemorySnapshotItem } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import { recordingUnappliedWithin, type WhenListIsFull } from "./unapplied-changes.js";
+import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
 /*
  * Mia's text arrives in SPACE at revision 5, as a change or in a snapshot. Both have to pick the
@@ -400,6 +403,70 @@ it("waits as a change when one of two copies in its Space has a placement", () =
 	expect(reasons()).toEqual(["two_copies"]);
 });
 
+/** Every way a change can still end without its text being stored, once its copies are picked. */
+const REFUSALS: Record<string, (newer: ReplicationOp) => object | undefined> = {
+	"this device wrote it": () => ({ op: { device_id: SELF } }),
+	"the memory's place in the Space is retired": () => {
+		db.prepare(`INSERT INTO memory_scope_retirements(entity_id, source_device_id, retired_scope_id,
+			retired_at) VALUES (?, ?, ?, ?)`).run(HERS, SELF, SPACE, at(4));
+		return undefined;
+	},
+	"the Space's Project was withdrawn": () => {
+		const project = { canonicalProjectIdentity: "project", groupId: "group", now: at(4) };
+		recordProjectScopeWithdrawal(db, { scopeId: SPACE, ...project });
+		return undefined;
+	},
+	"a deletion of it is recorded": () => void recordDeletion(HERS, 6, {}),
+	"it may have been deleted": () =>
+		void store(HERS, { scopeId: LOCAL_ONLY, rev: 6, state: "blank", visibility: "private" }),
+	"it was applied before": (newer) => {
+		const rows = db.prepare("SELECT id FROM memory_items").pluck().all();
+		db.exec("CREATE TEMP TABLE kept AS SELECT * FROM memory_items; DELETE FROM memory_items");
+		receive(db, MIA, [newer]);
+		db.exec(`DELETE FROM memory_items; INSERT INTO memory_items SELECT * FROM kept`);
+		expect(rows).toHaveLength(2);
+		return undefined;
+	},
+	"it has no text": () => ({ op: { payload_json: JSON.stringify({ ...text(MIA), title: null }) } }),
+	"it can't be read": () => ({ op: { payload_json: "{" } }),
+	"only another Space may be written": () => ({ options: { requiredInboundWriteScope: BOUNDARY } }),
+	"the row can't be updated": () => void failOn("BEFORE UPDATE ON memory_items"),
+	"the change can't be logged": () => void failOn("BEFORE INSERT ON replication_ops"),
+};
+const failOn = (event: string) =>
+	db.exec(`CREATE TRIGGER fails ${event} BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+
+describe("several older copies that a text would replace", () => {
+	const copies = () => db.prepare("SELECT id, rev, body_text FROM memory_items ORDER BY id").all();
+	const queued = () => getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.metadata;
+
+	it.each(Object.entries(REFUSALS))("all stay when %s", (_, refuse) => {
+		for (const rev of [3, 4]) store(HERS, { rev });
+		const newer = version(HERS, {});
+		const changed = refuse(newer) as { op?: object; options?: object } | undefined;
+		const before = copies();
+		const result = receive(db, MIA, [{ ...newer, ...changed?.op }], changed?.options);
+		expect(result).toMatchObject({ applied: 0, vectorWork: { deleteMemoryIds: [] } });
+		expect(copies()).toEqual(before);
+	});
+
+	it("lose their search vectors with a change", () => {
+		const [older, newest] = [3, 4].map((rev) => store(HERS, { rev }));
+		const { vectorWork } = receive(db, MIA, [version(HERS, {})]);
+		expect(vectorWork).toEqual({ upsertMemoryIds: [newest], deleteMemoryIds: [older] });
+	});
+
+	it("lose their search vectors with a snapshot, whose own scan keeps that work", () => {
+		const [older, newest] = [3, 4].map((rev) => store(HERS, { rev }));
+		asSnapshot(HERS);
+		expect(queued()).toMatchObject({
+			trigger: "sync_bootstrap",
+			pending_upsert_memory_ids: [newest],
+			pending_delete_memory_ids: [older],
+		});
+	});
+});
+
 interface Situation {
 	rows: Held[];
 	deletedBy?: string;
@@ -453,6 +520,7 @@ it.each(comparisons)(
 				// Lists what is left out, which otherwise waits for the end of the savepoint.
 				recordingUnappliedWithin(db, () => arrive(key), { isWaiting: () => false });
 				const result = { before, stored: stored(), reasons: reasons(), refused: refused() };
+				if (result.stored.length < before.length) expect(result.stored).toContain(`${SPACE} 5`);
 				db.exec("ROLLBACK TO situation; RELEASE situation");
 				return result;
 			});
