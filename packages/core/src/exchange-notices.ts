@@ -191,11 +191,14 @@ function placeBeforeDropped(
 	goes: readonly ReplicationOp[],
 ): string | null {
 	const stillGoes = new Set(goes.map((op) => op.op_id));
+	const dropped = unsent.filter((op) => !stillGoes.has(op.op_id));
+	const ids = new Set(dropped.map((op) => op.op_id));
 	// A move out of Local only goes out as a cleanup under another ID. Its time and memory stay, so
 	// those find its log entry. Two entries that share them put the position in front of the first.
 	const entry = (op: ReplicationOp) => `${op.created_at}|${op.entity_id}`;
-	const dropped = new Set(unsent.filter((op) => !stillGoes.has(op.op_id)).map(entry));
-	const first = scanned.findIndex((op) => dropped.has(entry(op)));
+	const inLog = new Set(scanned.map((op) => op.op_id));
+	const moved = new Set(dropped.filter((op) => !inLog.has(op.op_id)).map(entry));
+	const first = scanned.findIndex((op) => ids.has(op.op_id) || moved.has(entry(op)));
 	if (first < 0) return null;
 	const before = scanned[first - 1];
 	return before ? cursorOf(before) : after;

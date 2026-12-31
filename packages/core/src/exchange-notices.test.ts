@@ -784,6 +784,23 @@ describe("a page of notices", () => {
 		expect(sent).toEqual([KEY, ...long]);
 	});
 
+	it("goes on past a notice with the same time and memory as the one before it", () => {
+		const key = `memory:${"a".repeat(400_000)}`;
+		const written = [cleanup(SPACE, { key }), cleanup(OTHER_SPACE, { key })];
+		owner.prepare("UPDATE replication_ops SET created_at = ? WHERE entity_id = ?").run(NOW, key);
+		const sent: string[] = [];
+		let position: string | null = null;
+		for (let pages = 0; pages < 4; pages++) {
+			const next = page(position);
+			sent.push(...next.ops.map((op) => op.op_id));
+			position = next.position;
+			if (!next.more) break;
+		}
+
+		expect(sent).toEqual(expect.arrayContaining(written));
+		expect(page(position).ops).toEqual([]);
+	});
+
 	it("is applied when another device has used the ID of its notice", () => {
 		const at = reading();
 		const next = page(at.from);
