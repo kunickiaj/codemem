@@ -7,7 +7,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getReplicationCursor, pruneReplicationOps, syncOnce } from "@codemem/core";
+import {
+	changesHeldBack,
+	connect,
+	getReplicationCursor,
+	pruneReplicationOps,
+	readWaitingSpaces,
+	syncOnce,
+} from "@codemem/core";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -69,6 +76,8 @@ const confirmRecords = (db: Fixture["client"]["db"], orchard = SCOPE) =>
 		records: { fixture: SCOPE, orchard },
 	});
 
+type PullAnswer = Record<string, unknown>;
+
 /** Two paired members of one Space, whose Project records are confirmed on both. */
 async function twoDevices() {
 	const f = await passFixture();
@@ -77,9 +86,23 @@ async function twoDevices() {
 	for (const { db } of Object.values(stores)) await confirmRecords(db);
 	const app = createSyncApp({ storeFactory: f.remote.storeFactory });
 	const requested: string[] = [];
-	const fetch = (request: Request) => {
-		requested.push(new URL(request.url).pathname);
-		return app.fetch(request);
+	/** Stands between the devices: changes an answer to a pull of the Space, or replaces it. */
+	const pulls = {
+		count: 0,
+		/** Runs before the remote decides what it answers. */
+		before: async (_pull: number) => {},
+		answer: (body: PullAnswer): PullAnswer | Response => body,
+	};
+	const fetch = async (request: Request) => {
+		const url = new URL(request.url);
+		requested.push(url.pathname);
+		if (url.searchParams.get("scope_id") !== SCOPE || url.pathname !== "/v1/ops")
+			return app.fetch(request);
+		pulls.count++;
+		await pulls.before(pulls.count);
+		const answer = await app.fetch(request);
+		const body = pulls.answer((await answer.json()) as PullAnswer);
+		return body instanceof Response ? body : Response.json(body, { status: answer.status });
 	};
 	const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
 		const started = serve({ hostname: "127.0.0.1", port: 0, fetch }, () => resolve(started));
@@ -91,8 +114,26 @@ async function twoDevices() {
 		stores,
 		/** The paths the client asked the remote for. */
 		requested,
-		sync: () =>
+		pulls,
+		/** One `sync once` run in a process of its own, which knows nothing about earlier pulls. */
+		async once({ limit }: { limit?: number } = {}) {
+			pulls.count = 0;
+			const db = connect(f.options.dbPath);
+			try {
+				return await syncOnce(db, f.remote.localDeviceId, [address], {
+					keysDir: f.remote.peerKeysDir,
+					dbPath: f.options.dbPath,
+					scanner: f.client.scanner,
+					wholeLog: true,
+					limit,
+				});
+			} finally {
+				db.close();
+			}
+		},
+		sync: ({ limit }: { limit?: number } = {}) =>
 			syncOnce(f.client.db, f.remote.localDeviceId, [address], {
+				limit,
 				keysDir: f.remote.peerKeysDir,
 				dbPath: f.options.dbPath,
 				scanner: f.client.scanner,
@@ -123,15 +164,14 @@ async function twoDevices() {
 				SELECT op_id || printf('-%05d', number), ${columns.join(", ")}
 				FROM replication_ops, repeats WHERE op_id = ?`).run(count, `${title}-op`);
 		},
-		/** Puts a memory the device wrote in the Project "orchard". */
-		moveToOrchard(side: Side, title: string) {
+		/** Puts a memory the device wrote in another Project. */
+		moveToOrchard(side: Side, title: string, project = "orchard") {
 			const { db } = stores[side];
 			const session = db
-				.prepare(
-					"INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, 'orchard', ?)",
-				)
+				.prepare("INSERT INTO sessions(started_at, project, metadata_json) VALUES (?, ?, ?)")
 				.run(
 					new Date().toISOString(),
+					project,
 					JSON.stringify({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" }),
 				);
 			db.prepare("UPDATE memory_items SET session_id = ? WHERE title = ?").run(
@@ -292,14 +332,307 @@ it("brings a deletion behind more than 2,000 waiting changes once the wait ends"
 
 	setManager(f, "remote", "future");
 	const before = f.position();
-	await f.sync();
 	// One pull looks past four pages of 500 changes, and nothing it passed counts as read.
+	expect(changesHeldBack(await f.sync())).toBe(true);
 	expect(f.titles("client")).toEqual(["deleted"]);
 	expect(f.position()).toEqual(before);
+	expect(readWaitingSpaces(f.stores.remote.db)).toMatchObject([
+		{ reason: "unknown_manager", spaces: 1 },
+	]);
 
 	setManager(f, "remote", "coordinator");
 	for (let pass = 0; pass < 6; pass++) expect(await f.sync()).toMatchObject({ ok: true });
 	expect(f.titles("client")).toEqual(["waiting"]);
+	expect(changesHeldBack(await f.sync())).toBe(false);
+});
+
+it("says that changes are held back until the first complete pull, and nothing more", async () => {
+	const f = await twoDevices();
+	f.write("remote", "sent");
+	await f.sync();
+	expect(changesHeldBack(await f.sync())).toBe(false);
+	f.write("remote", "waiting");
+	setManager(f, "remote", "future");
+
+	// Also when the pull read the log to its end.
+	for (let pass = 0; pass < 2; pass++) {
+		const result = await f.sync();
+		expect(result.ok).toBe(true);
+		const [space] = result.perScopeResults ?? [];
+		expect(space).toMatchObject({ scope_id: SCOPE, ok: true, opsIn: 0, heldBack: true });
+	}
+
+	setManager(f, "remote", "coordinator");
+	const complete = await f.sync();
+	expect(f.titles("client")).toContain("waiting");
+	expect(changesHeldBack(complete)).toBe(false);
+});
+
+/** From the second pull on, the answer names the place where the first one stopped. */
+function stuck() {
+	let first: unknown;
+	return (body: PullAnswer, pull: number) => {
+		if (pull === 1) first = body.scan_cursor;
+		return pull === 1 ? body : { ...body, ops: [], scan_cursor: first };
+	};
+}
+
+const refusedWith =
+	(status: number, error = "refused") =>
+	(body: PullAnswer, pull: number) =>
+		pull === 1
+			? body
+			: Response.json({ error, reset_required: error === "reset_required" }, { status });
+
+/** As if everything after the first page was written during the pull. */
+const endedBefore = (body: PullAnswer) => ({ ...body, log_end: "2000-01-01T00:00:00.000Z|~" });
+
+/** Holds back `waiting` changes, with a deletion in the first page and one behind them all. */
+async function deletionsAmongWaiting(waiting: number) {
+	const f = await twoDevices();
+	f.write("remote", "early");
+	f.write("remote", "late");
+	await f.sync();
+	await f.sync();
+	expect(f.titles("client")).toEqual(["early", "late"]);
+	setManager(f, "remote", "future");
+	f.write("remote", "waiting-first");
+	f.forget("remote", "early");
+	f.write("remote", "waiting");
+	f.repeatChange("remote", "waiting", waiting - 2);
+	f.forget("remote", "late");
+	return { ...f, before: f.position() };
+}
+
+describe("one sync once run, with a deletion in the first page and another behind the rest", () => {
+	it.each([600, 2100])("brings both past %i waiting changes", async (waiting) => {
+		const f = await deletionsAmongWaiting(waiting);
+
+		const result = await f.once();
+
+		expect(result.ok).toBe(true);
+		expect(f.titles("client")).toEqual([]);
+		expect(result.perScopeResults).toMatchObject([{ opsIn: 2 }]);
+		// The content still waits, and the position stays in front of it.
+		expect(changesHeldBack(result)).toBe(true);
+		expect(f.position()).toEqual(f.before);
+	});
+
+	it.each<[string, number, (body: PullAnswer, pull: number) => PullAnswer | Response]>([
+		["the peer is an older version", 1, ({ log_end: _, ...body }) => body],
+		["an answer makes no progress", 2, stuck()],
+		["the peer limits requests", 2, refusedWith(429)],
+		["the peer refuses", 2, refusedWith(403)],
+		["the peer has started a new log", 2, refusedWith(409, "reset_required")],
+		["the peer pauses the Space", 2, refusedWith(409, "transfer_paused")],
+		["the log had ended there when the pull began", 1, endedBefore],
+	])("ends when %s, and says that changes are held back", async (_name, pulls, answer) => {
+		const f = await deletionsAmongWaiting(600);
+		f.pulls.answer = (body) => answer(body, f.pulls.count);
+
+		const result = await f.once();
+
+		expect(f.pulls.count).toBe(pulls);
+		expect(result.ok).toBe(true);
+		expect(changesHeldBack(result)).toBe(true);
+		expect(f.titles("client")).toEqual(["late"]);
+		expect(f.position()).toEqual(f.before);
+	});
+
+	it("reads to the end of a log that is stamped ahead of the clock", async () => {
+		const f = await deletionsAmongWaiting(600);
+		// Many changes at once, or a clock that went back, leave stamps in the future.
+		f.stores.remote.db
+			.prepare(
+				"UPDATE replication_ops SET created_at = '2099' || substr(created_at, 5) WHERE created_at || '|' || op_id > ?",
+			)
+			.run(f.before[0]);
+
+		await f.once();
+
+		expect(f.titles("client")).toEqual([]);
+	});
+
+	it("answers with a change that stops waiting between two pages", async () => {
+		const { f, record } = await waitingProjects();
+		await record("client", []);
+		f.pulls.before = async (pull) => void (pull === 3 && (await record("remote", ["garden"])));
+
+		const result = await f.once({ limit: 2 });
+
+		expect(f.pulls.count).toBeGreaterThan(2);
+		expect(f.titles("client")).toEqual(["garden", "known", "plain"]);
+		expect(changesHeldBack(result)).toBe(true);
+	});
+
+	it("goes on to a later deletion after a change that stops waiting between two pages", async () => {
+		const { f, record } = await waitingProjects();
+		await record("client", []);
+		f.forget("remote", "known");
+		// "meadow" keeps waiting, so the answer starts again at a change before the last page read.
+		f.pulls.before = async (pull) => void (pull === 3 && (await record("remote", ["garden"])));
+
+		const result = await f.once({ limit: 2 });
+
+		expect(f.titles("client")).toEqual(["garden", "plain"]);
+		expect(changesHeldBack(result)).toBe(true);
+	});
+
+	it("goes on when everything in the first page stops waiting between two pages", async () => {
+		const { f, record } = await waitingProjects();
+		f.forget("remote", "known");
+		f.pulls.before = async (pull) => {
+			if (pull === 1) await record("remote", []);
+			if (pull === 3) await record("remote", ["garden", "meadow"]);
+		};
+		await record("client", ["meadow"]);
+
+		await f.once({ limit: 2 });
+
+		// The first page had only "garden" and "meadow-0", so the answer names no scan position.
+		expect(f.titles("client")).toHaveLength(22);
+		expect(f.titles("client")).not.toContain("known");
+	});
+
+	it("says nothing about when another Space was written to", async () => {
+		const f = await deletionsAmongWaiting(3);
+		const ends: unknown[] = [];
+		f.pulls.answer = (body) => {
+			ends.push(body.log_end);
+			return body;
+		};
+		await f.sync();
+		f.write("remote", "elsewhere");
+		f.stores.remote.db.exec(`UPDATE replication_ops SET scope_id = 'hidden',
+			created_at = '2099-01-01T00:00:00.000Z' WHERE op_id = 'elsewhere-op'`);
+		await f.sync();
+
+		expect(ends).toHaveLength(2);
+		expect(ends[0]).toMatch(/^20\d\d-.*\|~$/);
+		expect(ends[1]).toBe(ends[0]);
+	});
+
+	it("asks for no more once this device leaves the Space's Project", async () => {
+		const f = await deletionsAmongWaiting(600);
+		f.pulls.answer = (body) => {
+			f.client.db
+				.prepare(`INSERT INTO project_scope_withdrawals(
+					scope_id, canonical_project_identity, group_id, withdrawn_at
+				) VALUES (?, 'fixture', ?, 'now')`)
+				.run(SCOPE, GROUP);
+			return body;
+		};
+
+		expect(changesHeldBack(await f.once())).toBe(true);
+		expect(f.pulls.count).toBe(1);
+	});
+
+	it("reports a later page that can't be applied as a failure", async () => {
+		const f = await deletionsAmongWaiting(600);
+		f.client.db.exec(`CREATE TRIGGER refuse_late BEFORE UPDATE ON memory_items
+			WHEN NEW.title = 'late' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+
+		const result = await f.once();
+		expect(result).toMatchObject({ ok: false, perScopeResults: [{ ok: false, opsIn: 1 }] });
+		expect(f.pulls.count).toBe(2);
+	});
+
+	it("ends after a minute, and says that changes are held back", async () => {
+		const f = await deletionsAmongWaiting(600);
+		const now = performance.now.bind(performance);
+		let passed = 0;
+		vi.spyOn(performance, "now").mockImplementation(() => now() + passed);
+		f.pulls.answer = (body) => {
+			passed = 60_000;
+			return body;
+		};
+
+		expect(changesHeldBack(await f.once())).toBe(true);
+		expect(f.pulls.count).toBe(1);
+	});
+});
+
+/**
+ * With two entries to a page: "garden" waits first, then "meadow", whose Projects have no record
+ * yet. Behind them are "plain", which may go out, a deletion, and more of "meadow".
+ */
+async function waitingProjects() {
+	const f = await twoDevices();
+	f.write("remote", "known");
+	f.write("remote", "late");
+	await f.sync();
+	await f.sync();
+	const add = (title: string) => {
+		f.write("remote", title);
+		if (title !== "plain") f.moveToOrchard("remote", title, title.split("-")[0]);
+	};
+	for (const title of ["garden", "meadow-0", "meadow-1", "plain"]) add(title);
+	f.forget("remote", "late");
+	for (let count = 2; count < 20; count++) add(`meadow-${count}`);
+	f.stores.remote.db.exec(`UPDATE memory_items SET project =
+		(SELECT project FROM sessions WHERE sessions.id = memory_items.session_id)`);
+	const record = (side: Side, names: string[], garden = SCOPE) =>
+		confirmTestProjectSpaces(f.stores[side].db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: {
+				...Object.fromEntries(names.map((name) => [name, SCOPE])),
+				fixture: SCOPE,
+				garden,
+			},
+		});
+	return { f, record };
+}
+
+type Recorder = Awaited<ReturnType<typeof waitingProjects>>["record"];
+
+describe.each([
+	["direct", (f: Fixture) => f.sync({ limit: 2 })],
+	["relay", (f: Fixture) => syncScopedChannelOnce({ ...f.options, limit: 2 })],
+] as const)("a change that stops waiting while pulls look past it, %s", (_name, pull) => {
+	/** "plain" and the deletion have arrived ahead of what waits. */
+	async function lookedAhead() {
+		const { f, record } = await waitingProjects();
+		await record("client", ["meadow"]);
+		await pull(f);
+		await pull(f);
+		expect(f.titles("client")).toEqual(["known", "plain"]);
+		return { f, record };
+	}
+
+	it("arrives with the next pull, and what came ahead isn't applied again", async () => {
+		const { f, record } = await lookedAhead();
+		f.client.db.exec(`UPDATE memory_items SET title = 'plain, newer', rev = rev + 1,
+			updated_at = '2099-01-01T00:00:00.000Z' WHERE title = 'plain'`);
+
+		await record("remote", []);
+		await pull(f);
+		expect(f.titles("client")).toEqual(["garden", "known", "plain, newer"]);
+
+		await record("remote", ["meadow"]);
+		for (let count = 0; count < 15; count++) await pull(f);
+		const meadow = Array.from({ length: 20 }, (_, count) => `meadow-${count}`);
+		expect(f.titles("client")).toEqual([...meadow, "garden", "known", "plain, newer"].sort());
+	});
+
+	it.each([
+		[
+			"its Project is recorded elsewhere",
+			(_f: Fixture, record: Recorder) => record("remote", [], "elsewhere"),
+		],
+		[
+			"access ended",
+			(f: Fixture) =>
+				f.stores.remote.db
+					.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?")
+					.run(f.client.deviceId),
+		],
+	] as const)("isn't sent when %s", async (_reason, ends) => {
+		const { f, record } = await lookedAhead();
+		await ends(f, record);
+		for (let count = 0; count < 5; count++) await pull(f);
+		expect(f.titles("client")).toEqual(["known", "plain"]);
+	});
 });
 
 it.each([UNREADABLE, manager("client")])(

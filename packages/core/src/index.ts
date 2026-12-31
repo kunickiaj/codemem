@@ -1763,6 +1763,7 @@ export {
 	runReplicationBackfillSlice,
 } from "./replication-backfill.js";
 export { REPLICATION_BACKFILL_JOB } from "./replication-backfill-state.js";
+export { ownLogEnd } from "./replication-op-stamp.js";
 export {
 	canonicalRepositoryProjectIdentity,
 	type RepositoryIdentitySnapshot,
@@ -2121,6 +2122,7 @@ export type {
 	SyncResult,
 } from "./sync-pass.js";
 export {
+	changesHeldBack,
 	consecutiveConnectivityFailures,
 	cursorAdvances,
 	isConnectivityError,

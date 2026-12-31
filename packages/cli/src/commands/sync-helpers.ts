@@ -53,8 +53,11 @@ export function buildServeLifecycleArgs(
 export function formatSyncOnceResult(
 	peerDeviceId: string,
 	result: { ok: boolean; error?: string },
+	{ heldBack }: { heldBack: boolean } = { heldBack: false },
 ): string {
-	if (result.ok) return `- ${peerDeviceId}: ok`;
+	if (result.ok) {
+		return `- ${peerDeviceId}: ${heldBack ? "not finished, some changes are still being held back" : "ok"}`;
+	}
 	const suffix = result.error ? `: ${result.error}` : "";
 	return `- ${peerDeviceId}: error${suffix}`;
 }

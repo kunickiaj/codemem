@@ -12,6 +12,7 @@ import {
 	ADMIN_SECRET_VARIABLE_MESSAGE,
 	assertCoordinatorUrlAccepted,
 	authorTriggerWarning,
+	changesHeldBack,
 	coordinatorJoinPairedPreview,
 	DeviceIdentityError,
 	describeCoordinatorUrlRefusal,
@@ -354,6 +355,32 @@ function printSyncOnceSummary(
 	for (const line of waitingSpacesLines(waitingSpaces, "command")) console.log(line);
 }
 
+/** One pass with each peer. Without --json it also prints a line for each. */
+async function syncPeersOnce(
+	store: MemoryStore,
+	peerDeviceIds: string[],
+	{ keysDir, json }: { keysDir: string | undefined; json: boolean | undefined },
+) {
+	const results = [];
+	for (const peerDeviceId of peerDeviceIds) {
+		const result = await runSyncPass(store.db, peerDeviceId, {
+			keysDir,
+			dbPath: store.dbPath,
+			scanner: store.scanner,
+			wholeLog: true,
+		});
+		const heldBack = changesHeldBack(result);
+		results.push({
+			peer_device_id: peerDeviceId,
+			ok: result.ok,
+			...(result.error ? { error: result.error } : {}),
+			...(heldBack ? { held_back: true } : {}),
+		});
+		if (!json) console.log(formatSyncOnceResult(peerDeviceId, result, { heldBack }));
+	}
+	return results;
+}
+
 const onceCmd = new Command("once")
 	.configureHelp(helpStyle)
 	.description("Run a single sync pass")
@@ -379,30 +406,10 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 		}
 
 		releaseSpaceMovePauses(store.db);
-		let hadFailure = false;
-		const results: Array<{
-			peer_device_id: string;
-			ok: boolean;
-			error?: string;
-		}> = [];
 		const peerDeviceIds = rows.map((row) => row.peer_device_id);
 		await recheckRemovalFromSharing(store, readCoordinatorSyncConfig(), { peerDeviceIds, keysDir });
-		for (const row of rows) {
-			const result = await runSyncPass(store.db, row.peer_device_id, {
-				keysDir,
-				dbPath: store.dbPath,
-				scanner: store.scanner,
-			});
-			if (!result.ok) hadFailure = true;
-			results.push({
-				peer_device_id: row.peer_device_id,
-				ok: result.ok,
-				...(result.error ? { error: result.error } : {}),
-			});
-			if (!opts.json) {
-				console.log(formatSyncOnceResult(row.peer_device_id, result));
-			}
-		}
+		const results = await syncPeersOnce(store, peerDeviceIds, { keysDir, json: opts.json });
+		const hadFailure = results.some((result) => !result.ok);
 		printSyncOnceSummary(store, { ok: !hadFailure, results }, opts);
 		if (hadFailure) {
 			process.exitCode = 1;

@@ -163,6 +163,7 @@ import {
 	normalizeHumanPresentationName,
 	normalizeSyncFeatures,
 	normalizeTeammateName,
+	ownLogEnd,
 	PEER_FACING_SCOPE_REFUSAL,
 	PROJECT_SHARES_PAUSED_REFUSAL,
 	type PreparedReply,
@@ -4567,8 +4568,14 @@ function filterOpsForPeer(
 // without using the scan position as its acknowledgement.
 const MAX_PROJECT_MOVE_PULL_WINDOWS = 4;
 
-function isPullScanContinuation(resume: string | undefined, firstEnd: string): resume is string {
-	return resume !== undefined && resume.length <= 512 && resume.includes("|") && resume >= firstEnd;
+function isPullScanContinuation(
+	resume: string | undefined,
+	{ firstEnd, moved }: { firstEnd: string; moved: boolean },
+): resume is string {
+	// Once the first waiting change is free, the answer starts there again. Going on from the scan
+	// position would leave the change out while the reader's position moves past it.
+	if (moved || resume === undefined) return false;
+	return resume.length <= 512 && resume.includes("|") && resume >= firstEnd;
 }
 
 function loadPeerPullWindow(
@@ -4593,12 +4600,17 @@ function loadPeerPullWindow(
 	if (first.reset_required) return first;
 	const before = first.filtered.cursorBeforeHold;
 	const ack = before === undefined ? first.nextCursor : (before ?? options.since);
-	if (before === undefined || !first.nextCursor) return { ...first, ack, scanCursor: null };
+	if (before === undefined || !first.nextCursor) {
+		return { ...first, ack, scanCursor: null, heldBack: before !== undefined };
+	}
 
 	const resume = peer.scanSince;
 	let page = first;
 	let scanCursor: string | null = first.nextCursor;
-	const continuing = isPullScanContinuation(resume, scanCursor);
+	const continuing = isPullScanContinuation(resume, {
+		firstEnd: scanCursor,
+		moved: ack !== options.since,
+	});
 	if (continuing) scanCursor = resume;
 	for (let windows = 1; scanCursor && windows < MAX_PROJECT_MOVE_PULL_WINDOWS; windows++) {
 		if (!continuing && page.filtered.allowed.length > 0) break;
@@ -4608,7 +4620,7 @@ function loadPeerPullWindow(
 		scanCursor = page.nextCursor;
 		if (page.filtered.allowed.length > 0) break;
 	}
-	return { ...page, ack, scanCursor };
+	return { ...page, ack, scanCursor, heldBack: true };
 }
 
 function claimedLocalActorScopeStatus(
@@ -5954,6 +5966,15 @@ function opsWithinLimit(ops: ReplicationOp[], limit: number | undefined): Replic
 	return entriesWithinLimit("op", ops, (op) => op.op_id, limit);
 }
 
+/** Only that something waits: the reader may not be allowed to know what or why. */
+function heldBackFields(
+	db: MemoryStore["db"],
+	heldBack: boolean,
+	log: { deviceId: string; scopeId: string | null },
+) {
+	return heldBack ? { held_back: true, log_end: ownLogEnd(db, log.deviceId, log.scopeId) } : {};
+}
+
 function servePeerPullWindow(
 	c: Context,
 	store: MemoryStore,
@@ -5996,7 +6017,7 @@ function servePeerPullWindow(
 			},
 			409,
 		);
-	const { ack, scanCursor, boundary, filtered } = result;
+	const { ack, scanCursor, heldBack, boundary, filtered } = result;
 	let ops: ReplicationOp[];
 	try {
 		ops = replyStatementsThatFit(opsWithinLimit(filtered.allowed, maxEntryBytes), maxEntryBytes);
@@ -6017,6 +6038,7 @@ function servePeerPullWindow(
 		ops,
 		next_cursor: ack,
 		...(scanCursor ? { scan_cursor: scanCursor } : {}),
+		...heldBackFields(store.db, heldBack, { deviceId: ids.local, scopeId: scope.scope_id }),
 		skipped: filtered.skipped,
 		skipped_detail: filtered.skippedDetail,
 	});

@@ -76,6 +76,19 @@ function newestOwnOp(db: Database, deviceId: string): string | null {
 	return newest ?? null;
 }
 
+/**
+ * The position after the last op a peer can read from this device in a Space, as the log is now.
+ * Only that Space counts, so that a peer doesn't learn when something else was written.
+ */
+export function ownLogEnd(db: Database, deviceId: string, scopeId: string | null): string | null {
+	const newest = db
+		.prepare(`SELECT created_at FROM replication_ops WHERE scope_id = ? AND device_id IN (?, 'local')
+			ORDER BY created_at DESC LIMIT 1`)
+		.pluck()
+		.get(scopeId, deviceId);
+	return typeof newest === "string" ? `${newest}|~` : null;
+}
+
 function retainedFloorTimestamp(db: Database): string | null {
 	const tables = ["sync_reset_state_v2", "sync_reset_state"].filter((name) =>
 		tableExists(db, name),

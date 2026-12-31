@@ -161,6 +161,9 @@ const BOOTSTRAP_PAGE_SIZE = 2000;
  */
 const BOOTSTRAP_REQUEST_TIMEOUT_S = 60;
 
+/** How long a single pass goes on pulling one Space, as long as a background pass may take. */
+const WHOLE_LOG_PULL_MS = 60_000;
+
 // Initiated windows share one observation. Only the final receive result resolves errors.
 const RECEIVE_WINDOW_OPTIONS = { activityOptions: { preserveError: true } };
 
@@ -242,6 +245,18 @@ export interface SyncScopeResult {
 	 * for a later pass, and the pause does not fail the pass.
 	 */
 	paused?: true;
+	/** The peer said that it holds changes back. It doesn't say which, how many or why. */
+	heldBack?: true;
+}
+
+/** Whether a pass left changes waiting, here or on the peer. That is no failure. */
+export function changesHeldBack(result: Pick<SyncResult, "perScopeResults">): boolean {
+	return result.perScopeResults?.some((scope) => scope.paused || scope.heldBack) ?? false;
+}
+
+/** Older peers don't send the mark, and their answer then counts as it always did. */
+function heldBackMark(payload: object): Pick<SyncScopeResult, "heldBack"> {
+	return "held_back" in payload && payload.held_back === true ? { heldBack: true } : {};
 }
 
 export interface SyncPassOptions {
@@ -262,6 +277,8 @@ export interface SyncPassOptions {
 	scanner?: SecretScanner;
 	/** The daemon's waits before it repeats a pull that failed to apply. Others always pull. */
 	heldPulls?: HeldPullWaits;
+	/** For a single pass: looks through the whole log, as no later pass remembers how far it got. */
+	wholeLog?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +371,7 @@ function isValidIncrementalOpsResponse(payload: Record<string, unknown> | null):
 	ops: unknown[];
 	next_cursor: string | null;
 	scan_cursor?: unknown;
+	log_end?: unknown;
 	skipped: number;
 } {
 	if (payload?.reset_required !== false) return false;
@@ -999,6 +1017,7 @@ async function runScopedSync(
 		pinnedFingerprint: string;
 		pairingInstanceId: string | null;
 		heldPulls?: HeldPullWaits;
+		wholeLog?: boolean;
 	},
 ): Promise<{ results: SyncScopeResult[]; totalOpsIn: number }> {
 	const authorizedScopes = parseAuthorizedScopes(options.statusPayload.authorized_scopes);
@@ -1008,7 +1027,8 @@ async function runScopedSync(
 		// A peer still advertises a Project this device left locally; don't pull it.
 		// Checked per scope, because earlier pulls wait on the network.
 		if (isProjectScopeWithdrawn(db, scope.scope_id)) continue;
-		const scopeResult = await syncOneScope(db, {
+		const pull = options.wholeLog ? pullToLogEnd : syncOneScope;
+		const scopeResult = await pull(db, {
 			peerDeviceId: options.peerDeviceId,
 			baseUrl: options.baseUrl,
 			deviceId: options.deviceId,
@@ -1364,6 +1384,8 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	sourceDeviceId?: string;
 	validateCurrentAuthorization?: () => void;
 	heldPulls?: HeldPullWaits;
+	/** Filled by a pull: whether the peer answered, how far it looked, and where its log ends. */
+	reach?: { answered?: boolean; at?: string | null; end?: unknown };
 	/** Must finish synchronously before the inbound cursor can be cleared. */
 	invalidateCompletedBoundary?: () => void;
 	/** Channel completion belongs to the transaction that applies selected content and progress. */
@@ -1405,11 +1427,14 @@ function rememberScopedPullScan(
 	const previous = scopedPullScanKey(db, options, input.since, admission);
 	if (previous) scopedPullScanPositions.delete(previous);
 	const { scan, requested, ack } = input;
+	// The answer started again at the position, so its scan can end before the one asked for.
+	if (options.reach && ack !== input.since) options.reach.at = ack;
 	if (typeof scan !== "string" || scan.length > 512 || !cursorAdvances(requested ?? ack, scan))
 		return;
 	const key = scopedPullScanKey(db, options, ack, admission);
 	if (!key) return;
 	scopedPullScanPositions.set(key, scan);
+	if (options.reach) options.reach.at = scan;
 	if (scopedPullScanPositions.size <= MAX_SCOPED_PULL_SCAN_POSITIONS) return;
 	const oldest = scopedPullScanPositions.keys().next().value;
 	if (oldest !== undefined) scopedPullScanPositions.delete(oldest);
@@ -1591,6 +1616,26 @@ function syncOneScope(db: Database, options: ScopedPeerPullOptions): Promise<Syn
 	return syncRegularScope(db, options);
 }
 
+/**
+ * Pulls on past changes the peer holds back, so that every deletion in its log arrives. It ends
+ * where the log ended at the first answer, or when a pull gets no further, isn't answered or takes
+ * too long. Only a peer that says where its log ends is asked again. The first result's mark stays.
+ */
+async function pullToLogEnd(db: Database, options: ScopedPeerPullOptions) {
+	const reach: NonNullable<ScopedPeerPullOptions["reach"]> = {};
+	const stopAt = performance.now() + WHOLE_LOG_PULL_MS;
+	let result = await syncOneScope(db, { ...options, reach });
+	const { end } = reach;
+	while (typeof end === "string" && reach.at && reach.at < end) {
+		if (performance.now() >= stopAt || isProjectScopeWithdrawn(db, options.scope.scope_id)) break;
+		Object.assign(reach, { answered: false, at: null });
+		const next = await syncOneScope(db, { ...options, reach });
+		if (!reach.answered) break;
+		result = { ...result, ...next, opsIn: result.opsIn + next.opsIn };
+	}
+	return result;
+}
+
 /** What a pull of a Space brought, or the result that ends it there. */
 type PulledScopeWindow =
 	| { result: SyncScopeResult }
@@ -1658,7 +1703,8 @@ async function pullScopedWindow(
 		// The peer reset this Space. Clear the stale read position so the next pass takes the
 		// Space's snapshot instead of asking from the same invalid boundary forever. That pass
 		// merges it when the Space has rows here, so memories that no peer has are kept.
-		resetScopedPullProgress(db, options);
+		// A pull that goes on leaves that to the next pass, which asks from the new boundary first.
+		if (options.reach?.answered !== false) resetScopedPullProgress(db, options);
 		return { result: scopedResetResult(scope, payload) };
 	}
 
@@ -1677,6 +1723,7 @@ async function pullScopedWindow(
 	const ops = extractReplicationOps(payload);
 	const error = scopedWindowError(ops, payload.ops.length, peerDeviceId);
 	if (error) return failed("other", { error });
+	if (options.reach) Object.assign(options.reach, { answered: true, end: payload.log_end });
 	return { ops, payload, scanSince };
 }
 
@@ -1906,20 +1953,30 @@ async function syncRegularScope(
 				bootstrapped: hasNullBaselineBootstrapMarker,
 			};
 		}
-		return {
-			scope_id: scopeId,
-			label: scope.label,
-			ok: true,
-			opsIn: applied.applied,
-			opsOut: 0,
-			bootstrapped: hasNullBaselineBootstrapMarker,
-		};
+		return pulledScopeResult(scope, payload, applied.applied, hasNullBaselineBootstrapMarker);
 	} catch (err) {
 		return scopeExchangeFailure(scope, err, {
 			stage: "scoped incremental failed",
 			bootstrapped: false,
 		});
 	}
+}
+
+function pulledScopeResult(
+	scope: ScopedPeerPullOptions["scope"],
+	payload: object,
+	opsIn: number,
+	bootstrapped = false,
+): SyncScopeResult {
+	return {
+		scope_id: scope.scope_id,
+		label: scope.label,
+		ok: true,
+		opsIn,
+		opsOut: 0,
+		bootstrapped,
+		...heldBackMark(payload),
+	};
 }
 
 /** Why a pulled scoped window can't be applied, or null when it can. */
@@ -2043,14 +2100,7 @@ function applyOptedScopedOps(
 		},
 		window.admission,
 	);
-	return {
-		scope_id: scope.scope_id,
-		label: scope.label,
-		ok: true,
-		opsIn: applied.applied,
-		opsOut: 0,
-		bootstrapped: false,
-	};
+	return pulledScopeResult(scope, payload, applied.applied);
 }
 
 async function receiveOptedScopedSnapshot(
@@ -2269,6 +2319,7 @@ interface SyncExchangeContext {
 	scanner: SecretScanner | undefined;
 	refreshAuthorization: boolean;
 	heldPulls?: HeldPullWaits;
+	wholeLog?: boolean;
 	directPost?: LegacySourceCutoffSelection;
 	pushOnly?: boolean;
 }
@@ -3356,6 +3407,7 @@ async function finishIncrementalExchange(
 		pinnedFingerprint: context.pinnedFingerprint,
 		pairingInstanceId: context.pairingInstanceId,
 		heldPulls: context.heldPulls,
+		wholeLog: context.wholeLog,
 	});
 	const scopes = aggregateScopeResults(scoped.results);
 	const inboundIncomplete = applied.errors.length > 0;
@@ -3571,6 +3623,7 @@ function prepareSyncExchange(
 			scanner: options?.scanner,
 			refreshAuthorization: options?.refreshAuthorization ?? false,
 			heldPulls: options?.heldPulls,
+			wholeLog: options?.wholeLog,
 			...(scopes && {
 				directPost: { scopeIds: scopes, postAdmissions: capturePostAdmissions(db, scopes) },
 			}),

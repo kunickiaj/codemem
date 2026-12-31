@@ -1160,3 +1160,13 @@ describe("sync peers remove", () => {
 it("has no sync migration commands: each Project's record moves it (ADR 0009 Decision 8)", () => {
 	expect(syncCommand.commands.map((command) => command.name())).not.toContain("migration");
 });
+
+it("says that a sync isn't finished while changes are held back", () => {
+	const heldBack = { heldBack: true };
+	expect(formatSyncOnceResult("peer-1", { ok: true }, heldBack)).toBe(
+		"- peer-1: not finished, some changes are still being held back",
+	);
+	expect(formatSyncOnceResult("peer-1", { ok: false, error: "timeout" }, heldBack)).toBe(
+		"- peer-1: error: timeout",
+	);
+});
