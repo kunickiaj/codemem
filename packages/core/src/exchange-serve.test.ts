@@ -942,8 +942,8 @@ describe("starting over: a Project that the records don't put in the Space", () 
 });
 
 /** A store that reads the Space, and everything it keeps between two requests. */
-function readingStore() {
-	const reader = new Database(":memory:");
+function readingStore(path = ":memory:") {
+	const reader = new Database(path);
 	initTestSchema(reader);
 	recordTestLocalIdentity(reader, PEER);
 	insertTestPeer(reader, LOCAL);
@@ -1109,6 +1109,23 @@ describe("starting over: the reader's steps", () => {
 		const done = { more: false, stopped: null };
 		expect(() => saveRemovalsRead(store.reader, late, done)).toThrow("exchange_position_refused");
 		expect(store.open().saved).toEqual(before);
+	});
+});
+
+describe("starting over: what a reader's steps keep to", () => {
+	it("decides about a start while no other process can write", () => {
+		const path = join(dir, "reader.sqlite");
+		const store = readingStore(path);
+		const { reading, saved } = store.open();
+		const options = { direct: false, now: new Date(STAMP) };
+		expect(nextStartOverStep(store.reader, reading, saved, options)?.step).toBe("start");
+		const other = new Database(path);
+		other.exec("BEGIN IMMEDIATE");
+		store.reader.pragma("busy_timeout = 0");
+		// Even a `later`, which writes nothing, is decided under the write lock.
+		expect(() => nextStartOverStep(store.reader, reading, saved, options)).toThrow("locked");
+		other.close();
+		store.reader.close();
 	});
 
 	it("starts at once, then after 1, 2, 4 and at most 24 hours, unless a person asks", () => {

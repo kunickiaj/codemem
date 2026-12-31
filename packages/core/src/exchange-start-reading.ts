@@ -86,6 +86,21 @@ function startStep(db: Database, reading: ExchangeReading, now: Date): StartOver
 	return { step: "later", until: new Date(until).toISOString() };
 }
 
+/** Decides and counts in one transaction, so that two passes can't both take the same start. */
+function takeStart(
+	db: Database,
+	reading: ExchangeReading,
+	{ now, ignoreLimit }: { now: Date; ignoreLimit?: boolean },
+): StartOverStep {
+	return db
+		.transaction(() => {
+			const next: StartOverStep = ignoreLimit ? { step: "start" } : startStep(db, reading, now);
+			if (next.step === "start") noteStartAsked(db, reading, now);
+			return next;
+		})
+		.immediate();
+}
+
 export interface NextStepOptions {
 	/** Whether this pass has a direct connection to the peer. */
 	direct: boolean;
@@ -108,9 +123,7 @@ export function nextStartOverStep(
 	if (position === null && snapshotPage === null) {
 		// The first contact after the upgrade goes on from where an earlier release stopped.
 		if (olderCursor !== null) return null;
-		const next: StartOverStep = ignoreLimit ? { step: "start" } : startStep(db, reading, now);
-		if (next.step === "start") noteStartAsked(db, reading, now);
-		return next;
+		return takeStart(db, reading, { now, ignoreLimit });
 	}
 	if (snapshotPage !== null) {
 		if (lookAhead !== null) return { step: "removals", lookAhead };
