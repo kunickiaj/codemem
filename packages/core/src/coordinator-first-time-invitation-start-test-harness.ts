@@ -161,7 +161,12 @@ export async function withStart(
 			const shown = await reviews.preview(context.request);
 			if (shown.kind !== "planned") throw new Error(`refused: ${shown.reason}`);
 			const { digest, replaces } = shown;
-			const saved = await reviews.stage({ ...context.request, digest, replaces });
+			const saved = await reviews.stage({
+				...context.request,
+				digest,
+				replaces,
+				adminDevicesUpgraded: true,
+			});
 			expect(saved.kind).toBe("staged");
 		};
 		if (approve) await stage();

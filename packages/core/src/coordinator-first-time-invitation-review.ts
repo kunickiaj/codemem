@@ -40,6 +40,8 @@ export interface FirstTimeReviewRequest extends PersonTeamApprovalRequest {
 	readonly digest: string;
 	/** The staged review that the admin saw and replaces, or null when there was none. */
 	readonly replaces: string | null;
+	/** The admin confirmed that every admin device is updated. Needed when the plan says so. */
+	readonly adminDevicesUpgraded?: boolean;
 }
 
 /** Who signed in, on which device, as the caller has verified it. */
@@ -260,6 +262,9 @@ async function stageReview(
 	if (plan.kind === "refused") return plan;
 	// A smaller plan is stale too: the admin approves exactly what completion will write.
 	if (plan.digest !== request.digest) return refuse("approval_plan_changed");
+	// The digest covers whether this was needed, so completion doesn't have to ask again.
+	if (plan.plan.needsUpgradeConfirmation && request.adminDevicesUpgraded !== true)
+		return refuse("upgrade_confirmation_required");
 	// The plan's guards pin this claim and the admin's key, so a change after this read aborts.
 	const evidence = await readPersonApprovalEvidence(context.invitations, request);
 	const approvedByKeyId = await ed25519KeyId(request.signedBy.publicKey);

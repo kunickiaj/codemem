@@ -350,6 +350,15 @@ const manyKeys =
 		)(context);
 	};
 
+/** An active Space of the group, or of another one, that the claimed device is a member of. */
+async function membershipOf(context: Context, scopeId: string, group = "adopted") {
+	await context.sql(`INSERT INTO coordinator_scopes (scope_id, label, group_id, coordinator_id,
+	 created_at, updated_at) VALUES ('${scopeId}', 'Own', '${group}', 'coordinator', '${AT}', '${AT}')`);
+	await context.sql(`INSERT INTO coordinator_scope_memberships
+	 (scope_id, device_id, status, membership_epoch, coordinator_id, group_id, updated_at)
+	 VALUES ('${scopeId}', '${CLAIMANT}', 'active', 1, 'coordinator', '${group}', '${AT}')`);
+}
+
 const revokeDevice = sql(`INSERT INTO coordinator_device_revocations (subject_kind, subject_value,
  revocation_id, evidence_group_id, evidence_device_id, evidence_public_key, evidence_fingerprint,
  created_at) VALUES ('device_id', '${CLAIMANT}', 'r', 'adopted', '${CLAIMANT}', 'k', 'f', '${AT}')`);
@@ -457,6 +466,19 @@ const REFUSALS: [string, string, Change][] = [
 		"device_previously_recorded",
 		linkAttempt({ attemptId: "earlier" }),
 	],
+	[
+		"a device that isn't enrolled is still a member of a Space",
+		"device_previously_recorded",
+		(context) => membershipOf(context, "space-other"),
+	],
+	[
+		"the enrolled device is a member of another group's Space",
+		"device_previously_recorded",
+		async (context) => {
+			await enrollClaimant()(context);
+			await membershipOf(context, "space-other", "open");
+		},
+	],
 	["the device has an owner", "device_not_eligible", enrollClaimant("identity-other")],
 	["the device is blocked", "device_removed_or_blocked", revokeDevice],
 	[
@@ -492,6 +514,7 @@ const DRIFT: [string, Change][] = [
 	["the account gaining a connection", linked],
 	["the key gaining an owner", (context) => bind(context.setup, context.claimant, "identity-new")],
 	["another device recording the key", joinRequest("device-old")],
+	["an active membership of the device", (context) => membershipOf(context, "space-other")],
 ];
 
 function registerPlan(run: Run) {
@@ -528,6 +551,29 @@ function registerPlan(run: Run) {
 			expect(result.plan.contents.deviceChoices.map(({ deviceId }) => deviceId)).toEqual([
 				"device-other",
 			]);
+		}));
+}
+
+function registerEnrolledDevice(run: Run) {
+	it("shows the Spaces that an enrolled device without an owner already uses", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			expect(await planned(context)).toMatchObject({ currentScopeIds: [] });
+			await enrollClaimant()(context);
+			const before = await planned(context);
+			await membershipOf(context, "space-other");
+			const shown = await planned(context);
+			expect(shown.currentScopeIds).toEqual(["space-other"]);
+			// The Team's own change stays the same, so only the review of the device's access differs.
+			expect(shown.plan.digest).toBe(before.plan.digest);
+			expect(shown.digest).not.toBe(before.digest);
+			await context.sql(
+				"UPDATE coordinator_scopes SET status = 'archived' WHERE scope_id = 'space-other'",
+			);
+			expect((await planned(context)).currentScopeIds).toEqual([]);
+			await expect(planning(context, (_planner, write) => write(shown.guards))).rejects.toThrow(
+				"auth_snapshot_changed",
+			);
 		}));
 
 	it("accepts the claimed device's exact unowned enrollment, and this completion's attempt", () =>
@@ -617,6 +663,7 @@ function registerDrift(run: Run) {
 
 export function registerFirstTimeInvitationPlanTests(run: Run) {
 	registerPlan(run);
+	registerEnrolledDevice(run);
 	registerStaleDigest(run);
 	registerHarmless(run);
 	registerRefusals(run);

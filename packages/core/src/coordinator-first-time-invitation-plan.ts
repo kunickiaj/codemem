@@ -6,7 +6,7 @@
  */
 import type { AudienceEnrollment } from "./coordinator-audience-derivation.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
-import { requireReadBatch } from "./coordinator-auth-read-set.js";
+import { readSnapshot, requireReadBatch } from "./coordinator-auth-read-set.js";
 import { filedProjectsGuard, type SpaceFiledProjects } from "./coordinator-filed-projects.js";
 import {
 	checkFirstTimeInvitation,
@@ -80,6 +80,11 @@ export interface FirstTimeTeamPlan {
 	readonly device: PersonInvitationDevice;
 	readonly plan: TeamRosterPlan;
 	readonly reviewedProjects: readonly SpaceFiledProjects[];
+	/**
+	 * The active Spaces that this device already uses, enrolled without an owner. It keeps them, and
+	 * the approval adds only what `plan` lists as gained.
+	 */
+	readonly currentScopeIds: readonly string[];
 	/** Abort a write batch unless the conditions and the unprojected storage still hold. */
 	readonly guards: readonly AuthLinkStatement[];
 }
@@ -181,6 +186,14 @@ function spaceFacts(reading: AudienceReading, { spaces }: TeamRosterPlan) {
 	});
 }
 
+/** The checks refuse a membership that this doesn't show. An archived Space gives no access. */
+const currentAccessRead = (deviceId: string) => ({
+	sql: `SELECT json_quote(m.scope_id) AS row FROM main.coordinator_scope_memberships m
+	 JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id AND s.status = 'active'
+	 WHERE m.device_id = ? AND m.status = 'active' ORDER BY m.scope_id`,
+	values: [deviceId],
+});
+
 /** The claim as stored, with the conditions that must hold for it and its prospective Identity. */
 async function checkedClaim(context: Context, request: PersonTeamApprovalRequest) {
 	const evidence = await readPersonApprovalEvidence(context.invitations, request);
@@ -233,18 +246,27 @@ async function planTeamInvitation(
 	const { groupId } = request;
 	const { plan } = planned;
 	const reviewedProjects = await filedProjectsOf(context.backend, groupId, plan);
-	const facts = spaceFacts(seen, plan);
-	const parts = ["first-time-team-invitation-v1", plan.digest, identityId, claim, facts];
+	const access = await readSnapshot<{ current: string[] }>(context.backend, {
+		current: currentAccessRead(claim.claim_device_id),
+	});
+	const currentScopeIds = access.rows.current;
+	const parts = [
+		"first-time-team-invitation-v1",
+		...[plan.digest, plan.needsUpgradeConfirmation, identityId, claim, spaceFacts(seen, plan)],
+		...[reviewedProjects, currentScopeIds],
+	];
 	return {
 		kind: "planned",
 		destinationKind: "team",
 		identityId,
-		digest: await sha256([...parts, reviewedProjects]),
+		digest: await sha256(parts),
 		device,
 		plan,
 		reviewedProjects,
+		currentScopeIds,
 		guards: [
 			...checked.guards,
+			access.guards.current,
 			...planned.guards,
 			...reviewedProjects.map(({ scopeId, projects }) =>
 				filedProjectsGuard({ groupId, scopeId }, projects),
