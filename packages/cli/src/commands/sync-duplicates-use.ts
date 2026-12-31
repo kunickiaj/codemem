@@ -8,12 +8,12 @@ import * as p from "@clack/prompts";
 import {
 	type ChoosableCopy,
 	type CopyChoice,
-	type CopyChoiceRefusal,
 	type CopyText,
 	chooseCopy,
 	listSetAsideCopies,
 	MemoryStore,
 	previewCopyChoice,
+	type RefusedCopyChoice,
 	resolveDbPath,
 	showCopyAgain,
 } from "@codemem/core";
@@ -33,15 +33,22 @@ type CopyOptions = DbOpts & JsonOpts;
 
 const NOT_FOUND = "This device has no memory with this ID that you can read.";
 
-const REFUSED: Record<CopyChoiceRefusal, string> = {
+const REFUSED: Record<Exclude<RefusedCopyChoice["status"], "written_here">, string> = {
 	not_found: NOT_FOUND,
 	nothing_to_choose: "There is nothing to choose for this memory.",
 	not_in_use:
 		"This copy isn't in use any more. Choose one that is. To see them, run `codemem sync duplicates --all-spaces`.",
-	written_here:
-		"Another copy of this memory was written on this device, so you can't stop using it here. Use that copy instead. To see it, run `codemem sync duplicates --all-spaces`.",
 	already_chosen: "This device already uses only this copy.",
 };
+
+function refusal(refused: RefusedCopyChoice): string {
+	if (refused.status !== "written_here") return REFUSED[refused.status];
+	const next =
+		refused.use_instead === null
+			? "To see the copies, run `codemem sync duplicates --all-spaces`."
+			: `To use that copy instead, run \`codemem sync duplicates use ${refused.use_instead}\`.`;
+	return `Another copy of this memory was written on this device, so you can't stop using it here. ${next}`;
+}
 
 const CHANGED =
 	"The copies changed after they were shown. Nothing was stored. Run the command again.";
@@ -144,7 +151,7 @@ async function personChose(choice: CopyChoice): Promise<boolean> {
 async function runUse(store: MemoryStore, id: number, opts: CopyOptions): Promise<void> {
 	const preview = previewCopyChoice(store, id);
 	if (preview.status !== "choice") {
-		refuse(opts, preview.status);
+		refuse(opts, preview);
 		return;
 	}
 	if (opts.json || !canAsk()) {
@@ -160,17 +167,18 @@ async function runUse(store: MemoryStore, id: number, opts: CopyOptions): Promis
 	const now = new Date().toISOString();
 	const result = chooseCopy(store, { keepId: id, shown: preview.choice.shown, now });
 	if (result.status === "changed") fail(opts, "copies_changed", CHANGED);
-	else if (result.status !== "chosen") refuse(opts, result.status);
+	else if (result.status !== "chosen") refuse(opts, result);
 	else printChosen(id, result);
 }
 
-function refuse(opts: CopyOptions, status: CopyChoiceRefusal): void {
+function refuse(opts: CopyOptions, refused: RefusedCopyChoice): void {
+	const { status } = refused;
 	if (status !== "already_chosen") {
-		fail(opts, status, REFUSED[status]);
+		fail(opts, status, refusal(refused));
 		return;
 	}
 	if (opts.json) console.log(JSON.stringify({ status }));
-	else p.log.info(REFUSED[status]);
+	else p.log.info(refusal(refused));
 }
 
 function printChosen(

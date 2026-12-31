@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, initTestSchema, insertTestSession } from "@codemem/core";
+import { connect, initTestSchema, insertTestSession, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSyncDuplicatesCommand } from "./sync-duplicates.js";
 
@@ -167,6 +167,28 @@ describe("use", () => {
 			import_key, scope_id, visibility) SELECT session_id, kind, 'Secret title', body_text, created_at,
 			updated_at, import_key, 'space-secret', visibility FROM memory_items WHERE id = 1`);
 		expect(await answers()).toEqual(without);
+	});
+
+	it("names the command for the copy that was written on this device", async () => {
+		const store = new MemoryStore(dbPath);
+		const id = store.remember(insertTestSession(store.db), "discovery", "Written here", "Body");
+		store.db
+			.prepare(`UPDATE memory_items SET import_key =
+				(SELECT import_key FROM memory_items WHERE id = ?) WHERE id = 5`)
+			.run(id);
+		store.close();
+
+		const named = `To use that copy instead, run \`codemem sync duplicates use ${id}\`.`;
+		expect((await run("use", "5")).output).toContain(named);
+		expect(JSON.parse((await run("use", "5", "--json")).output)).toMatchObject({
+			error: "written_here",
+			message: expect.stringContaining(named),
+		});
+
+		edit(`UPDATE memory_items SET active = 0, deleted_at = 'now' WHERE id = ${id}`);
+		const { output: refused } = await run("use", "5");
+		expect(refused).not.toContain("duplicates use");
+		expect(refused).toContain("To see the copies, run `codemem sync duplicates --all-spaces`.");
 	});
 
 	it("answers for a copy that can't be read as for an ID that doesn't exist", async () => {
