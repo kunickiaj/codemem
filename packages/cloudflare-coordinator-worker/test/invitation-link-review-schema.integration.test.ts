@@ -5,6 +5,7 @@ import {
 	INVITATION_LINK_REVIEW_PRESENT_SQL,
 	INVITATION_LINK_REVIEW_TABLE,
 } from "../../core/src/coordinator-invitation-link-review-schema.js";
+import { snapshot } from "./owner-ceremony-test-fixtures.js";
 
 const db = env.COORDINATOR_DB;
 const rows = async (sql: string) => (await db.prepare(sql).all()).results;
@@ -27,6 +28,24 @@ it("runs 0072 again in native D1 without changing anything", async () => {
 
 const TABLE = INVITATION_LINK_REVIEW_TABLE;
 const TAKEN = `${TABLE}_from_claim`;
+
+it("includes the review table and orders unfamiliar rowid-free tables by their full primary key", async () => {
+	const synthetic = "snapshot_composite_key";
+	await rows(`CREATE TABLE ${synthetic} (minor INTEGER, major TEXT, payload TEXT,
+		PRIMARY KEY (major DESC, minor DESC)) WITHOUT ROWID`);
+	try {
+		await rows(`INSERT INTO ${synthetic} VALUES (2, 'a', 'second'), (1, 'b', 'third'), (1, 'a', 'first')`);
+		const tables = new Map(await snapshot());
+		expect(tables.get(TABLE)).toEqual([]);
+		expect(tables.get(synthetic)).toEqual([
+			{ major: "a", minor: 1, payload: "first" },
+			{ major: "a", minor: 2, payload: "second" },
+			{ major: "b", minor: 1, payload: "third" },
+		]);
+	} finally {
+		await rows(`DROP TABLE ${synthetic}`);
+	}
+});
 
 it.each([
 	[

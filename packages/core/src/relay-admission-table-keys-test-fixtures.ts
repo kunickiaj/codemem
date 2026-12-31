@@ -20,3 +20,45 @@ export const RELAY_ADMISSION_TABLE_KEYS: Readonly<Record<string, readonly string
 	coordinator_headless_link_provenance: ["coordinator_id", "link_id"],
 	coordinator_auth_account_connection_orders: ["coordinator_id"],
 };
+
+// Keep rowid ordering for ordinary tables, including those with a separate primary key.
+const SNAPSHOT_PRIMARY_KEY_SQL = `
+	SELECT name FROM pragma_table_info(?, 'main')
+	WHERE pk > 0 AND EXISTS (
+		SELECT 1 FROM pragma_table_list(?) WHERE schema = 'main' AND wr = 1
+	)
+	ORDER BY pk`;
+type KeyColumn = { name: string };
+
+export function sqliteSnapshotKeyColumns(
+	db: { prepare(sql: string): { all(...params: string[]): unknown[] } },
+	table: string,
+): readonly string[] {
+	const known = RELAY_ADMISSION_TABLE_KEYS[table];
+	if (known) return known;
+	const columns = db.prepare(SNAPSHOT_PRIMARY_KEY_SQL).all(table, table) as KeyColumn[];
+	return columns.map(({ name }) => name);
+}
+
+export async function d1SnapshotKeyColumns(
+	db: {
+		prepare(sql: string): {
+			bind(...params: string[]): { all<T>(): Promise<{ results: T[] }> };
+		};
+	},
+	table: string,
+): Promise<readonly string[]> {
+	const known = RELAY_ADMISSION_TABLE_KEYS[table];
+	if (known) return known;
+	const { results } = await db
+		.prepare(SNAPSHOT_PRIMARY_KEY_SQL)
+		.bind(table, table)
+		.all<KeyColumn>();
+	return results.map(({ name }) => name);
+}
+
+export function snapshotOrderBy(columns: readonly string[]): string {
+	return columns.length
+		? columns.map((name) => `"${name.replaceAll('"', '""')}"`).join(", ")
+		: "rowid";
+}
