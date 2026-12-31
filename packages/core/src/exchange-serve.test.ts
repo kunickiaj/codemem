@@ -941,6 +941,107 @@ describe("starting over: a Project that the records don't put in the Space", () 
 	});
 });
 
+describe("a position whose row number changed", () => {
+	/** A newest entry with a long ID, and a way to give its row another number. */
+	function longEntry() {
+		const { op } = memory("long");
+		const longId = `${op}-${"x".repeat(5000)}`;
+		db.prepare("UPDATE replication_ops SET op_id = ? WHERE op_id = ?").run(longId, op);
+		let row = 1000;
+		return () => {
+			row += 1;
+			db.prepare("UPDATE replication_ops SET rowid = ? WHERE op_id = ?").run(row, longId);
+		};
+	}
+	const renewed = (answer: ExchangeAnswer) =>
+		answer.body as unknown as { answer: string; mark?: string; page?: string };
+
+	/** The row number that a position holds no longer leads to its entry. */
+	const missed = (value: string | undefined) => {
+		const checked = checkSpacePosition(
+			db,
+			{
+				scopeId: SPACE,
+				filterHash: exchangeFilterHash(db, PEER),
+				purpose: "position",
+				writer: { deviceId: LOCAL, pairingInstanceId: readPairingInstanceId(db, PEER) ?? "" },
+				reader: { deviceId: PEER, pairingInstanceId: THEIRS },
+			},
+			value,
+		);
+		return checked.answer === "good" ? checked.fresh !== undefined : checked.answer;
+	};
+
+	it("is sealed again on a page that has nothing else", () => {
+		const renumber = longEntry();
+		const position = started(startOver()).mark;
+		renumber();
+		expect(missed(position)).toBe(true);
+		const answer = read({ position });
+		expect(page(answer)).toMatchObject({ ops: [], more: false });
+		expect(kinds(answer)).toEqual([[0, "position"]]);
+		expect(missed(last(answer))).toBe(false);
+	});
+
+	it("gives a snapshot a new mark, also while it waits", () => {
+		memories(150);
+		const renumber = longEntry();
+		const start = started(startOver());
+		const asked = { mark: start.mark, page: rowsBody(rows(start)).next };
+		expect(renewed(rows(asked)).mark).toBeUndefined();
+		renumber();
+
+		const answer = rows(asked);
+		const { mark = "", page: under = "" } = renewed(answer);
+		expect(keys(rows({ mark, page: under }))).toEqual(keys(answer));
+		expect(renewed(rows({ mark, page: under })).mark).toBeUndefined();
+
+		const held = serve({ legacySourceScopes: new Set([SPACE]) });
+		const waiting = renewed(held(peer, "read", encode(readBody({ snapshot: asked }))));
+		expect(waiting).toMatchObject({
+			answer: "wait",
+			mark: expect.any(String),
+			page: expect.any(String),
+		});
+	});
+
+	it("keeps the new mark when the page is taken back", async () => {
+		memories(150);
+		const renumber = longEntry();
+		const start = started(startOver());
+		const asked = { mark: start.mark, page: rowsBody(rows(start)).next };
+		renumber();
+		const answer = rows(asked);
+		const { mark, page: under } = renewed(answer);
+		await loseCoordinator();
+		expect(renewed(answer.recheck?.() as ExchangeAnswer)).toMatchObject({
+			answer: "wait",
+			mark,
+			page: under,
+		});
+	});
+
+	it("is saved by the reader with the next page", () => {
+		memories(150);
+		const renumber = longEntry();
+		const store = readingStore();
+		takeStep(store);
+		takeStep(store);
+		const { reading, saved } = store.open();
+		const step = nextStartOverStep(store.reader, reading, saved, {
+			direct: false,
+			now: new Date(),
+		});
+		if (step?.step !== "rows") throw new Error("expected a page of rows");
+		renumber();
+		const answer = rows(step);
+		const { mark } = renewed(answer);
+		const { next } = rowsBody(answer);
+		saveRowsPage(store.reader, reading, { step, next, mark }, () => {});
+		expect(store.open().saved.snapshotPage).toBe(JSON.stringify([mark, next]));
+	});
+});
+
 /** A store that reads the Space, and everything it keeps between two requests. */
 function readingStore(path = ":memory:") {
 	const reader = new Database(path);
