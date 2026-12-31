@@ -10,6 +10,7 @@ import { listProjectBoundaryMigrationRecords } from "./project-boundary-migratio
 import {
 	compareMoveClock,
 	type HeldMoveVersion,
+	isLaterVersion,
 	type MoveClock,
 	type MoveFacts,
 	type MoveOutcome,
@@ -101,17 +102,20 @@ function canDeleteMoveCopy(
 	row: Copy,
 	{
 		boundOrigin,
-		onlyCopyOf,
+		mayDeleteAs,
 	}: {
 		boundOrigin: string | null;
-		/** The proven creator, when no other copy is stored. Whatever that one names, it's theirs. */
-		onlyCopyOf: string | null;
+		/**
+		 * The proven creator, when this is the only stored copy and the deletion is newer. Whatever
+		 * the copy names, it's theirs. An older deletion decides nothing, and may not move the copy.
+		 */
+		mayDeleteAs: string | null;
 	},
 ): boolean {
 	const { scope_id: scopeId, origin_device_id: origin } = row;
 	if (!sender || !origin || hasUnattributedOrigin(origin)) return false;
 	if (!storedSyncVisibilityAllowed(row) || isProjectScopeWithdrawn(db, scopeId)) return false;
-	if (onlyCopyOf === sender.deviceId) return true;
+	if (mayDeleteAs === sender.deviceId) return true;
 	if (boundOrigin && boundOrigin !== origin) return false;
 	if (origin === sender.deviceId) return true;
 	const senderIdentity = getVerifiedScopeEnrollmentIdentity(db, {
@@ -149,13 +153,14 @@ function planStoredMove(
 	const creator = verifiedMemoryCreator(db, item.key);
 	const rows = readMoveCopies(db, item, related);
 	const copyCount = db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck();
-	const proof = { boundOrigin, onlyCopyOf: copyCount.get(item.key) === 1 ? creator : null };
-	const stored = rows.map(
-		(row): HeldMoveVersion => ({
-			...storedMoveVersion(db, item.key, row),
-			deleteAuthorized: deletion && canDeleteMoveCopy(db, deletion.sender, row, proof),
-		}),
-	);
+	const isOnlyCopy = !!deletion && copyCount.get(item.key) === 1;
+	const stored = rows.map((row): HeldMoveVersion => {
+		const copy = storedMoveVersion(db, item.key, row);
+		const isNewer = item.state === "deleted" && compareMoveClock(item.clock, copy.clock) > 0;
+		const proof = { boundOrigin, mayDeleteAs: isOnlyCopy && isNewer ? creator : null };
+		const deleteAuthorized = deletion && canDeleteMoveCopy(db, deletion.sender, row, proof);
+		return { ...copy, deleteAuthorized };
+	});
 	const authorized = authorizedMovePairs(db, item, related);
 	const deleters =
 		creator === null ? null : validDeleters(db, item, { creator, stored, pairs: authorized });
@@ -163,6 +168,7 @@ function planStoredMove(
 		creator,
 		boundOrigin,
 		deleters,
+		isSnapshotRemoval: item.kind === "delete" && !deletion,
 	});
 	const durableDeletion = retainedMoveDeletion(db, incoming, held, {
 		pairs: authorized,
@@ -216,7 +222,7 @@ function creatorDeleted(
 	if (!creator || item.state !== "live" || !item.shared) return false;
 	const evidence = { pairs, verifiedOrigin: creator, deleters };
 	const deletion = retainedMoveDeletion(db, { ...item, origin: creator }, held, evidence);
-	return !!deletion && compareMoveClock(deletion.clock, item.clock) >= 0;
+	return !!deletion && !isLaterVersion(item.clock, deletion.clock);
 }
 
 /**
@@ -224,7 +230,8 @@ function creatorDeleted(
  * a version names is only what a device said, so it doesn't choose whose deletions or which copies
  * count. A copy that names the creator comes before one that doesn't. A copy that another member
  * deleted keeps the origin it names, so that it says nothing about the creator's versions. So does
- * an arriving removal, because any member can send one in a snapshot.
+ * an arriving removal, because any member can send one in a snapshot. It moves no copy that names
+ * somebody else.
  */
 function underCreator(
 	item: MoveArrival,
@@ -233,14 +240,27 @@ function underCreator(
 		creator,
 		boundOrigin,
 		deleters,
+		isSnapshotRemoval,
 	}: {
 		creator: string | null;
 		boundOrigin: string | null;
 		deleters: ReadonlySet<string> | null;
+		/** The author check decides whether a removal in a change may move a copy. */
+		isSnapshotRemoval: boolean;
 	},
 ): { incoming: MoveArrival; held: HeldMoveVersion[]; verifiedOrigin: string | null } {
-	if (!creator || item.state !== "live" || !item.shared || hasUnattributedOrigin(item.origin))
+	if (!creator || !item.shared || hasUnattributedOrigin(item.origin))
 		return { incoming: item, held, verifiedOrigin: boundOrigin };
+	if (item.state !== "live") {
+		const staying = held.map((copy) =>
+			copy.origin === creator ? copy : { ...copy, namesOther: "as the arrival" as const },
+		);
+		return {
+			incoming: item,
+			held: isSnapshotRemoval ? staying : held,
+			verifiedOrigin: boundOrigin,
+		};
+	}
 	const incoming = { ...item, origin: creator };
 	if (held.some((copy) => copy.origin === creator || hasUnattributedOrigin(copy.origin)))
 		return { incoming, held, verifiedOrigin: creator };
@@ -344,7 +364,7 @@ function namedDeviceDeletion(
 	if (!creator || !origin || creator === origin || item.state !== "live") return null;
 	const request = { pairs, verifiedOrigin: boundOrigin, deleters: null };
 	const inMove = retainedMoveDeletion(db, item, stored, request);
-	const isStale = (clock: MoveClock) => compareMoveClock(clock, item.clock) >= 0;
+	const isStale = (deletion: MoveClock) => !isLaterVersion(item.clock, deletion);
 	if (inMove && isStale(inMove.clock)) {
 		const { clock, scopes } = inMove;
 		const removed = stored.filter(

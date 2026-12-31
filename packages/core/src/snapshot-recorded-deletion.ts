@@ -1,7 +1,7 @@
 import { type Database, fromJson } from "./db.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstones, type TombstoneRecord } from "./memory-tombstones.js";
-import { compareMoveClock, type MoveClock } from "./project-move-arrival-plan.js";
+import { isLaterVersion, type MoveClock } from "./project-move-arrival-plan.js";
 import { readSnapshotItemClock } from "./snapshot-item-clock.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
@@ -37,19 +37,6 @@ function deletionAuthors(
 		origin,
 		...recorded.filter(({ verified }) => verified).map((deletion) => deletion.author_device_id),
 	]);
-}
-
-/** Times are compared as text, so only one that starts with date and time can prove a later version. */
-const DATE_AND_TIME = /^\d{4}-\d{2}-\d{2}[T ]/;
-
-/**
- * Whether this is a later version than the deletion, in the order that every stored copy uses.
- * That order compares times as text, so at the same revision the moment itself must not be earlier.
- */
-function isLaterVersion(clock: MoveClock | null, deletion: MoveClock): boolean {
-	if (!clock || !DATE_AND_TIME.test(clock[1])) return false;
-	if (compareMoveClock(clock, deletion) <= 0) return false;
-	return clock[0] !== deletion[0] || !(Date.parse(clock[1]) < Date.parse(deletion[1]));
 }
 
 /**

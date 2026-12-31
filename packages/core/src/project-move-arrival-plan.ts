@@ -62,6 +62,19 @@ export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
 	return incoming[2] > held[2] ? 1 : -1;
 }
 
+/** Times are compared as text, so only one that starts with date and time can prove a later version. */
+const DATE_AND_TIME = /^\d{4}-\d{2}-\d{2}[T ]/;
+
+/**
+ * Whether this is a later version than the deletion, in the order that every stored copy uses.
+ * That order compares times as text, so at the same revision the moment itself must not be earlier.
+ */
+export function isLaterVersion(clock: MoveClock | null, deletion: MoveClock): boolean {
+	if (!clock || !DATE_AND_TIME.test(clock[1])) return false;
+	if (compareMoveClock(clock, deletion) <= 0) return false;
+	return clock[0] !== deletion[0] || !(Date.parse(clock[1]) < Date.parse(deletion[1]));
+}
+
 function retainedDeleteOutcome(
 	facts: MoveFacts,
 	copies: readonly HeldMoveVersion[],
@@ -73,7 +86,7 @@ function retainedDeleteOutcome(
 	const live = liveCopies(inPair);
 	const incomingLive = incoming.state === "live";
 	const storedCount = live.length;
-	const arrivalIsStale = incomingLive && compareMoveClock(clock, incoming.clock) >= 0;
+	const arrivalIsStale = incomingLive && !isLaterVersion(incoming.clock, clock);
 	const deletesStored =
 		storedCount > 0 &&
 		live.every((copy) => compareMoveClock(clock, copy.clock) > 0) &&

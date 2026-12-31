@@ -138,6 +138,9 @@ interface Version {
 	origin?: string;
 	writer?: string;
 	sender?: string;
+	/** What a snapshot says about a removed copy. */
+	removed?: "deleted" | "inactive";
+	updatedAt?: string;
 }
 
 /** The delete's record from a current release, which says that a person deleted the memory. */
@@ -197,7 +200,7 @@ const live = () =>
 		.raw()
 		.all();
 
-const payload = (rev: number, scopeId: string, origin: string) =>
+const payload = (rev: number, scopeId: string, origin: string, removed?: Version["removed"]) =>
 	JSON.stringify({
 		kind: "discovery",
 		title: "Title",
@@ -205,10 +208,11 @@ const payload = (rev: number, scopeId: string, origin: string) =>
 		visibility: "shared",
 		scope_id: scopeId,
 		origin_device_id: origin,
+		inactive_kind: removed,
 	});
 
 function change(scopeId: string, rev: number, version: Version = {}): ReplicationOp {
-	const { key = KEY, origin = CREATOR, writer = CREATOR } = version;
+	const { key = KEY, origin = CREATOR, writer = CREATOR, updatedAt = at(rev) } = version;
 	return {
 		op_id: `upsert-${rev}-${scopeId}`,
 		entity_type: "memory_item",
@@ -216,7 +220,7 @@ function change(scopeId: string, rev: number, version: Version = {}): Replicatio
 		op_type: "upsert",
 		payload_json: payload(rev, scopeId, origin),
 		clock_rev: rev,
-		clock_updated_at: at(rev),
+		clock_updated_at: updatedAt,
 		clock_device_id: writer,
 		device_id: writer,
 		created_at: at(rev),
@@ -230,6 +234,7 @@ const bySnapshot =
 	(apply: typeof applyBootstrapSnapshot, type: "upsert" | "delete" = "upsert"): Arrives =>
 	(scopeId, rev, version = {}) => {
 		const { key = KEY, origin = CREATOR, writer = CREATOR, sender = CREATOR } = version;
+		const { removed, updatedAt = at(rev) } = version;
 		const reset = getSyncResetState(db, scopeId);
 		const result = apply(
 			db,
@@ -238,9 +243,9 @@ const bySnapshot =
 				{
 					entity_id: key,
 					op_type: type,
-					payload_json: payload(rev, scopeId, origin),
+					payload_json: payload(rev, scopeId, origin, removed),
 					clock_rev: rev,
-					clock_updated_at: at(rev),
+					clock_updated_at: updatedAt,
 					clock_device_id: writer,
 				},
 			],
@@ -528,6 +533,7 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 				[MOVED_TO, 2],
 				[SECOND, 2],
 			]);
+			expect(db.prepare("SELECT COUNT(*) FROM unapplied_changes").pluck().get()).toBe(1);
 		});
 	});
 });
@@ -886,4 +892,233 @@ describe("a copy that names another device of the creator's person, which nothin
 		deletionArrives(SOURCE, 5);
 		expect(live()).toEqual([[MOVED_TO, 2]]);
 	});
+});
+
+describe("an older deletion that arrives in the new Space", () => {
+	it.each([CREATOR, MEMBER])(
+		"from %s doesn't take a copy that names a member along",
+		async (from) => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			const before = { rows: rows(), offers: offers() };
+			deletionArrives(MOVED_TO, 3, from);
+			expect({ rows: rows(), offers: offers() }).toEqual(before);
+		},
+	);
+
+	it("neither does the creator's move out of the new Space, from an earlier release", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 4, { origin: MEMBER });
+		const before = { rows: rows(), offers: offers() };
+		const version = change(MOVED_TO, 5);
+		const op: ReplicationOp = { ...version, op_type: "delete", op_id: "~scope-reassign:one" };
+		applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, CREATOR));
+		expect({ rows: rows(), offers: offers() }).toEqual(before);
+	});
+
+	it.each([
+		["merged", mergeBootstrapSnapshot, "deleted"],
+		["merged", mergeBootstrapSnapshot, "inactive"],
+		["replacing", applyBootstrapSnapshot, "deleted"],
+		["replacing", applyBootstrapSnapshot, "inactive"],
+	] as const)("doesn't do so in a %s snapshot (%s, %s)", async (_what, apply, removed) => {
+		for (const deletedAlready of [false, true]) {
+			db.exec("DELETE FROM memory_items");
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			if (deletedAlready) recordDeletion(SOURCE, 6, { writer: MEMBER });
+			const before = { rows: rows(), offers: offers() };
+			const version = { origin: MEMBER, writer: MEMBER, removed };
+			bySnapshot(apply, "delete")(MOVED_TO, 3, version);
+			expect({ rows: rows(), offers: offers() }).toEqual(before);
+		}
+	});
+});
+
+it.each([
+	["merged", mergeBootstrapSnapshot],
+	["replacing", applyBootstrapSnapshot],
+])("a member's newer deletion in a %s snapshot removes their copy", async (_what, apply) => {
+	await moveProject();
+	holdCopy(SOURCE, 2, { origin: MEMBER });
+	recordDeletion(SOURCE, 5, { writer: MEMBER });
+	const version = { origin: MEMBER, writer: MEMBER, removed: "deleted" } as const;
+	bySnapshot(apply, "delete")(SOURCE, 3, version);
+	expect(live()).toEqual([]);
+});
+
+describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
+	it.each([
+		[SOURCE, CREATOR, CREATOR],
+		[MOVED_TO, CREATOR, CREATOR],
+		[SOURCE, CREATOR, MEMBER],
+		[MOVED_TO, CREATOR, MEMBER],
+		[SOURCE, MEMBER, MEMBER],
+		[MOVED_TO, MEMBER, MEMBER],
+		[SOURCE, CREATOR, ""],
+	])(
+		"isn't newer because its time has another offset (deleted in %s by %s, naming %s)",
+		async (where, writer, origin) => {
+			await moveProject();
+			recordDeletion(where, 3, { writer });
+			// Two hours ahead of UTC: as text it sorts after the deletion, but it is an earlier moment.
+			arrives(MOVED_TO, 3, { origin, updatedAt: "2026-11-28T13:00:00.000+02:00" });
+			expect(live()).toEqual([]);
+		},
+	);
+
+	it.each([SOURCE, MOVED_TO])(
+		"isn't stored at the revision that its creator deleted in %s, and an older copy stays",
+		async (where) => {
+			await moveProject();
+			holdCopy(SOURCE, 2, { origin: MEMBER });
+			recordDeletion(where, 3);
+			const before = rows();
+			arrives(MOVED_TO, 3, { origin: MEMBER });
+			expect(rows()).toEqual(before);
+		},
+	);
+
+	it("arrives when the member it names has an older record in the Space it left", async () => {
+		await moveProject();
+		recordOldRemoval(SOURCE, 4, { writer: MEMBER });
+		arrives(MOVED_TO, 3, { origin: MEMBER });
+		expect(live()).toEqual([[MOVED_TO, 3]]);
+	});
+
+	it.each([SOURCE, MOVED_TO])(
+		"arrives when a stored record proves the creator and the member it names deleted it in %s",
+		async (where) => {
+			await moveProject();
+			db.prepare(`INSERT INTO memory_source_bindings
+				(entity_id, source_device_id, evidence, created_at)
+				VALUES (?, ?, 'authenticated_namespace', ?)`).run(KEY, CREATOR, at(1));
+			recordDeletion(where, 4, { writer: MEMBER });
+			arrives(MOVED_TO, 3, { origin: MEMBER });
+			expect(live()).toEqual([[MOVED_TO, 3]]);
+		},
+	);
+
+	it("counts a person only by the coordinator that manages the Space", async () => {
+		await moveProject();
+		db.exec("CREATE TEMP TABLE known AS SELECT * FROM scope_membership_authorization_evidence");
+		await moveProject([MOVED_TO], { personKnownIn: "no Space" });
+		db.exec("UPDATE known SET coordinator_id = 'https://other.example.test'");
+		db.exec("INSERT INTO scope_membership_authorization_evidence SELECT * FROM known");
+		recordDeletion(SOURCE, 4, { writer: LAPTOP });
+		arrives(MOVED_TO, 3);
+		expect(live()).toEqual([[MOVED_TO, 3]]);
+	});
+
+	it("updates the creator's copy when another new Space has one that names a member", async () => {
+		await moveProject([MOVED_TO, SECOND]);
+		holdCopy(MOVED_TO, 2);
+		holdCopy(SECOND, 2, { origin: MEMBER });
+		arrives(SOURCE, 3);
+		expect(live()).toEqual([
+			[MOVED_TO, 3],
+			[SECOND, 2],
+		]);
+	});
+
+	it("ends with one copy in the new Space after an update that named a member", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 2);
+		arrives(SOURCE, 3, { origin: MEMBER });
+		arrives(MOVED_TO, 4);
+		const copies = db.prepare("SELECT scope_id, rev, origin_device_id FROM memory_items").raw();
+		expect(copies.all()).toEqual([[MOVED_TO, 4, CREATOR]]);
+	});
+});
+
+/** A move from an earlier release ended the copy in the old Space. It shares the new copy's revision. */
+const endedByMove: [string, () => void, string[]][] = [
+	["a record that names no reason", () => recordOldRemoval(SOURCE, 3), ["", CREATOR, MEMBER]],
+	[
+		"the change that an earlier release sent",
+		() => {
+			recordOldRemoval(SOURCE, 3);
+			db.prepare(`INSERT INTO replication_ops (op_id, entity_type, entity_id, op_type, clock_rev,
+				clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+				VALUES ('~scope-reassign:one', 'memory_item', ?, 'delete', 3, ?, ?, ?, ?, ?)`).run(
+				KEY,
+				at(3),
+				CREATOR,
+				CREATOR,
+				at(3),
+				SOURCE,
+			);
+		},
+		["", CREATOR, MEMBER],
+	],
+	[
+		"the copy that was left behind",
+		() => {
+			holdCopy(SOURCE, 3);
+			const last_scope_reassignment = {
+				side: "old",
+				memory_id: KEY,
+				revision: 3,
+				operation_id: "one",
+				old_scope_id: SOURCE,
+				new_scope_id: MOVED_TO,
+			};
+			db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, metadata_json = ?").run(
+				at(3),
+				JSON.stringify({ clock_device_id: CREATOR, last_scope_reassignment }),
+			);
+		},
+		[CREATOR, MEMBER],
+	],
+];
+
+describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
+	it.each(
+		// A change that names no origin follows the usual rules once a copy is stored, as before.
+		endedByMove.flatMap(([what, end, origins]) =>
+			origins.map((origin) => [origin, what, end] as const),
+		),
+	)("a move is no deletion (naming '%s', by %s)", async (origin, _what, end) => {
+		await moveProject();
+		end();
+		arrives(MOVED_TO, 3, { origin });
+		expect(live()).toEqual([[MOVED_TO, 3]]);
+	});
+});
+
+it.each([
+	["merged", mergeBootstrapSnapshot],
+	["replacing", applyBootstrapSnapshot],
+])("a deletion that names no writer doesn't stop a later page (%s)", async (_what, apply) => {
+	await moveProject();
+	holdCopy(SOURCE, 2);
+	const cleared = JSON.stringify({
+		clock_device_id: "",
+		project_move_delete_clock: [2, at(2), ""],
+	});
+	db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, metadata_json = ?").run(
+		at(2),
+		cleared,
+	);
+	const other = KEY.replace(UUID, "00000000-0000-4000-8000-000000000002");
+	const items = [KEY, other].map((key) => ({
+		entity_id: key,
+		op_type: "upsert",
+		payload_json: payload(3, MOVED_TO, CREATOR),
+		clock_rev: 3,
+		clock_updated_at: at(3),
+		clock_device_id: CREATOR,
+	}));
+	const reset = getSyncResetState(db, MOVED_TO);
+	const boundary = {
+		...reset,
+		scope_id: MOVED_TO,
+		reset_required: true,
+		reason: "missing_baseline",
+	};
+	const sender = pairedSnapshotSender(db, LOCAL, CREATOR);
+	const result = apply(db, CREATOR, items as never, boundary as never, undefined, sender);
+	expect(result.ok).toBe(true);
+	const stored = db.prepare("SELECT import_key FROM memory_items WHERE active = 1").pluck().all();
+	expect(stored.sort()).toEqual([KEY, other]);
 });
