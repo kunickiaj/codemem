@@ -602,7 +602,7 @@ function snapshotPayloadScopeId(
 }
 
 /** Whether this version can use an item. The peer sent it, so any field can have another type. */
-function isReadableItem(item: SyncMemorySnapshotItem): boolean {
+export function isReadableItem(item: SyncMemorySnapshotItem): boolean {
 	const received = (item ?? {}) as Partial<Record<keyof SyncMemorySnapshotItem, unknown>>;
 	const { entity_id: key, op_type: type, payload_json: json } = received;
 	if (type !== "upsert" && type !== "delete") return false;

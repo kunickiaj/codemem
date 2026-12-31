@@ -405,16 +405,24 @@ function applyOpen(db: Database, applying: Applying, open: ReplicationOp[]): voi
 }
 
 /**
- * The changes that this device's own filter takes, as for a push. What it refuses is refused for
- * good, so it is decided and the position passes it.
+ * What this device's own filter takes from the peer, asked as for a push. The changes of a page
+ * and the rows of a start over are both asked here.
+ */
+export function takenFromPeer(
+	db: Database,
+	{ reading, localDeviceId }: Pick<SpacePageToApply, "reading" | "localDeviceId">,
+	ops: ReplicationOp[],
+): ReplicationOp[] {
+	const sender = { peerDeviceId: reading.peerDeviceId, localDeviceId, supportsReassignScope: true };
+	return filterReceivedOps(db, ops, sender).allowed;
+}
+
+/**
+ * The changes that the filter takes. What it refuses is refused for good, so it is decided and the
+ * position passes it.
  */
 function receivable(db: Database, applying: Applying, ops: ReplicationOp[]): ReplicationOp[] {
-	const { reading, localDeviceId } = applying.input;
-	const { allowed } = filterReceivedOps(db, ops, {
-		peerDeviceId: reading.peerDeviceId,
-		localDeviceId,
-		supportsReassignScope: true,
-	});
+	const allowed = takenFromPeer(db, applying.input, ops);
 	const taken = new Set(allowed);
 	for (const op of ops) if (!taken.has(op)) settle(db, applying, op, { waits: null });
 	return allowed;

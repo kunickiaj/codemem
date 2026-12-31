@@ -9,7 +9,7 @@ import { readDeviceAnswers } from "./device-answers.js";
 import { applySpacePage, GO_BACK_AFTER_MS, goBackIfDue, newApplyPace } from "./exchange-apply.js";
 import { APPLY_RETRY_MS, EXCHANGE_FAILURES_LIMIT } from "./exchange-failures.js";
 import { readExchangeLog, startExchange } from "./exchange-log.js";
-import { nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
+import { exchangeFilterHash, nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
 import {
 	deleteExchangePositions,
 	ExchangePositionRefusedError,
@@ -1065,13 +1065,13 @@ function begin() {
 	return answer;
 }
 
-function nextStep() {
+function nextStep(direct = false) {
 	const asked = reading();
 	const opened = openExchangeStream(reader, asked, {
 		writerLogId: "log",
 		acceptFilterHash: "a".repeat(64),
 	});
-	return nextStartOverStep(reader, asked, opened, { direct: false, now: new Date() });
+	return nextStartOverStep(reader, asked, opened, { direct, now: new Date() });
 }
 
 /** The next page of removals, applied. Says where the page ends and how to save that it is read. */
@@ -1112,7 +1112,8 @@ const rowsNow = ({ mark, page }: { mark: string; page: string }) =>
 
 function rows({ step, answer } = rowsPage()) {
 	const options = pairedSnapshotSender(reader, READER, OWNER);
-	return applyRowsPage(reader, { reading: reading(), step, answer, options });
+	const input = { reading: reading(), localDeviceId: READER, step, answer, options };
+	return applyRowsPage(reader, input);
 }
 
 /** Makes removing the memory with this title here fail, as when information is missing. */
@@ -1491,4 +1492,196 @@ describe("a written page that ends early", () => {
 		expect(titles().size).toBe(20);
 		expect(answer.upsertMemoryIds).toHaveLength(20);
 	});
+});
+
+/** Sets this device's own Project filter for the peer. */
+const filter = (include: string[], exclude: string[]) =>
+	reader
+		.prepare(
+			"UPDATE sync_peers SET projects_include_json = ?, projects_exclude_json = ? WHERE peer_device_id = ?",
+		)
+		.run(toJson(include), toJson(exclude), OWNER);
+
+/** How the peer's changes since the start reach the reader. */
+/** How a memory's move to another Space reaches the reader, as a change and as a row. */
+const WAYS = [
+	[
+		"as changes",
+		async () => void (await apply()),
+		async (id: number) => {
+			recordScopeReassignment(owner, {
+				operationId: "move",
+				memoryId: id,
+				oldScopeId: SPACE,
+				newScopeId: OTHER_SPACE,
+				deviceId: OWNER,
+			});
+			await apply();
+		},
+	],
+	[
+		"as the rows of a start over",
+		async () => {
+			begin();
+			await removals();
+			expect(rows().stopped).toBeNull();
+		},
+		// The row is written after the removals are read, so that only the rows show the move.
+		async (id: number) => {
+			begin();
+			await removals();
+			markMovedOut(id);
+			expect(rows().stopped).toBeNull();
+		},
+	],
+] as const;
+
+/** Leaves the owner's memory as a received move does: inactive in the Space, saying where it went. */
+function markMovedOut(id: number, from = SPACE, to = OTHER_SPACE): void {
+	const key = owner.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id);
+	const moved = {
+		operation_id: "move",
+		memory_id: key,
+		revision: 2,
+		side: "old",
+		old_scope_id: from,
+		new_scope_id: to,
+	};
+	owner
+		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 2, metadata_json = ?
+			WHERE id = ?`)
+		.run(NOW, toJson({ clock_device_id: OWNER, last_scope_reassignment: moved }), id);
+}
+
+/** [case, Projects included, excluded, whether the memory is taken]. Its Project is `garden`. */
+const FILTERS = [
+	["no filter", [], [], true],
+	["its Project included", ["garden"], [], true],
+	["another Project included", ["orchard"], [], false],
+	["its Project excluded", [], ["garden"], false],
+	["another Project excluded", [], ["orchard"], true],
+] as const;
+
+describe.each(WAYS)("this device's filter for the peer, %s", (_way, receive, receiveMove) => {
+	it.each(FILTERS)(
+		"takes a memory only when it may, with %s",
+		async (_case, include, exclude, taken) => {
+			written("new");
+			filter([...include], [...exclude]);
+
+			await receive();
+
+			expect(titles().has("new")).toBe(taken);
+			expect(listed()).toEqual([]);
+			expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		},
+	);
+
+	it.each(FILTERS)(
+		"removes a stored copy only when it may, with %s",
+		async (_case, include, exclude, taken) => {
+			const gone = written("removed");
+			await apply();
+			remove(gone.id);
+			filter([...include], [...exclude]);
+
+			await receive();
+
+			expect(titles().has("removed")).toBe(!taken);
+			expect(listed()).toEqual([]);
+		},
+	);
+
+	it.each(FILTERS)("takes a move out of the Space, with %s", async (_case, include, exclude) => {
+		const moved = written("moved");
+		await apply();
+		filter([...include], [...exclude]);
+
+		await receiveMove(moved.id);
+
+		expect(titles()).not.toContain("moved");
+	});
+
+	it("leaves out a private memory", async () => {
+		const id = addMemory(owner, "key:private", "private");
+		owner.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(id);
+		record(id);
+
+		await receive();
+
+		expect(titles()).not.toContain("private");
+		expect(listed()).toEqual([]);
+	});
+});
+
+// Nothing shows that the third device wrote its memory, so a row that the filter takes is listed.
+it("lists a row that can't be read and stores the others, with a filter set", async () => {
+	written("readable");
+	filter([], ["orchard"]);
+	begin();
+	await removals();
+	const { step, answer } = rowsPage();
+	const unreadable = { ...answer.items[0], entity_id: "key:unreadable", payload_json: {} };
+	const items = [...answer.items, unreadable as unknown as (typeof answer.items)[number]];
+
+	expect(rows({ step, answer: { ...answer, items } }).stopped).toBeNull();
+
+	expect(titles()).toContain("readable");
+	expect(listed()).toEqual([{ reason: "unreadable", kind: expect.any(String) }]);
+});
+
+it("asks the filter about a row whose move isn't out of this Space", async () => {
+	const moved = written("moved");
+	await apply();
+	filter([], ["garden"]);
+	begin();
+	await removals();
+	markMovedOut(moved.id, OTHER_SPACE, SPACE);
+
+	expect(rows().stopped).toBeNull();
+
+	expect(titles()).toContain("moved");
+});
+
+it.each(FILTERS)(
+	"reads another device's row only when it may take it, with %s",
+	async (_case, include, exclude, taken) => {
+		const id = addMemory(owner, "key:theirs", "theirs");
+		owner
+			.prepare("UPDATE memory_items SET origin_device_id = 'third', metadata_json = ? WHERE id = ?")
+			.run(toJson({ clock_device_id: "third" }), id);
+		filter([...include], [...exclude]);
+		begin();
+		await removals();
+		rows();
+		const others = nextStep(true);
+		if (others?.step !== "rows" || !others.others) throw new Error("no step for others' rows");
+
+		expect(rows(rowsPage(others)).stopped).toBeNull();
+
+		expect(listed()).toEqual(taken ? [{ reason: "author_not_checked", kind: "content" }] : []);
+	},
+);
+
+it("starts a Space over once the filter is widened, so that the rows left out arrive", async () => {
+	const open = () =>
+		openExchangeStream(reader, reading(), {
+			writerLogId: "log",
+			acceptFilterHash: exchangeFilterHash(reader, OWNER),
+		});
+	written("left out");
+	filter([], ["garden"]);
+	open();
+	begin();
+	await removals();
+	rows();
+	expect(titles()).not.toContain("left out");
+
+	filter([], []);
+	expect(open().position).toBeNull();
+	begin();
+	await removals();
+	rows();
+
+	expect(titles()).toContain("left out");
 });
