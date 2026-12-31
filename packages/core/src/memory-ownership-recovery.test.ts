@@ -13,6 +13,7 @@ import {
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { listProjectScopeInventory } from "./project-scope-settings.js";
 import { MemoryStore } from "./store.js";
+import { setSyncDaemonPhase } from "./sync-daemon.js";
 import { generateKeypair } from "./sync-identity.js";
 import {
 	backfillReplicationOps,
@@ -354,6 +355,18 @@ it("rejects stale reviewed content and identity changes", () => {
 	expect(() => commitMemoryOwnershipRecovery(store, input)).toThrow("ownership_identity_changed");
 	expect(count("memory_source_bindings")).toBe(0);
 });
+
+it.each(["needs_attention", "space_copy_incomplete"] as const)(
+	"refuses while sync is in the phase %s",
+	(phase) => {
+		const input = confirmed([memory()]);
+		setSyncDaemonPhase(store.db, phase);
+		expect(() => commitMemoryOwnershipRecovery(store, input)).toThrow(
+			"ownership_sync_reset_pending",
+		);
+		expect(count("memory_source_bindings")).toBe(0);
+	},
+);
 
 it("rolls back copies, identities, sessions and receipts together after a write failure", () => {
 	const ids = [memory(), memory()];

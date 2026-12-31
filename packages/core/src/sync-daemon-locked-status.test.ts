@@ -236,3 +236,12 @@ describe("an obsolete phase that a locked store kept from being cleared", () => 
 		expect(state()).toMatchObject({ phase: "needs_attention", last_error: null });
 	});
 });
+
+it("keeps a block on saves that a locked store kept from being written", async () => {
+	const failedWith = (error: string) => [result(false, { error }), result(false, { error })];
+	await tick(failedWith("needs_attention:local_unsynced_shared_memory:1"), { locked: true });
+
+	await tick(failedWith("S=needs_attention:shared_memories_appeared_during_bootstrap"));
+
+	expect(state().phase).toBe("needs_attention");
+});
