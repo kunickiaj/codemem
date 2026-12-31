@@ -833,7 +833,7 @@ function snapshotTarget(
 ): SnapshotTarget {
 	return {
 		db,
-		d: drizzle(db, { schema }),
+		d: drizzle(db),
 		peerDeviceId,
 		scopeId,
 		recordsReadSinceArrival: options?.recordsReadSinceArrival ?? (() => false),
@@ -1898,7 +1898,7 @@ function describeMoveSnapshot(
 }
 
 function clearScopedAckedCursor(db: Database, peerDeviceId: string, scopeId: string): void {
-	drizzle(db, { schema })
+	drizzle(db)
 		.update(schema.replicationCursorsV2)
 		.set({ last_acked_cursor: null, updated_at: new Date().toISOString() })
 		.where(
@@ -2110,7 +2110,7 @@ function deleteSyncedMemoriesInScope(
 		leftOutKeys,
 	}: { moveKeys?: string[]; receiptKeys: string[]; leftOutKeys: string[] },
 ): number {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const held = [...(moveKeys ?? receiptKeys), ...leftOutKeys];
 	const candidates = and(
 		isNotNull(schema.memoryItems.import_key),

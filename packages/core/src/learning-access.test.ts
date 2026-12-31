@@ -47,7 +47,6 @@ import { buildMemoryPackWithTrace } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { flushRawEvents } from "./raw-event-flush.js";
 import { ingestRawEvents } from "./raw-event-ingest.js";
-import * as schema from "./schema.js";
 import { bootstrapSchema } from "./schema-bootstrap.js";
 import { assertStoreUsableByThisCodemem, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
@@ -3568,7 +3567,7 @@ it("rechecks unexpected retirement writes", () => {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	reopenCaptureStore();
 	const db = store.db;
-	const orm = drizzle(db, { schema });
+	const orm = drizzle(db);
 	db.exec("INSERT INTO sessions(id,started_at) VALUES(1,'2026')");
 	const trace = traceCaptureChecks();
 	const replace = (name: string) =>

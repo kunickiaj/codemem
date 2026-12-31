@@ -413,7 +413,7 @@ async function postCodexHookRequest(
 
 /** The conversations captured last. */
 function readCapturedSessions(store: MemoryStore, limit: number) {
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const readRows = () =>
 		d
 			.select({

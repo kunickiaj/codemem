@@ -10,7 +10,7 @@ import type { Database } from "./db.js";
 import * as schema from "./schema.js";
 
 export function loadPeerAddresses(db: Database, peerDeviceId: string): string[] {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({ addresses_json: schema.syncPeers.addresses_json })
 		.from(schema.syncPeers)
@@ -104,7 +104,7 @@ export function updatePeerAddresses(
 	const explicitEvidence = explicitPairingEvidence(addresses, now, options);
 
 	// Atomic UPSERT — avoids TOCTOU race with concurrent sync workers
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncPeers)
 		.values({
 			peer_device_id: peerDeviceId,

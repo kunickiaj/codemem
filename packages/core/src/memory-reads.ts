@@ -20,7 +20,6 @@ import {
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { ownerOf } from "./memory-owner.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
-import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { StoreHandle } from "./search.js";
 import { shownAuthors } from "./shown-memory-author.js";
@@ -114,7 +113,7 @@ const queryWrappers = new WeakMap<Database, ReturnType<typeof drizzle>>();
 function queries(db: Database): ReturnType<typeof drizzle> {
 	let wrapper = queryWrappers.get(db);
 	if (!wrapper) {
-		wrapper = drizzle(db, { schema });
+		wrapper = drizzle(db);
 		queryWrappers.set(db, wrapper);
 	}
 	return wrapper;

@@ -79,7 +79,7 @@ export function getCoordinatorGroupPreference(
 	coordinatorId: string,
 	groupId: string,
 ): CoordinatorGroupPreference | null {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select()
 		.from(schema.coordinatorGroupPreferences)
@@ -97,7 +97,7 @@ export function listCoordinatorGroupPreferences(
 	db: Database,
 	coordinatorId: string,
 ): CoordinatorGroupPreference[] {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const rows = d
 		.select()
 		.from(schema.coordinatorGroupPreferences)

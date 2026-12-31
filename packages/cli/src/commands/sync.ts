@@ -233,7 +233,7 @@ addJsonOption(attemptsCmd);
 attemptsCmd.action((opts: { db?: string; dbPath?: string; limit: string; json?: boolean }) => {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
-		const d = drizzle(store.db, { schema });
+		const d = drizzle(store.db);
 		const limit = parseAttemptsLimit(opts.limit);
 		const rows = d
 			.select({
@@ -300,7 +300,7 @@ function selectSyncOncePeers(
 	store: MemoryStore,
 	opts: { peer?: string; json?: boolean },
 ): Array<{ peer_device_id: string }> {
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	if (!opts.peer) {
 		return d
 			.select({ peer_device_id: schema.syncPeers.peer_device_id })
@@ -631,7 +631,7 @@ doctorCmd.action(
 		const dbPath = resolveDbPath(resolveDbOpt(opts));
 		const store = new MemoryStore(dbPath);
 		try {
-			const d = drizzle(store.db, { schema });
+			const d = drizzle(store.db);
 			const device = d
 				.select({ device_id: schema.syncDevice.device_id })
 				.from(schema.syncDevice)
@@ -758,7 +758,7 @@ syncCommand.addCommand(buildSyncUnappliedCommand());
 // ---- sync peer diagnostics ----
 
 function syncPeersWithScopes(store: MemoryStore) {
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const deviceRow = d
 		.select({
 			device_id: schema.syncDevice.device_id,
@@ -1059,7 +1059,7 @@ export async function removeSyncPeer(
 ): Promise<void> {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
-		const d = drizzle(store.db, { schema });
+		const d = drizzle(store.db);
 		const match = resolvePeerMatch(d, peerRef);
 		if (match === "ambiguous") {
 			if (opts.json) {

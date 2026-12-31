@@ -133,7 +133,7 @@ function tableColumnExists(db: Database, table: string, column: string): boolean
  * Record a successful daemon tick in sync_daemon_state.
  */
 export function setSyncDaemonOk(db: Database, now = new Date().toISOString()): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncDaemonState)
 		.values({ id: 1, last_ok_at: now, phase: null })
 		.onConflictDoUpdate({
@@ -152,7 +152,7 @@ export function setSyncDaemonError(
 	traceback?: string,
 	now = new Date().toISOString(),
 ): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncDaemonState)
 		.values({
 			id: 1,
@@ -254,7 +254,7 @@ export type SyncDaemonPhase = "identity_error" | "needs_attention" | null;
  * Returns null when sync is operating normally.
  */
 export function getSyncDaemonPhase(db: Database): SyncDaemonPhase {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({ phase: schema.syncDaemonState.phase })
 		.from(schema.syncDaemonState)
@@ -269,7 +269,7 @@ export function getSyncDaemonPhase(db: Database): SyncDaemonPhase {
  * Set the sync daemon phase. Pass null to clear.
  */
 export function setSyncDaemonPhase(db: Database, phase: SyncDaemonPhase): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncDaemonState)
 		.values({ id: 1, phase })
 		.onConflictDoUpdate({

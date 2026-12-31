@@ -36,7 +36,7 @@ export async function runSyncPass(
 			addressErrors: [],
 		};
 	// Load stored addresses for this peer
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({ addresses_json: schema.syncPeers.addresses_json })
 		.from(schema.syncPeers)

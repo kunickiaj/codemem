@@ -35,7 +35,7 @@ const keyOf = (db: Database) => (db.memory ? db : resolve(db.name));
 
 function insert(db: Database, row: SyncAttemptRow): void {
 	ensureSyncAttemptTransportColumn(db);
-	drizzle(db, { schema }).insert(schema.syncAttempts).values(row).run();
+	drizzle(db).insert(schema.syncAttempts).values(row).run();
 }
 
 /** A kept row is written only while the pairing it began under still exists. */

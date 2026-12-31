@@ -64,7 +64,7 @@ function reportError(opts: SyncBootstrapOptions, code: string, message: string, 
 
 /** The pinned peer to bootstrap from, or null after reporting why it can't be used. */
 function bootstrapPeer(store: MemoryStore, peerDeviceId: string, opts: SyncBootstrapOptions) {
-	const peer = drizzle(store.db, { schema })
+	const peer = drizzle(store.db)
 		.select()
 		.from(schema.syncPeers)
 		.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))
