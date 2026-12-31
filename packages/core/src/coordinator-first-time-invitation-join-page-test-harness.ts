@@ -173,6 +173,19 @@ function registerOtherPages(run: Run, capture?: CapturePage) {
 	);
 }
 
+function registerDeviceName(run: Run) {
+	it("shows a device name of markup as text only", () =>
+		run(async (setup) => {
+			const context = await prepare(setup, undefined, undefined, '<b>"Q&A"</b>');
+			await withStart(context, async (s) => {
+				const { consent } = await verified(s, await webFor(s));
+				const name = "<bdi>&lt;b&gt;&quot;Q&amp;A&quot;&lt;/b&gt;</bdi>";
+				expect(consent.body.split(name)).toHaveLength(3);
+				expect(consent.body).not.toContain("<b>");
+			});
+		}));
+}
+
 async function transactionOf(context: Context, attemptId: string) {
 	const [row] = await context.sql(`SELECT browser_transaction_hash AS hash
 	 FROM coordinator_auth_browser_transactions WHERE attempt_id = '${attemptId}'`);
@@ -222,11 +235,40 @@ function registerRefusals(run: Run) {
 	);
 }
 
+/** The confirmation reads where to return to, then the approval again for its page. */
+function registerConfirmingRefusals(run: Run) {
+	it.each([
+		["the plan changes", shrink, "approval_needed", 409],
+		["the invitation is cancelled", cancel, "link_rejected", 403],
+	] as const)(
+		"confirms nothing when %s right before the finishing page",
+		(_name, change, refusal, status) =>
+			session(run, async (s) => {
+				const web = await webFor(s);
+				const { pending, csrf } = await verified(s, web);
+				s.hooks.before = [
+					"SELECT * FROM coordinator_auth_link_attempts WHERE attempt_id = ? AND",
+					async () => {
+						s.hooks.before = ["json_object('approvalId'", () => change(s.context)];
+					},
+				];
+				const { response, outcome } = await confirming(web, pending, csrf);
+				expect(outcome).toBe(refusal);
+				expect(response.status).toBe(status);
+				expect(await response.text()).not.toContain(TEAM_NAME);
+				expect(s.hooks.before).toBeUndefined();
+				expect(await attempts(s.context)).toMatchObject([{ state: "oidc_verified" }]);
+			}),
+	);
+}
+
 export function registerFirstTimeInvitationJoinPageTests(
 	run: Run,
 	{ capturePage }: { capturePage?: CapturePage } = {},
 ) {
 	registerPlans(run, capturePage);
 	registerOtherPages(run, capturePage);
+	registerDeviceName(run);
 	registerRefusals(run);
+	registerConfirmingRefusals(run);
 }
