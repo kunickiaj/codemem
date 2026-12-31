@@ -21,7 +21,9 @@ export type UnappliedReason =
 	/** Nothing showed that the device that wrote the memory sent the change. */
 	| "author_not_checked"
 	/** The change's own fields couldn't be read. */
-	| "unreadable";
+	| "unreadable"
+	/** It came without its title or text, for a memory whose Project moved to another Space. */
+	| "without_text";
 type UnappliedKind = "content" | "deletion" | "move_old" | "move_new" | "batch" | "snapshot";
 
 /** Who sent the change and how it arrived, from the local pairing and request. */
@@ -152,10 +154,11 @@ const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
 	"unclear_move",
 	"author_not_checked",
 	"unreadable",
+	"without_text",
 ];
 
 /**
- * Ends the entry of a change that was refused or whose move was unclear, once a change from the same peer has
+ * Ends the entry of a change that was refused, had no text or whose move was unclear, once a change from the same peer has
  * made the memory live in that Space, at that version or a later revision. `scopeId` is the Space the
  * change was written to. Call it last in the transaction that applied the change, so the entry
  * is back when that transaction fails. An entry from a request that named no Space stays, and so

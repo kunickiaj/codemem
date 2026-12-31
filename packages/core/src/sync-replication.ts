@@ -101,6 +101,7 @@ import {
 	decideProjectMoveDelete,
 	deleteMoveCopy,
 	keepMoveCopy,
+	lacksText,
 	type MoveArrival,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
@@ -6555,7 +6556,8 @@ function skipOwnRetiredOrAppliedOp(
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) {
-		if (move.unclear) noteUnapplied(db, op, options, "unclear_move");
+		if (move.withoutText) noteUnapplied(db, op, options, "without_text");
+		else if (move.unclear) noteUnapplied(db, op, options, "unclear_move");
 		else endSkippedEntry(db, op, options);
 		return true;
 	}
@@ -6648,6 +6650,7 @@ function contentMoveArrival(
 		kind: reassignment ? "reassignment" : "upsert",
 		reassignmentSource: reassignment?.old_scope_id,
 		reassignmentBoundary: reassignment?.new_scope_id,
+		lacksText: lacksText(payload),
 	};
 }
 

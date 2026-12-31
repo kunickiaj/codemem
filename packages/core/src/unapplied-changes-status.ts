@@ -503,7 +503,10 @@ function why(reasons: ReadonlySet<UnappliedReason>, one: boolean): string {
 	const [reason, other] = [...reasons];
 	const them = one ? "it" : "them";
 	const refused = reasons.has("author_not_checked") || reasons.has("unreadable");
-	if (other && refused) return "for more than one reason.";
+	if (other && (refused || reasons.has("without_text"))) return "for more than one reason.";
+	// The next version of the memory that has a text can still arrive.
+	if (reason === "without_text")
+		return `because ${one ? "it" : "they"} arrived without a title or text.`;
 	// The device that wrote it can still send it.
 	if (reason === "author_not_checked")
 		return `because this device could not check who wrote ${them}.`;
