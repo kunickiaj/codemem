@@ -85,14 +85,17 @@ export function openExchangeStream(
 					.get(...pairing.params)
 			)
 				throw new ExchangePositionRefusedError();
-			db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+			const { changes } = db
+				.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
 					writer_log_id, accept_filter_hash, continues_older)
 				SELECT @peerDeviceId, @stream, @pairingInstanceId, @writerLogId, @acceptFilterHash,
 					older_positions_count FROM exchange_log WHERE true
 				ON CONFLICT DO UPDATE SET ${FORGET_SQL}, pairing_instance_id = @pairingInstanceId,
 					writer_log_id = @writerLogId, accept_filter_hash = @acceptFilterHash
 				WHERE pairing_instance_id <> @pairingInstanceId OR writer_log_id <> @writerLogId
-					OR accept_filter_hash <> @acceptFilterHash`).run(values);
+					OR accept_filter_hash <> @acceptFilterHash`)
+				.run(values);
+			if (changes) clearExchangeWaiting(db, stream);
 			return db
 				.prepare(`SELECT attempt, saved_pages AS savedPages, position, snapshot_page AS snapshotPage,
 						snapshot_others_page AS snapshotOthersPage, look_ahead AS lookAhead,
@@ -150,11 +153,14 @@ export function forgetExchangePositions(
 	of: { peerDeviceId: string; stream?: ExchangeStream } | { stream: ExchangeStream },
 ): void {
 	const { peerDeviceId = null, stream = null } = { peerDeviceId: null, stream: null, ...of };
-	db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
-		WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
-		peerDeviceId,
-		stream,
-	);
+	db.transaction(() => {
+		db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
+			WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
+			peerDeviceId,
+			stream,
+		);
+		clearExchangeWaiting(db, { peerDeviceId, stream });
+	})();
 }
 
 /**
@@ -194,6 +200,7 @@ export function deleteExchangePositions(db: Database, peerDeviceId: string): voi
 export function startOverWithEveryPeer(db: Database): void {
 	db.transaction(() => {
 		addExchangeTriggers(db);
+		clearExchangeWaiting(db, {});
 		db.exec(`UPDATE exchange_positions SET ${FORGET_SQL};
 			UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 0;`);
 	}).immediate();

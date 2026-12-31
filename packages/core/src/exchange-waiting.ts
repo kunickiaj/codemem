@@ -62,11 +62,19 @@ export function noteExchangeWaiting(db: Database, change: WaitingChange): "noted
 	return "noted";
 }
 
+/**
+ * For streams that are read again: one peer's, one stream's of every peer, or one of both. What
+ * waited is noted anew if it still has to wait.
+ */
 export function clearExchangeWaiting(
 	db: Database,
-	{ peerDeviceId, stream }: { peerDeviceId: string; stream: ExchangeStream },
+	{
+		peerDeviceId = null,
+		stream = null,
+	}: { peerDeviceId?: string | null; stream?: ExchangeStream | null },
 ): void {
-	db.prepare("DELETE FROM exchange_waiting WHERE peer_device_id = ? AND stream = ?").run(
+	db.prepare(`DELETE FROM exchange_waiting
+		WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
 		peerDeviceId,
 		stream,
 	);

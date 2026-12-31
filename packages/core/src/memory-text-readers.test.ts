@@ -80,6 +80,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/unapplied-changes.ts",
 	],
 	"changes or indexes stored rows, and prints at most counts and IDs": [
+		"core/src/exchange-notices.ts",
 		"core/src/maintenance/backfill-narrative.ts",
 		"core/src/maintenance/backfill-tags.ts",
 		"core/src/maintenance/dedup-keys.ts",

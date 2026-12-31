@@ -13,10 +13,12 @@ import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
 	type ExchangeStream,
+	forgetExchangePositions,
 	goBackToPosition,
 	openExchangeStream,
 	saveExchangeProgress,
 	spaceStream,
+	startOverWithEveryPeer,
 } from "./exchange-positions.js";
 import { checkNoticePosition } from "./exchange-sealed-position.js";
 import {
@@ -648,6 +650,31 @@ describe("a notice that waits", () => {
 			{ reason: "two_copies" },
 			{ reason: "apply_failed" },
 		]);
+	});
+
+	it.each([
+		[
+			"the writer has another log",
+			() => {
+				const pairingInstanceId = readPairingInstanceId(reader, OWNER) ?? "";
+				openExchangeStream(
+					reader,
+					{ peerDeviceId: OWNER, stream: "notices", pairingInstanceId },
+					{ writerLogId: "another", acceptFilterHash: FILTER },
+				);
+			},
+		],
+		[
+			"the stream is forgotten",
+			() => forgetExchangePositions(reader, { peerDeviceId: OWNER, stream: "notices" }),
+		],
+		["every peer starts over", () => startOverWithEveryPeer(reader)],
+	])("is tried again from the start when %s", (_name, startOver) => {
+		exchange();
+
+		startOver();
+
+		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
 	});
 
 	it("is forgotten with the pairing, together with what the writer held back", () => {
