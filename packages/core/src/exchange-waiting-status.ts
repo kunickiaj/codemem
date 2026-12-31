@@ -6,6 +6,8 @@
 
 import type { Database } from "./db.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
+import { storedPlacementId } from "./memory-placement.js";
+import { ACCESS_CLEANUP_OP_TYPE } from "./sync-replication.js";
 import { printable, type UnappliedReadOptions } from "./unapplied-changes-status.js";
 
 /** Why changes wait, as far as it matters to a person. "retry" is everything that can pass by itself. */
@@ -64,6 +66,7 @@ interface Copy {
 	key: string;
 	space: string;
 	live: 0 | 1;
+	placementId: string | null;
 }
 
 interface Placed extends Row {
@@ -97,13 +100,15 @@ const readRows = (db: Database) =>
 		.all() as Row[];
 
 /** Keys have no index of their own, so this reads the memories once for all the rows. */
-const readCopies = (db: Database) =>
-	db
+const readCopies = (db: Database): Copy[] => {
+	const copies = db
 		.prepare(`SELECT id, import_key AS key, COALESCE(scope_id, '') AS space,
 				COALESCE(active, 1) AS live
 			FROM memory_items WHERE import_key IN (SELECT memory_key FROM exchange_waiting)
 			ORDER BY id`)
-		.all() as Copy[];
+		.all() as Omit<Copy, "placementId">[];
+	return copies.map((copy) => ({ ...copy, placementId: storedPlacementId(db, copy.id) }));
+};
 
 const readLabels = (db: Database) =>
 	new Map(
@@ -167,9 +172,15 @@ function heldUp(changes: readonly Placed[], source: string): string {
 }
 
 /** The reason as it holds now: without the copies it was about, the next try can go through. */
-function causeOf({ reason, copies }: Placed): Cause {
-	if (reason === "two_copies" && copies.length > 1) return reason;
-	return "retry";
+function causeOf(change: Placed): Cause {
+	return change.reason === "two_copies" && couldMeanSeveral(change) ? "two_copies" : "retry";
+}
+
+/** A removal is for a copy without a placement in one Space. The row doesn't say in which one. */
+function couldMeanSeveral({ opType, copies }: Placed): boolean {
+	if (opType !== ACCESS_CLEANUP_OP_TYPE) return copies.length > 1;
+	const spaces = copies.filter(({ placementId }) => placementId === null).map(({ space }) => space);
+	return new Set(spaces).size < spaces.length;
 }
 
 function describeCause(

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ExchangeStream } from "./exchange-positions.js";
 import { noteExchangeWaiting } from "./exchange-waiting.js";
 import { isWaiting, readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
+import { storePlacementId } from "./memory-placement.js";
 import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
 
 const STAMP = "2026-11-01T10:00:00.000Z";
@@ -117,6 +118,26 @@ describe("what waits", () => {
 		expect(waitingLines(read())).toEqual([
 			`The removal of "Title of key" from Sam's laptop is waiting, because this device has two copies of this memory.`,
 		]);
+	});
+
+	it.each([
+		["one copy in each of two Spaces", ["work", "old"], []],
+		["two copies in one Space, one of them placed", ["work", "work"], [1]],
+		["two copies in one Space, both placed", ["work", "work"], [1, 2]],
+	])("no longer asks for a choice for a removal with %s", (_what, spaces, placed) => {
+		copies("key", spaces);
+		for (const id of placed) storePlacementId(db, id, `placement-${id}`);
+		waits({ stream: "notices", opType: "access_cleanup" });
+		expect(waitingLines(read())).toEqual([
+			`The removal of "Title of key" from Sam's laptop is waiting. This device tries again on each sync.`,
+		]);
+		expect(read().devices[0]?.label).toBe("Incomplete");
+	});
+
+	it("asks for a choice for the old side of a move with one copy in each of two Spaces", () => {
+		copies("key", ["work", "old"]);
+		waits({ stream: "notices", opType: "reassign_scope" });
+		expect(read().devices[0]?.label).toBe("Waiting for your choice");
 	});
 
 	it("no longer asks for a choice once there is only one copy", () => {
