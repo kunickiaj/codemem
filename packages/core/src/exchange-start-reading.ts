@@ -1,0 +1,177 @@
+import type { Database } from "./db.js";
+import {
+	ExchangePositionRefusedError,
+	type ExchangeProgress,
+	type ExchangeReading,
+	forgetExchangePositions,
+	type OpenedExchangeStream,
+	saveExchangeProgress,
+} from "./exchange-positions.js";
+
+/*
+ * What a reader does to read a Space again from its start: the removals that are still in the peer's
+ * log, then its own rows in pages, then the rows that it passes on from other devices, then the log
+ * from the mark that the peer gave at the start. Every step is saved with what it stored, so a
+ * restart or a lost connection goes on at the same place. Nothing outside tests calls this yet.
+ *
+ * While pages are pending, their column holds the mark and the page token. Once the peer's own rows
+ * are in, the mark is the position. Rows from others go only over a direct connection and keep their
+ * page until one reads them.
+ */
+
+const HOUR_MS = 60 * 60 * 1000;
+/** After this long without a start, the next one doesn't wait again. */
+const QUIET_MS = 48 * HOUR_MS;
+const LONGEST_WAIT_MS = 24 * HOUR_MS;
+/** Enough starts to reach the longest wait. */
+const KEPT_STARTS = 6;
+/** How far a clock may be set back and the starts made before still count. */
+const CLOCK_CORRECTION_MS = 5 * 60 * 1000;
+
+export type StartOverStep =
+	/** Ask the peer to start: `start_over: true`. */
+	| { step: "start" }
+	| { step: "later"; until: string }
+	/** Read with `look_ahead` and `removals_only`. */
+	| { step: "removals"; lookAhead: string }
+	/** Read with `snapshot: { mark, page, others }`. */
+	| { step: "rows"; others: boolean; mark: string; page: string };
+
+export interface StartedAnswer {
+	mark: string;
+	removals_from: string;
+	page: string;
+	others_page: string;
+}
+
+const pending = (mark: string, page: string) => JSON.stringify([mark, page]);
+
+function rowsStep(stored: string, others: boolean): StartOverStep {
+	const [mark, page] = JSON.parse(stored) as [string, string];
+	return { step: "rows", others, mark, page };
+}
+
+function startTimes(db: Database, { peerDeviceId, stream }: ExchangeReading, now: Date): number[] {
+	const stored = db
+		.prepare(`SELECT started_at FROM exchange_starts
+			WHERE peer_device_id = ? AND stream = ? AND role = 'reader'`)
+		.pluck()
+		.get(peerDeviceId, stream) as string | undefined;
+	const times = (JSON.parse(stored ?? "[]") as string[]).map((time) => Date.parse(time));
+	const last = times.at(-1);
+	if (last === undefined) return [];
+	const age = now.getTime() - last;
+	return age >= -CLOCK_CORRECTION_MS && age < QUIET_MS ? times : [];
+}
+
+/** Counts a start that was asked for. Unpairing keeps the count. */
+export function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void {
+	const times = [...startTimes(db, reading, now), now.getTime()].slice(-KEPT_STARTS);
+	db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
+		VALUES (?, ?, 'reader', ?)
+		ON CONFLICT DO UPDATE SET started_at = excluded.started_at`).run(
+		reading.peerDeviceId,
+		reading.stream,
+		JSON.stringify(times.map((time) => new Date(time).toISOString())),
+	);
+}
+
+/** A start right away the first time, then after 1, 2, 4 and up to 24 hours. */
+function startStep(db: Database, reading: ExchangeReading, now: Date): StartOverStep {
+	const times = startTimes(db, reading, now);
+	const last = times.at(-1);
+	if (last === undefined) return { step: "start" };
+	const until = last + Math.min(HOUR_MS * 2 ** (times.length - 1), LONGEST_WAIT_MS);
+	if (now.getTime() >= until) return { step: "start" };
+	return { step: "later", until: new Date(until).toISOString() };
+}
+
+export interface NextStepOptions {
+	/** Whether this pass has a direct connection to the peer. */
+	direct: boolean;
+	now: Date;
+	/** A person asked for it, as with `codemem sync bootstrap`. The peer's limit still counts. */
+	ignoreLimit?: boolean;
+}
+
+/** The next step of a start over, or null when the log is read from the saved position. */
+export function nextStartOverStep(
+	db: Database,
+	reading: ExchangeReading,
+	saved: OpenedExchangeStream,
+	{ direct, now, ignoreLimit }: NextStepOptions,
+): StartOverStep | null {
+	const { position, olderCursor, snapshotPage, snapshotOthersPage, lookAhead } = saved;
+	if (position === null && snapshotPage === null) {
+		// The first contact after the upgrade goes on from where an earlier release stopped.
+		if (olderCursor !== null) return null;
+		return ignoreLimit ? { step: "start" } : startStep(db, reading, now);
+	}
+	if (snapshotPage !== null) {
+		if (lookAhead !== null) return { step: "removals", lookAhead };
+		return rowsStep(snapshotPage, false);
+	}
+	return direct && snapshotOthersPage !== null ? rowsStep(snapshotOthersPage, true) : null;
+}
+
+/** Saves a start that the peer gave. From here on the reading goes by what is saved. */
+export function saveStart(
+	db: Database,
+	reading: ExchangeReading,
+	{ mark, removals_from, page, others_page }: StartedAnswer,
+	now: Date,
+): ExchangeReading {
+	return db
+		.transaction(() => {
+			noteStartAsked(db, reading, now);
+			return saveExchangeProgress(db, reading, {
+				snapshotPage: pending(mark, page),
+				snapshotOthersPage: pending(mark, others_page),
+				lookAhead: removals_from,
+			});
+		})
+		.immediate();
+}
+
+/** Call once a removals page says that there is no more, and applying it did not stop. */
+export function saveRemovalsRead(db: Database, reading: ExchangeReading): ExchangeReading {
+	return db.transaction(() => saveExchangeProgress(db, reading, { lookAhead: null })).immediate();
+}
+
+/**
+ * Stores a page of rows and where the next one starts, in one transaction. When storing the rows
+ * fails, the page is asked for again. `apply` must not start a transaction of its own that commits.
+ */
+export function saveRowsPage(
+	db: Database,
+	reading: ExchangeReading,
+	{ step, next }: { step: { others: boolean; mark: string }; next: string | null },
+	apply: () => void,
+): ExchangeReading {
+	const { others, mark } = step;
+	const column = others ? "snapshotOthersPage" : "snapshotPage";
+	const to: Partial<ExchangeProgress> = { [column]: next === null ? null : pending(mark, next) };
+	// The peer's own rows are all in, so the log goes on from the mark. A relay pass can read it.
+	if (!others && next === null) to.position = mark;
+	return db
+		.transaction(() => {
+			apply();
+			return saveExchangeProgress(db, reading, to);
+		})
+		.immediate();
+}
+
+/**
+ * For a `start_over` answer: forgets the progress, so that the next step is a start. An answer to a
+ * request that something else has overtaken changes nothing.
+ */
+export function forgetForStartOver(db: Database, reading: ExchangeReading): void {
+	db.transaction(() => {
+		const current = db
+			.prepare(`SELECT 1 FROM exchange_positions
+				WHERE peer_device_id = ? AND stream = ? AND attempt = ? AND saved_pages = ?`)
+			.get(reading.peerDeviceId, reading.stream, reading.attempt, reading.savedPages);
+		if (!current) throw new ExchangePositionRefusedError();
+		forgetExchangePositions(db, { peerDeviceId: reading.peerDeviceId, stream: reading.stream });
+	}).immediate();
+}

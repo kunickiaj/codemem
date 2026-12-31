@@ -262,7 +262,7 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 		return server.access(space, peer) === "no" ? no() : null;
 	};
 	if ("start" in starting) {
-		const started = startSpaceOver(db, of, { direct, now: today() });
+		const started = startSpaceOver(db, of, { now: today() });
 		return { ...ok({ ...started, ...echo }), recheck: stillRefused };
 	}
 	const wait = () => ok({ answer: "wait", ...echo });
