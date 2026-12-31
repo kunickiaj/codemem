@@ -6,6 +6,7 @@ import type { Follow, WorkProgress } from "../lib/api/admin-work";
 import type { TeamInvitationRevokeResult } from "../lib/api/team-member-removal";
 import type { OwnEntryDecision, SpaceDevice } from "../lib/api/team-member-removal-own-entries";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
+import { EmailInvitationsOutcome, EmailInvitationsReview } from "./team-removal-email-invitations";
 import {
 	type Choices,
 	carriedChoices,
@@ -454,6 +455,17 @@ function ChooseStep({
 	);
 }
 
+function removalText(preview: api.TeamMemberRemovalPreview, teamName: string): string {
+	const { alreadyRemoved, displayName, ownEntries, teamAccess } = preview;
+	if (!alreadyRemoved)
+		return `Removing ${displayName} is permanent. They stop receiving ${teamName}'s Projects, and can rejoin only as a new person, through a new Team invitation.`;
+	const hasAccess =
+		ownEntries?.spaces.length || teamAccess?.ended || teamAccess?.sharedDirectly.length;
+	return hasAccess
+		? `${displayName} was already removed from ${teamName}, but some Spaces are still shared with them or their devices.`
+		: `${displayName} was already removed from ${teamName}, but still has pending email invitations.`;
+}
+
 function ReviewStep({
 	busy,
 	error,
@@ -471,9 +483,7 @@ function ReviewStep({
 		<>
 			<div className="modal-body">
 				<p id="recipient-policy-team-member-removal-description">
-					{preview.alreadyRemoved
-						? `${preview.displayName} was already removed from ${teamName}, but some Spaces are still shared with them or their devices.`
-						: `Removing ${preview.displayName} is permanent. They stop receiving ${teamName}'s Projects, and can rejoin only as a new person, through a new Team invitation.`}
+					{removalText(preview, teamName)}
 				</p>
 				<DeviceList devices={preview.devices} />
 				{preview.teamAccess ? (
@@ -485,6 +495,12 @@ function ReviewStep({
 						choices={step.choices}
 						entries={preview.ownEntries}
 						onChoose={(entry, decision) => onDecide(step, entry, decision)}
+						personName={preview.displayName}
+					/>
+				) : null}
+				{preview.emailInvitations ? (
+					<EmailInvitationsReview
+						invitations={preview.emailInvitations}
 						personName={preview.displayName}
 					/>
 				) : null}
@@ -545,15 +561,15 @@ function InvitationChoices({
 	onToggle: (inviteId: string) => void;
 	step: Extract<Step, { kind: "review" }>;
 }) {
-	const invitations = step.preview.pendingInvitations;
+	const { displayName, pendingInvitations: invitations } = step.preview;
 	if (invitations.length === 0)
-		return <p className="small">The Team has no pending invitations.</p>;
+		return <p className="small">The Team has no pending invitation links.</p>;
 	return (
 		<fieldset className="recipient-policy-team-member-removal-invitations">
-			<legend>Revoke pending invitations</legend>
+			<legend>Revoke pending invitation links</legend>
 			<p className="small">
-				The coordinator can't tell whose invitation is whose. Revoke any that{" "}
-				{step.preview.displayName} could still use to rejoin.
+				The coordinator doesn't know who an invitation link is for. Revoke any that {displayName}{" "}
+				could still use to rejoin.
 			</p>
 			{invitations.map((invite) => (
 				<label className="form-field form-field--inline" key={invite.inviteId}>
@@ -584,6 +600,18 @@ function failedRevokeText(count: number): string {
 function acceptedText(invite: ReviewedInvitation | undefined): string {
 	const name = invite ? `The invitation created ${invite.createdAt.slice(0, 10)}` : "An invitation";
 	return `${name} was accepted before it could be revoked. Check the Team's members.`;
+}
+
+function InvitationsOutcome({ step }: { step: DoneState }) {
+	const { emailInvitations } = step.result;
+	return (
+		<>
+			{emailInvitations ? (
+				<EmailInvitationsOutcome invitations={emailInvitations} personName={step.name} />
+			) : null}
+			<AcceptedInvitations step={step} />
+		</>
+	);
 }
 
 /** Invitations someone accepted before they could be revoked. */
@@ -648,7 +676,7 @@ function DoneStep({
 						This device hasn't applied the removal yet. It will at its next coordinator check.
 					</p>
 				)}
-				<AcceptedInvitations step={step} />
+				<InvitationsOutcome step={step} />
 				{incomplete ? (
 					<p className="small">
 						To finish the removal, select Review remaining access. If you close this dialog, codemem

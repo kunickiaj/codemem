@@ -10,6 +10,7 @@ import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
+import { PERSON_INVITATION_STORAGE_VERSION } from "./coordinator-person-invitation.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import { connect, type Database } from "./db.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
@@ -278,4 +279,30 @@ export function decideInTeam(
 			choices: Object.fromEntries(devices.map((id) => [id, decision ?? "included"])),
 		},
 	);
+}
+
+/** An invitation by email that the person's account has claimed. Returns a way to read its state. */
+export function claimedInvitation(
+	{ db }: Pick<Seeded, "db">,
+	{ groupId, identityId }: { readonly groupId: string; readonly identityId: string },
+	{ id = "invitation", kind = "team" }: { id?: string; kind?: "team" | "space" } = {},
+) {
+	const table = "coordinator_person_invitations";
+	const digest = Buffer.from(id).toString("hex").padEnd(64, "0");
+	db.prepare(
+		`INSERT INTO ${table} (invitation_id, version, group_id, destination_kind, destination_id,
+		  coordinator_id, intended_email, token_digest, token_ciphertext, token_key_id, state,
+		  issued_after_removal_seq, issued_after_membership_event_id, issued_destination_revision,
+		  created_at, expires_at)
+		 VALUES (?, ${PERSON_INVITATION_STORAGE_VERSION}, ?, ?, 'destination', ?, 'person@example.test', ?, 'text', 'key', 'invited',
+		  0, 0, 1, '2026-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')`,
+	).run(id, groupId, kind, COORDINATOR, digest);
+	db.prepare(
+		`UPDATE ${table} SET state = 'claimed', claimed_at = created_at, claim_issuer = 'issuer',
+		  claim_subject = 'subject', claim_email = intended_email, claim_auth_config_revision = 'r',
+		  claim_device_id = 'device', claim_public_key = 'key', claim_key_fingerprint = 'print',
+		  claim_identity_id = ? WHERE invitation_id = ?`,
+	).run(identityId, id);
+	return () =>
+		db.prepare(`SELECT state FROM ${table} WHERE invitation_id = ?`).pluck().get(id) as string;
 }

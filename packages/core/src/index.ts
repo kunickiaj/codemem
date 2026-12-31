@@ -604,6 +604,7 @@ export {
 	coordinatorHasTeamInvitationsAction,
 	coordinatorReadTeamGroupBindingsAction,
 } from "./coordinator-team-group-binding-client.js";
+export type { EmailInvitations } from "./coordinator-team-member-removal-admin-client.js";
 export { coordinatorRecordTeamMemberRemovalAction } from "./coordinator-team-member-removal-admin-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";

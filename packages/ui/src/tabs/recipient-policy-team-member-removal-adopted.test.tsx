@@ -495,3 +495,72 @@ describe("the Projects filed in each Space, before removing a person", () => {
 		expect(mount.textContent).not.toContain(problem);
 	});
 });
+
+describe("a removed person's email invitations", () => {
+	const LINK = { inviteId: "invite-1", createdAt: "2026-11-01", expiresAt: "2026-12-01" };
+	const noSpaces = { ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: [] } };
+	const BY_HAND = "Revoke any that Casey could still use to rejoin.";
+	const removeWith = async (before: unknown, after: unknown) => {
+		const preview = { ...noSpaces, pendingInvitations: [LINK], emailInvitations: before };
+		await reviewRemoval(preview);
+		const reviewed = mount.textContent;
+		answers.commit?.push(Response.json({ ...COMMIT, emailInvitations: after }));
+		await press("Remove Casey");
+		return [reviewed, mount.textContent] as const;
+	};
+
+	it("says how many will be cancelled, then how many were", async () => {
+		const [reviewed, done] = await removeWith(
+			{ checked: true, cancelled: 2, spacesOpen: 1 },
+			{ checked: true, cancelled: 1, spacesOpen: 2 },
+		);
+		expect(reviewed).toContain(
+			"2 email invitations for Casey will be cancelled, including any to other Teams. 1 email invitation to a Space stays open.",
+		);
+		expect(reviewed).toContain(BY_HAND);
+		expect(done).toContain(
+			"1 email invitation was cancelled. 2 email invitations to Spaces are still open.",
+		);
+	});
+
+	it("still says what an admin has to cancel when none was found", async () => {
+		const none = { checked: true, cancelled: 0, spacesOpen: 0 };
+		const [reviewed, done] = await removeWith(none, none);
+		expect(reviewed).toContain("The coordinator found no pending email invitations for Casey.");
+		expect(reviewed).toContain("isn't connected to Casey's account stays open.");
+		expect(reviewed).toContain(BY_HAND);
+		expect(done).toContain("No email invitations were cancelled.");
+		expect(`${reviewed}${done}`).not.toMatch(/email invitations? to /);
+	});
+
+	it("says when they couldn't be checked", async () => {
+		const [reviewed, done] = await removeWith({ checked: false }, { checked: false });
+		const unchecked =
+			"The coordinator couldn't check email invitations for Casey. Pending ones may";
+		expect(reviewed).toContain(`${unchecked} stay open.`);
+		expect(reviewed).toContain(BY_HAND);
+		expect(done).toContain(`${unchecked} still be open.`);
+	});
+
+	it("says nothing about them when the coordinator didn't", async () => {
+		const [reviewed, done] = await removeWith(undefined, undefined);
+		expect(reviewed).toContain(BY_HAND);
+		expect(`${reviewed}${done}`.toLowerCase()).not.toContain("email invitation");
+	});
+
+	it("names them as what an earlier removal left open", async () => {
+		const emailInvitations = { checked: true, cancelled: 1, spacesOpen: 0 };
+		await reviewRemoval({ ...noSpaces, alreadyRemoved: true, emailInvitations });
+		expect(mount.textContent).toContain(
+			"Casey was already removed from Product, but still has pending email invitations.",
+		);
+	});
+
+	it("rejects an answer whose numbers it can't read", async () => {
+		const emailInvitations = { checked: true, cancelled: "2", spacesOpen: 0 };
+		answers.preview?.push(Response.json({ ...PREVIEW, emailInvitations }));
+		await expect(
+			api.previewTeamMemberRemoval({ teamId: "team-product", identityId: "identity-casey" }),
+		).rejects.toThrow("team_member_removal_failed");
+	});
+});

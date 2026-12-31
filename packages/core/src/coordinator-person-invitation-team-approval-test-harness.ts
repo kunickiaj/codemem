@@ -305,6 +305,14 @@ const REMOVED = "access_removed_after_invitation";
 const UNVERIFIED = "coordinator_removal_key_unverified";
 const UNLINKED = "account_not_linked";
 const STALE = "claim_not_approvable";
+export const ENDED = {
+	reason: STALE,
+	message: "This invitation was cancelled or has expired. Send a new invitation.",
+};
+const removeAndCancel: Change = (setup) =>
+	withStore(setup, (store) =>
+		store.recordTeamMemberRemoval({ groupId: "adopted", teamId: TEAM, identityId: PERSON }),
+	);
 const INELIGIBLE = "device_not_eligible";
 const DEVICE = "WHERE device_id = 'device-claimant'";
 
@@ -348,14 +356,7 @@ const RACES: [string, string, Change][] = [
 		sql("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'device-admin'"),
 	],
 	["a cancellation", STALE, cancel],
-	[
-		"a removal that cancels the invitation",
-		STALE,
-		(setup) =>
-			withStore(setup, (store) =>
-				store.recordTeamMemberRemoval({ groupId: "adopted", teamId: TEAM, identityId: PERSON }),
-			),
-	],
+	["a removal that cancels the invitation", STALE, removeAndCancel],
 	["an archived group", STALE, sql("UPDATE groups SET archived_at = 'then'")],
 	["another claimant name", STALE, pinned("claim_display_name = 'Another'")],
 	["an unconfirmed claim", STALE, pinned("claim_key_fingerprint = 'plain'")],
@@ -716,6 +717,28 @@ const NOT_OWED: [string, string, (setup: Setup) => Promise<unknown>][] = [
 	],
 ];
 
+const LONG_AGO = `created_at = '2001-01-01T00:00:00.000Z', expires_at = '2001-01-02T00:00:00.000Z'`;
+
+/** Whether a new invitation helps, for refusals with the same reason. */
+const STALE_CLAIMS: [string, boolean, Change][] = [
+	["an admin cancelled it", true, cancel],
+	["a removal cancelled it", true, removeAndCancel],
+	["it has expired", true, pinned(LONG_AGO)],
+	["it is already approved", false, (_setup, context) => approve(context)],
+	["its claim isn't confirmed", false, pinned("claim_key_fingerprint = 'plain'")],
+];
+
+function registerStaleClaims(run: Run) {
+	it.each(STALE_CLAIMS)("when %s, says to send a new invitation: %s", (_name, isEnded, change) =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			await change(setup, context);
+			const refusal = { kind: "refused", ...(isEnded ? ENDED : { reason: STALE }) };
+			expect(await attempt(context)).toEqual({ preview: refusal, commit: refusal });
+		}),
+	);
+}
+
 function registerEarlierAccess(run: Run) {
 	it.each(["device-claimant", "device-second"])(
 		"refuses while %s would stay without a Space it lost, and recovers by cancelling first",
@@ -729,7 +752,7 @@ function registerEarlierAccess(run: Run) {
 				expect(await stored(context)).toEqual(before);
 
 				await cancelThenRestore(context, deviceId);
-				const gone = { kind: "refused", reason: STALE };
+				const gone = { kind: "refused", ...ENDED };
 				expect(await attempt(context)).toEqual({ preview: gone, commit: gone });
 			}),
 	);
@@ -814,6 +837,7 @@ export function registerPersonTeamApprovalTests(run: Run) {
 	registerRefusalReasons(run);
 	registerRemovalReasons(run);
 	registerActiveRemovals(run);
+	registerStaleClaims(run);
 	registerEarlierAccess(run);
 	registerEffects(run);
 	registerRefusals(run);

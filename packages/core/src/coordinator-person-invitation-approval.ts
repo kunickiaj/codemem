@@ -55,6 +55,44 @@ const EVIDENCE_SQL = `SELECT invitation_id, group_id, destination_kind, destinat
   AND state = 'claimed' AND claim_email = intended_email AND expires_at > ?
   AND ${DESTINATION_ACTIVE}`;
 
+const ENDED_SQL = `SELECT 1 AS ended FROM main.coordinator_person_invitations
+ WHERE invitation_id = ? AND group_id = ? AND destination_kind = ? AND destination_id = ?
+  AND (state = 'cancelled' OR (state IN ('invited', 'claimed') AND expires_at <= ?))`;
+const ENDED_MESSAGE = "This invitation was cancelled or has expired. Send a new invitation.";
+
+interface WantedInvitation {
+	readonly groupId: string;
+	readonly invitationId: string;
+	readonly destinationKind: "team" | "space";
+	readonly destinationId: string;
+}
+
+const keyOf = (wanted: WantedInvitation) => [
+	wanted.invitationId,
+	wanted.groupId,
+	wanted.destinationKind,
+	wanted.destinationId,
+];
+
+/**
+ * Tells the admin to send a new invitation when an approval was refused because this one was
+ * cancelled, also by a removal, or has expired. `claim_not_approvable` has other causes too, and a
+ * new invitation wouldn't help with those.
+ */
+export async function explainEndedInvitation<Result extends { readonly kind: string }>(
+	operations: PersonInvitationOperations,
+	wanted: WantedInvitation,
+	result: Result,
+): Promise<Result> {
+	if (!("reason" in result) || result.reason !== "claim_not_approvable") return result;
+	const { backend, ready, clock } = operations.storage();
+	if (!(await ready())) return result;
+	const values = [...keyOf(wanted), new Date(clock()).toISOString()];
+	const [found] = await backend.batch([{ sql: ENDED_SQL, values, read: true }]);
+	const isEnded = (found as { results: unknown[] }).results.length > 0;
+	return isEnded ? { ...result, message: ENDED_MESSAGE } : result;
+}
+
 /**
  * Null unless this invitation of this destination is waiting for approval, was issued with a
  * watermark that can be proved, and was claimed by a confirmed device. The caller authenticates
@@ -62,25 +100,14 @@ const EVIDENCE_SQL = `SELECT invitation_id, group_id, destination_kind, destinat
  */
 export async function readPersonApprovalEvidence(
 	operations: PersonInvitationOperations,
-	wanted: {
-		groupId: string;
-		invitationId: string;
-		destinationKind: "team" | "space";
-		destinationId: string;
-	},
+	wanted: WantedInvitation,
 ): Promise<PersonApprovalEvidence | null> {
 	const { backend, ready, clock } = operations.storage();
 	if (!(await ready())) return null;
 	const [result] = await backend.batch([
 		{
 			sql: EVIDENCE_SQL,
-			values: [
-				wanted.invitationId,
-				wanted.groupId,
-				wanted.destinationKind,
-				wanted.destinationId,
-				new Date(clock()).toISOString(),
-			],
+			values: [...keyOf(wanted), new Date(clock()).toISOString()],
 			read: true,
 		},
 	]);

@@ -27,7 +27,10 @@ import {
 	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
-import { readPersonApprovalEvidence } from "./coordinator-person-invitation-approval.js";
+import {
+	explainEndedInvitation,
+	readPersonApprovalEvidence,
+} from "./coordinator-person-invitation-approval.js";
 import type { PersonTeamApprovalRequest } from "./coordinator-person-invitation-team-approval.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
@@ -256,7 +259,7 @@ async function stageReview(
 	const approvedByKeyId = await ed25519KeyId(request.signedBy.publicKey);
 	const approvedAt = now(context);
 	if (!evidence || approvedByKeyId === null || evidence.claim.expires_at <= approvedAt)
-		return refuse("claim_not_approvable");
+		return explainEndedInvitation(context.invitations, request, refuse("claim_not_approvable"));
 	const staged = {
 		approvalId: globalThis.crypto.randomUUID(),
 		identityId: plan.identityId,

@@ -12,6 +12,7 @@ import {
 	coordinatorPreviewTeamMemberRemovalAction,
 	coordinatorRecordTeamMemberRemovalAction,
 	coordinatorRevokeTeamInvitationAction,
+	type EmailInvitations,
 	type PendingTeamInvitation,
 	type TeamInvitationRevocation,
 	type TeamRemovalAccess,
@@ -54,8 +55,9 @@ import { refreshTeamRosters } from "./team-roster-copy.js";
  * through a new Team invitation, under a new identity.
  *
  * In a group whose Spaces the coordinator manages, recording the removal ends
- * the access that the Team gave. The preview names it. The person's devices can
- * also have their own entries. The preview lists them, the admin decides about each
+ * the access that the Team gave, and cancels the invitations that name the
+ * person by email. The preview names the access and counts the invitations. The
+ * person's devices can also have their own entries. The preview lists them, the admin decides about each
  * one, and the commit takes them out after it has recorded the removal. It
  * says `removed` only when none is left that the admin didn't keep. A removal
  * that stopped halfway can be run again.
@@ -91,6 +93,11 @@ export interface TeamMemberRemovalPreview {
 	ownEntries?: OwnEntries;
 	/** What the coordinator ends when it records the removal. Only in such a group. */
 	teamAccess?: TeamAccess;
+	/**
+	 * What the removal does with invitations that name the person by email. Left out when the
+	 * coordinator says nothing about them. They can change until the removal, and don't stop it.
+	 */
+	emailInvitations?: EmailInvitations;
 	/**
 	 * Pass it back with the decisions, so that the coordinator can remember the entries that the
 	 * admin keeps. Left out when it can't.
@@ -142,6 +149,8 @@ export type TeamMemberRemovalCommitResult =
 			stillListed?: readonly SpaceDevice[];
 			/** What the coordinator says it ended. Null when that couldn't be read. */
 			teamAccess?: EndedTeamAccess | null;
+			/** What the coordinator says it did with invitations that name the person by email. */
+			emailInvitations?: EmailInvitations;
 	  };
 
 export interface EndedTeamAccess {
@@ -257,6 +266,7 @@ interface FoundAccess {
 	/** The coordinator's name for everything that the removal ends, when it gives one. */
 	readonly digest: string | null;
 	readonly keepReview: string | null;
+	readonly emailInvitations?: EmailInvitations;
 }
 
 /** The group's Spaces as this device can change them, or null when it can't sign requests. */
@@ -291,13 +301,20 @@ async function findSpacesAccess(
 		);
 		const { entries: ownEntries, audiences, enrolled } = found;
 		const teamAccess = teamAccessOf(ending.access, audiences, enrolled, input);
-		const left = [ownEntries.spaces.length, teamAccess.ended, teamAccess.sharedDirectly.length];
+		const { invitations } = ending;
+		const left = [
+			ownEntries.spaces.length,
+			teamAccess.ended,
+			teamAccess.sharedDirectly.length,
+			invitations?.checked ? invitations.cancelled : 0,
+		];
 		if (alreadyRemoved && left.every((count) => count === 0)) return NOTHING_LEFT;
 		const person = { groupId, identityId: input.identityId };
 		const keepReview = context.isCommit
 			? null
 			: await reviewForKeeping(access.target, person, ownEntries);
-		return { shown: { ownEntries, teamAccess }, digest: ending.digest, keepReview };
+		const shown = { ownEntries, teamAccess };
+		return { shown, digest: ending.digest, keepReview, emailInvitations: invitations };
 	} catch (error) {
 		return unlessLimited(error, "coordinator_unavailable");
 	}
@@ -374,6 +391,7 @@ async function buildPreview(
 			pendingInvitations: pending,
 			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
 			...access?.shown,
+			...(access?.emailInvitations ? { emailInvitations: access.emailInvitations } : {}),
 			...(access?.keepReview ? { keepReview: access.keepReview } : {}),
 			expectedDigest,
 		},
@@ -604,8 +622,14 @@ export async function commitTeamMemberRemoval(
 	let removal: CoordinatorTeamMemberRemoval;
 	let groupAdopted: boolean;
 	let access: TeamRemovalAccess | null;
+	let emailInvitations: EmailInvitations | undefined;
 	try {
-		({ removal, groupAdopted, access } = await recordReviewed(input, built, context));
+		({
+			removal,
+			groupAdopted,
+			access,
+			invitations: emailInvitations,
+		} = await recordReviewed(input, built, context));
 	} catch (error) {
 		return reject(recordRejection(error));
 	}
@@ -622,7 +646,8 @@ export async function commitTeamMemberRemoval(
 	const teamAccess = access && endedTeamAccess(access);
 	const done = { subject, removal, ownEntries, teamAccess, savedFrom };
 	const stillListed = await rememberKeptEntries(db, input, done, context);
-	return { ...result, ownEntries, stillListed, teamAccess };
+	const named = emailInvitations ? { emailInvitations } : {};
+	return { ...result, ownEntries, stillListed, teamAccess, ...named };
 }
 
 const endedTeamAccess = (access: TeamRemovalAccess): EndedTeamAccess => ({
