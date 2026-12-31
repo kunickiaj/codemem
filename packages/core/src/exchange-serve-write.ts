@@ -1,6 +1,6 @@
 import type { Database } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
-import { applySpacePage, goBackIfDue, newApplyPace } from "./exchange-apply.js";
+import { applySpacePage, goBackIfDue, newApplyPace, type VectorWork } from "./exchange-apply.js";
 import { carriesContent, exchangeFilterHash, type PagePosition } from "./exchange-page.js";
 import {
 	ExchangePositionRefusedError,
@@ -73,14 +73,12 @@ export function placeForWriter(
 	return place;
 }
 
-export interface WriteResult {
+export interface WriteResult extends VectorWork {
 	/**
 	 * `stale`: the page wasn't built from where this device is. `no`: it doesn't take the page any
 	 * more. `full`: it can't note another waiting change. `later`: nothing can be stored now.
 	 */
 	answer: "stored" | "stale" | "full" | "later" | "no" | "invalid";
-	upsertMemoryIds: number[];
-	deletedMemoryIds: number[];
 }
 
 const nothingStored = (answer: WriteResult["answer"]): WriteResult => ({
@@ -148,7 +146,13 @@ async function applyWritten(
 		request,
 		reading,
 		admit,
-	}: { request: WriteRequest; reading: ExchangeReading; admit: () => boolean },
+		vectorWork,
+	}: {
+		request: WriteRequest;
+		reading: ExchangeReading;
+		admit: () => boolean;
+		vectorWork: VectorWork;
+	},
 ): Promise<WriteResult> {
 	const { db, localDeviceId, scanner, now } = server;
 	const { ops, positions, more } = request;
@@ -161,6 +165,7 @@ async function applyWritten(
 		pace: newApplyPace(),
 		now,
 		admit,
+		vectorWork,
 	});
 	const { stopped, upsertMemoryIds, deletedMemoryIds } = applied;
 	// Reading ahead has reached the end of what the caller has, or can't note another removal.
@@ -178,13 +183,18 @@ export async function writeSpacePage(
 	request: WriteRequest,
 	admit: () => boolean,
 ): Promise<WriteResult> {
+	const vectorWork: VectorWork = { upsertMemoryIds: [], deletedMemoryIds: [] };
 	try {
 		const reading = openForPage(server, asked, request);
 		if (!reading) return nothingStored("stale");
-		return await applyWritten(server, asked, { request, reading, admit });
+		return await applyWritten(server, asked, { request, reading, admit, vectorWork });
 	} catch (error) {
-		if (error instanceof ExchangePositionRefusedError || error instanceof TransferPausedError)
-			return nothingStored("later");
+		// Batches that were stored stay, so any failure behind one is answered, with their work.
+		const { upsertMemoryIds, deletedMemoryIds } = vectorWork;
+		const storedSome = upsertMemoryIds.length > 0 || deletedMemoryIds.length > 0;
+		const refused =
+			error instanceof ExchangePositionRefusedError || error instanceof TransferPausedError;
+		if (storedSome || refused) return { answer: "later", ...vectorWork };
 		if (error instanceof Error && error.message === "exchange_space_page_invalid")
 			return nothingStored("invalid");
 		throw error;

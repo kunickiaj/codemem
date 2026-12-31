@@ -103,6 +103,14 @@ export interface SpacePageToApply {
 	now?: () => number;
 	/** Asked in every transaction. When it says no, the rest of the page is neither applied nor passed. */
 	admit?: () => boolean;
+	/** Filled as each batch is stored, for a caller that needs it also when the page ends in an error. */
+	vectorWork?: VectorWork;
+}
+
+/** The memories whose vectors have to be made, and those whose vectors have to go. */
+export interface VectorWork {
+	upsertMemoryIds: number[];
+	deletedMemoryIds: number[];
 }
 
 /** Why a page stopped before its end. Nothing behind that change was stored. */
@@ -601,13 +609,14 @@ export async function applySpacePage(
 ): Promise<AppliedSpacePage> {
 	checkPage(input);
 	const { page, pace, now = () => performance.now() } = input;
+	const work = input.vectorWork ?? { upsertMemoryIds: [], deletedMemoryIds: [] };
 	const run: PageRun = {
 		input,
 		reading: input.reading,
 		unsettled: page.ops.length,
 		applied: 0,
-		upsertMemoryIds: [],
-		deletedMemoryIds: [],
+		upsertMemoryIds: work.upsertMemoryIds,
+		deletedMemoryIds: work.deletedMemoryIds,
 		stopped: null,
 	};
 	let from = 0;

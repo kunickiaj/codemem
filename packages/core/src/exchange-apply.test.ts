@@ -1342,15 +1342,18 @@ async function placeSaid(space = SPACE) {
 const older = (): SpaceReadFrom => ({ kind: "older", value: start });
 const at = (value: unknown): SpaceReadFrom => ({ kind: "position", value: value as string });
 
+/** This device with a position of an earlier release, as right after the upgrade. */
+function upgraded(): void {
+	reader
+		.prepare(`INSERT INTO replication_cursors_v2
+				(peer_device_id, scope_id, last_applied_cursor, updated_at) VALUES (?, ?, ?, ?)`)
+		.run(OWNER, SPACE, start, NOW);
+	// As after the upgrade, when the exchange first runs.
+	reader.exec("UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 1");
+}
+
 describe("a page that the peer writes", () => {
-	beforeEach(() => {
-		reader
-			.prepare(`INSERT INTO replication_cursors_v2
-					(peer_device_id, scope_id, last_applied_cursor, updated_at) VALUES (?, ?, ?, ?)`)
-			.run(OWNER, SPACE, start, NOW);
-		// As after the upgrade, when the exchange first runs.
-		reader.exec("UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 1");
-	});
+	beforeEach(upgraded);
 
 	it("goes on from where an earlier release stopped, and then from the saved position", async () => {
 		written("first");
@@ -1471,5 +1474,21 @@ describe("a page that the peer writes", () => {
 		])
 			expect((await write(older(), broken)).status).toBe(400);
 		expect(titles()).not.toContain("first");
+	});
+});
+
+describe("a written page that ends early", () => {
+	beforeEach(upgraded);
+
+	it("says what it stored before a later batch was refused", async () => {
+		writtenMany(45);
+		// Runs while the apply lets other requests be answered, after its first batch.
+		setImmediate(() => forgetExchangePositions(reader, { peerDeviceId: OWNER }));
+
+		const answer = await write(older());
+
+		expect(answer.body).toMatchObject({ answer: "later" });
+		expect(titles().size).toBe(20);
+		expect(answer.upsertMemoryIds).toHaveLength(20);
 	});
 });
