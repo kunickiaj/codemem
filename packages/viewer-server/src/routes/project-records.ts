@@ -273,8 +273,8 @@ function databaseVersion(db: MemoryStore["db"]): string {
 
 /**
  * The Projects whose new memories stay on this device. The report walks the device's recent
- * memories, so it is reused for a minute, but only while the database is unchanged: what the
- * device may read and the records it files by are both stored there.
+ * memories, so it is reused for a minute, but only while the database, the coordinator settings
+ * and this device's key are unchanged.
  */
 function keptLocalReader(getStore: StoreFactory, readConfig: ReadConfig) {
 	let cached: {
@@ -289,6 +289,8 @@ function keptLocalReader(getStore: StoreFactory, readConfig: ReadConfig) {
 		const { db } = store;
 		const version = JSON.stringify([
 			databaseVersion(db),
+			// The device's key is read from outside the database and decides what it may read.
+			store.localReader(),
 			config.syncCoordinatorUrl,
 			config.syncCoordinatorGroups,
 		]);

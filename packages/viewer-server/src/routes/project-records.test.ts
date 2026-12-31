@@ -8,11 +8,13 @@ import {
 	readCoordinatorSyncConfig,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "../../../core/src/coordinator-ed25519-key-id-test-fixtures.js";
 import {
 	addReadableTestSpace,
 	confirmTestProjectSpaces,
 } from "../../../core/src/project-space-test-fixtures.js";
 import { authorityId } from "../../../core/src/scope-membership-cache.js";
+import { refreshTestScopeRows } from "../../../core/src/scope-membership-cache-test-fixtures.js";
 import { PROJECT_RECORDS_PATH, projectRecordRoutes } from "./project-records.js";
 
 const ORIGIN = "https://coordinator.example.test";
@@ -1022,6 +1024,20 @@ function captureGarden(): number {
 	return id;
 }
 
+/** Makes this device a member of a coordinator Space, so its key can read it. */
+async function joinCoordinatorSpace(scopeId: string, keysDir: string): Promise<void> {
+	store.db
+		.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, 'Workshop', 'team', 'coordinator', ?, ?, 1, 'active', 'now', 'now')`)
+		.run(scopeId, authorityId(ORIGIN), GROUP);
+	store.db
+		.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES (?, ?, 'member', 'active', 1, 'now')`)
+		.run(scopeId, store.deviceId);
+	await refreshTestScopeRows(store.db, {}, { keysDir });
+}
+
 /** A garden memory that a mapping puts in a Space the coordinator has no record for. */
 function holdGarden(): void {
 	store.db
@@ -1079,6 +1095,32 @@ describe("how long the kept-local report is reused", () => {
 		await read();
 		expect(reports()).toBe(2);
 		clock.mockRestore();
+	});
+
+	it("follows this device's access once its key changes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "codemem-kept-local-key-"));
+		try {
+			const { deviceId } = store;
+			store.close();
+			store = new MemoryStore(join(dir, "mem.sqlite"), {
+				runtimeSigningKey: { deviceId, publicKey: CANONICAL_PUBLIC_KEY },
+			});
+			await joinCoordinatorSpace("space-a", join(dir, "keys"));
+			store.db
+				.prepare("UPDATE memory_items SET scope_id = 'space-a' WHERE id = ?")
+				.run(captureGarden());
+			captureGarden();
+			const { read } = viewer();
+			expect(await read()).toHaveLength(1);
+
+			// The key decides which of a coordinator's Spaces are readable, and isn't in the database.
+			vi.spyOn(store, "localReader").mockReturnValue({ deviceId: store.deviceId, publicKey: null });
+
+			expect(await read()).toEqual([]);
+		} finally {
+			store.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("reads the report again after another connection writes", async () => {
