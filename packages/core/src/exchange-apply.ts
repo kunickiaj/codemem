@@ -3,6 +3,7 @@ import {
 	APPLY_RETRY_MS,
 	clearExchangeFailures,
 	countExchangeFailure,
+	forgetPassedFailures,
 	settleExchangeFailures,
 } from "./exchange-failures.js";
 import { type PagePosition, SPACE_PAGE_LIMIT, type SpacePageContent } from "./exchange-page.js";
@@ -243,9 +244,8 @@ function askToGoBack(db: Database, { peerDeviceId, stream }: ExchangeReading): v
 		WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
 }
 
-/** A change that waited is stored, so what was left out behind it has to be read again. */
+/** A change that waited is decided, so what was left out behind it has to be read again. */
 function endWait(db: Database, reading: ExchangeReading, op: ReplicationOp): void {
-	settleExchangeFailures(db, reading, op);
 	const key = waitingKey(reading, op);
 	const waiting = readExchangeWaiting(db, key);
 	if (!waiting || !sameChange(reading, waiting.opId, op)) return;
@@ -283,6 +283,8 @@ function record(
 	const listed = givenUp ? "failed_repeatedly" : leftOut;
 	if (listed) noteLeftOut(db, input, op, listed);
 	if (waits === null || givenUp) {
+		// The count of one that is given up stays until the position is past it.
+		if (!givenUp) settleExchangeFailures(db, reading, op);
 		endWait(db, reading, op);
 		return "settled";
 	}
@@ -421,6 +423,18 @@ const emptyResult = ({ reading, unsettled }: PageRun): BatchResult => ({
 });
 
 /**
+ * Saves how far the batch got. Saving also checks that this device may still store what the peer
+ * sent.
+ */
+function saveBatch(db: Database, run: PageRun, batch: Batch, result: BatchResult): void {
+	const to = progressOf(db, run, batch, result);
+	result.reading = saveExchangeProgress(db, run.reading, to);
+	const { ops, positions } = run.input.page;
+	const saved = positions.find((place) => place.value === to.position);
+	if (saved) forgetPassedFailures(db, run.reading, ops.slice(0, saved.after));
+}
+
+/**
  * One transaction for a batch: its changes, what waits, what is listed as left out and the
  * position. Nothing of it is stored when the list can't be written.
  */
@@ -446,9 +460,7 @@ function applyBatch(db: Database, run: PageRun, batch: Batch): BatchResult {
 			applyPart(db, { input, result, indexOf }, part);
 			if (result.stopped) break;
 		}
-		// Saving also checks that this device may still store what the peer sent.
-		const to = progressOf(db, run, batch, result);
-		result.reading = saveExchangeProgress(db, run.reading, to);
+		saveBatch(db, run, batch, result);
 		return result;
 	});
 }
@@ -464,7 +476,7 @@ function noteThrown(db: Database, run: PageRun, batch: Batch, error: unknown): B
 		// A change that was given up doesn't hold the position any more.
 		if (recorded !== "settled") result.unsettled = Math.min(run.unsettled, batch.from);
 		if (recorded === "full") stop(result, "list_full", batch.from);
-		result.reading = saveExchangeProgress(db, run.reading, progressOf(db, run, batch, result));
+		saveBatch(db, run, batch, result);
 		return result;
 	});
 }

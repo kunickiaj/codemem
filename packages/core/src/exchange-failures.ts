@@ -6,7 +6,8 @@ import type { ReplicationOp } from "./types.js";
 /*
  * How often a change of a peer failed to apply here. A change that keeps failing is left out, so
  * that it doesn't hold up a Space until another version of codemem. The rows outlive returning to
- * the position, and hold no title or text.
+ * the position, and hold no title or text. The count of a change that was left out stays until the
+ * position is past it, so that reading it again doesn't start the count over.
  */
 
 /** Per peer. When it is full, a change isn't counted, so its Space waits as without a count. */
@@ -56,9 +57,14 @@ function addFailure(db: Database, change: ReturnType<typeof changeKey>, at: stri
 	});
 }
 
+/** A count that reached this was stored with the try that left its change out. */
+const isLeftOut = ({ tries, firstFailedAt, lastFailedAt }: Failure): boolean =>
+	tries >= LEFT_OUT_TRIES &&
+	Date.parse(lastFailedAt) - Date.parse(firstFailedAt) >= LEFT_OUT_AFTER_MS;
+
 /**
  * Counts that a change failed by itself. True when it failed often enough, over long enough, to be
- * left out. Its count is gone then.
+ * left out, and from then on whenever it fails again.
  */
 export function countExchangeFailure(
 	db: Database,
@@ -76,6 +82,7 @@ export function countExchangeFailure(
 		addFailure(db, change, at);
 		return false;
 	}
+	if (isLeftOut(failure)) return true;
 	const sinceLast = now - Date.parse(failure.lastFailedAt);
 	// A clock that was set back shows nothing about how long the change has failed.
 	if (sinceLast < 0) {
@@ -85,13 +92,23 @@ export function countExchangeFailure(
 	}
 	if (sinceLast < APPLY_RETRY_MS) return false;
 	const tries = failure.tries + 1;
-	const leftOut =
-		tries >= LEFT_OUT_TRIES && now - Date.parse(failure.firstFailedAt) >= LEFT_OUT_AFTER_MS;
-	if (leftOut) db.prepare(`DELETE FROM exchange_failures WHERE ${SAME_CHANGE_SQL}`).run(change);
-	else
-		db.prepare(`UPDATE exchange_failures SET tries = @tries, last_failed_at = @at
-			WHERE ${SAME_CHANGE_SQL}`).run({ ...change, tries, at });
-	return leftOut;
+	db.prepare(`UPDATE exchange_failures SET tries = @tries, last_failed_at = @at
+		WHERE ${SAME_CHANGE_SQL}`).run({ ...change, tries, at });
+	return isLeftOut({ ...failure, tries, lastFailedAt: at });
+}
+
+/** The position is past these changes, so none of them is read again. */
+export function forgetPassedFailures(
+	db: Database,
+	of: FailureStream,
+	passed: readonly ReplicationOp[],
+): void {
+	const any = db
+		.prepare("SELECT 1 FROM exchange_failures WHERE peer_device_id = ? AND stream = ?")
+		.get(of.peerDeviceId, of.stream);
+	if (!any) return;
+	const forget = db.prepare(`DELETE FROM exchange_failures WHERE ${SAME_CHANGE_SQL}`);
+	for (const op of passed) forget.run(changeKey(of, op));
 }
 
 /** Ends the count of a change that is stored or decided, and of older versions of its memory. */

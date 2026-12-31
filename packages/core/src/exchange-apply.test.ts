@@ -820,6 +820,27 @@ describe("a change that keeps failing", () => {
 describe("the count of a failing change", () => {
 	fakeClock();
 
+	it("stays while an earlier change holds the position behind the one left out", async () => {
+		const pickOne = twoCopies(TWO);
+		written("new text", TWO);
+		broken();
+		await pass(10, 3 * HOUR);
+		expect(waiting("key:broken")).toBeUndefined();
+
+		// Read again from the held position, at once and much later.
+		await pass(2, 0);
+		await pass(1, 3 * HOUR);
+
+		expect(waiting("key:broken")).toBeUndefined();
+		expect(listed()).toEqual([{ reason: "failed_repeatedly", kind: "content" }]);
+		pickOne();
+		await apply();
+		expect(titles()).toContain("new text");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		expect(counts()).toEqual([]);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
 	it("counts once under either ID that it can be sent with", async () => {
 		const change = broken();
 		await pass(1, 3 * MINUTE);
