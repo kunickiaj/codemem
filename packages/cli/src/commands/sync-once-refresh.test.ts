@@ -113,6 +113,35 @@ it("says why it sends no Space content without the service's coordinator setting
 	expect(printed()).not.toContain("Garden");
 });
 
+it.each([{ heldBack: true }, { ok: false, paused: true }])(
+	"says that a pass with %o isn't finished, without failing",
+	async (waits) => {
+		const done = { scope_id: "private-id", ok: true, opsIn: 0, opsOut: 0, bootstrapped: false };
+		const result = { ok: true, opsIn: 0, opsOut: 0, addressErrors: [] };
+		mocks.pass.mockResolvedValue({ ...result, perScopeResults: [done, { ...done, ...waits }] });
+		const printed = () => String(vi.mocked(console.log).mock.calls.at(-1)?.[0]);
+
+		await once();
+		// Nothing about which Space waits, how much or why.
+		expect(JSON.parse(printed())).toEqual({
+			ok: true,
+			results: [{ peer_device_id: "peer-a", ok: true, held_back: true }],
+		});
+		await syncCommand.parseAsync(["once", "--db-path", dbPath], { from: "user" });
+		expect(printed()).toBe("- peer-a: not finished, some changes are still being held back");
+		expect(process.exitCode).toBe(exitCode);
+
+		mocks.pass.mockResolvedValue({ ...result, perScopeResults: [done] });
+		await syncCommand.parseAsync(["once", "--db-path", dbPath], { from: "user" });
+		expect(printed()).toBe("- peer-a: ok");
+	},
+);
+
+it("looks through each peer's whole log, as no later run remembers how far it got", async () => {
+	await once();
+	expect(mocks.pass.mock.calls[0]?.[2]).toMatchObject({ wholeLog: true });
+});
+
 it("checks a stored removal from sharing for the chosen peers before the first pass", async () => {
 	const recheck = mocks.recheck.mockImplementationOnce(async () => {
 		mocks.calls.push("recheck");

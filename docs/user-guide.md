@@ -1963,11 +1963,14 @@ This device sends no new memories or changes in a Space while one of these appli
 
 `codemem sync once`, `codemem sync doctor` and **Devices** in the Viewer give the reason and how many Spaces wait. Nothing is lost: once the reason is gone, the next sync sends what waited.
 
-Deletions still go out while content waits, with three exceptions. They arrive after the reason is gone:
+Deletions still go out while content waits, with four exceptions. They arrive after the reason is gone:
 
 - A device that is far behind gets a complete copy of the Space instead of single changes. That copy waits as a whole, with the deletions that only it carries.
 - A device that can't read its config file applies no complete copy of a Space. A device that doesn't know how a Space is managed applies nothing that arrives for it.
 - During a move from 0.51, deletions in the Space wait too.
+- A deletion with many waiting changes in front of it can take several background syncs. Restarting the service starts that search again. `codemem sync once` looks through the whole log in one run, for up to a minute per Space, when both devices run this version or later.
+
+If `codemem sync once` says that a peer's sync is "not finished, some changes are still being held back", that peer or this device still has changes waiting. It is not an error. The message goes away with the first complete sync.
 
 The coordinator settings can also come from the environment. A command in your shell doesn't see variables that only the background service has. If `codemem sync once` says that no coordinator is configured while background sync works, set `CODEMEM_SYNC_COORDINATOR_URL` and `CODEMEM_SYNC_COORDINATOR_GROUP` for the command too.
 
