@@ -1251,33 +1251,33 @@ describe("starting over: the rows from other devices", () => {
 	const pruneAll = () =>
 		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
 
-	it("reads the rows from others although the peer's log was pruned past the mark", () => {
+	it("reads the rows from others although the peer's log was pruned past the mark", async () => {
 		othersMemory("passed-on");
 		const store = readingStore();
-		takeSteps(store);
+		await takeSteps(store);
 		pruneAll();
-		const overDirect = takeStep(store, { direct: true });
+		const overDirect = await takeStep(store, { direct: true });
 		expect(overDirect).toEqual({ step: "others", keys: ["passed-on"] });
 	});
 
-	it("starts only the rows from others again, and keeps the position", () => {
+	it("starts only the rows from others again, and keeps the position", async () => {
 		othersMemory("passed-on");
 		const store = readingStore();
-		takeSteps(store);
+		await takeSteps(store);
 		const { position } = store.open().saved;
 		db.prepare("UPDATE sync_peers SET projects_exclude_json = ?").run(toJson(["other"]));
 		const hour = { direct: true, now: new Date(Date.now() + 3_600_000) };
-		expect(takeStep(store, hour).step).toBe("start_over");
+		expect((await takeStep(store, hour)).step).toBe("start_over");
 		// While the new start has to wait, the log is read as before.
-		expect(takeStep(store, { direct: true }).step).toBe("log");
-		expect(takeStep(store, { direct: false, now: hour.now }).step).toBe("log");
+		expect((await takeStep(store, { direct: true })).step).toBe("log");
+		expect((await takeStep(store, { direct: false, now: hour.now })).step).toBe("log");
 		db.prepare("UPDATE sync_peers SET projects_exclude_json = NULL").run();
 
-		expect(takeStep(store, hour).step).toBe("start_others");
+		expect((await takeStep(store, hour)).step).toBe("start_others");
 
 		const { saved } = store.open();
 		expect([saved.position, saved.snapshotPage, saved.lookAhead]).toEqual([position, null, null]);
-		expect(takeStep(store, hour)).toEqual({ step: "others", keys: ["passed-on"] });
+		expect(await takeStep(store, hour)).toEqual({ step: "others", keys: ["passed-on"] });
 	});
 });
 
