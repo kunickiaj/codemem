@@ -1064,6 +1064,8 @@ interface ScopedSnapshotAccess {
 	legacySourceScopeIds?: ReadonlySet<string>;
 	/** Set for a copy that runs outside a sync pass: see `lastReceivedCleanup`. */
 	cleanupAtStart?: number;
+	/** For a Space copy: whether the peer counts as removed from sharing by now. */
+	peerRemoved?: () => boolean;
 }
 
 /** True when the peer's pairing was deleted and created again since the exchange began. */
@@ -1133,6 +1135,7 @@ function scopedSnapshotApplication(
 		deviceAnswers: access.deviceAnswers,
 		refusal: () =>
 			scopedSnapshotAccessFailure(db, access) ??
+			(access.peerRemoved?.() ? REMOVED_FROM_SHARING_REASON : null) ??
 			(access.cleanupAtStart !== undefined &&
 			access.cleanupAtStart !== lastReceivedCleanup(db, access.localDeviceId)
 				? CLEANUP_ARRIVED
@@ -3946,6 +3949,8 @@ async function attemptSpaceMerge(
 	const access: ScopedSnapshotAccess = {
 		...scopedSnapshotAccess(options),
 		cleanupAtStart: lastReceivedCleanup(db, options.deviceId),
+		// Another process can record the removal while a page is on its way.
+		peerRemoved: () => isRemovedFromSharing(db, access.peerDeviceId),
 	};
 	if (legacySourceTransportScopes(db)?.has(scopeId) || scopedSnapshotAccessFailure(db, access))
 		return { skipped: "not_available" };
@@ -3966,9 +3971,19 @@ async function attemptSpaceMerge(
 		// Access that ended during the fetch says no more than access that had already ended.
 		if (error instanceof TransferPausedError || scopedSnapshotAccessFailure(db, access))
 			return { skipped: "not_available" };
-		return { skipped: "failed", detail: error instanceof Error ? error.message : String(error) };
+		return { skipped: "failed", detail: copyFailureDetail(error) };
 	}
 }
+
+/** Without the error's own text, which can hold whatever the peer put in its reply. */
+function copyFailureDetail(error: unknown): string {
+	const { message = "", code } = (error ?? {}) as { message?: string; code?: unknown };
+	if (message.startsWith("snapshot fetch failed")) return "snapshot fetch failed";
+	return typeof code === "string" && /^SQLITE_[A-Z_]+$/.test(code) ? code : "unexpected error";
+}
+
+const isRemovedFromSharing = (db: Database, peerDeviceId: string) =>
+	coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId);
 
 async function mergeSpaceFromPeer(
 	db: Database,
@@ -3998,8 +4013,11 @@ export async function mergeSpacesFromPeer(
 ): Promise<{ spaces: PeerSpaceMerge[]; refused?: string }> {
 	const { peerDeviceId, keysDir, dbPath } = options;
 	await refreshProjectSpacesForSync(db, { keysDir, dbPath });
-	if (coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId))
+	if (isRemovedFromSharing(db, peerDeviceId))
 		return { spaces: [], refused: REMOVED_FROM_SHARING_REASON };
+	// A sync stops at a status without one, so this does too.
+	if (!parsePeerResetBoundary(options.statusPayload))
+		return { spaces: [], refused: "peer status missing sync_reset boundary" };
 	const spaces: PeerSpaceMerge[] = [];
 	for (const scope of parseAuthorizedScopes(options.statusPayload.authorized_scopes)) {
 		// A peer still advertises a Project this device left; sync doesn't pull it either.

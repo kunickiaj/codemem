@@ -43,6 +43,8 @@ const channel = vi.hoisted(() => ({
 	betweenAdmissionReads: undefined as (() => void) | undefined,
 	/** Changes the items of a snapshot page on their way to this device. */
 	rewriteItems: undefined as ((items: SnapshotItem[]) => SnapshotItem[]) | undefined,
+	/** Answers a snapshot request with this error instead. */
+	refuseSnapshot: undefined as string | undefined,
 	/** Devices this device treats as removed from sharing. */
 	removed: new Set<string>(),
 }));
@@ -60,6 +62,19 @@ vi.mock("@codemem/core", async (original) => {
 	};
 	return { ...actual, readPairingInstanceId };
 });
+/** What this device gets for a snapshot request, after what the test does meanwhile. */
+async function snapshotReply<T extends { status: number; bodyBytes: Uint8Array }>(response: T) {
+	await channel.onSnapshot?.();
+	if (channel.refuseSnapshot) {
+		const bodyBytes = Buffer.from(JSON.stringify({ error: channel.refuseSnapshot }));
+		return { ...response, status: 400, bodyBytes };
+	}
+	if (!channel.rewriteItems) return response;
+	const page = JSON.parse(Buffer.from(response.bodyBytes).toString());
+	const items = channel.rewriteItems(page.items ?? []);
+	return { ...response, bodyBytes: Buffer.from(JSON.stringify({ ...page, items })) };
+}
+
 vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) => {
 	const actual =
 		await original<typeof import("../../../viewer-server/src/sync-channel-dispatch.js")>();
@@ -69,12 +84,7 @@ vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) 
 			const response = await dispatch(request);
 			const path = new URL(request.url).pathname;
 			channel.paths.push(path);
-			if (path === "/v1/snapshot") await channel.onSnapshot?.();
-			if (path === "/v1/snapshot" && channel.rewriteItems) {
-				const page = JSON.parse(Buffer.from(response.bodyBytes).toString());
-				const items = channel.rewriteItems(page.items ?? []);
-				return { ...response, bodyBytes: Buffer.from(JSON.stringify({ ...page, items })) };
-			}
+			if (path === "/v1/snapshot") return snapshotReply(response);
 			if (path !== "/v1/status" || Object.keys(channel.status).length === 0) return response;
 			const status = JSON.parse(Buffer.from(response.bodyBytes).toString());
 			const bodyBytes = Buffer.from(JSON.stringify({ ...status, ...channel.status }));
@@ -90,6 +100,7 @@ afterEach(async () => {
 	channel.status = {};
 	channel.onSnapshot = undefined;
 	channel.rewriteItems = undefined;
+	channel.refuseSnapshot = undefined;
 	channel.betweenAdmissionReads = undefined;
 	channel.removed.clear();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -503,6 +514,40 @@ it("says what failed when the seed can't serve a page", async () => {
 		spaces: [{ skipped: "failed", detail: expect.any(String) }],
 	});
 	expect(process.exitCode).toBe(1);
+});
+
+it("stores nothing once this device is removed from sharing during the copy", async () => {
+	const s = await sharing();
+	channel.onSnapshot = () => {
+		channel.removed.add(s.localDeviceId);
+	};
+
+	await s.bootstrap();
+
+	expect(titles(s.worker)).toEqual([]);
+	expect(s.result()).toMatchObject({ spaces: [{ skipped: "not_available" }] });
+});
+
+it("copies nothing from a peer whose status a sync would refuse", async () => {
+	const s = await sharing();
+	channel.status = { sync_reset: {} };
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ error: "peer_refused" });
+	expect(channel.paths).not.toContain("/v1/snapshot");
+});
+
+it("doesn't print the text of the peer's refusal", async () => {
+	const s = await sharing();
+	channel.refuseSnapshot = "canary-from-the-peer";
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({
+		spaces: [{ skipped: "failed", detail: "snapshot fetch failed" }],
+	});
+	expect(JSON.stringify(s.result())).not.toContain("canary");
 });
 
 it("changes no pin or pairing", async () => {
