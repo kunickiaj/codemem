@@ -108,14 +108,14 @@ async function hasPending(backend: Backend, groupId: string, scopeId: string, no
 }
 
 /** The count and the write, when the storage and what recognises an invitation can be read. */
-async function matching(backend: Backend, values: readonly unknown[], now: string) {
+async function matching(backend: Backend, values: AuthLinkStatement["values"], now: string) {
 	const row = await backend.first<{ cancelled: number }>({
 		sql: `SELECT count(DISTINCT invitation_id) AS cancelled FROM (${CANCELLED_SQL})`,
-		values: [...values],
+		values,
 	});
 	const statement = {
 		sql: `${END_PENDING_SQL} AND invitation_id IN (${CANCELLED_SQL})`,
-		values: [now, values[0], ...values],
+		values: [now, values[0] as string, ...values],
 	};
 	return { cancelled: row?.cancelled ?? 0, statements: [statement] };
 }
