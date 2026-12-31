@@ -651,8 +651,9 @@ function DoneStep({
 				<AcceptedInvitations step={step} />
 				{incomplete ? (
 					<p className="small">
-						You can close this dialog. codemem checks every 15 minutes and lists the access that
-						their devices still have under Devices.
+						To finish the removal, select Review remaining access. If you close this dialog, codemem
+						checks every 15 minutes and lists the access that their devices still have under
+						Devices.
 					</p>
 				) : null}
 				{failed > 0 ? (

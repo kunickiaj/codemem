@@ -231,6 +231,49 @@ describe("removing a person in an adopted group", () => {
 	});
 });
 
+describe("what an unfinished removal says is left", () => {
+	const left = (deviceId: string, label: string) => ({
+		scopeId: `space-${label}`,
+		deviceId,
+		problem: "coordinator_unavailable",
+	});
+	it.each([
+		[
+			"one device",
+			[left("device-casey", "Team notes")],
+			"1 device may still have access in 1 Space:",
+		],
+		[
+			"several devices",
+			[
+				left("device-casey", "Team notes"),
+				left("device-casey", "Personal"),
+				left("device-old", "Personal"),
+			],
+			"2 devices may still have access in 2 Spaces:",
+		],
+	])("counts %s and says what finishes the removal", async (_name, remaining, title) => {
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: [] } });
+		const ownEntries = { checked: true, kept: [], remaining };
+		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries }));
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain(title);
+		expect(mount.textContent).toContain("To finish the removal, select Review remaining access.");
+	});
+
+	it("gives no count when the Spaces couldn't be read again", async () => {
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: [] } });
+		const ownEntries = { checked: false, kept: [], remaining: [left("device-casey", "Personal")] };
+		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries }));
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain("May still have access:");
+		expect(mount.textContent).not.toMatch(/devices? may still have access in/);
+		expect(mount.textContent).toContain("To finish the removal, select Review remaining access.");
+	});
+});
+
 describe("what the removal review remembers and claims", () => {
 	const notesAndOther = [space("Team notes", true), space("Other notes", true)];
 	const twoSpaces = { ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: notesAndOther } };

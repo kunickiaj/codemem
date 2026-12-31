@@ -212,6 +212,11 @@ export function teamAccessText(
 	].join("\n");
 }
 
+function counted(entries: readonly SpaceDevice[], key: keyof SpaceDevice, noun: string) {
+	const total = new Set(entries.map((entry) => entry[key])).size;
+	return `${total} ${noun}${total === 1 ? "" : "s"}`;
+}
+
 /** What an incomplete removal left open. */
 export function incompleteText(result: OwnEntriesResult | null, spaces: Names): string {
 	if (!result) return "their devices' own access to Spaces wasn't checked.";
@@ -219,7 +224,10 @@ export function incompleteText(result: OwnEntriesResult | null, spaces: Names): 
 		const why = entry.problem ? `: ${PROBLEMS[entry.problem] ?? plain(entry.problem)}` : "";
 		return `${entryLine(entry, spaces)}${why}`;
 	});
-	const left = ["these devices may still have access:", ...lines].join("\n");
+	const title = result.checked
+		? `${counted(result.remaining, "deviceId", "device")} may still have access in ${counted(result.remaining, "scopeId", "Space")}:`
+		: "these devices may still have access:";
+	const left = [title, ...lines].join("\n");
 	const unchecked = "the Spaces couldn't be read again to check that no access is left.";
 	if (lines.length === 0) return unchecked;
 	return result.checked ? left : `${unchecked} At least ${left}`;

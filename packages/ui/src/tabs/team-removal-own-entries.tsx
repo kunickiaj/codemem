@@ -278,6 +278,25 @@ const PROBLEMS: Record<string, string> = {
 export const problemText = (problem: string) => PROBLEMS[problem] ?? "the change failed";
 
 /** What the removal left in place, with names from the review. */
+const counted = (values: readonly string[], noun: string) => {
+	const total = new Set(values).size;
+	return `${total} ${noun}${total === 1 ? "" : "s"}`;
+};
+
+/** A number only when the Spaces were read again. Otherwise the list may be short. */
+function remainingTitle({ checked, remaining }: OwnEntriesResult): string {
+	if (!checked) return "May still have access:";
+	const devices = counted(
+		remaining.map(({ deviceId }) => deviceId),
+		"device",
+	);
+	const spaces = counted(
+		remaining.map(({ scopeId }) => scopeId),
+		"Space",
+	);
+	return `${devices} may still have access in ${spaces}:`;
+}
+
 export function OwnEntriesOutcome({
 	result,
 	reviewed,
@@ -300,7 +319,7 @@ export function OwnEntriesOutcome({
 			)}
 			{result.remaining.length > 0 ? (
 				<div role="alert">
-					<p className="small">May still have access:</p>
+					<p className="small">{remainingTitle(result)}</p>
 					<ul>
 						{result.remaining.map((entry) => (
 							<li key={choiceKey(entry)}>
