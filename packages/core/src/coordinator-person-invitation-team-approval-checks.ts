@@ -76,6 +76,9 @@ const DEVICE_OWNED = `EXISTS (SELECT 1 FROM main.enrolled_devices e
   AND e.identity_id = ${value("claim_identity_id")} AND e.enabled = 1
   AND b.coordinator_id = ${value("coordinator_id")})`;
 
+/** What a first-time invitation needs too. */
+export const TEAM_APPROVAL_SHARED_CONDITIONS = { claim: CLAIM, settings: SETTINGS, signer: SIGNER };
+
 /** In the order that a refusal reports them. */
 function conditionsOf(checkTemp: boolean) {
 	return [

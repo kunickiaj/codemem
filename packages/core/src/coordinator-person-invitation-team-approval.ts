@@ -45,6 +45,7 @@ import {
 	type PinnedTeamRosterPlan,
 	planTeamRoster,
 	readTeamRoster,
+	type TeamRosterEdit,
 	type TeamRosterPlan,
 	type TeamRosterRefusal,
 } from "./coordinator-team-roster-plan.js";
@@ -150,12 +151,21 @@ async function failedCondition({ backend }: Context, authorization: Authorizatio
 	return authorization.reason(row);
 }
 
+/** The history condition names tables, so it can't even be prepared without them. */
+export async function historyInstalled({ backend, options }: Pick<Context, "backend" | "options">) {
+	const installed = await backend.first<{ present: number }>({
+		sql: `SELECT ${teamMembershipHistoryInstalled(options.checkTemp === true)} AS present`,
+		values: [],
+	});
+	return installed?.present === 1;
+}
+
 /**
  * The values that the authorization reads, with the key IDs of older removals looked up now. A
  * removal made after this lookup refuses. Null when a key has no key ID.
  */
-async function boundValues(
-	{ invitations }: Context,
+export async function boundValues(
+	{ invitations }: Pick<Context, "invitations">,
 	claim: PersonApprovalClaim,
 	{ signedBy, config }: PersonTeamApprovalRequest,
 ) {
@@ -176,11 +186,11 @@ async function boundValues(
 }
 
 /** The stored roster with this person added. Device mode and choices stay as they are. */
-async function rosterWith(
-	{ backend, options }: Context,
+export async function rosterAdding(
+	{ backend, options }: Pick<Context, "backend" | "options">,
 	{ groupId, destinationId }: PersonTeamApprovalRequest,
 	identityId: string,
-) {
+): Promise<TeamRosterEdit | TeamRosterRefusal | PersonTeamApprovalRefusal> {
 	const target = { groupId, teamId: destinationId };
 	const stored = await readTeamRoster(backend, target, options);
 	if (stored.kind === "refused") return stored;
@@ -188,11 +198,20 @@ async function rosterWith(
 	if (!contents) return refuse("team_not_found");
 	const memberIdentityIds = [...new Set([...contents.memberIdentityIds, identityId])];
 	const edit = { ...target, revision, contents: { ...contents, memberIdentityIds } };
-	return planTeamRoster(backend, edit, options);
+	return edit;
+}
+
+async function rosterWith(
+	context: Context,
+	request: PersonTeamApprovalRequest,
+	identityId: string,
+) {
+	const edit = await rosterAdding(context, request, identityId);
+	return "kind" in edit ? edit : planTeamRoster(context.backend, edit, context.options);
 }
 
 /** Why the roster write can't stand for an approval of this person, if it can't. */
-function effectRefusal({ plan, enrollments }: PinnedTeamRosterPlan, identityId: string) {
+export function effectRefusal({ plan, enrollments }: PinnedTeamRosterPlan, identityId: string) {
 	const own = new Set(
 		enrollments.filter((row) => row.identityId === identityId).map((row) => row.deviceId),
 	);
@@ -214,6 +233,19 @@ async function approvalDigest(claim: PersonApprovalClaim, plan: TeamRosterPlan) 
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** The Project records that name each Space of the plan. */
+export const filedProjectsOf = (
+	backend: Pick<Backend, "readBatch">,
+	groupId: string,
+	{ spaces }: TeamRosterPlan,
+): Promise<SpaceFiledProjects[]> =>
+	Promise.all(
+		spaces.map(async ({ scopeId }) => ({
+			scopeId,
+			projects: await readFiledProjects(backend, { groupId, scopeId }),
+		})),
+	);
+
 /** Everything a preview shows and a write needs, or why this invitation can't be approved. */
 async function planApproval(context: Context, request: PersonTeamApprovalRequest) {
 	if (request.destinationKind !== "team") return refuse("space_approval_unsupported");
@@ -222,12 +254,7 @@ async function planApproval(context: Context, request: PersonTeamApprovalRequest
 	const { claim, device } = evidence;
 	const identityId = claim.claim_identity_id;
 	if (identityId === null) return refuse("account_not_linked");
-	// The history condition names tables, so it can't even be prepared without them.
-	const installed = await context.backend.first<{ present: number }>({
-		sql: `SELECT ${teamMembershipHistoryInstalled(context.options.checkTemp === true)} AS present`,
-		values: [],
-	});
-	if (installed?.present !== 1) return refuse("membership_history_untrusted");
+	if (!(await historyInstalled(context))) return refuse("membership_history_untrusted");
 	const bound = await boundValues(context, claim, request);
 	if (!bound) return refuse("device_not_eligible");
 	const failed = await failedCondition(context, authorizationFor(context, bound));
@@ -328,12 +355,7 @@ export function personTeamApprovalOperations(
 			const approval = await planApproval(context, request);
 			if (approval.kind === "refused") return approval;
 			const { digest, device, identityId, planned } = approval;
-			const reviewedProjects = await Promise.all(
-				planned.plan.spaces.map(async ({ scopeId }) => ({
-					scopeId,
-					projects: await readFiledProjects(atomic, { groupId: request.groupId, scopeId }),
-				})),
-			);
+			const reviewedProjects = await filedProjectsOf(atomic, request.groupId, planned.plan);
 			const { plan } = planned;
 			return { kind: "preview", digest, device, identityId, plan, reviewedProjects };
 		},
