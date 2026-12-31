@@ -1,0 +1,270 @@
+/**
+ * Plans what an admin's approval would give a person whose account was never connected and who
+ * claimed a Team invitation. It writes nothing and gives no access. The Identity and the device's
+ * enrollment exist only in this plan: nothing that a caller sends names them. A write has to run
+ * the guards in its own batch. Nothing routes here yet, and the caller authenticates the admin.
+ */
+import type { AudienceEnrollment } from "./coordinator-audience-derivation.js";
+import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
+import { requireReadBatch } from "./coordinator-auth-read-set.js";
+import { filedProjectsGuard, type SpaceFiledProjects } from "./coordinator-filed-projects.js";
+import {
+	checkFirstTimeInvitation,
+	readRecordedKeyIds,
+} from "./coordinator-first-time-invitation-checks.js";
+import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import {
+	type PersonApprovalClaim,
+	readPersonApprovalEvidence,
+} from "./coordinator-person-invitation-approval.js";
+import type { PersonInvitationDevice } from "./coordinator-person-invitation-device.js";
+import {
+	ACCESS_REMOVED_MESSAGE,
+	REMOVAL_KEY_UNVERIFIED_MESSAGE,
+} from "./coordinator-person-invitation-removal-checks.js";
+import {
+	boundValues,
+	effectRefusal,
+	filedProjectsOf,
+	historyInstalled,
+	type PersonTeamApprovalRequest,
+	rosterAdding,
+} from "./coordinator-person-invitation-team-approval.js";
+import type { AudienceReading } from "./coordinator-space-audience-read.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
+import {
+	type ProspectiveProjection,
+	planInvitedTeamRoster,
+	type TeamRosterPlan,
+} from "./coordinator-team-roster-plan.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+const PREVIOUSLY_REMOVED =
+	"This device was removed before. Review the existing person's access. This invitation doesn't readmit anyone.";
+
+/** Guidance for the admin. A recipient only learns that an admin has to help. */
+const MESSAGES: Record<string, string> = {
+	space_approval_unsupported: "Space invitations can't be approved yet.",
+	account_already_linked:
+		"This account is already connected to a person. Add that person to the Team instead.",
+	account_previously_linked:
+		"This account was connected before. Resolve the existing account, or add the known person to the Team.",
+	account_belongs_to_removed_person:
+		"This account belongs to someone who was removed. Review that person's access. This invitation doesn't readmit them.",
+	device_previously_removed: PREVIOUSLY_REMOVED,
+	device_previously_recorded:
+		"This device or its key is already on record. Review who it belongs to before adding them.",
+	device_history_unverified:
+		"Approval is unavailable because the coordinator can't verify the keys on old device records. Contact the coordinator operator.",
+	space_access_not_restored:
+		"This device lost access to a Space before. Review the existing person's access instead of this invitation.",
+	access_removed_after_invitation: ACCESS_REMOVED_MESSAGE,
+	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
+};
+
+/** For the admin only. It names no Space, person or account. */
+export interface FirstTimeTeamRefusal {
+	readonly kind: "refused";
+	readonly reason: string;
+	readonly message?: string;
+}
+
+export interface FirstTimeTeamPlan {
+	readonly kind: "planned";
+	readonly destinationKind: "team";
+	/** The Identity that completion gives this person. The same claim always gets the same one. */
+	readonly identityId: string;
+	/** Names the claim, this Identity, every effect and everything that they came from. */
+	readonly digest: string;
+	readonly device: PersonInvitationDevice;
+	readonly plan: TeamRosterPlan;
+	readonly reviewedProjects: readonly SpaceFiledProjects[];
+	/** Abort a write batch unless the conditions and the unprojected storage still hold. */
+	readonly guards: readonly AuthLinkStatement[];
+}
+
+interface Context {
+	readonly backend: Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
+	readonly invitations: PersonInvitationOperations;
+	readonly options: StorageLayoutOptions;
+}
+
+const refuse = (reason: string): FirstTimeTeamRefusal => ({
+	kind: "refused",
+	reason,
+	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
+});
+
+async function sha256(parts: unknown) {
+	const bytes = new TextEncoder().encode(JSON.stringify(parts));
+	const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function prospectiveIdentity(claim: PersonApprovalClaim) {
+	const hash = await sha256([
+		"first-time-invitation-identity-v1",
+		claim.invitation_id,
+		claim.claimed_at,
+		claim.claim_issuer,
+		claim.claim_subject,
+		claim.claim_device_id,
+		claim.claim_public_key,
+	]);
+	return `identity-invited-${hash.slice(0, 32)}`;
+}
+
+interface ProspectiveOwner {
+	readonly claim: PersonApprovalClaim;
+	readonly identityId: string;
+	readonly keyId: string;
+}
+
+/** The claimed device as completion would enroll it, or take over its unowned enrollment. */
+function enrolledAs(
+	{ claim, identityId, keyId }: ProspectiveOwner,
+	{ coordinatorId, evidence }: AudienceReading,
+): AudienceEnrollment {
+	const stored = evidence.enrollments.find((row) => row.deviceId === claim.claim_device_id);
+	return {
+		deviceId: claim.claim_device_id,
+		publicKey: claim.claim_public_key,
+		keyFingerprint: stored?.keyFingerprint ?? fingerprintPublicKey(claim.claim_public_key),
+		keyRefused: stored?.keyRefused ?? 0,
+		enabled: 1,
+		keyId,
+		identityId,
+		ownerIdentityId: identityId,
+		ownerCoordinatorId: coordinatorId,
+		ownerKeyId: keyId,
+		ownershipBindingId: `prospective:${identityId}`,
+	};
+}
+
+/** Adds the prospective person and device to what every derivation reads. Guards stay as read. */
+function project<Reading extends AudienceReading>(
+	owner: ProspectiveOwner,
+	reading: Reading,
+): Reading {
+	const row = enrolledAs(owner, reading);
+	const others = reading.evidence.enrollments.filter((found) => found.deviceId !== row.deviceId);
+	const added = {
+		enrollments: [...others, row],
+		ledgerIdentityIds: [...reading.evidence.ledgerIdentityIds, owner.identityId],
+	};
+	return {
+		...reading,
+		evidence: { ...reading.evidence, ...added },
+		space: (header) => {
+			const found = reading.space(header);
+			return found && { ...found, snapshot: { ...found.snapshot, ...added } };
+		},
+	};
+}
+
+/**
+ * The stored state of each affected Space that the roster plan's own digest leaves out: its
+ * audience, memberships, denials and the other Teams that it names.
+ */
+function spaceFacts(reading: AudienceReading, { spaces }: TeamRosterPlan) {
+	return spaces.map(({ scopeId }) => {
+		const header = reading.headers.find((found) => found.scopeId === scopeId);
+		const found = header && reading.space(header);
+		if (!found) throw new Error("first_time_invitation_unavailable");
+		const { revision, entries, deniedDeviceIds, snapshot } = found;
+		const named = new Set(
+			entries.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
+		);
+		const teams = snapshot.teams.filter(({ teamId }) => named.has(teamId));
+		return [scopeId, revision, entries, deniedDeviceIds, snapshot.members, teams];
+	});
+}
+
+/** The claim as stored, with the conditions that must hold for it and its prospective Identity. */
+async function checkedClaim(context: Context, request: PersonTeamApprovalRequest) {
+	const evidence = await readPersonApprovalEvidence(context.invitations, request);
+	if (!evidence) return refuse("claim_not_approvable");
+	if (!(await historyInstalled(context))) return refuse("membership_history_untrusted");
+	const { claim, device } = evidence;
+	const bound = await boundValues(context, claim, request);
+	if (!bound) return refuse("device_not_eligible");
+	const recorded = await readRecordedKeyIds(context.backend);
+	if (recorded === null) return refuse("device_history_unverified");
+	const identityId = await prospectiveIdentity(claim);
+	const now = new Date(context.invitations.storage().clock()).toISOString();
+	const values = { ...bound, now, prospective_identity_id: identityId };
+	const checked = await checkFirstTimeInvitation(
+		context.backend,
+		{
+			claim: values,
+			prospective: { ...values, claim_identity_id: identityId },
+			history: { ...values, removal_key_ids: recorded },
+		},
+		context.options.checkTemp === true,
+	);
+	if (checked.reason) return refuse(checked.reason);
+	const owner = { claim, identityId, keyId: bound.key_id };
+	return { kind: "checked" as const, owner, device, guards: checked.guards };
+}
+
+async function planTeamInvitation(
+	context: Context,
+	request: PersonTeamApprovalRequest,
+): Promise<FirstTimeTeamPlan | FirstTimeTeamRefusal> {
+	const checked = await checkedClaim(context, request);
+	if (checked.kind === "refused") return checked;
+	const { owner, device } = checked;
+	const { identityId, claim } = owner;
+	let seen: AudienceReading | undefined;
+	const projection: ProspectiveProjection = (reading) => {
+		const projected = project(owner, reading);
+		seen = projected;
+		return projected;
+	};
+	const edit = await rosterAdding(context, request, identityId);
+	if ("kind" in edit) return refuse(edit.reason);
+	const options = { options: context.options, project: projection };
+	const planned = await planInvitedTeamRoster(context.backend, edit, options);
+	if ("kind" in planned) return refuse(planned.reason);
+	const effect = effectRefusal(planned, identityId);
+	if (effect) return refuse(effect);
+	if (!seen) throw new Error("first_time_invitation_unavailable");
+	const { groupId } = request;
+	const { plan } = planned;
+	const reviewedProjects = await filedProjectsOf(context.backend, groupId, plan);
+	const facts = spaceFacts(seen, plan);
+	const parts = ["first-time-team-invitation-v1", plan.digest, identityId, claim, facts];
+	return {
+		kind: "planned",
+		destinationKind: "team",
+		identityId,
+		digest: await sha256([...parts, reviewedProjects]),
+		device,
+		plan,
+		reviewedProjects,
+		guards: [
+			...checked.guards,
+			...planned.guards,
+			...reviewedProjects.map(({ scopeId, projects }) =>
+				filedProjectsGuard({ groupId, scopeId }, projects),
+			),
+		],
+	};
+}
+
+/** Writes nothing. */
+export function firstTimeInvitationPlanner(
+	backend: AuthLinkBackend,
+	invitations: PersonInvitationOperations,
+	options: StorageLayoutOptions = {},
+) {
+	const atomic = { ...backend, readBatch: requireReadBatch(backend).readBatch };
+	const context = { backend: atomic, invitations, options };
+	return {
+		plan: async (request: PersonTeamApprovalRequest) => {
+			// A Space destination gets its own planner.
+			if (request.destinationKind !== "team") return refuse("space_approval_unsupported");
+			return planTeamInvitation(context, request);
+		},
+	};
+}
