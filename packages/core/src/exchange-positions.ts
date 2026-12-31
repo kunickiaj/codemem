@@ -132,6 +132,29 @@ export function readPositionForPeer(
 	return saved ?? { position: null, lookAhead: null, attempt: 1 };
 }
 
+/**
+ * Where an earlier release stopped in a stream that has no position yet, for the peer to build its
+ * first page from. It only reads.
+ */
+export function readOlderPositionForPeer(
+	db: Database,
+	of: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
+): string | null {
+	const cursor = db
+		.prepare(`SELECT last_applied_cursor FROM replication_cursors_v2 AS older
+			WHERE older.peer_device_id = @peerDeviceId AND 'space:' || older.scope_id = @stream
+				AND ${EXCHANGE_POSITIONS_COUNT_SQL}
+				AND CASE WHEN EXISTS (SELECT 1 FROM exchange_positions
+						WHERE peer_device_id = @peerDeviceId AND stream = @stream)
+					THEN EXISTS (SELECT 1 FROM exchange_positions
+						WHERE peer_device_id = @peerDeviceId AND stream = @stream AND position IS NULL
+							AND pairing_instance_id = @pairingInstanceId AND continues_older = 1)
+					ELSE EXISTS (SELECT 1 FROM exchange_log WHERE older_positions_count = 1) END`)
+		.pluck()
+		.get(of) as string | null | undefined;
+	return cursor ?? null;
+}
+
 /** The attempt number of every Space of the peer's that this device has read. */
 export function readSpaceAttempts(
 	db: Database,

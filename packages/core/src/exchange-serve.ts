@@ -9,7 +9,6 @@ import {
 	type SpacePageContent,
 	type SpaceReadFrom,
 } from "./exchange-page.js";
-import { readPositionForPeer, spaceStream } from "./exchange-positions.js";
 import {
 	type CallerNoticePage,
 	exchangeNotices,
@@ -17,6 +16,12 @@ import {
 	recheckOwnList,
 	SERVED_NOTICE_LIMIT,
 } from "./exchange-serve-notices.js";
+import {
+	placeForWriter,
+	readWrittenPage,
+	writeSpacePage,
+	writesContent,
+} from "./exchange-serve-write.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
@@ -69,6 +74,8 @@ export interface ExchangeAnswer extends ExchangeReply {
 	release?: () => void;
 	/** Memories that the request removed here. Their vectors have to go too. */
 	deletedMemoryIds?: number[];
+	/** Memories that the request stored here. They need vectors. */
+	upsertMemoryIds?: number[];
 }
 
 export interface ExchangeServerOptions {
@@ -154,9 +161,7 @@ function spaceList(value: unknown): string[] | null {
 function authorizedSpace(server: Server, { peer, pairingInstanceId }: Asked, space: string) {
 	const answer = server.access(space, peer);
 	if (answer === "no") return { space, answer };
-	const of = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: spaceStream(space) };
-	const { position, attempt } = readPositionForPeer(server.db, of);
-	return { space, answer, position, attempt };
+	return { space, answer, ...placeForWriter(server.db, peer.deviceId, pairingInstanceId, space) };
 }
 
 /** It only reads, so a peer can't make this device work by asking again. */
@@ -326,6 +331,50 @@ function read(server: Server, asked: Asked): ExchangeAnswer {
 	};
 }
 
+/** A page of the caller's log. It is applied as a page that this device asked for. */
+async function write(server: Server, asked: Asked): Promise<ExchangeAnswer> {
+	const { peer, pairingInstanceId } = asked;
+	const body = parseBody(asked.body);
+	const request = readRequest(body);
+	const page = body && readWrittenPage(body);
+	const logId = body?.log_id;
+	if (!request?.from || !page || !isText(logId, ID_LENGTH)) return invalid();
+	const { space, attempt, readerPairing: writerPairing, from } = request;
+	const echo = { space };
+	const no = () => ok({ answer: "no", ...echo });
+	const pinned = () => pinnedPairing(server.db, peer) === pairingInstanceId;
+	// Content waits in a Space that only takes removals, as it does in a page read from there.
+	const hasContent = writesContent(page.ops);
+	const admits = () => {
+		const access = server.access(space, peer);
+		return access === "ready" || (access === "removals_only" && !hasContent);
+	};
+	if (server.access(space, peer) === "no") return no();
+	if (!admits()) return ok({ answer: "removals_only", ...echo });
+	const written = { space, attempt, writerPairing, logId, from, ...page };
+	const { answer, upsertMemoryIds, deletedMemoryIds } = await writeSpacePage(
+		server,
+		asked,
+		written,
+		() => pinned() && admits(),
+	);
+	if (answer === "invalid") return invalid();
+	const refused = () => {
+		if (!pinned()) return unauthorized();
+		return server.access(space, peer) === "no" ? no() : null;
+	};
+	// An answer that says no says nothing more, as for a page that is asked for.
+	const reply =
+		answer === "no"
+			? no()
+			: ok({
+					answer,
+					...echo,
+					...placeForWriter(server.db, peer.deviceId, pairingInstanceId, space),
+				});
+	return { ...reply, upsertMemoryIds, deletedMemoryIds, recheck: refused };
+}
+
 const isAttempt = (value: unknown): value is number =>
 	Number.isSafeInteger(value) && (value as number) >= 0;
 
@@ -376,19 +425,22 @@ function notices(server: Server, asked: Asked): ExchangeAnswer {
 	};
 }
 
-const HANDLERS: Record<string, (server: Server, asked: Asked) => ExchangeAnswer> = {
+type Handler = (server: Server, asked: Asked) => ExchangeAnswer | Promise<ExchangeAnswer>;
+
+const HANDLERS: Record<string, Handler> = {
 	authorize,
 	read,
+	write,
 	notices,
 };
 
 /** What the handler of this kind answers, or why there is none. */
-function answerOf(server: Server, asked: Asked, kind: string): ExchangeAnswer {
+async function answerOf(server: Server, asked: Asked, kind: string): Promise<ExchangeAnswer> {
 	if (asked.body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
 	const handler = Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
 	if (!handler) return ok({ answer: "unsupported" });
 	try {
-		return handler(server, asked);
+		return await handler(server, asked);
 	} catch (error) {
 		if (!(error instanceof SyncEntryTooLargeError)) throw error;
 		return { status: 409, body: error.toResponseBody() };
@@ -398,7 +450,7 @@ function answerOf(server: Server, asked: Asked, kind: string): ExchangeAnswer {
 export type ExchangeServer = ReturnType<typeof createExchangeServer>;
 
 /**
- * Answers one request at a time. Make one per store and keep it, because the limits live in it.
+ * Answers requests. Make one per store and keep it, because the limits live in it.
  * Whoever calls it turns an unexpected error into a refusal.
  */
 export function createExchangeServer(options: ExchangeServerOptions) {
@@ -407,7 +459,7 @@ export function createExchangeServer(options: ExchangeServerOptions) {
 	// Both write once per store. No request has to write for them.
 	startExchange(server.db);
 	readExchangeLog(server.db);
-	return (peer: ExchangePeer, kind: string, body: Uint8Array): ExchangeAnswer => {
+	return async (peer: ExchangePeer, kind: string, body: Uint8Array): Promise<ExchangeAnswer> => {
 		const pairingInstanceId = pinnedPairing(server.db, peer);
 		if (!pairingInstanceId) return unauthorized();
 		// Every request counts. For `later` nothing more is read or changed, and the caller asks again
@@ -415,7 +467,7 @@ export function createExchangeServer(options: ExchangeServerOptions) {
 		const release = take(peer.deviceId);
 		if (!release) return ok({ answer: "later" });
 		try {
-			return { ...answerOf(server, { peer, pairingInstanceId, body }, kind), release };
+			return { ...(await answerOf(server, { peer, pairingInstanceId, body }, kind)), release };
 		} catch (error) {
 			release();
 			throw error;

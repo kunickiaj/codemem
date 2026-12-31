@@ -1,0 +1,213 @@
+import type { Database } from "./db.js";
+import { readDeviceAnswers } from "./device-answers.js";
+import { applySpacePage, goBackIfDue, newApplyPace } from "./exchange-apply.js";
+import { carriesContent, exchangeFilterHash, type PagePosition } from "./exchange-page.js";
+import {
+	ExchangePositionRefusedError,
+	type ExchangeReading,
+	openExchangeStream,
+	readOlderPositionForPeer,
+	readPositionForPeer,
+	spaceStream,
+} from "./exchange-positions.js";
+import type { SecretScanner } from "./secret-scanner.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import { extractReplicationOps } from "./sync-replication.js";
+import { TransferPausedError } from "./transfer-paused.js";
+import type { ReplicationOp } from "./types.js";
+
+/*
+ * The `write` request: the caller sends a page of its own log, and this device applies it as it
+ * applies a page that it asked for. The answer says where the caller goes on. Nothing outside tests
+ * calls this yet.
+ */
+
+/** A page that the caller built, and the place of this device's that it built it from. */
+export interface WriteRequest {
+	space: string;
+	attempt: number;
+	/** The caller's pairing with this device. */
+	writerPairing: string;
+	logId: string;
+	from: { kind: "position" | "look_ahead" | "older"; value: string };
+	ops: ReplicationOp[];
+	positions: PagePosition[];
+	/** Whether the caller's log goes on after the page. */
+	more: boolean;
+}
+
+interface WriteServer {
+	db: Database;
+	localDeviceId: string;
+	keysDir?: string;
+	scanner?: SecretScanner;
+	now?: () => number;
+}
+
+interface WriteAsked {
+	peer: { deviceId: string; publicKey: string };
+	/** This device's pairing with the peer. */
+	pairingInstanceId: string;
+}
+
+/** Where the writer goes on. A field that doesn't apply is left out. */
+export interface PlaceForWriter {
+	attempt: number;
+	position: string | null;
+	look_ahead?: string;
+	older_cursor?: string;
+}
+
+export function placeForWriter(
+	db: Database,
+	peerDeviceId: string,
+	pairingInstanceId: string,
+	space: string,
+): PlaceForWriter {
+	const of = { peerDeviceId, pairingInstanceId, stream: spaceStream(space) };
+	const { attempt, position, lookAhead } = readPositionForPeer(db, of);
+	const older = position === null ? readOlderPositionForPeer(db, of) : null;
+	const place: PlaceForWriter = { attempt, position };
+	if (lookAhead !== null) place.look_ahead = lookAhead;
+	if (older !== null) place.older_cursor = older;
+	return place;
+}
+
+export interface WriteResult {
+	/**
+	 * `stale`: the page wasn't built from where this device is. `no`: it doesn't take the page any
+	 * more. `full`: it can't note another waiting change. `later`: nothing can be stored now.
+	 */
+	answer: "stored" | "stale" | "full" | "later" | "no" | "invalid";
+	upsertMemoryIds: number[];
+	deletedMemoryIds: number[];
+}
+
+const nothingStored = (answer: WriteResult["answer"]): WriteResult => ({
+	answer,
+	upsertMemoryIds: [],
+	deletedMemoryIds: [],
+});
+
+/** The stream that the page is applied to, or null when it wasn't built from where this one is. */
+function openForPage(
+	{ db }: WriteServer,
+	{ peer, pairingInstanceId }: WriteAsked,
+	request: WriteRequest,
+): ExchangeReading | null {
+	const stream = {
+		peerDeviceId: peer.deviceId,
+		pairingInstanceId,
+		stream: spaceStream(request.space),
+	};
+	const deviceAnswers = readDeviceAnswers(db);
+	// A late page changes nothing. Opening the stream for one with another log would start it over.
+	if (request.attempt !== readPositionForPeer(db, stream).attempt) return null;
+	const opened = openExchangeStream(db, stream, {
+		writerLogId: request.logId,
+		acceptFilterHash: exchangeFilterHash(db, peer.deviceId),
+	});
+	const saved = {
+		position: opened.position,
+		look_ahead: opened.lookAhead,
+		older: opened.olderCursor,
+	};
+	// A page that was built from anywhere else could pass over a change.
+	if (opened.attempt !== request.attempt || saved[request.from.kind] !== request.from.value)
+		return null;
+	const { attempt, savedPages } = opened;
+	return { ...stream, deviceAnswers, attempt, savedPages };
+}
+
+/** As for a push: the sender is the peer that the channel admitted, under the key pinned here. */
+function applyOptions({ keysDir }: WriteServer, { peer, pairingInstanceId }: WriteAsked) {
+	const fingerprint = fingerprintPublicKey(peer.publicKey.trim());
+	return {
+		keysDir,
+		peerDeviceId: peer.deviceId,
+		activityPeerDeviceId: peer.deviceId,
+		activitySource: "inbound" as const,
+		activityOptions: { preserveError: true },
+		inboundScopeValidation: { peerDeviceId: peer.deviceId, pinnedFingerprint: fingerprint },
+		admittedPairing: pairingInstanceId,
+		admittedFingerprint: fingerprint,
+	};
+}
+
+const ANSWERS = {
+	stored: "stored",
+	refused: "no",
+	list_full: "full",
+	device_failed: "later",
+} as const;
+
+async function applyWritten(
+	server: WriteServer,
+	asked: WriteAsked,
+	{
+		request,
+		reading,
+		admit,
+	}: { request: WriteRequest; reading: ExchangeReading; admit: () => boolean },
+): Promise<WriteResult> {
+	const { db, localDeviceId, scanner, now } = server;
+	const { ops, positions, more } = request;
+	const applied = await applySpacePage(db, {
+		reading,
+		page: { ops, positions },
+		localDeviceId,
+		options: applyOptions(server, asked),
+		scanner,
+		pace: newApplyPace(),
+		now,
+		admit,
+	});
+	const { stopped, upsertMemoryIds, deletedMemoryIds } = applied;
+	// Reading ahead has reached the end of what the caller has, or can't note another removal.
+	if (stopped === "list_full" || (!stopped && !more)) goBackIfDue(db, reading);
+	return { answer: ANSWERS[stopped ?? "stored"], upsertMemoryIds, deletedMemoryIds };
+}
+
+/**
+ * Applies the caller's page. `admit` says whether this device may still take it, and is asked again
+ * in every transaction that stores a part of it.
+ */
+export async function writeSpacePage(
+	server: WriteServer,
+	asked: WriteAsked,
+	request: WriteRequest,
+	admit: () => boolean,
+): Promise<WriteResult> {
+	try {
+		const reading = openForPage(server, asked, request);
+		if (!reading) return nothingStored("stale");
+		return await applyWritten(server, asked, { request, reading, admit });
+	} catch (error) {
+		if (error instanceof ExchangePositionRefusedError || error instanceof TransferPausedError)
+			return nothingStored("later");
+		if (error instanceof Error && error.message === "exchange_space_page_invalid")
+			return nothingStored("invalid");
+		throw error;
+	}
+}
+
+const isPosition = (value: unknown): value is PagePosition =>
+	!!value &&
+	typeof value === "object" &&
+	typeof (value as PagePosition).after === "number" &&
+	typeof (value as PagePosition).value === "string" &&
+	((value as PagePosition).kind === "position" || (value as PagePosition).kind === "look_ahead");
+
+/** The page of a request, or null when it isn't one. */
+export function readWrittenPage(
+	body: Record<string, unknown>,
+): Pick<WriteRequest, "ops" | "positions" | "more"> | null {
+	const { ops, positions, more } = body;
+	if (!Array.isArray(ops) || !Array.isArray(positions) || typeof more !== "boolean") return null;
+	const changes = extractReplicationOps({ ops });
+	if (changes.length !== ops.length || !positions.every(isPosition)) return null;
+	return { ops: changes, positions, more };
+}
+
+/** Whether any change of the page would store text, which a Space that waits doesn't take. */
+export const writesContent = (ops: readonly ReplicationOp[]): boolean => ops.some(carriesContent);

@@ -129,7 +129,7 @@ interface Page {
 }
 
 /** One `read` from a place, as the peer asks for it. */
-function read(from: Record<string, unknown>) {
+async function read(from: Record<string, unknown>) {
 	const server = createExchangeServer({
 		db,
 		localDeviceId: LOCAL,
@@ -138,7 +138,7 @@ function read(from: Record<string, unknown>) {
 		now: () => 0,
 	});
 	const body = { space: SPACE, attempt: 1, pairing_instance_id: "reader-pairing", ...from };
-	const answer = server(peer, "read", new TextEncoder().encode(JSON.stringify(body)));
+	const answer = await server(peer, "read", new TextEncoder().encode(JSON.stringify(body)));
 	const page = answer.body as unknown as Page;
 	return {
 		titles: page.ops.map((op) => op.entity_id.replace("key:", "")),
@@ -174,8 +174,8 @@ describe("a Project that the records put elsewhere", () => {
 		const before = db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id);
 		await records(OTHER);
 
-		const passed = read(from);
-		read(from);
+		const passed = await read(from);
+		await read(from);
 
 		expect(passed.titles).toEqual([]);
 		expect(listed()).toEqual([{ scope_id: SPACE, project: "garden", written_through: 0 }]);
@@ -183,10 +183,10 @@ describe("a Project that the records put elsewhere", () => {
 		expect(still()).toEqual({ written: 0, more: false });
 
 		await records(SPACE);
-		expect(read(passed.next).titles).toEqual([]);
+		expect((await read(passed.next)).titles).toEqual([]);
 		expect(still()).toEqual({ written: 3, more: false });
 
-		const delivered = read(passed.next);
+		const delivered = await read(passed.next);
 		expect(delivered.titles).toEqual(["first", "kept", "also kept"]);
 		expect(delivered.ops[1]).toMatchObject({ clock_rev: 1, clock_device_id: LOCAL });
 		expect(db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id)).toEqual(before);
@@ -200,7 +200,7 @@ describe("a Project that the records put elsewhere", () => {
 		memory("of another Project", { project: "meadow" });
 		const forgotten = memory("forgotten");
 		await records(OTHER);
-		read(from);
+		await read(from);
 		db.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE id = ?").run(
 			STAMP,
 			forgotten,
@@ -220,7 +220,7 @@ describe("a Project that the records put elsewhere", () => {
 		const from = fromStart();
 		for (const title of ["one", "two"]) memory(title);
 		await records(OTHER);
-		const passed = read(from);
+		const passed = await read(from);
 		await records(SPACE);
 
 		expect(slowly()).toEqual({ written: 1, more: true });
@@ -229,7 +229,7 @@ describe("a Project that the records put elsewhere", () => {
 		expect(slowly()).toEqual({ written: 1, more: true });
 		expect(slowly()).toEqual({ written: 0, more: false });
 
-		expect(read(passed.next).titles).toEqual(["first", "one", "two"]);
+		expect((await read(passed.next)).titles).toEqual(["first", "one", "two"]);
 		expect(listed()).toEqual([]);
 	});
 
@@ -237,12 +237,12 @@ describe("a Project that the records put elsewhere", () => {
 		const from = fromStart();
 		memory("one");
 		await records(OTHER);
-		read(from);
+		await read(from);
 		await records(SPACE);
 		slowly();
 		await records(OTHER);
 
-		read(from);
+		await read(from);
 
 		expect(listed()).toMatchObject([{ written_through: 0 }]);
 	});
@@ -251,7 +251,7 @@ describe("a Project that the records put elsewhere", () => {
 		const from = fromStart();
 		memory("one");
 		await records(OTHER);
-		read(from);
+		await read(from);
 		await records(SPACE);
 		await refreshProjectSpaceCache(
 			db,
@@ -269,7 +269,7 @@ describe("a Project that the records put elsewhere", () => {
 		const from = fromStart();
 		memory("one");
 		await records(OTHER);
-		read(from);
+		await read(from);
 		pruneReplicationOps(db, 0, 1);
 		await records(SPACE);
 
@@ -300,7 +300,7 @@ describe("a Project that the records put elsewhere", () => {
 		db.exec(`CREATE TRIGGER no_list BEFORE INSERT ON passed_projects
 			BEGIN SELECT RAISE(ABORT, 'list refused'); END`);
 
-		expect(() => read(from)).toThrow("list refused");
+		await expect(read(from)).rejects.toThrow("list refused");
 	});
 });
 
@@ -309,7 +309,7 @@ describe("what is not listed", () => {
 		const from = fromStart();
 		memory("new project", { project: "meadow" });
 
-		expect(read(from).titles).toEqual([]);
+		expect((await read(from)).titles).toEqual([]);
 		expect(listed()).toEqual([]);
 	});
 
@@ -323,7 +323,7 @@ describe("what is not listed", () => {
 				throw new Error("coordinator unreachable");
 			},
 		);
-		read(from);
+		await read(from);
 
 		expect(listed()).toEqual([]);
 	});

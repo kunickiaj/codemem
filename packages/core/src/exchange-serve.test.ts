@@ -234,39 +234,39 @@ function placeOf(value: string | undefined, purpose: "position" | "look_ahead" =
 const changes = () => db.prepare("SELECT total_changes()").pluck().get();
 
 describe("who is answered", () => {
-	it("refuses a device without a pairing or with another key", () => {
+	it("refuses a device without a pairing or with another key", async () => {
 		const server = serve();
 		const body = encode({ spaces: [SPACE] });
 		for (const unknown of [
 			{ deviceId: "dev-other", publicKey: CANONICAL_PUBLIC_KEY },
 			{ deviceId: PEER, publicKey: "ssh-ed25519 another" },
 		])
-			expect(server(unknown, "authorize", body)).toEqual({
+			expect(await server(unknown, "authorize", body)).toEqual({
 				status: 401,
 				body: { error: "unauthorized" },
 			});
 	});
 
-	it("answers `unsupported` for a kind of request that it doesn't know", () => {
-		for (const kind of ["snapshot", "write", "constructor"])
-			expect(serve()(peer, kind, encode({}))).toMatchObject({
+	it("answers `unsupported` for a kind of request that it doesn't know", async () => {
+		for (const kind of ["snapshot", "compare", "constructor"])
+			expect(await serve()(peer, kind, encode({}))).toMatchObject({
 				status: 200,
 				body: { answer: "unsupported" },
 			});
 	});
 
-	it("answers `no` with the same bytes, whatever the reason", () => {
+	it("answers `no` with the same bytes, whatever the reason", async () => {
 		const answers: string[] = [];
-		const ask = (extra: Record<string, unknown> = {}) =>
-			answers.push(JSON.stringify(read({ space: "space-c", ...extra }).body));
-		ask();
-		ask({ position: "not a position" });
+		const ask = async (extra: Record<string, unknown> = {}) =>
+			answers.push(JSON.stringify((await read({ space: "space-c", ...extra })).body));
+		await ask();
+		await ask({ position: "not a position" });
 		addSpace("space-c", [LOCAL]);
-		ask();
+		await ask();
 		db.prepare("UPDATE replication_scopes SET status = 'archived' WHERE scope_id = ?").run(
 			"space-c",
 		);
-		ask();
+		await ask();
 		expect(new Set(answers)).toEqual(
 			new Set([JSON.stringify({ answer: "no", space: "space-c", attempt: 3 })]),
 		);
@@ -274,13 +274,13 @@ describe("who is answered", () => {
 });
 
 describe("request size", () => {
-	it("refuses a request over 1 MiB before reading it", () => {
+	it("refuses a request over 1 MiB before reading it", async () => {
 		for (const kind of ["read", "authorize", "snapshot"])
-			expect(serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toMatchObject({
+			expect(await serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toMatchObject({
 				status: 413,
 				body: { error: "payload_too_large" },
 			});
-		expect(serve()(peer, "read", new Uint8Array(1024 * 1024)).status).toBe(400);
+		expect((await serve()(peer, "read", new Uint8Array(1024 * 1024))).status).toBe(400);
 	});
 });
 
@@ -289,43 +289,43 @@ describe("how much one peer can ask", () => {
 		server(peer, "authorize", encode({ spaces: [SPACE] }));
 	const later = { status: 200, body: { answer: "later" } };
 
-	it("says `later` while four answers wait to be sent, until their connections end", () => {
+	it("says `later` while four answers wait to be sent, until their connections end", async () => {
 		const server = serve();
-		const unsent = [1, 2, 3, 4].map(() => ask(server));
+		const unsent = await Promise.all([1, 2, 3, 4].map(() => ask(server)));
 		const before = changes();
-		expect(ask(server)).toEqual(later);
+		expect(await ask(server)).toEqual(later);
 		expect(changes()).toBe(before);
 		for (const answer of unsent) answer.release?.();
-		expect(ask(server).body).toHaveProperty("spaces");
+		expect((await ask(server)).body).toHaveProperty("spaces");
 	});
 
-	it("frees a slot when its request times out", () => {
+	it("frees a slot when its request times out", async () => {
 		let time = 0;
 		const server = serve({ now: () => time });
-		for (let i = 0; i < 4; i++) ask(server);
+		for (let i = 0; i < 4; i++) await ask(server);
 		time = 59_999;
-		expect(ask(server)).toEqual(later);
+		expect(await ask(server)).toEqual(later);
 		time = 60_000;
-		expect(ask(server).body).toHaveProperty("spaces");
+		expect((await ask(server)).body).toHaveProperty("spaces");
 	});
 
-	it("frees a slot when a request fails", () => {
+	it("frees a slot when a request fails", async () => {
 		const server = serve();
 		db.exec("ALTER TABLE exchange_positions RENAME TO gone");
-		for (let i = 0; i < 5; i++) expect(() => ask(server)).toThrow("exchange_positions");
+		for (let i = 0; i < 5; i++) await expect(ask(server)).rejects.toThrow("exchange_positions");
 	});
 
-	it("answers 120 requests a minute, of any kind and size", () => {
+	it("answers 120 requests a minute, of any kind and size", async () => {
 		const server = serve();
 		const oversized = new Uint8Array(1024 * 1024 + 1);
 		for (let i = 0; i < 40; i++) {
-			ask(server).release?.();
-			server(peer, "snapshot", encode({})).release?.();
-			server(peer, "read", oversized).release?.();
+			(await ask(server)).release?.();
+			(await server(peer, "snapshot", encode({}))).release?.();
+			(await server(peer, "read", oversized)).release?.();
 		}
-		expect(ask(server)).toEqual(later);
-		expect(server(peer, "snapshot", encode({}))).toEqual(later);
-		expect(server(peer, "read", oversized)).toEqual(later);
+		expect(await ask(server)).toEqual(later);
+		expect(await server(peer, "snapshot", encode({}))).toEqual(later);
+		expect(await server(peer, "read", oversized)).toEqual(later);
 	});
 });
 
@@ -333,13 +333,13 @@ describe("authorize", () => {
 	const authorize = (spaces: unknown, server = serve()) =>
 		server(peer, "authorize", encode({ spaces }));
 
-	it("answers each Space with this device's place in the peer's log, and writes nothing", () => {
+	it("answers each Space with this device's place in the peer's log, and writes nothing", async () => {
 		const server = serve();
 		const before = changes();
-		const answer = authorize([SPACE, CLOSED, "space-unknown"], server);
+		const answer = await authorize([SPACE, CLOSED, "space-unknown"], server);
 		expect(answer.body).toEqual({
 			log_id: expect.any(String),
-			supports: ["authorize", "read", "notices"],
+			supports: ["authorize", "read", "write", "notices"],
 			spaces: [
 				{ space: SPACE, answer: "ready", position: null, attempt: 1 },
 				{ space: CLOSED, answer: "no" },
@@ -351,29 +351,33 @@ describe("authorize", () => {
 	});
 
 	it("says `removals_only` while the content of the Space waits", async () => {
-		const spaceAnswer = () => (authorize([SPACE]).body.spaces as { answer: string }[])[0]?.answer;
+		const spaceAnswer = async () =>
+			((await authorize([SPACE])).body.spaces as { answer: string }[])[0]?.answer;
 		await loseCoordinator();
-		expect(spaceAnswer()).toBe("removals_only");
+		expect(await spaceAnswer()).toBe("removals_only");
 		await confirmRecords();
-		expect(spaceAnswer()).toBe("ready");
+		expect(await spaceAnswer()).toBe("ready");
 		useConfig({});
-		expect(spaceAnswer()).toBe("removals_only");
+		expect(await spaceAnswer()).toBe("removals_only");
 	});
 
-	it("refuses a list that is too long, names a Space twice or isn't a list", () => {
+	it("refuses a list that is too long, names a Space twice or isn't a list", async () => {
 		const many = Array.from({ length: 501 }, (_, i) => `space-${i}`);
 		for (const spaces of [many, [SPACE, SPACE], [""], [1], SPACE, undefined])
-			expect(authorize(spaces)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
-		expect(authorize(many.slice(1)).status).toBe(200);
-		expect(serve()(peer, "authorize", new TextEncoder().encode("{")).status).toBe(400);
-		expect(serve()(peer, "authorize", new Uint8Array(128 * 1024 + 1))).toMatchObject({
+			expect(await authorize(spaces)).toMatchObject({
+				status: 400,
+				body: { error: "invalid_request" },
+			});
+		expect((await authorize(many.slice(1))).status).toBe(200);
+		expect((await serve()(peer, "authorize", new TextEncoder().encode("{"))).status).toBe(400);
+		expect(await serve()(peer, "authorize", new Uint8Array(128 * 1024 + 1))).toMatchObject({
 			status: 413,
 			body: { error: "payload_too_large" },
 		});
 	});
 
-	it("answers anew when access changed before the answer went out", () => {
-		const answer = authorize([SPACE]);
+	it("answers anew when access changed before the answer went out", async () => {
+		const answer = await authorize([SPACE]);
 		db.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?").run(PEER);
 		expect(answer.recheck?.()?.body.spaces).toEqual([{ space: SPACE, answer: "no" }]);
 		db.prepare("DELETE FROM sync_peers").run();
@@ -382,10 +386,10 @@ describe("authorize", () => {
 });
 
 describe("read", () => {
-	it("seals a place after every ten changes and at the end, and goes on from each", () => {
+	it("seals a place after every ten changes and at the end, and goes on from each", async () => {
 		const from = fromStart();
 		memories(25);
-		const first = read(from);
+		const first = await read(from);
 		expect(first.body).toMatchObject({ answer: "page", space: SPACE, attempt: 3 });
 		expect(page(first)).toMatchObject({ more: false, held_back: false });
 		expect(page(first).ops).toHaveLength(25);
@@ -395,60 +399,60 @@ describe("read", () => {
 			[25, "position"],
 		]);
 
-		const middle = read({ position: page(first).positions[1]?.value });
+		const middle = await read({ position: page(first).positions[1]?.value });
 		expect(titles(middle)).toEqual(["m-020", "m-021", "m-022", "m-023", "m-024"]);
 
 		const before = changes();
-		const end = read({ position: last(first) });
+		const end = await read({ position: last(first) });
 		expect(page(end)).toMatchObject({ ops: [], more: false, positions: [{ after: 0 }] });
 		expect(changes()).toBe(before);
 	});
 
-	it("ends a page at 500 changes or 768 KB, and sends a larger change alone", () => {
+	it("ends a page at 500 changes or 768 KB, and sends a larger change alone", async () => {
 		const from = fromStart();
 		memory("big-1", "x".repeat(500 * 1024));
 		memory("big-2", "x".repeat(500 * 1024));
 		memory("larger", "x".repeat(1024 * 1024));
-		const first = read(from);
+		const first = await read(from);
 		expect(titles(first)).toEqual(["big-1"]);
-		const second = read({ position: last(first) });
+		const second = await read({ position: last(first) });
 		expect(titles(second)).toEqual(["big-2"]);
-		const third = read({ position: last(second) });
+		const third = await read({ position: last(second) });
 		expect(titles(third)).toEqual(["larger"]);
 		expect(page(third).more).toBe(false);
 
 		memories(501);
-		const long = read({ position: last(third) });
+		const long = await read({ position: last(third) });
 		expect(page(long).ops).toHaveLength(500);
 		expect(page(long).more).toBe(true);
 	});
 
-	it("names a change that no reply can carry, and stays in front of it", () => {
+	it("names a change that no reply can carry, and stays in front of it", async () => {
 		const from = fromStart();
 		memory("small");
 		memory("too-large", "x".repeat(17 * 1024 * 1024));
-		const first = read(from);
+		const first = await read(from);
 		expect(titles(first)).toEqual(["small"]);
 		expect(page(first).more).toBe(true);
-		const second = read({ position: last(first) });
+		const second = await read({ position: last(first) });
 		expect(second.status).toBe(409);
 		expect(second.body).toMatchObject({ error: "sync_entry_too_large" });
 	});
 
-	it("gets past log entries on every page, however long that takes", () => {
+	it("gets past log entries on every page, however long that takes", async () => {
 		const from = fromStart();
 		memories(150);
 		let time = 0;
 		const server = serve({ now: () => (time += 60_000) });
-		const first = read(from, server);
+		const first = await read(from, server);
 		expect(page(first).ops).toHaveLength(100);
 		expect(page(first).more).toBe(true);
-		const second = read({ position: last(first) }, server);
+		const second = await read({ position: last(first) }, server);
 		expect(page(second).ops).toHaveLength(50);
 		expect(page(second).more).toBe(false);
 	});
 
-	it("reads a log whose entries have long IDs to the end, also across a restart", () => {
+	it("reads a log whose entries have long IDs to the end, also across a restart", async () => {
 		// Made for imported memories, as a backfill names them after their import keys.
 		const longId = (n: number) => `backfill:memory_item:${"k".repeat(5000)}:${n}`;
 		const imported = db.transaction(() =>
@@ -470,7 +474,7 @@ describe("read", () => {
 		let pages = 0;
 		let more = true;
 		while (more && pages < 50) {
-			const answer = read(from);
+			const answer = await read(from);
 			const { ops, positions } = page(answer);
 			// Every other time, the reader stops inside the page, as it may.
 			const stop = pages % 2 === 0 ? positions.at(-1) : (positions[1] ?? positions.at(-1));
@@ -487,7 +491,7 @@ describe("read", () => {
 		expect(pages).toBeGreaterThan(3);
 	});
 
-	it("looks through 20,000 log entries at most", () => {
+	it("looks through 20,000 log entries at most", async () => {
 		const from = fromStart();
 		const insert = db.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
 				payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
@@ -498,23 +502,23 @@ describe("read", () => {
 				insert.run(`filler-${i}`, `missing-${i}`, at, { at, device: LOCAL, space: SPACE });
 			}
 		})();
-		const first = read(from);
+		const first = await read(from);
 		expect(page(first)).toMatchObject({ ops: [], more: true });
 		expect(placeOf(last(first))).toBe("filler-19999");
-		expect(page(read({ position: last(first) })).more).toBe(false);
+		expect(page(await read({ position: last(first) })).more).toBe(false);
 	});
 });
 
 describe("read: where the reader goes on", () => {
-	it("sends removals only when asked to look ahead, and keeps those places apart", () => {
+	it("sends removals only when asked to look ahead, and keeps those places apart", async () => {
 		const from = fromStart();
 		memory("content");
 		forgotten("gone");
-		const ahead = read({ ...from, removals_only: true });
+		const ahead = await read({ ...from, removals_only: true });
 		expect(page(ahead).ops.map((op) => op.op_type)).toEqual(["delete"]);
 		expect(kinds(ahead)).toEqual([[1, "look_ahead"]]);
-		expect(read({ position: last(ahead) }).body).toMatchObject({ answer: "bad_position" });
-		expect(page(read({ look_ahead: last(ahead) }))).toMatchObject({ ops: [], more: false });
+		expect((await read({ position: last(ahead) })).body).toMatchObject({ answer: "bad_position" });
+		expect(page(await read({ look_ahead: last(ahead) }))).toMatchObject({ ops: [], more: false });
 	});
 
 	it("keeps the position in front of content that waits, and still sends removals", async () => {
@@ -523,7 +527,7 @@ describe("read: where the reader goes on", () => {
 		const waiting = memory("waiting");
 		forgotten("gone-2");
 		await loseCoordinator();
-		const answer = read(from);
+		const answer = await read(from);
 		expect(page(answer)).toMatchObject({ held_back: true, more: false });
 		expect(page(answer).ops.map((op) => op.op_type)).toEqual(["delete", "delete"]);
 		expect(kinds(answer)).toEqual([
@@ -532,12 +536,12 @@ describe("read: where the reader goes on", () => {
 		]);
 		const [kept, ahead] = page(answer).positions;
 		await confirmRecords();
-		const again = read({ position: kept?.value });
+		const again = await read({ position: kept?.value });
 		expect(page(again).ops.map((op) => op.op_id)).toContain(waiting.op);
 		expect(placeOf(ahead?.value)).toBe("bad_position");
 	});
 
-	it("keeps the position in front of a removal that is held", () => {
+	it("keeps the position in front of a removal that is held", async () => {
 		const from = fromStart();
 		const before = from.older_cursor as string;
 		const held = forgotten("gone");
@@ -548,7 +552,7 @@ describe("read: where the reader goes on", () => {
 			projectName: "garden",
 			deviceId: LOCAL,
 		});
-		const answer = read({ position: undefined, older_cursor: before });
+		const answer = await read({ position: undefined, older_cursor: before });
 		expect(page(answer)).toMatchObject({ ops: [], held_back: true });
 		expect(kinds(answer)).toEqual([
 			[0, "position"],
@@ -559,24 +563,26 @@ describe("read: where the reader goes on", () => {
 		expect(placeOf(ahead?.value, "look_ahead")).toBe(held);
 	});
 
-	it("starts over without a position, past the pruned end and after a changed filter", () => {
+	it("starts over without a position, past the pruned end and after a changed filter", async () => {
 		const from = fromStart();
 		memory("content");
 		const startOver = (reason: string) => ({ answer: "start_over", reason });
-		expect(read().body).toMatchObject(startOver("no_position"));
-		expect(read({ older_cursor: `${STAMP}|unknown` }).body).toMatchObject(startOver("no_position"));
-		const position = last(read(from));
-		expect(read({ position: `${position?.slice(1)}A` }).body).toMatchObject({
+		expect((await read()).body).toMatchObject(startOver("no_position"));
+		expect((await read({ older_cursor: `${STAMP}|unknown` })).body).toMatchObject(
+			startOver("no_position"),
+		);
+		const position = last(await read(from));
+		expect((await read({ position: `${position?.slice(1)}A` })).body).toMatchObject({
 			answer: "bad_position",
 		});
 
 		db.prepare("UPDATE sync_peers SET projects_exclude_json = '[\"orchard\"]'").run();
-		expect(read({ position }).body).toMatchObject(startOver("filter_changed"));
+		expect((await read({ position })).body).toMatchObject(startOver("filter_changed"));
 		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
-		expect(read({ position }).body).toMatchObject(startOver("pruned"));
+		expect((await read({ position })).body).toMatchObject(startOver("pruned"));
 	});
 
-	it("refuses a request that doesn't say where to go on in one way", () => {
+	it("refuses a request that doesn't say where to go on in one way", async () => {
 		for (const extra of [
 			{ position: "a", older_cursor: "b" },
 			{ position: 1 },
@@ -585,16 +591,16 @@ describe("read: where the reader goes on", () => {
 			{ pairing_instance_id: undefined },
 			{ removals_only: "yes" },
 		])
-			expect(read(extra)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
+			expect(await read(extra)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
 	});
 });
 
 describe("right before a page goes out", () => {
-	it("leaves out content that may no longer go, and every place at or after it", () => {
+	it("leaves out content that may no longer go, and every place at or after it", async () => {
 		const from = fromStart();
 		const sent = memories(12);
 		forgotten("gone");
-		const answer = read(from);
+		const answer = await read(from);
 		expect(answer.recheck?.()).toBeNull();
 
 		db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(sent[10]?.id);
@@ -609,16 +615,16 @@ describe("right before a page goes out", () => {
 		expect(body.more).toBe(true);
 	});
 
-	it("answers `no` once the peer may not read the Space", () => {
+	it("answers `no` once the peer may not read the Space", async () => {
 		const from = fromStart();
 		memory("content");
-		const answer = read(from);
+		const answer = await read(from);
 		db.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?").run(PEER);
 		expect(answer.recheck?.()?.body).toEqual({ answer: "no", space: SPACE, attempt: 3 });
 	});
 
-	it("answers nothing once the pairing is gone", () => {
-		const answer = read(fromStart());
+	it("answers nothing once the pairing is gone", async () => {
+		const answer = await read(fromStart());
 		db.prepare("DELETE FROM sync_peers").run();
 		expect(answer.recheck?.()?.status).toBe(401);
 	});
@@ -664,10 +670,10 @@ const keys = (answer: ExchangeAnswer) =>
 	rowsBody(answer).items.map((item) => item.entity_id.replace("key:", ""));
 
 /** Every page from the first one on. */
-function allRows(asked: RowsAsked, from = peer): string[] {
+async function allRows(asked: RowsAsked, from = peer): Promise<string[]> {
 	const seen: string[] = [];
 	for (let page = asked.page; page; ) {
-		const answer = rows({ ...asked, page }, {}, from);
+		const answer = await rows({ ...asked, page }, {}, from);
 		seen.push(...keys(answer));
 		page = rowsBody(answer).next;
 	}
@@ -675,12 +681,12 @@ function allRows(asked: RowsAsked, from = peer): string[] {
 }
 
 describe("starting over: what is read", () => {
-	it("gives every row in pages, then what changed since the start", () => {
+	it("gives every row in pages, then what changed since the start", async () => {
 		const made = memories(250);
-		const start = started(startOver());
+		const start = started(await startOver());
 		expect(start).toMatchObject({ answer: "start" });
 
-		const first = rows(start);
+		const first = await rows(start);
 		expect(rowsBody(first).next).not.toBeNull();
 		const later = memory("later");
 		// A row that may have been read already is forgotten while the pages are read.
@@ -697,98 +703,103 @@ describe("starting over: what is read", () => {
 			}),
 		);
 
-		const seen = allRows(start);
+		const seen = await allRows(start);
 		expect(new Set(seen).size).toBe(seen.length);
 		expect(seen).toEqual(
 			expect.arrayContaining(made.slice(1).map((_, i) => `m-${String(i + 1).padStart(3, "0")}`)),
 		);
-		const after = page(read({ position: start.mark })).ops;
+		const after = page(await read({ position: start.mark })).ops;
 		expect(after.map((op) => op.op_id)).toEqual([later.op, removal]);
 	});
 
-	it("reads the removals that are still in the log ahead of the rows", () => {
+	it("reads the removals that are still in the log ahead of the rows", async () => {
 		memory("kept");
 		const removal = forgotten("gone");
-		const start = started(startOver());
-		const ahead = read({ look_ahead: start.removals_from, removals_only: true });
+		const start = started(await startOver());
+		const ahead = await read({ look_ahead: start.removals_from, removals_only: true });
 		expect(page(ahead).ops.map((op) => op.op_id)).toEqual([removal]);
 	});
 
-	it("gives rows of other devices only over a direct connection", () => {
+	it("gives rows of other devices only over a direct connection", async () => {
 		memory("own");
 		othersMemory("passed-on");
-		const relay = started(startOver());
-		expect(allRows(relay)).toEqual(["own"]);
-		expect(rows({ ...relay, others: true }).body).toMatchObject({ answer: "no" });
+		const relay = started(await startOver());
+		expect(await allRows(relay)).toEqual(["own"]);
+		expect((await rows({ ...relay, others: true })).body).toMatchObject({ answer: "no" });
 
-		const start = started(startOver(SPACE, serve(), direct));
-		expect(allRows(start, direct)).toEqual(["own"]);
+		const start = started(await startOver(SPACE, serve(), direct));
+		expect(await allRows(start, direct)).toEqual(["own"]);
 		const passedOn = { mark: start.mark, page: start.others_page, others: true };
-		expect(allRows(passedOn, direct)).toEqual(["passed-on"]);
+		expect(await allRows(passedOn, direct)).toEqual(["passed-on"]);
 	});
 });
 
 describe("starting over: a page token", () => {
-	const startedWithPages = () => {
+	const startedWithPages = async () => {
 		memories(150);
-		const start = started(startOver());
-		return { mark: start.mark, page: rowsBody(rows(start)).next };
+		const start = started(await startOver());
+		return { mark: start.mark, page: rowsBody(await rows(start)).next };
 	};
 
-	it("opens only for the Space, reader, mark and rows that it was made for", () => {
-		const asked = startedWithPages();
+	it("opens only for the Space, reader, mark and rows that it was made for", async () => {
+		const asked = await startedWithPages();
 		addSpace("space-c", [LOCAL, PEER]);
-		const other = started(startOver());
+		const other = started(await startOver());
 		const bad = { answer: "bad_position" };
-		expect(rows(asked, { pairing_instance_id: "another" }).body).toMatchObject(bad);
-		expect(rows({ ...asked, mark: other.mark }).body).toMatchObject(bad);
-		expect(rows({ ...asked, others: true }, {}, direct).body).toMatchObject(bad);
-		expect(rows(asked, { space: "space-c" }).body).not.toMatchObject({ answer: "snapshot_page" });
-		expect(rowsBody(rows(asked)).answer).toBe("snapshot_page");
+		expect((await rows(asked, { pairing_instance_id: "another" })).body).toMatchObject(bad);
+		expect((await rows({ ...asked, mark: other.mark })).body).toMatchObject(bad);
+		expect((await rows({ ...asked, others: true }, {}, direct)).body).toMatchObject(bad);
+		expect((await rows(asked, { space: "space-c" })).body).not.toMatchObject({
+			answer: "snapshot_page",
+		});
+		expect(rowsBody(await rows(asked)).answer).toBe("snapshot_page");
 	});
 
-	it("fits into a request whatever the length of the key that it goes on after", () => {
+	it("fits into a request whatever the length of the key that it goes on after", async () => {
 		const made = memories(2);
 		const long = `key:x${"x".repeat(800_000)}`;
 		db.prepare("UPDATE memory_items SET import_key = ? WHERE id = ?").run(long, made[1]?.id);
 		memory("y");
-		const start = started(startOver());
-		const first = rows(start);
-		const second = rows({ mark: start.mark, page: rowsBody(first).next });
+		const start = started(await startOver());
+		const first = await rows(start);
+		const second = await rows({ mark: start.mark, page: rowsBody(first).next });
 		const next = rowsBody(second).next;
 		expect(next?.length).toBeLessThan(3_000);
-		expect(keys(rows({ mark: start.mark, page: next }))).toEqual(["y"]);
+		expect(keys(await rows({ mark: start.mark, page: next }))).toEqual(["y"]);
 
 		db.prepare("UPDATE memory_items SET import_key = 'key:renamed' WHERE id = ?").run(made[1]?.id);
-		expect(rows({ mark: start.mark, page: next }).body).toMatchObject({
+		expect((await rows({ mark: start.mark, page: next })).body).toMatchObject({
 			answer: "start_over",
 			reason: "restored",
 		});
 	});
 
-	it("ends with the filter and with a log that was pruned past the start", () => {
-		const asked = startedWithPages();
+	it("ends with the filter and with a log that was pruned past the start", async () => {
+		const asked = await startedWithPages();
 		db.prepare("UPDATE sync_peers SET projects_exclude_json = ?").run(toJson(["other"]));
-		expect(rows(asked).body).toMatchObject({ answer: "start_over", reason: "filter_changed" });
+		expect((await rows(asked)).body).toMatchObject({
+			answer: "start_over",
+			reason: "filter_changed",
+		});
 		db.prepare("UPDATE sync_peers SET projects_exclude_json = NULL").run();
 		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
-		expect(rows(asked).body).toMatchObject({ answer: "start_over", reason: "pruned" });
+		expect((await rows(asked)).body).toMatchObject({ answer: "start_over", reason: "pruned" });
 	});
 
 	it("gives nothing once the peer may not read the Space, and waits while the content waits", async () => {
-		const asked = startedWithPages();
-		const answer = rows(asked);
+		const asked = await startedWithPages();
+		const answer = await rows(asked);
 		await loseCoordinator();
-		expect(rows(asked).body).toMatchObject({ answer: "wait" });
+		expect((await rows(asked)).body).toMatchObject({ answer: "wait" });
 		expect(answer.recheck?.()?.body).toMatchObject({ answer: "wait" });
 		db.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?").run(PEER);
-		expect(rows(asked).body).toMatchObject({ answer: "no" });
+		expect((await rows(asked)).body).toMatchObject({ answer: "no" });
 		expect(answer.recheck?.()?.body).toMatchObject({ answer: "no" });
 	});
 
-	it("is checked again right before the page goes out", () => {
+	it("is checked again right before the page goes out", async () => {
 		const sent = memories(3);
-		const answer = rows(started(startOver()));
+		const answer = await rows(started(await startOver()));
 		expect(answer.recheck?.()).toBeNull();
 		db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(sent[1]?.id);
 		const revised = answer.recheck?.();
@@ -797,16 +808,16 @@ describe("starting over: a page token", () => {
 		expect(answer.recheck?.()?.status).toBe(401);
 	});
 
-	it("waits for a source that the server holds back", () => {
+	it("waits for a source that the server holds back", async () => {
 		memory("held");
-		const start = started(startOver());
+		const start = started(await startOver());
 		const held = serve({ legacySourceScopes: new Set([SPACE]) });
-		const answer = held(peer, "read", encode(readBody({ snapshot: start })));
+		const answer = await held(peer, "read", encode(readBody({ snapshot: start })));
 		expect(answer.body).toMatchObject({ answer: "wait" });
-		expect(rowsBody(rows(start)).answer).toBe("snapshot_page");
+		expect(rowsBody(await rows(start)).answer).toBe("snapshot_page");
 	});
 
-	it("looks at no more than a set number of rows for one page, and still reaches the end", () => {
+	it("looks at no more than a set number of rows for one page, and still reaches the end", async () => {
 		const { id } = memory("template");
 		db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
 			INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
@@ -814,14 +825,14 @@ describe("starting over: a page token", () => {
 			SELECT session_id, kind, title, body_text, created_at, updated_at,
 				printf('a:%05d', n.i), 1, 1, 'private', scope_id, origin_device_id, metadata_json
 			FROM memory_items, n WHERE id = ?`).run(id);
-		const start = started(startOver());
-		const first = rows(start);
+		const start = started(await startOver());
+		const first = await rows(start);
 		expect(keys(first)).toEqual([]);
 		expect(rowsBody(first).next).not.toBeNull();
-		expect(allRows(start)).toEqual(["template"]);
+		expect(await allRows(start)).toEqual(["template"]);
 	});
 
-	it("refuses a request that asks for a start and for something else", () => {
+	it("refuses a request that asks for a start and for something else", async () => {
 		for (const body of [
 			{ start_over: "yes" },
 			{ start_over: true, position: "a" },
@@ -829,43 +840,52 @@ describe("starting over: a page token", () => {
 			{ snapshot: { mark: "a" } },
 			{ snapshot: { mark: "a", page: "b", others: 1 } },
 		])
-			expect(read(body).status).toBe(400);
+			expect((await read(body)).status).toBe(400);
 	});
 });
 
 describe("starting over: how often", () => {
-	const answers = (times: number, today: string) =>
-		Array.from(
-			{ length: times },
-			() => started(startOver(SPACE, serve({ today: () => new Date(today) }))).answer,
-		);
+	const answers = async (times: number, today: string) => {
+		const given: string[] = [];
+		for (let asked = 0; asked < times; asked++) {
+			const server = serve({ today: () => new Date(today) });
+			given.push(started(await startOver(SPACE, server)).answer);
+		}
+		return given;
+	};
 
 	it("allows four starts a day in each Space, also all at once, and keeps count past unpairing", async () => {
 		const spaces = ["space-c", "space-d", "space-e", "space-f", "space-g"];
 		for (const space of spaces) addSpace(space, [LOCAL, PEER]);
 		await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
-		for (const space of [SPACE, ...spaces]) expect(started(startOver(space)).answer).toBe("start");
-		expect(answers(4, new Date().toISOString())).toEqual(["start", "start", "start", "later"]);
+		for (const space of [SPACE, ...spaces])
+			expect(started(await startOver(space)).answer).toBe("start");
+		expect(await answers(4, new Date().toISOString())).toEqual([
+			"start",
+			"start",
+			"start",
+			"later",
+		]);
 		db.prepare("DELETE FROM sync_peers").run();
 		insertTestPeer(db, PEER);
-		expect(started(startOver()).answer).toBe("later");
-		expect(started(startOver("space-c")).answer).toBe("start");
+		expect(started(await startOver()).answer).toBe("later");
+		expect(started(await startOver("space-c")).answer).toBe("start");
 	});
 
-	it("never keeps a device out for longer than a day, whatever the clock did", () => {
-		expect(answers(5, "2027-01-01T00:00:00.000Z").at(-1)).toBe("later");
-		expect(answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["later"]);
-		expect(answers(1, "2027-01-02T00:00:00.000Z")).toEqual(["start"]);
+	it("never keeps a device out for longer than a day, whatever the clock did", async () => {
+		expect((await answers(5, "2027-01-01T00:00:00.000Z")).at(-1)).toBe("later");
+		expect(await answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["later"]);
+		expect(await answers(1, "2027-01-02T00:00:00.000Z")).toEqual(["start"]);
 		// Far back, then far ahead.
-		expect(answers(1, "2020-01-01T00:00:00.000Z")).toEqual(["start"]);
-		expect(answers(1, "2040-01-01T00:00:00.000Z")).toEqual(["start"]);
+		expect(await answers(1, "2020-01-01T00:00:00.000Z")).toEqual(["start"]);
+		expect(await answers(1, "2040-01-01T00:00:00.000Z")).toEqual(["start"]);
 	});
 
-	it("counts the starts after a small correction of the clock, and writes nothing to refuse", () => {
-		expect(answers(4, "2027-01-01T00:00:00.000Z").at(-1)).toBe("start");
+	it("counts the starts after a small correction of the clock, and writes nothing to refuse", async () => {
+		expect((await answers(4, "2027-01-01T00:00:00.000Z")).at(-1)).toBe("start");
 		const written = changes();
-		expect(answers(3, "2026-12-31T23:59:00.000Z")).toEqual(["later", "later", "later"]);
-		expect(answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["later"]);
+		expect(await answers(3, "2026-12-31T23:59:00.000Z")).toEqual(["later", "later", "later"]);
+		expect(await answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["later"]);
 		expect(changes()).toBe(written);
 	});
 });
@@ -887,19 +907,19 @@ const recordOrchard = (space: string) =>
 	});
 
 const listed = () => db.prepare("SELECT project FROM passed_projects").pluck().all();
-const since = (mark: string) => titles(read({ position: mark }));
+const since = async (mark: string) => titles(await read({ position: mark }));
 
 describe("starting over: a Project that the records don't put in the Space", () => {
 	it("leaves its rows out, lists it, and brings them once a record names the Space", async () => {
 		memory("garden");
 		orchardMemory("orchard");
-		const start = started(startOver());
-		expect(allRows(start)).toEqual(["garden"]);
+		const start = started(await startOver());
+		expect(await allRows(start)).toEqual(["garden"]);
 		expect(listed()).toEqual(["orchard"]);
 
 		await recordOrchard(SPACE);
 		expect(writePassedProjectsAgain(db)).toMatchObject({ written: 1 });
-		expect(since(start.mark)).toEqual(["orchard"]);
+		expect(await since(start.mark)).toEqual(["orchard"]);
 		expect(listed()).toEqual([]);
 	});
 
@@ -907,37 +927,37 @@ describe("starting over: a Project that the records don't put in the Space", () 
 		orchardMemory("m-000");
 		memories(100, "n");
 		orchardMemory("z");
-		const start = started(startOver());
-		const first = rows(start);
+		const start = started(await startOver());
+		const first = await rows(start);
 		expect(keys(first)).not.toContain("m-000");
 
 		await recordOrchard(SPACE);
-		expect(allRows({ mark: start.mark, page: rowsBody(first).next })).toContain("z");
+		expect(await allRows({ mark: start.mark, page: rowsBody(first).next })).toContain("z");
 		writePassedProjectsAgain(db);
-		expect(since(start.mark)).toEqual(expect.arrayContaining(["m-000"]));
+		expect(await since(start.mark)).toEqual(expect.arrayContaining(["m-000"]));
 	});
 
 	it("lists a Project whose record names another Space", async () => {
 		orchardMemory("elsewhere");
 		await recordOrchard(CLOSED);
-		expect(allRows(started(startOver()))).toEqual([]);
+		expect(await allRows(started(await startOver()))).toEqual([]);
 		expect(listed()).toEqual(["orchard"]);
 	});
 
 	it("waits, and lists nothing, while the records can't be confirmed", async () => {
 		orchardMemory("orchard");
-		const start = started(startOver());
+		const start = started(await startOver());
 		await loseCoordinator();
-		expect(rows(start).body).toMatchObject({ answer: "wait" });
+		expect((await rows(start)).body).toMatchObject({ answer: "wait" });
 		expect(listed()).toEqual([]);
 	});
 
-	it("gives no page and no token when the name can't be stored", () => {
+	it("gives no page and no token when the name can't be stored", async () => {
 		orchardMemory("orchard");
-		const start = started(startOver());
+		const start = started(await startOver());
 		db.exec(`CREATE TRIGGER no_list BEFORE INSERT ON passed_projects
 			BEGIN SELECT RAISE(ABORT, 'no list'); END`);
-		expect(() => rows(start)).toThrow("no list");
+		await expect(rows(start)).rejects.toThrow("no list");
 	});
 });
 
@@ -972,32 +992,32 @@ describe("a position whose row number changed", () => {
 		return checked.answer === "good" ? checked.fresh !== undefined : checked.answer;
 	};
 
-	it("is sealed again on a page that has nothing else", () => {
+	it("is sealed again on a page that has nothing else", async () => {
 		const renumber = longEntry();
-		const position = started(startOver()).mark;
+		const position = started(await startOver()).mark;
 		renumber();
 		expect(missed(position)).toBe(true);
-		const answer = read({ position });
+		const answer = await read({ position });
 		expect(page(answer)).toMatchObject({ ops: [], more: false });
 		expect(kinds(answer)).toEqual([[0, "position"]]);
 		expect(missed(last(answer))).toBe(false);
 	});
 
-	it("gives a snapshot a new mark, also while it waits", () => {
+	it("gives a snapshot a new mark, also while it waits", async () => {
 		memories(150);
 		const renumber = longEntry();
-		const start = started(startOver());
-		const asked = { mark: start.mark, page: rowsBody(rows(start)).next };
-		expect(renewed(rows(asked)).mark).toBeUndefined();
+		const start = started(await startOver());
+		const asked = { mark: start.mark, page: rowsBody(await rows(start)).next };
+		expect(renewed(await rows(asked)).mark).toBeUndefined();
 		renumber();
 
-		const answer = rows(asked);
+		const answer = await rows(asked);
 		const { mark = "", page: under = "" } = renewed(answer);
-		expect(keys(rows({ mark, page: under }))).toEqual(keys(answer));
-		expect(renewed(rows({ mark, page: under })).mark).toBeUndefined();
+		expect(keys(await rows({ mark, page: under }))).toEqual(keys(answer));
+		expect(renewed(await rows({ mark, page: under })).mark).toBeUndefined();
 
 		const held = serve({ legacySourceScopes: new Set([SPACE]) });
-		const waiting = renewed(held(peer, "read", encode(readBody({ snapshot: asked }))));
+		const waiting = renewed(await held(peer, "read", encode(readBody({ snapshot: asked }))));
 		expect(waiting).toMatchObject({
 			answer: "wait",
 			mark: expect.any(String),
@@ -1008,10 +1028,10 @@ describe("a position whose row number changed", () => {
 	it("keeps the new mark when the page is taken back", async () => {
 		memories(150);
 		const renumber = longEntry();
-		const start = started(startOver());
-		const asked = { mark: start.mark, page: rowsBody(rows(start)).next };
+		const start = started(await startOver());
+		const asked = { mark: start.mark, page: rowsBody(await rows(start)).next };
 		renumber();
-		const answer = rows(asked);
+		const answer = await rows(asked);
 		const { mark, page: under } = renewed(answer);
 		await loseCoordinator();
 		expect(renewed(answer.recheck?.() as ExchangeAnswer)).toMatchObject({
@@ -1021,12 +1041,12 @@ describe("a position whose row number changed", () => {
 		});
 	});
 
-	it("is saved by the reader with the next page", () => {
+	it("is saved by the reader with the next page", async () => {
 		memories(150);
 		const renumber = longEntry();
 		const store = readingStore();
-		takeStep(store);
-		takeStep(store);
+		await takeStep(store);
+		await takeStep(store);
 		const { reading, saved } = store.open();
 		const step = nextStartOverStep(store.reader, reading, saved, {
 			direct: false,
@@ -1034,12 +1054,12 @@ describe("a position whose row number changed", () => {
 		});
 		if (step?.step !== "rows") throw new Error("expected a page of rows");
 		renumber();
-		const answer = rows(step);
+		const answer = await rows(step);
 		const { mark } = renewed(answer);
 		const { next } = rowsBody(answer);
 		saveRowsPage(store.reader, reading, { step, next, mark }, () => {});
 		expect(store.open().saved.snapshotPage).toBe(JSON.stringify([mark, next]));
-		expect(takeStep(store)).toMatchObject({ step: "own" });
+		expect(await takeStep(store)).toMatchObject({ step: "own" });
 		expect(store.open().saved.position).toBe(mark);
 	});
 });
@@ -1074,13 +1094,13 @@ function readingStore(path = ":memory:") {
 }
 
 /** The rows step of `takeStep`. */
-function takeRows(
+async function takeRows(
 	reader: ReturnType<typeof readingStore>["reader"],
 	reading: ExchangeReading,
 	next: { others: boolean; mark: string; page: string; step: "rows" },
 	from: typeof peer,
-): { step: string; keys: string[] } {
-	const answer = rows(next, {}, from);
+): Promise<{ step: string; keys: string[] }> {
+	const answer = await rows(next, {}, from);
 	if (rowsBody(answer).answer === "start_over") {
 		forgetForStartOver(reader, reading, next);
 		return { step: "start_over", keys: [] };
@@ -1092,19 +1112,19 @@ function takeRows(
 }
 
 /** Does one step as a pass would, against the writer of this file. Returns what rows arrived. */
-function takeStep(
+async function takeStep(
 	{ reader, open }: ReturnType<typeof readingStore>,
 	{ direct: overDirect = false, now = new Date() } = {},
-): { step: string; keys: string[] } {
+): Promise<{ step: string; keys: string[] }> {
 	const { reading, saved } = open();
 	const next = nextStartOverStep(reader, reading, saved, { direct: overDirect, now });
 	const from = overDirect ? direct : peer;
 	if (next?.step === "start") {
-		saveStart(reader, reading, startOver(SPACE, serve(), from).body as never, next);
+		saveStart(reader, reading, (await startOver(SPACE, serve(), from)).body as never, next);
 		return { step: next.others ? "start_others" : "start", keys: [] };
 	}
 	if (next?.step === "removals") {
-		const answer = serve()(
+		const answer = await serve()(
 			from,
 			"read",
 			encode(readBody({ look_ahead: next.lookAhead, removals_only: true })),
@@ -1117,46 +1137,47 @@ function takeStep(
 }
 
 /** Steps until the log is read, or a start has to wait. */
-function takeSteps(store: ReturnType<typeof readingStore>, options = {}) {
-	const taken: ReturnType<typeof takeStep>[] = [];
-	do taken.push(takeStep(store, options));
+async function takeSteps(store: ReturnType<typeof readingStore>, options = {}) {
+	const taken: Awaited<ReturnType<typeof takeStep>>[] = [];
+	do taken.push(await takeStep(store, options));
 	while (!["log", "later"].includes(taken.at(-1)?.step ?? "") && taken.length < 20);
 	return taken;
 }
 
-const stepsOf = (taken: ReturnType<typeof takeStep>[]) => taken.map(({ step }) => step);
-const keysOf = (taken: ReturnType<typeof takeStep>[]) => taken.flatMap((step) => step.keys);
+const stepsOf = (taken: Awaited<ReturnType<typeof takeStep>>[]) => taken.map(({ step }) => step);
+const keysOf = (taken: Awaited<ReturnType<typeof takeStep>>[]) =>
+	taken.flatMap((step) => step.keys);
 
 describe("starting over: the reader's steps", () => {
-	it("reads removals, its peer's rows page by page, then the log from the mark", () => {
+	it("reads removals, its peer's rows page by page, then the log from the mark", async () => {
 		memories(150);
 		forgotten("gone");
 		const store = readingStore();
-		const taken = takeSteps(store);
+		const taken = await takeSteps(store);
 		expect(stepsOf(taken)).toEqual(["start", "removals", "own", "own", "log"]);
 		expect(taken[1]?.keys).toEqual(["gone"]);
 		const later = memory("later");
-		expect(page(read({ position: store.open().saved.position })).ops.map((op) => op.op_id)).toEqual(
-			[later.op],
-		);
+		expect(
+			page(await read({ position: store.open().saved.position })).ops.map((op) => op.op_id),
+		).toEqual([later.op]);
 	});
 
-	it("keeps the rows of other devices for a direct connection, also from a relayed start", () => {
+	it("keeps the rows of other devices for a direct connection, also from a relayed start", async () => {
 		memory("own");
 		othersMemory("passed-on");
 		const store = readingStore();
-		expect(keysOf(takeSteps(store))).toEqual(["own"]);
-		const overDirect = takeSteps(store, { direct: true });
+		expect(keysOf(await takeSteps(store))).toEqual(["own"]);
+		const overDirect = await takeSteps(store, { direct: true });
 		expect(stepsOf(overDirect)).toEqual(["others", "log"]);
 		expect(keysOf(overDirect)).toEqual(["passed-on"]);
 	});
 
-	it("asks for the same page again after a restart, a lost answer or rows that didn't store", () => {
+	it("asks for the same page again after a restart, a lost answer or rows that didn't store", async () => {
 		memories(150);
 		const store = readingStore();
-		takeStep(store);
-		takeStep(store);
-		const first = takeStep(store);
+		await takeStep(store);
+		await takeStep(store);
+		const first = await takeStep(store);
 		const { reading, saved } = store.open();
 		const next = nextStartOverStep(store.reader, reading, saved, {
 			direct: false,
@@ -1168,17 +1189,19 @@ describe("starting over: the reader's steps", () => {
 				throw new Error("disk full");
 			}),
 		).toThrow("disk full");
-		const again = takeStep(store);
+		const again = await takeStep(store);
 		expect(again.step).toBe("own");
 		expect(new Set([...first.keys, ...again.keys]).size).toBe(150);
 		// The same store a week later goes on where it stopped.
-		expect(takeStep(store, { now: new Date(Date.now() + 7 * 24 * 3_600_000) }).step).toBe("log");
+		expect((await takeStep(store, { now: new Date(Date.now() + 7 * 24 * 3_600_000) })).step).toBe(
+			"log",
+		);
 	});
 
-	it("doesn't count the removals as read before their last page is applied", () => {
+	it("doesn't count the removals as read before their last page is applied", async () => {
 		memory("kept");
 		const store = readingStore();
-		takeStep(store);
+		await takeStep(store);
 		const { reading, saved } = store.open();
 		for (const unfinished of [
 			{ more: true, stopped: null },
@@ -1194,14 +1217,14 @@ describe("starting over: the reader's steps", () => {
 		expect(store.open().saved.position).toBeNull();
 	});
 
-	it("starts again when the peer's log was pruned past the mark", () => {
+	it("starts again when the peer's log was pruned past the mark", async () => {
 		memories(150);
 		const store = readingStore();
-		takeStep(store);
-		takeStep(store);
-		takeStep(store);
+		await takeStep(store);
+		await takeStep(store);
+		await takeStep(store);
 		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
-		expect(takeStep(store).step).toBe("start_over");
+		expect((await takeStep(store)).step).toBe("start_over");
 		const { saved } = store.open();
 		expect([saved.position, saved.snapshotPage, saved.snapshotOthersPage]).toEqual([
 			null,
@@ -1210,12 +1233,12 @@ describe("starting over: the reader's steps", () => {
 		]);
 	});
 
-	it("doesn't let an answer that was overtaken forget or save anything", () => {
+	it("doesn't let an answer that was overtaken forget or save anything", async () => {
 		memories(150);
 		const store = readingStore();
-		takeStep(store);
+		await takeStep(store);
 		const late = store.open().reading;
-		takeStep(store);
+		await takeStep(store);
 		const before = store.open().saved;
 		expect(() => forgetForStartOver(store.reader, late)).toThrow("exchange_position_refused");
 		const done = { more: false, stopped: null };

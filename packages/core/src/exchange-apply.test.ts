@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
 import { applySpacePage, GO_BACK_AFTER_MS, goBackIfDue, newApplyPace } from "./exchange-apply.js";
@@ -19,6 +20,7 @@ import {
 	readPositionForPeer,
 	spaceStream,
 } from "./exchange-positions.js";
+import { createExchangeServer } from "./exchange-serve.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { nextStartOverStep, saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
@@ -31,8 +33,10 @@ import {
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
+import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { authorityId } from "./scope-membership-cache.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -1278,5 +1282,176 @@ describe("a row of a start over that fails to store", () => {
 		expect(() => rows()).toThrow("database is locked");
 
 		expect(counts()).toEqual([]);
+	});
+});
+
+const writingPeer = { deviceId: OWNER, publicKey: CANONICAL_PUBLIC_KEY };
+const serve = () =>
+	createExchangeServer({
+		db: reader,
+		localDeviceId: READER,
+		localPublicKey: CANONICAL_PUBLIC_KEY,
+		keysDir: join(dir, READER),
+	});
+const encode = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
+const field = { position: "position", look_ahead: "look_ahead", older: "older_cursor" } as const;
+
+/** The request that the owner sends for a page built from one of this device's places. */
+async function write(
+	from: SpaceReadFrom,
+	{ removalsOnly = false, ...changed }: Record<string, unknown> = {},
+) {
+	const { ops, positions, more } = page({ from, removalsOnly: removalsOnly === true });
+	const body = {
+		space: SPACE,
+		attempt: saved().attempt,
+		pairing_instance_id: "writer-pairing",
+		log_id: readExchangeLog(owner).logId,
+		[field[from.kind]]: from.value,
+		ops,
+		positions,
+		more,
+		...changed,
+	};
+	return await serve()(writingPeer, "write", encode(body));
+}
+
+async function placeSaid(space = SPACE) {
+	const answer = await serve()(writingPeer, "authorize", encode({ spaces: [space] }));
+	return (answer.body.spaces as Record<string, unknown>[])[0] as Record<string, unknown>;
+}
+
+const older = (): SpaceReadFrom => ({ kind: "older", value: start });
+const at = (value: unknown): SpaceReadFrom => ({ kind: "position", value: value as string });
+
+describe("a page that the peer writes", () => {
+	beforeEach(() => {
+		reader
+			.prepare(`INSERT INTO replication_cursors_v2
+					(peer_device_id, scope_id, last_applied_cursor, updated_at) VALUES (?, ?, ?, ?)`)
+			.run(OWNER, SPACE, start, NOW);
+		// As after the upgrade, when the exchange first runs.
+		reader.exec("UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 1");
+	});
+
+	it("goes on from where an earlier release stopped, and then from the saved position", async () => {
+		written("first");
+		expect(await placeSaid()).toMatchObject({ position: null, older_cursor: start, attempt: 1 });
+
+		const answer = await write(older());
+
+		expect(answer.body).toMatchObject({ answer: "stored", space: SPACE, attempt: 1 });
+		expect(answer.body).not.toHaveProperty("older_cursor");
+		expect(answer.upsertMemoryIds).toHaveLength(1);
+		expect(titles()).toContain("first");
+		written("second");
+		await write(at(answer.body.position));
+		expect(titles()).toContain("second");
+	});
+
+	it("stores nothing when it was built from somewhere else", async () => {
+		written("first");
+		const stored = await write(older());
+		written("second");
+		for (const late of [
+			await write(older()),
+			await write(at(stored.body.position), { attempt: 7 }),
+		])
+			expect(late.body).toMatchObject({ answer: "stale", position: stored.body.position });
+		expect(titles()).not.toContain("second");
+	});
+
+	it("is refused for a Space that isn't shared, with nothing more said", async () => {
+		written("first");
+		const answer = await write(older(), { space: THIRD_SPACE });
+		expect(answer.body).toEqual({ answer: "no", space: THIRD_SPACE });
+	});
+
+	it("stores only removals while the content of the Space waits", async () => {
+		const { id } = written("first");
+		const stored = await write(older());
+		remove(id);
+		written("second");
+		// The records can't be confirmed, so content waits.
+		await refreshProjectSpaceCache(
+			reader,
+			{ coordinatorId: authorityId(COORDINATOR), groupId: GROUP },
+			async () => {
+				throw new Error("coordinator unreachable");
+			},
+		);
+
+		const whole = await write(at(stored.body.position));
+		const removals = await write(at(stored.body.position), { removalsOnly: true });
+
+		expect(whole.body).toEqual({ answer: "removals_only", space: SPACE });
+		expect(removals.body).toMatchObject({ answer: "stored", position: stored.body.position });
+		expect(titles()).not.toContain("first");
+		expect(titles()).not.toContain("second");
+	});
+
+	it("passes what this device's own filter refuses, as a page that is asked for does", async () => {
+		reader
+			.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+			.run(JSON.stringify(["garden"]), OWNER);
+		written("first");
+
+		const answer = await write(older());
+
+		expect(answer.body).toMatchObject({ answer: "stored" });
+		expect(answer.body.position).toEqual(expect.any(String));
+		expect(titles()).not.toContain("first");
+		written("second");
+		expect((await apply()).stopped).toBeNull();
+		expect(titles()).not.toContain("second");
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("stores nothing more once this device doesn't take the page", async () => {
+		writtenMany(45);
+		let asked = 0;
+
+		const result = await applySpacePage(reader, {
+			reading: reading(),
+			page: page(),
+			localDeviceId: READER,
+			options: inbound(),
+			pace: newApplyPace(),
+			now: () => 1_000 * asked,
+			admit: () => asked++ === 0,
+		});
+
+		expect(result.stopped).toBe("refused");
+		expect(result.applied).toBe(20);
+		expect(changesAfterSaved()).toBe(25);
+	});
+
+	it("tries a waiting change again once reading ahead has reached the end", async () => {
+		twoCopies(TWO);
+		written("new text", TWO);
+		const held = await write(older());
+		expect(held.body).toMatchObject({ answer: "stored", position: null, older_cursor: start });
+		reader
+			.prepare("UPDATE exchange_waiting SET tried_at = ?")
+			.run(new Date(Date.now() - 25 * 60 * 60_000).toISOString());
+
+		const ahead = await write(older(), { removalsOnly: true });
+
+		expect(ahead.body).toMatchObject({ answer: "stored", attempt: 2 });
+		expect(ahead.body).not.toHaveProperty("look_ahead");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+	});
+
+	it("isn't a page without its changes, places and whether the log goes on", async () => {
+		written("first");
+		for (const broken of [
+			{ ops: undefined },
+			{ positions: [{ after: 1 }] },
+			{ more: "no" },
+			{ log_id: "" },
+			{ older_cursor: undefined },
+		])
+			expect((await write(older(), broken)).status).toBe(400);
+		expect(titles()).not.toContain("first");
 	});
 });

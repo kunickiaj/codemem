@@ -4,6 +4,7 @@ import { readDeviceAnswers } from "./device-answers.js";
 import { asExchangeWrite, startExchange } from "./exchange-log.js";
 import {
 	applyNoticePage,
+	NOTICE_PAGE_BYTES,
 	NOTICE_PAGE_LIMIT,
 	NOTICE_SCAN_LIMIT,
 	type NoticePage,
@@ -761,6 +762,24 @@ describe("a page of notices", () => {
 		addMemory(reader);
 		apply(reading(), next.ops, next.position);
 		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
+	});
+
+	it("holds what fits the channel, and the next one goes on from there", () => {
+		// Only an imported key can be this long.
+		const long = ["a", "b", "c"].map((name) => `memory:${name.repeat(200_000)}`);
+		for (const key of long) cleanup(SPACE, { key });
+		const sent: string[] = [];
+		let position: string | null = null;
+		let next: ReturnType<typeof page>;
+		do {
+			next = page(position);
+			const bytes = next.ops.reduce((sum, op) => sum + Buffer.byteLength(JSON.stringify(op)), 0);
+			expect(bytes <= NOTICE_PAGE_BYTES || next.ops.length === 1).toBe(true);
+			sent.push(...next.ops.map((op) => op.entity_id));
+			position = next.position;
+		} while (next.more && sent.length < 10);
+
+		expect(sent).toEqual([KEY, ...long]);
 	});
 
 	it("is applied when another device has used the ID of its notice", () => {
