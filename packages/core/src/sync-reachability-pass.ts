@@ -10,6 +10,7 @@ import {
 	peerOperationMatches,
 	type RequestJsonExecutor,
 } from "./sync-http-client.js";
+import { writeWithoutWaiting } from "./sync-locked-store.js";
 import { isOutdatedPeerError } from "./sync-outdated-peers.js";
 import {
 	type SyncPassOptions,
@@ -320,7 +321,9 @@ async function relayPass(
 		// Relay gets its own lifetime, bounded only by an explicit caller deadline.
 		deadlineMs: reachability.deadlineMs,
 	});
-	recordRelayOutcome(db, peerDeviceId, scoped);
+	if (scoped.ok) recordRelayOutcome(db, peerDeviceId, scoped);
+	// A failed pass must return its own result, so this doesn't wait for a locked store.
+	else writeWithoutWaiting(db, () => recordRelayOutcome(db, peerDeviceId, scoped));
 	return relayResult(scoped, direct);
 }
 
@@ -448,9 +451,10 @@ export async function runReachableSyncPass(
 	try {
 		const result = await selectedPass(db, peerDeviceId, addresses, options, reachability);
 		if (!result.ok && result.transport !== "relay" && result.receiveFailureCode) {
-			recordSyncTransferObservation(db, peerDeviceId, "receive", {
-				errorCode: result.receiveFailureCode,
-			});
+			const errorCode = result.receiveFailureCode;
+			writeWithoutWaiting(db, () =>
+				recordSyncTransferObservation(db, peerDeviceId, "receive", { errorCode }),
+			);
 		}
 		return result;
 	} catch {

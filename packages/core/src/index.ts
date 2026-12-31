@@ -2105,6 +2105,7 @@ export {
 	storePrivateKeyKeychain,
 	validateExistingKeypair,
 } from "./sync-identity.js";
+export { writeKeptSyncAttempts } from "./sync-locked-store.js";
 export { runSyncPass } from "./sync-orchestration.js";
 export {
 	isOutdatedPeerError,

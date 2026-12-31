@@ -63,6 +63,7 @@ import {
 } from "./sync-entry-size.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity, fingerprintPublicKey } from "./sync-identity.js";
+import { writeWithoutWaiting } from "./sync-locked-store.js";
 import {
 	recordSyncAttempt,
 	type SyncFailureCategory,
@@ -1087,12 +1088,14 @@ function failedPullResult(context: Context, result: SyncScopeResult): SyncScopeR
 	const errorCode =
 		result.receiveFailureCode ??
 		(result.failureCategory === "scope" ? "scope_rejected" : "exchange_failed");
-	recordSyncTransferObservation(context.db, context.peerDeviceId, "receive", {
-		errorCode,
-		scopeId: context.scopeId,
-		pairingInstanceId: context.pairingInstanceId,
-		pinnedFingerprint: context.peer.pinned_fingerprint,
-	});
+	writeWithoutWaiting(context.db, () =>
+		recordSyncTransferObservation(context.db, context.peerDeviceId, "receive", {
+			errorCode,
+			scopeId: context.scopeId,
+			pairingInstanceId: context.pairingInstanceId,
+			pinnedFingerprint: context.peer.pinned_fingerprint,
+		}),
+	);
 	// Only guidance composed here from a checked refusal is kept. Peer text never is.
 	const guidance = result.entryTooLarge ? syncEntryTooLargeMessage(result.entryTooLarge) : null;
 	const error = guidance ? `channel pull failed: ${guidance}` : "channel pull failed";
@@ -1131,13 +1134,13 @@ function failedChannelExchange(
 		return pausedChannelPost(result);
 	if (phase.established) result = { ...result, peerAnswered: true };
 	if (phase.established)
-		recordSyncTransferObservation(
-			options.db,
-			options.peerDeviceId,
-			phase.sending ? "send" : "receive",
-			{
-				errorCode: "exchange_failed",
-			},
+		writeWithoutWaiting(options.db, () =>
+			recordSyncTransferObservation(
+				options.db,
+				options.peerDeviceId,
+				phase.sending ? "send" : "receive",
+				{ errorCode: "exchange_failed" },
+			),
 		);
 	if (!phase.established && error instanceof ChannelNegotiationError)
 		result = { ...result, failureCategory: error.category };
@@ -1885,6 +1888,7 @@ export async function syncCoordinatorFreeChannelOnce(
 			recordSyncAttempt(context.db, context.peerDeviceId, {
 				ok: false,
 				error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
+				pairingInstanceId: context.pairingInstanceId,
 			});
 			return { ...result, error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE };
 		}
@@ -1893,6 +1897,7 @@ export async function syncCoordinatorFreeChannelOnce(
 			recordSyncAttempt(context.db, context.peerDeviceId, {
 				ok: false,
 				error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
+				pairingInstanceId: context.pairingInstanceId,
 			});
 			return { ...result, opsIn, error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE };
 		}
