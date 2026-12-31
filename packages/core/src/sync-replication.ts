@@ -1929,7 +1929,10 @@ function snapshotDeletionPayload(
 	};
 }
 
-/** The snapshot item for one memory row, or null when the peer may not receive it. */
+/**
+ * Whether a snapshot leaves this copy out for the peer. A row left out for its Project's record is
+ * reported to the caller.
+ */
 function isSnapshotCopyRefused(
 	db: Database,
 	copy: StoredMemoryCopy,
@@ -1949,6 +1952,7 @@ function isSnapshotCopyRefused(
 	return true;
 }
 
+/** The snapshot item for one memory row, or null when the peer may not receive it. */
 function snapshotItemForPeer(
 	db: Database,
 	row: SnapshotRow,
@@ -5124,8 +5128,11 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	 * Without it, the first copy with the memory's key is taken.
 	 */
 	cleanupCopyId?: number;
-	/** Called for a change that is skipped because its copy or its author is unclear. */
-	onUnapplied?: (reason: UnappliedReason) => void;
+	/**
+	 * Called for a change that is skipped because its copy or its author is unclear, or because a
+	 * copy is in a Space that the sender can't write.
+	 */
+	onUnapplied?: (reason: UnappliedReason, op: ReplicationOp) => void;
 	/** Keep incoming requests from resolving failures owned by local cursor retries. */
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: {
@@ -6683,7 +6690,7 @@ function noteUnapplied(
 		path: options.activitySource === "inbound" ? ("push" as const) : ("pull" as const),
 	};
 	noteUnappliedOp(db, source, op, reason);
-	options.onUnapplied?.(reason);
+	options.onUnapplied?.(reason, op);
 }
 
 function projectMoveOpPlan(
@@ -7980,6 +7987,8 @@ function* legacyInboundWriteOps(
 			continue;
 		}
 		recordInboundScopeRejections(db, [refusal]);
+		// Reported for a caller that keeps a list of what it passed. It isn't listed here.
+		options.onUnapplied?.("copy_in_unshared_space", op);
 		batch.skipped++;
 	}
 }

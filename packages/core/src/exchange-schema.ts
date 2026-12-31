@@ -95,6 +95,34 @@ export function addExchangePassedSchema(db: Database): void {
 }
 
 /**
+ * Adds how often a change failed, and whether reading ahead has to return to the position. Running
+ * it again changes nothing. Earlier releases ignore both.
+ */
+export function addExchangeFailureSchema(db: Database): void {
+	db.exec(`
+		-- One row per change of a peer that failed by itself. No title or text.
+		CREATE TABLE IF NOT EXISTS exchange_failures (
+			peer_device_id TEXT NOT NULL,
+			stream TEXT NOT NULL,
+			-- As the writer made it, without what a log adds when the ID is taken.
+			op_id TEXT NOT NULL,
+			memory_key TEXT NOT NULL,
+			op_type TEXT NOT NULL,
+			clock_rev INTEGER NOT NULL,
+			tries INTEGER NOT NULL,
+			first_failed_at TEXT NOT NULL,
+			last_failed_at TEXT NOT NULL,
+			PRIMARY KEY (peer_device_id, stream, op_id, memory_key, op_type, clock_rev)
+		) STRICT, WITHOUT ROWID;
+	`);
+	const columns = db.pragma("table_info(exchange_positions)") as { name: string }[];
+	// 1 when a waiting change was stored, so what was left out behind it has to be read again.
+	if (!columns.some(({ name }) => name === "go_back"))
+		db.exec(`ALTER TABLE exchange_positions
+			ADD COLUMN go_back INTEGER NOT NULL DEFAULT 0 CHECK (go_back IN (0, 1))`);
+}
+
+/**
  * Adds the table that counts how often a Space is read again from its start. Running it again
  * changes nothing. Earlier releases ignore it.
  */

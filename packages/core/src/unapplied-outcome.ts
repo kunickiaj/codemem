@@ -20,6 +20,9 @@ const OUTCOMES: Record<UnappliedReason, UnappliedOutcome> = {
 	author_not_checked: "left_out",
 	unreadable: "left_out",
 	without_text: "left_out",
+	// Only the exchange lists these two.
+	copy_in_unshared_space: "left_out",
+	failed_repeatedly: "left_out",
 };
 
 export const unappliedOutcome = (reason: UnappliedReason): UnappliedOutcome => OUTCOMES[reason];

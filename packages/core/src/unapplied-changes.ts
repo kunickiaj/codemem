@@ -28,6 +28,10 @@ export type UnappliedReason =
 	| "author_not_checked"
 	/** The change's own fields couldn't be read. */
 	| "unreadable"
+	/** It would change a copy in a Space that this device doesn't share with the sender. */
+	| "copy_in_unshared_space"
+	/** Applying it failed again and again. */
+	| "failed_repeatedly"
 	/** It came without its title or text, for a memory whose Project moved to another Space. */
 	| "without_text";
 type UnappliedKind = "content" | "deletion" | "move_old" | "move_new" | "batch" | "snapshot";
@@ -79,6 +83,8 @@ interface Frame {
 	 * Dropped or kept like the list they overflow.
 	 */
 	overflowed: { pending: Map<string, string>; refused: Map<string, string> };
+	/** A change that can't be noted throws, instead of being warned about. */
+	strict?: boolean;
 }
 
 const MAX_PER_PASS = 1_000;
@@ -114,6 +120,33 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
 	}
 }
 
+/**
+ * For a caller that moves a read position past what it lists. Runs `work` and stores what it noted
+ * in the caller's transaction, so the position is never saved without the list. It throws when a
+ * change can't be noted or stored. A full list is no such failure: the peer is then marked as having
+ * more that isn't listed. A change noted for a reason that `isWaiting` names isn't listed, because
+ * the caller keeps it as one that waits.
+ */
+export function recordingUnappliedWithin<T>(
+	db: Database,
+	work: () => T,
+	{ isWaiting }: { isWaiting: (reason: UnappliedReason) => boolean },
+): T {
+	if (!db.inTransaction) throw new Error("unapplied_transaction_required");
+	const outer = frames.get(db);
+	const frame: Frame = { ...emptyFrame(), strict: true };
+	frames.set(db, frame);
+	try {
+		const result = work();
+		const pending = frame.pending.filter(({ reason }) => !isWaiting(reason));
+		storeFrame(db, { ...frame, pending });
+		return result;
+	} finally {
+		if (outer) frames.set(db, outer);
+		else frames.delete(db);
+	}
+}
+
 const emptyFrame = (): Frame => ({
 	pending: [],
 	refused: [],
@@ -144,15 +177,54 @@ export function noteUnappliedSnapshotItem(
 	item: UnappliedItem,
 	reason: UnappliedReason,
 ): void {
-	note(db, source, "pending", () => ({
+	note(db, source, "pending", () => snapshotItemFields(db, item, reason));
+}
+
+function snapshotItemFields(
+	db: Database,
+	item: UnappliedItem,
+	reason: UnappliedReason,
+): ObservedFields {
+	return {
 		...itemFields(db, item),
 		change:
 			reason === "author_not_checked"
 				? refusedVersion(item)
 				: token("change", JSON.stringify(changeParts(item))),
 		reason,
-	}));
+	};
 }
+
+/**
+ * Lists snapshot items in the caller's transaction, before it moves the read position past them.
+ * False when one of them can't be listed. Then none is, and the position must stay.
+ */
+export function listUnappliedSnapshotItems(
+	db: Database,
+	{ peerDeviceId, stream, path }: UnappliedSource,
+	items: readonly UnappliedItem[],
+	reason: UnappliedReason,
+): boolean {
+	if (!peerDeviceId || !db.inTransaction) return false;
+	const instance = currentPairing(db, peerDeviceId) ?? "";
+	const now = new Date().toISOString();
+	const list = db.transaction(() => {
+		for (const item of items) {
+			const fields = snapshotItemFields(db, item, reason);
+			if (!storeRow(db, { ...fields, peer: peerDeviceId, instance, stream, path }, now))
+				throw new ListFull();
+		}
+	});
+	try {
+		list();
+		return true;
+	} catch (error) {
+		if (!(error instanceof ListFull)) warn(error);
+		return false;
+	}
+}
+
+class ListFull extends Error {}
 
 /** The kinds of change that a live copy in the same Space settles. A move out or a deletion isn't. */
 const ARRIVES: readonly UnappliedKind[] = ["move_new", "content"];
@@ -160,9 +232,13 @@ const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
 	"several_copies",
 	"copies_not_settled",
 	"unclear_move",
+	"unclear_placement",
 	"author_not_checked",
 	"unreadable",
 	"without_text",
+	"failed_repeatedly",
+	// It arrives after the other copy is gone and the Space is read again.
+	"copy_in_unshared_space",
 ];
 
 /**
@@ -373,6 +449,7 @@ function note(
 			path,
 		});
 	} catch (error) {
+		if (frame.strict) throw error;
 		warn(error);
 	}
 }
@@ -478,20 +555,28 @@ function copyIds(db: Database, keys: readonly string[]): number[] {
 		.sort((one, other) => one - other);
 }
 
-function store(db: Database, { pending, refused, overflowed }: Frame): void {
-	const observations = [...refused, ...pending];
+function storeFrame(db: Database, { pending, refused, overflowed }: Frame): void {
+	const now = new Date().toISOString();
+	// A full list doesn't hold a read position back, so the result of `storeRow` isn't used. It marks
+	// the peer as having more that isn't listed, in the caller's transaction, so a person sees that
+	// something is missing. Holding the position would let a full list stop all later content from one
+	// peer, or from every peer, until someone cleared it. A change that no choice can settle must not
+	// hold up what comes after it.
+	for (const observation of [...refused, ...pending]) storeRow(db, observation, now);
 	const unlisted = new Map([...overflowed.refused, ...overflowed.pending]);
-	if (observations.length === 0 && unlisted.size === 0) return;
+	for (const [peer, instance] of unlisted) markPeer(db, { peer, instance }, now);
+}
+
+function store(db: Database, frame: Frame): void {
+	const { pending, refused, overflowed } = frame;
+	const noted = pending.length + refused.length;
+	if (noted + overflowed.pending.size + overflowed.refused.size === 0) return;
 	// An outer transaction that did not wrap itself could still roll back what was noted.
 	if (db.inTransaction) {
 		warn({ code: "open_transaction" });
 		return;
 	}
-	const write = db.transaction(() => {
-		const now = new Date().toISOString();
-		for (const observation of observations) storeRow(db, observation, now);
-		for (const [peer, instance] of unlisted) markPeer(db, { peer, instance }, now);
-	});
+	const write = db.transaction(() => storeFrame(db, frame));
 	try {
 		// Waiting for another writer would delay the sync reply or pass that is still to come.
 		withoutBusyWait(db, () => write.immediate());
@@ -500,13 +585,14 @@ function store(db: Database, { pending, refused, overflowed }: Frame): void {
 	}
 }
 
-function storeRow(db: Database, seen: Observation, now: string): void {
+/** False when the list has no room, which it then says. */
+function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
 	const known = db
 		.prepare(`UPDATE unapplied_changes SET last_seen_at = ? WHERE peer_device_id = ?
 			AND pairing_instance = ? AND stream = ? AND change_token IN (?, ?)`)
 		.run(now, ...identity, seen.earlierChange ?? seen.change);
-	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return;
+	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
 	const count = (sql: string, ...values: string[]) =>
 		db
 			.prepare(sql)
@@ -517,7 +603,7 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 			MAX_ROWS_PER_PEER || count("SELECT COUNT(*) FROM unapplied_changes") >= MAX_ROWS;
 	if (full) {
 		markPeer(db, seen, now);
-		return;
+		return false;
 	}
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
 			change_token, key_token, writer_token, kind, reason, path, version, changed_at, copy_ids,
@@ -534,6 +620,7 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 		now,
 		now,
 	);
+	return true;
 }
 
 /**

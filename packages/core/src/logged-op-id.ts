@@ -49,3 +49,11 @@ export function loggedOpId(db: Database, change: Change): { id: string; logged: 
 	while (taken.has(id)) id += suffix;
 	return { id, logged: false };
 }
+
+/** The ID a device gave a change, without what `loggedOpId` adds when the ID is taken. */
+export function sentOpId(opId: string, deviceId: string): string {
+	const suffix = `~${deviceId}`;
+	let id = opId;
+	while (id.length > suffix.length && id.endsWith(suffix)) id = id.slice(0, -suffix.length);
+	return id;
+}

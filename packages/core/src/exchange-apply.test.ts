@@ -1,0 +1,1007 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toJson } from "./db.js";
+import { readDeviceAnswers } from "./device-answers.js";
+import { applySpacePage, GO_BACK_AFTER_MS, goBackIfDue, newApplyPace } from "./exchange-apply.js";
+import { APPLY_RETRY_MS, EXCHANGE_FAILURES_LIMIT } from "./exchange-failures.js";
+import { readExchangeLog, startExchange } from "./exchange-log.js";
+import { nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
+import {
+	deleteExchangePositions,
+	ExchangePositionRefusedError,
+	type ExchangeReading,
+	forgetExchangePositions,
+	goBackToPosition,
+	openExchangeStream,
+	readPositionForPeer,
+	spaceStream,
+} from "./exchange-positions.js";
+import {
+	countExchangeWaiting,
+	EXCHANGE_WAITING_LIMIT,
+	noteExchangeWaiting,
+	readExchangeWaiting,
+} from "./exchange-waiting.js";
+import { newId } from "./memory-author-test-fixtures.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
+import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
+import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "./scope-membership-cache-test-fixtures.js";
+import {
+	applyReplicationOps,
+	recordReplicationOp,
+	recordScopeReassignment,
+} from "./sync-replication.js";
+import { initTestSchema, insertTestPeer, pairedSender } from "./test-utils.js";
+
+/** A change with this title makes the whole apply throw, which no single savepoint catches. */
+const EXPLODES = "explodes";
+
+vi.mock("./sync-replication.js", async (importOriginal) => {
+	const original = await importOriginal<typeof import("./sync-replication.js")>();
+	return {
+		...original,
+		applyReplicationOps: vi.fn((...args: Parameters<typeof original.applyReplicationOps>) => {
+			if (args[1].some((op) => op.payload_json?.includes('"explodes"'))) throw new Error("boom");
+			return original.applyReplicationOps(...args);
+		}),
+	};
+});
+
+const COORDINATOR = "https://coordinator.example.test";
+const GROUP = "group-1";
+const OWNER = "owner";
+const READER = "recipient";
+const NOW = "2026-07-20T14:00:00.000Z";
+const SPACE = "managed";
+const OTHER_SPACE = "other";
+/** The reader is the only member, so nothing of it is in the owner's log for the reader. */
+const THIRD_SPACE = "third";
+const stream = spaceStream(SPACE);
+/** A memory ID that names the owner as its author, so that picking a copy settles its changes. */
+const TWO = newId(OWNER);
+
+type Store = InstanceType<typeof Database>;
+
+let dir: string;
+let owner: Store;
+let reader: Store;
+let made = 0;
+/** The owner's log starts with one change, for the reader's first request to go on from. */
+let start = "";
+
+const confirmRecords = (db: Store) =>
+	confirmTestProjectSpaces(db, {
+		coordinatorUrl: COORDINATOR,
+		groupId: GROUP,
+		records: { garden: SPACE },
+	});
+
+async function store(local: string, peer: string): Promise<Store> {
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	recordTestLocalIdentity(db, local);
+	insertTestPeer(db, peer);
+	for (const [scope, members] of [
+		[SPACE, [OWNER, READER]],
+		[OTHER_SPACE, [OWNER, READER]],
+		[THIRD_SPACE, [READER]],
+	] as const) {
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+			scope,
+			scope,
+			GROUP,
+			NOW,
+			NOW,
+		);
+		for (const deviceId of members)
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+					membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				scope,
+				deviceId,
+				NOW,
+			);
+	}
+	await refreshTestScopeRows(db, {}, { keysDir: join(dir, local) });
+	await confirmRecords(db);
+	startExchange(db);
+	return db;
+}
+
+const nextTime = () => new Date(Date.parse(NOW) + ++made).toISOString();
+
+function addMemory(db: Store, key: string, title: string, scope = SPACE): number {
+	const session = db
+		.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
+			VALUES (?, '', 'garden', 'user', 'test', ?)`)
+		.run(NOW, toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" })).lastInsertRowid;
+	return Number(
+		db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+					import_key, rev, active, visibility, workspace_id, workspace_kind, scope_id,
+					origin_device_id, project, metadata_json)
+				VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, 'shared', ?, 'shared', ?, ?, 'garden', ?)`)
+			.run(session, title, NOW, NOW, key, scope, scope, OWNER, toJson({ clock_device_id: OWNER }))
+			.lastInsertRowid,
+	);
+}
+
+/** Files the change after the ones before it. */
+function inOrder(opId: string): string {
+	owner.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?").run(nextTime(), opId);
+	return opId;
+}
+
+const record = (memoryId: number, opType: "upsert" | "delete" = "upsert") =>
+	inOrder(recordReplicationOp(owner, { memoryId, opType, deviceId: OWNER }));
+
+/** The owner's new memory and the change that carries it. */
+function written(title: string, key = `key:${title}`): { id: number; op: string } {
+	const id = addMemory(owner, key, title);
+	return { id, op: record(id) };
+}
+
+function edit(id: number, title: string): string {
+	owner.prepare("UPDATE memory_items SET title = ?, rev = rev + 1 WHERE id = ?").run(title, id);
+	return record(id);
+}
+
+function remove(id: number): string {
+	owner
+		.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, rev = rev + 1 WHERE id = ?")
+		.run(NOW, id);
+	return record(id, "delete");
+}
+
+const writtenMany = (count: number, name = "memory") =>
+	Array.from({ length: count }, (_, index) => written(`${name}-${index}`));
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-exchange-apply-"));
+	const config = join(dir, "config.json");
+	writeFileSync(
+		config,
+		JSON.stringify({ sync_coordinator_url: COORDINATOR, sync_coordinator_group: GROUP }),
+	);
+	vi.stubEnv("CODEMEM_CONFIG", config);
+	owner = await store(OWNER, READER);
+	reader = await store(READER, OWNER);
+	readExchangeLog(owner);
+	const seed = written("seed");
+	const row = owner
+		.prepare("SELECT created_at FROM replication_ops WHERE op_id = ?")
+		.pluck()
+		.get(seed.op) as string;
+	start = `${row}|${seed.op}`;
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	owner.close();
+	reader.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+function reading(): ExchangeReading {
+	const pairingInstanceId = readPairingInstanceId(reader, OWNER) ?? "";
+	const opened = openExchangeStream(
+		reader,
+		{ peerDeviceId: OWNER, stream, pairingInstanceId },
+		{ writerLogId: "log", acceptFilterHash: "a".repeat(64) },
+	);
+	return {
+		peerDeviceId: OWNER,
+		stream,
+		pairingInstanceId,
+		deviceAnswers: readDeviceAnswers(reader),
+		attempt: opened.attempt,
+		savedPages: opened.savedPages,
+	};
+}
+
+const saved = () => {
+	const pairingInstanceId = readPairingInstanceId(reader, OWNER) ?? "";
+	return readPositionForPeer(reader, { peerDeviceId: OWNER, stream, pairingInstanceId });
+};
+
+interface Ask {
+	removalsOnly?: boolean;
+	from?: SpaceReadFrom;
+}
+
+/** The owner's next page for what the reader has saved. */
+function page({ removalsOnly = false, from }: Ask = {}) {
+	const { position, lookAhead } = saved();
+	let next: SpaceReadFrom = { kind: "older", value: start };
+	if (position) next = { kind: "position", value: position };
+	if (removalsOnly && lookAhead) next = { kind: "look_ahead", value: lookAhead };
+	const answer = nextSpacePage(owner, {
+		scopeId: SPACE,
+		writer: { deviceId: OWNER, pairingInstanceId: "writer-pairing" },
+		reader: { deviceId: READER, pairingInstanceId: "reader-pairing" },
+		from: from ?? next,
+		removalsOnly,
+	});
+	if (answer.answer !== "page") throw new Error(`no page: ${answer.answer}`);
+	return answer;
+}
+
+/** How many changes the owner would send from the saved position. */
+function changesAfterSaved(): number {
+	return page().ops.length;
+}
+
+const inbound = () => {
+	const sender = pairedSender(reader, OWNER);
+	return {
+		...sender,
+		inboundScopeValidation: {
+			peerDeviceId: OWNER,
+			pinnedFingerprint: sender.admittedFingerprint,
+		},
+	};
+};
+
+const apply = (next = page(), pace = newApplyPace(), now?: () => number) =>
+	applySpacePage(reader, {
+		reading: reading(),
+		page: next,
+		localDeviceId: READER,
+		options: inbound(),
+		pace,
+		now,
+	});
+
+const titles = () =>
+	new Set(
+		reader
+			.prepare("SELECT title FROM memory_items WHERE active = 1 AND scope_id = ?")
+			.pluck()
+			.all(SPACE) as string[],
+	);
+
+const waiting = (memoryKey: string) =>
+	readExchangeWaiting(reader, { peerDeviceId: OWNER, stream, memoryKey });
+
+/** Makes storing a memory with this title fail with this message. */
+function breakOn(title: string, message: string): () => void {
+	reader.exec(`CREATE TRIGGER broken_${made} BEFORE INSERT ON memory_items
+		WHEN NEW.title = '${title}' BEGIN SELECT RAISE(ABORT, '${message}'); END`);
+	const name = `broken_${made++}`;
+	return () => reader.exec(`DROP TRIGGER ${name}`);
+}
+
+/** Two stored copies of one memory, so that a change can't tell which it is for. */
+function twoCopies(key: string): () => void {
+	addMemory(reader, key, "copy one");
+	const second = addMemory(reader, key, "copy two");
+	reader.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(key);
+	return () => reader.prepare("DELETE FROM memory_items WHERE id = ?").run(second);
+}
+
+describe("applying a page", () => {
+	it("stores the changes in batches and saves the place behind the last one", async () => {
+		writtenMany(45);
+		const pace = newApplyPace();
+		const slow = [0, 500];
+		let calls = 0;
+
+		const result = await apply(page(), pace, () => slow[calls++ % 2] as number);
+
+		expect(result.stopped).toBeNull();
+		expect(result.applied).toBe(45);
+		expect(result.reading.savedPages).toBeGreaterThan(1);
+		expect(pace.batch).toBe(10);
+		expect(changesAfterSaved()).toBe(0);
+		expect(saved().lookAhead).toBeNull();
+	});
+
+	it("takes more changes at a time while a batch is quick", async () => {
+		writtenMany(45);
+		const pace = newApplyPace();
+
+		await apply(page(), pace, () => 0);
+
+		expect(pace.batch).toBe(40);
+	});
+
+	it("refuses a page with another device's change and stores nothing", async () => {
+		writtenMany(2);
+		const next = page();
+		const forged = { ...next, ops: next.ops.map((op) => ({ ...op, device_id: "someone" })) };
+
+		await expect(apply(forged)).rejects.toThrow("exchange_space_page_invalid");
+		expect(titles().size).toBe(0);
+	});
+
+	it("stores nothing once the positions were forgotten", async () => {
+		writtenMany(2);
+		const asked = reading();
+		const next = page();
+		forgetExchangePositions(reader, { peerDeviceId: OWNER });
+
+		const late = applySpacePage(reader, {
+			reading: asked,
+			page: next,
+			localDeviceId: READER,
+			options: inbound(),
+			pace: newApplyPace(),
+		});
+
+		await expect(late).rejects.toThrow(ExchangePositionRefusedError);
+		expect(titles().size).toBe(0);
+	});
+});
+
+describe("a change that waits for a copy to be picked", () => {
+	it("keeps the position in front of it, and stores the rest of the page", async () => {
+		twoCopies(TWO);
+		writtenMany(12);
+		written("new text", TWO);
+		writtenMany(12, "later");
+
+		const result = await apply();
+
+		expect(result.stopped).toBeNull();
+		expect(titles()).toContain("later-11");
+		expect(waiting(TWO)?.reason).toBe("two_copies");
+		// The last place in front of the waiting change is after ten changes.
+		expect(changesAfterSaved()).toBe(25 - 10);
+	});
+
+	it("holds back later changes of that memory", async () => {
+		twoCopies(TWO);
+		const first = written("new text", TWO);
+		await apply();
+		edit(first.id, "newer text");
+
+		await apply();
+
+		expect(waiting(TWO)?.opId).toBe(first.op);
+		expect(titles()).not.toContain("newer text");
+		expect(changesAfterSaved()).toBe(1);
+	});
+
+	it("reads ahead for removals without moving the position", async () => {
+		const gone = written("to be removed");
+		await apply();
+		twoCopies(TWO);
+		written("new text", TWO);
+		await apply();
+		const before = saved().position;
+		remove(gone.id);
+		written("after the removal");
+
+		await apply(page({ removalsOnly: true }));
+
+		expect(titles()).not.toContain("to be removed");
+		expect(titles()).not.toContain("after the removal");
+		expect(saved().position).toBe(before);
+		expect(saved().lookAhead).not.toBeNull();
+	});
+
+	it("waits for a deletion too, and removes the memory once one copy is left", async () => {
+		const gone = written("peer text", TWO);
+		const pickOne = twoCopies(TWO);
+		remove(gone.id);
+		await apply();
+		expect(waiting(TWO)?.reason).toBe("two_copies");
+		pickOne();
+
+		await apply();
+
+		expect(reader.prepare("SELECT active FROM memory_items").pluck().all()).toEqual([0]);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("doesn't wait when picking a copy wouldn't settle the change", async () => {
+		twoCopies("key:two");
+		written("new text", "key:two");
+		written("other");
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(listed()).toEqual([{ reason: "copies_not_settled", kind: "content" }]);
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("isn't listed as left out while it waits", async () => {
+		twoCopies(TWO);
+		written("new text", TWO);
+
+		await apply();
+
+		expect(listed()).toEqual([]);
+	});
+
+	it("goes on once one copy is left, and ends reading ahead", async () => {
+		const pickOne = twoCopies(TWO);
+		written("new text", TWO);
+		await apply();
+		await apply(page({ removalsOnly: true }));
+		pickOne();
+
+		await apply();
+
+		expect(titles()).toContain("new text");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		expect(changesAfterSaved()).toBe(0);
+		expect(saved().lookAhead).toBeNull();
+	});
+
+	it("stops when the rejection is about the page's own Space", async () => {
+		writtenMany(2);
+		const next = page();
+		reader
+			.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?")
+			.run(OWNER);
+
+		const result = await apply(next);
+
+		expect(result.stopped).toBe("refused");
+		expect(titles().size).toBe(0);
+		expect(saved().position).toBeNull();
+	});
+});
+
+/** Everything stored about the copies of one memory, the record of who made them included. */
+function storedFor(key: string): string {
+	const ids = "SELECT id FROM memory_items WHERE import_key = @key";
+	const copyIds = `SELECT copy_id FROM memory_copy_identities WHERE memory_id IN (${ids})`;
+	const rows = [
+		"SELECT * FROM memory_items WHERE import_key = @key",
+		`SELECT * FROM memory_copy_identities WHERE memory_id IN (${ids})`,
+		`SELECT * FROM memory_copy_creations WHERE copy_id IN (${copyIds})`,
+	].map((sql) => reader.prepare(sql).all({ key }));
+	// The record of another device's changes is made only once there is one.
+	const has = reader.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memory_foreign_revisions'");
+	if (has.get())
+		rows.push(
+			reader.prepare("SELECT * FROM memory_foreign_revisions WHERE entity_id = @key").all({ key }),
+		);
+	return JSON.stringify(rows);
+}
+
+const listed = () => reader.prepare("SELECT reason, kind FROM unapplied_changes").all();
+
+/** A copy in a Space that the owner isn't in, of a memory whose key doesn't name its author. */
+const staleCopy = (key: string) => addMemory(reader, key, "stale copy", THIRD_SPACE);
+
+const startOver = () => forgetExchangePositions(reader, { stream });
+
+describe("a change to a copy in a Space that isn't shared", () => {
+	/** The memory moved twice, and this device's copy is still where it started. */
+	function movedTwice(): void {
+		staleCopy("key:moved");
+		const moved = addMemory(owner, "key:moved", "moved", OTHER_SPACE);
+		recordScopeReassignment(owner, {
+			operationId: "move",
+			memoryId: moved,
+			oldScopeId: OTHER_SPACE,
+			newScopeId: SPACE,
+			deviceId: OWNER,
+		});
+		owner
+			.prepare("UPDATE replication_ops SET created_at = ? WHERE entity_id = 'key:moved'")
+			.run(nextTime());
+	}
+
+	it("is left out and listed for a move, and the 50 changes behind it arrive", async () => {
+		movedTwice();
+		writtenMany(50);
+		const before = storedFor("key:moved");
+		const next = page();
+		expect(next.ops.map((op) => op.op_type)).toContain("reassign_scope");
+
+		const result = await apply(next);
+
+		expect(result.stopped).toBeNull();
+		expect(result.applied).toBe(50);
+		expect(listed()).toEqual([{ reason: "copy_in_unshared_space", kind: "move_new" }]);
+		expect(storedFor("key:moved")).toEqual(before);
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("is left out and listed for an edit, and arrives once the copy is gone and read again", async () => {
+		const copy = staleCopy("key:note");
+		written("peer edit", "key:note");
+		written("other");
+		const before = storedFor("key:note");
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(titles()).not.toContain("peer edit");
+		expect(storedFor("key:note")).toEqual(before);
+		expect(listed()).toEqual([{ reason: "copy_in_unshared_space", kind: "content" }]);
+		expect(changesAfterSaved()).toBe(0);
+
+		reader.prepare("DELETE FROM memory_items WHERE id = ?").run(copy);
+		startOver();
+		await apply();
+
+		expect(titles()).toContain("peer edit");
+		expect(listed()).toEqual([]);
+	});
+
+	it("is left out and listed for a deletion", async () => {
+		const gone = written("peer text", "key:note");
+		await apply();
+		staleCopy("key:note");
+		remove(gone.id);
+
+		await apply();
+
+		expect(listed()).toEqual([{ reason: "copy_in_unshared_space", kind: "deletion" }]);
+		expect(changesAfterSaved()).toBe(0);
+	});
+});
+
+describe("what the position passes", () => {
+	const breakList = () =>
+		reader.exec(`CREATE TRIGGER nolist BEFORE INSERT ON unapplied_changes
+			BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+
+	it("is never past a left-out change that couldn't be listed", async () => {
+		staleCopy("key:note");
+		written("peer edit", "key:note");
+		written("other");
+		breakList();
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(waiting("key:note")?.reason).toBe("apply_failed");
+		expect(changesAfterSaved()).toBe(2);
+	});
+
+	/** Fills the list as far as one device may fill it. */
+	const fillList = () =>
+		reader
+			.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
+					change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at)
+				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+				SELECT ?, 'earlier', 'earlier', i, 'content', 'unreadable', 'inbound', '[]', ?, ? FROM n`)
+			.run(OWNER, NOW, NOW);
+	/** The peers that are marked as having more that isn't listed. */
+	const marked = () =>
+		reader
+			.prepare("SELECT peer_device_id FROM unapplied_change_marks WHERE since IS NOT NULL")
+			.pluck()
+			.all();
+
+	it("is past a left-out change that a full list has no room for, and marks the peer", async () => {
+		staleCopy("key:note");
+		written("peer edit", "key:note");
+		written("other");
+		fillList();
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(changesAfterSaved()).toBe(0);
+		expect(listed()).toHaveLength(1000);
+		expect(marked()).toEqual([OWNER]);
+	});
+
+	it("is never past a change that a full list has no room for when the mark fails", async () => {
+		staleCopy("key:note");
+		written("peer edit", "key:note");
+		written("other");
+		fillList();
+		reader.exec(`CREATE TRIGGER nomark BEFORE INSERT ON unapplied_change_marks
+			BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(waiting("key:note")?.reason).toBe("apply_failed");
+		expect(changesAfterSaved()).toBe(2);
+		expect(marked()).toEqual([]);
+	});
+
+	it("lists a change of a type that this version doesn't apply", async () => {
+		written("from later");
+		written("other");
+		const next = page();
+		const ops = next.ops.map((op, at) => (at ? op : { ...op, op_type: "from_later" }));
+
+		await apply({ ...next, ops: ops as typeof next.ops });
+
+		expect(titles()).toEqual(new Set(["other"]));
+		expect(listed()).toEqual([{ reason: "unreadable", kind: "content" }]);
+	});
+
+	it("refuses a page that uses one change ID twice", async () => {
+		writtenMany(2);
+		const next = page();
+		const ops = next.ops.map((op) => ({ ...op, op_id: next.ops[0]?.op_id as string }));
+
+		await expect(apply({ ...next, ops })).rejects.toThrow("exchange_space_page_invalid");
+		expect(titles().size).toBe(0);
+	});
+
+	it("is nothing of a Space whose Project is withdrawn here", async () => {
+		writtenMany(2);
+		recordProjectScopeWithdrawal(reader, {
+			scopeId: SPACE,
+			canonicalProjectIdentity: "garden",
+			groupId: GROUP,
+			now: NOW,
+		});
+
+		const result = await apply();
+
+		expect(result.stopped).toBe("refused");
+		expect(titles().size).toBe(0);
+		expect(saved().position).toBeNull();
+	});
+});
+
+describe("a change that fails", () => {
+	it("waits, while the others are stored", async () => {
+		writtenMany(3);
+		written("broken");
+		writtenMany(3, "later");
+		breakOn("broken", "boom");
+
+		const result = await apply();
+
+		expect(result.stopped).toBeNull();
+		expect(result.applied).toBe(6);
+		expect(waiting("key:broken")?.reason).toBe("apply_failed");
+		expect(changesAfterSaved()).toBe(7);
+	});
+
+	it("is tried again only after a while", async () => {
+		written("broken");
+		const repair = breakOn("broken", "boom");
+		await apply();
+		repair();
+
+		await apply();
+		expect(titles()).not.toContain("broken");
+
+		reader
+			.prepare("UPDATE exchange_waiting SET tried_at = ?")
+			.run(new Date(Date.now() - APPLY_RETRY_MS - 1).toISOString());
+		await apply();
+		expect(titles()).toContain("broken");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+	});
+
+	it("is tried on every pass while it only lacks information", async () => {
+		written("early");
+		const repair = breakOn("early", "project_space_records_unconfirmed");
+		await apply();
+		expect(waiting("key:early")?.reason).toBe("missing_information");
+		repair();
+
+		await apply();
+
+		expect(titles()).toContain("early");
+	});
+
+	it("ends the page when the computer fails, and notes nothing", async () => {
+		writtenMany(12);
+		written("unlucky");
+		written("behind");
+		breakOn("unlucky", "database or disk is full");
+
+		const result = await apply();
+
+		expect(result.stopped).toBe("device_failed");
+		expect(titles()).toContain("memory-11");
+		expect(titles()).not.toContain("unlucky");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		expect(changesAfterSaved()).toBe(14 - 10);
+	});
+
+	it("is found change by change when the whole apply throws", async () => {
+		writtenMany(3);
+		written(EXPLODES);
+		writtenMany(3, "later");
+
+		const result = await apply();
+
+		expect(result.stopped).toBeNull();
+		expect(result.applied).toBe(6);
+		expect(waiting(`key:${EXPLODES}`)?.reason).toBe("apply_failed");
+		expect(changesAfterSaved()).toBe(7);
+		expect(vi.mocked(applyReplicationOps).mock.calls.length).toBeGreaterThan(1);
+	});
+
+	it("stops the page when no more waiting changes can be noted", async () => {
+		reader.transaction(() => {
+			for (let index = 0; index < EXCHANGE_WAITING_LIMIT; index++)
+				noteExchangeWaiting(reader, {
+					peerDeviceId: OWNER,
+					stream: spaceStream(OTHER_SPACE),
+					memoryKey: `key:${index}`,
+					opId: `op-${index}`,
+					opType: "upsert",
+					reason: "apply_failed",
+				});
+		})();
+		writtenMany(12);
+		written("broken");
+		written("behind");
+		breakOn("broken", "boom");
+
+		const result = await apply();
+
+		expect(result.stopped).toBe("list_full");
+		expect(waiting("key:broken")).toBeUndefined();
+		expect(changesAfterSaved()).toBe(14 - 10);
+	});
+});
+
+function fakeClock(): void {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+}
+
+const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const key = { peerDeviceId: OWNER, stream };
+
+/** Moves the clock, and reads the records again as the daemon would. */
+async function later(milliseconds: number): Promise<void> {
+	vi.setSystemTime(Date.now() + milliseconds);
+	await confirmRecords(owner);
+	await confirmRecords(reader);
+}
+const counts = () =>
+	reader.prepare("SELECT op_id AS opId, tries FROM exchange_failures").all() as {
+		opId: string;
+		tries: number;
+	}[];
+
+async function pass(times: number, apart: number, next = () => page()): Promise<void> {
+	for (let index = 0; index < times; index++) {
+		// The entry counts as due, so that the change is tried again whatever the clock says.
+		reader.prepare("UPDATE exchange_waiting SET tried_at = '2000-01-01T00:00:00.000Z'").run();
+		await apply(next());
+		await later(apart);
+	}
+}
+
+function broken() {
+	const change = written("broken");
+	breakOn("broken", "boom");
+	return change;
+}
+
+describe("a change that keeps failing", () => {
+	fakeClock();
+
+	it("is left out and listed after ten tries over a day, and the Space goes on", async () => {
+		broken();
+		writtenMany(2, "later");
+
+		await pass(9, 3 * HOUR);
+		expect(waiting("key:broken")?.reason).toBe("apply_failed");
+		expect(listed()).toEqual([]);
+		await pass(1, 0);
+
+		expect(listed()).toEqual([{ reason: "failed_repeatedly", kind: "content" }]);
+		expect(waiting("key:broken")).toBeUndefined();
+		expect(counts()).toEqual([]);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("is listed as a deletion when it is one", async () => {
+		const doomed = written("doomed");
+		await apply();
+		reader.exec(`CREATE TRIGGER keep BEFORE UPDATE ON memory_items
+			WHEN OLD.title = 'doomed' AND NEW.deleted_at IS NOT NULL
+			BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+		remove(doomed.id);
+
+		await pass(10, 3 * HOUR);
+
+		expect(listed()).toEqual([{ reason: "failed_repeatedly", kind: "deletion" }]);
+	});
+
+	it("is not left out within a day, however often it was tried", async () => {
+		broken();
+
+		await pass(20, 3 * MINUTE);
+
+		expect(counts()).toMatchObject([{ tries: 20 }]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("counts only tries that are two minutes apart, also after the clock jumped ahead", async () => {
+		broken();
+		await pass(1, 48 * HOUR);
+
+		await pass(20, MINUTE / 2);
+
+		expect(counts()).toMatchObject([{ tries: 6 }]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("starts its day over when the clock was set back", async () => {
+		broken();
+		await pass(8, 3 * HOUR);
+		await later(-48 * HOUR);
+
+		await pass(4, 3 * MINUTE);
+
+		expect(counts()).toMatchObject([{ tries: 11 }]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("is not counted when the computer fails or information is missing", async () => {
+		written("locked");
+		written("early");
+		breakOn("locked", "database is locked");
+		breakOn("early", "project_space_records_unconfirmed");
+
+		await pass(12, 3 * HOUR);
+
+		expect(counts()).toEqual([]);
+		expect(listed()).toEqual([]);
+	});
+});
+
+describe("the count of a failing change", () => {
+	fakeClock();
+
+	it("stays while an earlier change holds the position behind the one left out", async () => {
+		const pickOne = twoCopies(TWO);
+		written("new text", TWO);
+		broken();
+		await pass(10, 3 * HOUR);
+		expect(waiting("key:broken")).toBeUndefined();
+
+		// Read again from the held position, at once and much later.
+		await pass(2, 0);
+		await pass(1, 3 * HOUR);
+
+		expect(waiting("key:broken")).toBeUndefined();
+		expect(listed()).toEqual([{ reason: "failed_repeatedly", kind: "content" }]);
+		pickOne();
+		await apply();
+		expect(titles()).toContain("new text");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+		expect(counts()).toEqual([]);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("counts once under either ID that it can be sent with", async () => {
+		const change = broken();
+		await pass(1, 3 * MINUTE);
+
+		const next = page();
+		await pass(1, 0, () => ({
+			...next,
+			ops: next.ops.map((op) => ({ ...op, op_id: `${op.op_id}~${OWNER}` })),
+		}));
+
+		expect(counts()).toEqual([{ opId: change.op, tries: 2 }]);
+	});
+
+	it("isn't counted or left out while the list of counts is full", async () => {
+		const add = reader.prepare(`INSERT INTO exchange_failures (peer_device_id, stream, op_id,
+				memory_key, op_type, clock_rev, tries, first_failed_at, last_failed_at)
+			VALUES (?, 'space:elsewhere', ?, 'key', 'upsert', 1, 1, ?, ?)`);
+		for (let index = 0; index < EXCHANGE_FAILURES_LIMIT; index++)
+			add.run(OWNER, `op-${index}`, NOW, NOW);
+		broken();
+
+		await pass(12, 3 * HOUR);
+
+		expect(counts()).toHaveLength(EXCHANGE_FAILURES_LIMIT);
+		expect(waiting("key:broken")?.reason).toBe("apply_failed");
+		expect(listed()).toEqual([]);
+	});
+
+	it("keeps its count over a return to the position, and loses it when reading starts over", async () => {
+		broken();
+		await pass(2, 3 * MINUTE);
+
+		goBackToPosition(reader, key);
+		expect(counts()).toMatchObject([{ tries: 2 }]);
+
+		forgetExchangePositions(reader, { stream });
+		expect(counts()).toEqual([]);
+	});
+
+	it("loses its count when the pairing is deleted", async () => {
+		broken();
+		await pass(1, 0);
+
+		deleteExchangePositions(reader, OWNER);
+
+		expect(counts()).toEqual([]);
+	});
+
+	it("loses its count when the rules refuse the Space", async () => {
+		broken();
+		await pass(1, 3 * MINUTE);
+		written("another");
+		reader
+			.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?")
+			.run(OWNER);
+
+		await pass(1, 0);
+
+		expect(counts()).toEqual([]);
+	});
+
+	it("loses its count when a newer version of the memory is stored", async () => {
+		const change = broken();
+		await pass(3, 3 * MINUTE);
+		edit(change.id, "fixed");
+
+		goBackToPosition(reader, key);
+		await apply();
+
+		expect(titles()).toContain("fixed");
+		expect(counts()).toEqual([]);
+	});
+});
+
+describe("returning from reading ahead", () => {
+	it("is due as soon as a waiting change is stored while others wait", async () => {
+		const pickOne = twoCopies(TWO);
+		written("new text", TWO);
+		written("broken");
+		breakOn("broken", "boom");
+		await apply();
+		const key = { peerDeviceId: OWNER, stream };
+		expect(goBackIfDue(reader, key)).toBe(false);
+		pickOne();
+
+		await apply();
+
+		expect(goBackIfDue(reader, key)).toBe(true);
+		expect(goBackIfDue(reader, key)).toBe(false);
+	});
+
+	it("lets the newer version of a memory through, when the failed one is not sent any more", async () => {
+		const broken = written("broken");
+		breakOn("broken", "boom");
+		await apply();
+		edit(broken.id, "fixed");
+		await apply();
+		expect(titles()).not.toContain("fixed");
+
+		goBackIfDue(reader, { peerDeviceId: OWNER, stream }, Date.now() + GO_BACK_AFTER_MS + 1);
+		await apply();
+
+		expect(titles()).toContain("fixed");
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("happens when an entry was not tried for a day", async () => {
+		written("broken");
+		breakOn("broken", "boom");
+		await apply();
+		await apply(page({ removalsOnly: true }));
+		const key = { peerDeviceId: OWNER, stream };
+
+		expect(goBackIfDue(reader, key)).toBe(false);
+		expect(goBackIfDue(reader, key, Date.now() + GO_BACK_AFTER_MS + 1)).toBe(true);
+		expect(saved().lookAhead).toBeNull();
+		expect(countExchangeWaiting(reader, key)).toBe(0);
+	});
+});

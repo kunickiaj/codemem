@@ -520,6 +520,7 @@ describe("the creator step, which runs in the same transaction", () => {
 			expect.objectContaining({ id: 52 }),
 			expect.objectContaining({ id: 53 }),
 			expect.objectContaining({ id: 54 }),
+			expect.objectContaining({ id: 55 }),
 		]);
 		const store = open();
 		cleanups.push(() => store.close());
@@ -566,6 +567,38 @@ describe.each([
 			for (const open of [connect, connectReadOnly, connectForWrite])
 				expect(() => open(path)).toThrow(missing);
 		}, knownSteps);
+	});
+});
+
+describe("a store of 0.55.3, which knows the schema up to step 49", () => {
+	const asThatRelease = (run: () => void) => asEarlierRelease(run, 49);
+	const open = () => new MemoryStore(path);
+	const titles = (store: MemoryStore) =>
+		store.db.prepare("SELECT title FROM memory_items ORDER BY id").pluck().all();
+
+	beforeEach(() => {
+		connectAsEarlierRelease(path, 49).close();
+		asThatRelease(() => open().close());
+	});
+
+	it("is upgraded, and that release can go back to it", () => {
+		const upgraded = open();
+		expect(tableExists(upgraded.db, "exchange_failures")).toBe(true);
+		const columns = upgraded.db.pragma("table_info(exchange_positions)") as { name: string }[];
+		expect(columns.map(({ name }) => name)).toContain("go_back");
+		upgraded.close();
+
+		asThatRelease(() => {
+			const store = open();
+			const session = store.startSession({ project: "api" });
+			store.remember(session, "decision", "Written after going back", "Body", 0.5);
+			expect(titles(store)).toEqual(["Kept title", "Written after going back"]);
+			store.close();
+		});
+
+		const again = open();
+		expect(titles(again)).toEqual(["Kept title", "Written after going back"]);
+		again.close();
 	});
 });
 

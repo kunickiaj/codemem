@@ -13,6 +13,7 @@ import type { Database } from "better-sqlite3";
 import { addAccessStateColumns } from "./access-state-schema.js";
 import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import {
+	addExchangeFailureSchema,
 	addExchangePassedSchema,
 	addExchangeSchema,
 	addExchangeStartsSchema,
@@ -1366,6 +1367,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 	},
 	{
 		id: 54,
+		name: "exchange_failures",
+		// Earlier releases ignore the table and the column.
+		up: (db) => addExchangeFailureSchema(db),
+	},
+	{
+		id: 55,
 		name: "exchange_starts",
 		// Earlier releases ignore the table.
 		up: (db) => addExchangeStartsSchema(db),
