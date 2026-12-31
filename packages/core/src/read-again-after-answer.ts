@@ -3,6 +3,7 @@ import { saveCoordinatorFreeSnapshot } from "./coordinator-free-snapshot-state.j
 import type { Database } from "./db.js";
 import { countDeviceAnswer } from "./device-answers.js";
 import type { DeviceQuestion } from "./device-questions.js";
+import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
 import { takeSpacesRefusedSinceReadAgain, UNKNOWN_SPACE } from "./refused-memory-text.js";
@@ -39,6 +40,17 @@ function ownDevices(db: Database, localActorId: string): string[] {
 		.pluck()
 		.all() as string[];
 	return confirmed.filter((deviceId) => confirmedOwnDevice(db, deviceId, localActorId));
+}
+
+/**
+ * Lets the next sync read again where a listed change came from. One that was listed without a Space
+ * can be from any that this device reads from the sender.
+ */
+export function readStreamAgain(db: Database, deviceId: string, stream: string): void {
+	forgetReadPosition(db, deviceId, stream);
+	// The exchange always lists the Space.
+	if (stream === UNKNOWN_SPACE) return;
+	forgetExchangePositions(db, { peerDeviceId: deviceId, stream: spaceStream(stream) });
 }
 
 function forgetReadPosition(db: Database, deviceId: string, space: string): void {

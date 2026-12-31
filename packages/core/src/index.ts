@@ -620,6 +620,20 @@ export {
 	INVITE_COORDINATOR_URL_REFUSED,
 	insecureCoordinatorHttpAllowed,
 } from "./coordinator-url-policy.js";
+export {
+	type ChoosableCopy,
+	type CopyChoice,
+	type CopyChoicePreview,
+	type CopyChoiceRefusal,
+	type CopyChoiceResult,
+	type CopyText,
+	chooseCopy,
+	listSetAsideCopies,
+	previewCopyChoice,
+	type SetAsideCopy,
+	type ShowCopyResult,
+	showCopyAgain,
+} from "./copy-choice.js";
 export type { Database } from "./db.js";
 export {
 	assertSchemaReady,

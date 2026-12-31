@@ -232,6 +232,15 @@ export function refuseSpacePagesInFlight(db: Database, peerDeviceId: string): vo
 		WHERE peer_device_id = ? AND stream LIKE 'space:%'`).run(peerDeviceId);
 }
 
+/** Lets a stream go back once reading ahead has reached the end of the log (`goBackIfDue`). */
+export function askToGoBack(
+	db: Database,
+	{ peerDeviceId, stream }: { peerDeviceId: string; stream: ExchangeStream },
+): void {
+	db.prepare(`UPDATE exchange_positions SET go_back = 1
+		WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
+}
+
 /**
  * Lets a stream try its waiting changes again. Reading ahead returns to the position, and the
  * entries are built anew on the way, so a later removal can't come before an earlier one. While a

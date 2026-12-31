@@ -348,6 +348,23 @@ function endEntries(db: Database, entityId: string, settled: (noted: Listed) => 
 	if (frame) frame.pending = frame.pending.filter((noted) => noted.key !== key || !settled(noted));
 }
 
+/**
+ * Where the changes came from that are listed because a person has to pick a copy of this memory,
+ * from devices that are still paired as they were. Entries marked as seen count too.
+ */
+export function listedForCopyChoice(
+	db: Database,
+	entityId: string,
+): Array<{ peerDeviceId: string; stream: string }> {
+	return db
+		.prepare(`SELECT DISTINCT peer_device_id AS peerDeviceId, stream FROM unapplied_changes
+			JOIN sync_peers USING (peer_device_id)
+			WHERE key_token = ? AND reason IN ('two_copies', 'several_copies')
+				AND pairing_instance = COALESCE(pairing_instance_id, '')
+			ORDER BY peer_device_id, stream`)
+		.all(token("key", entityId)) as Array<{ peerDeviceId: string; stream: string }>;
+}
+
 type Listed = Pick<
 	Observation,
 	"peer" | "stream" | "kind" | "reason" | "version" | "changedAt" | "writer"
