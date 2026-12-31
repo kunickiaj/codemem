@@ -10,8 +10,11 @@ function reviewText(
 	{ cancelled, spacesOpen }: { cancelled: number; spacesOpen: number },
 	name: string,
 ) {
-	if (cancelled > 0)
-		return `${emailInvitations(cancelled)} for ${name} will be cancelled, including any to other Teams.`;
+	if (cancelled > 0) {
+		// Only an older coordinator leaves Space invitations open.
+		const others = spacesOpen > 0 ? "other Teams" : "Spaces and other Teams";
+		return `${emailInvitations(cancelled)} for ${name} will be cancelled, including any to ${others}.`;
+	}
 	if (spacesOpen > 0) return `No email invitations for ${name} will be cancelled.`;
 	return `The coordinator found no pending email invitations for ${name}.`;
 }
@@ -46,15 +49,23 @@ export function EmailInvitationsReview({
 export function EmailInvitationsOutcome({
 	invitations,
 	personName,
+	personId,
+	teamId,
 }: {
 	invitations: EmailInvitations;
 	personName: string;
+	personId: string;
+	teamId: string;
 }) {
 	if (!invitations.checked)
 		return (
 			<p className="small" role="alert">
 				The coordinator couldn't check email invitations for {personName}. Pending ones may still be
-				open.
+				open. To check them, run{" "}
+				<code>
+					codemem coordinator team remove-person {teamId} {personId}
+				</code>{" "}
+				on this device.
 			</p>
 		);
 	const { cancelled, spacesOpen } = invitations;

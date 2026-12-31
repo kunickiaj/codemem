@@ -283,7 +283,7 @@ const removedEarlier = (setup: Setup) => removeWithoutCancelling(setup, memberOf
 /** The invitation, whether the person was removed since, and what repeating the removal cancels. */
 const DESTINATIONS = [
 	["a Team invitation from before the removal", {}, "since", cancels(1)],
-	["a Space invitation from before the removal", SPACE_REQUEST, "since", cancels(0, 1)],
+	["a Space invitation from before the removal", SPACE_REQUEST, "since", cancels(1)],
 	["a Team invitation from after the removal", {}, "earlier", cancels(0)],
 	["a Space invitation from after the removal", SPACE_REQUEST, "earlier", cancels(0)],
 ] as const;
@@ -299,16 +299,23 @@ function registerSameAsApproval(run: Run) {
 				if ("destinationKind" in destination) await claimedAs(TO_SPACE)(setup, context);
 				if (removed === "since") await removedEarlier(setup);
 				const request = { ...context.request, ...destination };
-				const approval = await context.approvals((operations) => operations.preview(request));
+				const approval =
+					"destinationKind" in destination
+						? await withStore(setup, async (store) =>
+								store.personSpaceApprovals?.preview({ ...request, ...SPACE_REQUEST }),
+							)
+						: await context.approvals((operations) => operations.preview(request));
 
 				expect((await remove(context, OTHER_TEAM)).invitations).toEqual(expected);
 				const refusedForRemoval =
-					"reason" in approval && approval.reason === "access_removed_after_invitation";
+					approval !== undefined &&
+					"reason" in approval &&
+					approval.reason === "access_removed_after_invitation";
 				expect((await stateOf(context, context.id)) === "cancelled").toBe(refusedForRemoval);
 			}),
 	);
 
-	it("says how many of the person's Space invitations stay open", () =>
+	it("cancels the person's Space invitations with their Team invitations", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
 			await setup.query(signedInWith("person@example.test"));
@@ -318,8 +325,8 @@ function registerSameAsApproval(run: Run) {
 				intended_email: "person@example.test",
 				expires_at: new Date(Date.now() + 3_600_000).toISOString(),
 			});
-			expect((await remove(context)).invitations).toEqual(cancels(1, 1));
-			expect(await stateOf(context, invitation.invitation_id)).toBe("invited");
+			expect((await remove(context)).invitations).toEqual(cancels(2));
+			expect(await stateOf(context, invitation.invitation_id)).toBe("cancelled");
 		}));
 }
 

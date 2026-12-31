@@ -721,8 +721,8 @@ batch also ends the person's memberships in every active Space that names the Te
     coordinator only knows the address from each account's last sign-in. If an address has passed
     to somebody else since then, their invitation can be cancelled and has to be sent again.
 - An admin still has to cancel the person's other invitations. The coordinator can't recognize
-  one that went to another address. Space invitations stay open, because no Space invitation can be
-  approved yet. Repeating a removal leaves invitations alone that were created after it.
+  one that went to another address. Space invitations are cancelled like Team invitations. Repeating
+  a removal leaves invitations alone that were created after it.
 - The preview and the answer have the same `access` and `invitations` objects. An open or frozen
   group's answer has neither, and its preview answers `409 group_not_adopted`. A coordinator on
   0.55 sends no `invitations`.
@@ -742,7 +742,7 @@ batch also ends the person's memberships in every active Space that names the Te
 |---|---|
 | `checked` | `false` when the coordinator couldn't check the invitations. The other fields are missing then |
 | `cancelled` | How many invitations the removal cancels. A repeated request counts only those that it cancels itself |
-| `spaces_open` | How many of the person's Space invitations stay open |
+| `spaces_open` | Always `0`. A coordinator that left Space invitations open reported how many |
 
 - Repeating the request ends whatever has become active since. Its answer covers everything that
   this removal has ended.

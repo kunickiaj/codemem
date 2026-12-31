@@ -103,7 +103,7 @@ const ISSUED_BEFORE = `(NOT EXISTS (SELECT 1 FROM main.coordinator_team_member_r
   AND v.team_id = q.team_id AND v.identity_id = q.identity_id))`;
 
 /** The person's pending invitations. An expired one is left to the admin's next request. */
-const PERSONS_SQL = `SELECT p.invitation_id, p.destination_kind
+const PERSONS_SQL = `SELECT p.invitation_id
  FROM (SELECT ? AS group_id, ? AS team_id, ? AS identity_id, ? AS now) q
  JOIN main.coordinator_person_invitations p ON p.group_id = q.group_id
   AND p.version = ${PERSON_INVITATION_STORAGE_VERSION}
@@ -144,16 +144,14 @@ export function removalInvitationOperations(
 	];
 	const count = (member: RemovedMember, now: string): RemovalStatement => ({
 		sql: `SELECT (${trusted}) AS trusted,
-		 count(*) FILTER (WHERE i.destination_kind = 'team') AS cancelled,
-		 count(*) FILTER (WHERE i.destination_kind = 'space') AS spaces_open
+		 count(*) AS cancelled, 0 AS spaces_open
 		 FROM (${PERSONS_SQL}) i`,
 		values: boundValues(member, now),
 		read: true,
 	});
 	const cancel = (member: RemovedMember, now: string): RemovalStatement => ({
 		sql: `${END_PENDING_SQL} AND ${trusted}
-		 AND invitation_id IN (SELECT i.invitation_id FROM (${PERSONS_SQL}) i
-		  WHERE i.destination_kind = 'team')`,
+		 AND invitation_id IN (${PERSONS_SQL})`,
 		values: [now, member.groupId, ...boundValues(member, now)],
 	});
 	return {

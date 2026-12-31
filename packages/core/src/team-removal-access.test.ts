@@ -233,15 +233,15 @@ const invite = (id: string, kind?: "team" | "space") =>
 it("cancels the person's email invitations, also one that arrives after the preview", async () => {
 	const states = [invite("first"), invite("to-a-space", "space")];
 	const preview = await ready();
-	expect(preview.emailInvitations).toEqual({ checked: true, cancelled: 1, spacesOpen: 1 });
+	expect(preview.emailInvitations).toEqual({ checked: true, cancelled: 2, spacesOpen: 0 });
 	expect(states.map((state) => state())).toEqual(["claimed", "claimed"]);
 
 	states.push(invite("second"));
 	expect(await commit(preview)).toMatchObject({
 		state: "removed",
-		emailInvitations: { checked: true, cancelled: 2, spacesOpen: 1 },
+		emailInvitations: { checked: true, cancelled: 3, spacesOpen: 0 },
 	});
-	expect(states.map((state) => state())).toEqual(["cancelled", "claimed", "cancelled"]);
+	expect(states.map((state) => state())).toEqual(["cancelled", "cancelled", "cancelled"]);
 });
 
 it("cancels an email invitation that an earlier removal left open", async () => {

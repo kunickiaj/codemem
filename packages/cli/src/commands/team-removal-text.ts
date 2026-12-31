@@ -128,8 +128,11 @@ function cancelledText(
 	{ cancelled, spacesOpen }: { cancelled: number; spacesOpen: number },
 	person: string,
 ): string {
-	if (cancelled > 0)
-		return `${emailInvitations(cancelled)} for ${person} will be cancelled, including any to other Teams.`;
+	if (cancelled > 0) {
+		// Only an older coordinator leaves Space invitations open.
+		const others = spacesOpen > 0 ? "other Teams" : "Spaces and other Teams";
+		return `${emailInvitations(cancelled)} for ${person} will be cancelled, including any to ${others}.`;
+	}
 	if (spacesOpen > 0) return `No email invitations for ${person} will be cancelled.`;
 	return `The coordinator found no pending email invitations for ${person}.`;
 }
@@ -161,7 +164,7 @@ export function emailInvitationsDone({
 }
 
 export const emailInvitationsUnchecked = (person: string) =>
-	`The coordinator couldn't check email invitations for ${person}. Pending ones may still be open.`;
+	`The coordinator couldn't check email invitations for ${person}. Pending ones may still be open. Run this command again to check them.`;
 
 function removalTitle(preview: TeamMemberRemovalPreview): string {
 	const { alreadyRemoved, ownEntries, teamAccess } = preview;
