@@ -72,7 +72,7 @@ export function form(
 	path: string,
 	jar: ReturnType<typeof cookieJar>,
 	fields: Record<string, string>,
-) {
+): Request {
 	return new Request(`${ORIGIN}${path}`, {
 		method: "POST",
 		headers: {

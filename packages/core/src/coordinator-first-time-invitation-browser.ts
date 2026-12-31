@@ -196,7 +196,8 @@ async function readJoin(
 	if (!found || account?.issuer !== found.claim.issuer || account.subject !== found.claim.subject)
 		return null;
 	const { plan } = found.review;
-	return { device: plan.device, access: firstTimeJoinAccess(plan, found.claim.deviceId) };
+	const access = firstTimeJoinAccess(plan, found.claim.deviceId);
+	return { teamName: plan.teamName, device: plan.device, access };
 }
 
 const UNAVAILABLE = { kind: "rejected", error: "attempt_unavailable" } as const;

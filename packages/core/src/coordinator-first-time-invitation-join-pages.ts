@@ -1,9 +1,9 @@
 /**
  * What the invited person reads while finishing a first-time Team invitation in the browser. The
  * ordinary account link pages name internal IDs and say that linking changes no access, which isn't
- * true here. The sentence about memories comes from the plan that the admin approved.
- *
- * The coordinator stores no Team name, so these pages can't show one.
+ * true here. The Team's name and the sentence about memories come from the plan that the admin
+ * approved, so only a browser that proved the claimant's account gets them. The pages before the
+ * sign-in and after a cancellation say "the Team".
  */
 import {
 	AUTH_BROWSER_FORM_ACTIONS,
@@ -36,15 +36,16 @@ interface JoinForm extends FirstTimeJoin {
 	readonly csrfToken: string;
 }
 
-function joinPage({ device, access, issuer, profile, attemptId, csrfToken }: JoinForm) {
+function joinPage({ teamName, device, access, issuer, profile, attemptId, csrfToken }: JoinForm) {
 	const deviceName = `<bdi>${escapeHtml(device.deviceName)}</bdi>`;
+	const team = `<bdi>${escapeHtml(teamName)}</bdi>`;
 	const { confirmLink, cancelLink } = AUTH_BROWSER_FORM_ACTIONS;
 	const actions =
-		form(confirmLink, csrfToken, "Join Team", { attemptId }) +
+		form(confirmLink, csrfToken, `Join ${teamName}`, { attemptId }) +
 		form(cancelLink, csrfToken, "Cancel", { attemptId, secondary: true });
 	return buildPage(
-		"Join the Team",
-		`<h1>Join the Team</h1><p>An admin approved your invitation.</p>${profileMarkup(projectAccountProfileView(profile, issuer))}<section aria-label="Device"><dl><dt>Device name</dt><dd>${deviceName}</dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl></section><p>Joining adds you to the Team and links this device to your account. ${MEMORIES[access]}</p><p>Only continue if you started this in codemem on ${deviceName} and the key matches.</p><div class="actions">${actions}</div>`,
+		`Join ${teamName}`,
+		`<h1>Join ${team}</h1><p>An admin approved your invitation to this Team.</p>${profileMarkup(projectAccountProfileView(profile, issuer))}<section aria-label="Device"><dl><dt>Device name</dt><dd>${deviceName}</dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl></section><p>Joining adds you to ${team} and links this device to your account. ${MEMORIES[access]}</p><p>Only continue if you started this in codemem on ${deviceName} and the key matches.</p><div class="actions">${actions}</div>`,
 		issuer,
 		{ referrerPolicy: "same-origin" },
 	);
@@ -65,11 +66,13 @@ export function firstTimeInvitationLinkPages(
 			const join = await store.readJoin(proof, config);
 			if (!join) return null;
 			const { attemptId } = proof;
+			// Plain text, so characters that isolate the name's direction stand in for <bdi>.
+			const team = `\u2068${join.teamName}\u2069`;
 			return renderAuthLinkCompletionHopPage(
 				{ destination, attemptId, completionSecret },
 				{
 					title: "Finishing in codemem",
-					text: `You join the Team when codemem finishes on this device. ${MEMORIES[join.access]}`,
+					text: `You join ${team} when codemem finishes on this device. ${MEMORIES[join.access]}`,
 				},
 			);
 		},

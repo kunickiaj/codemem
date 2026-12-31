@@ -1,4 +1,4 @@
-/** What the "Join the Team" pages say for each kind of approved plan, on both coordinator stores. */
+/** What the "Join {Team}" pages say for each kind of approved plan, on both coordinator stores. */
 import { expect, it } from "vitest";
 import {
 	type CapturePage,
@@ -11,7 +11,11 @@ import {
 	type Web,
 	webFor,
 } from "./coordinator-first-time-invitation-browser-test-harness.js";
-import type { Context } from "./coordinator-first-time-invitation-plan-test-harness.js";
+import {
+	type Context,
+	prepare,
+	TEAM_NAME,
+} from "./coordinator-first-time-invitation-plan-test-harness.js";
 import { cancel, shrink } from "./coordinator-first-time-invitation-review-test-harness.js";
 import {
 	attempts,
@@ -21,6 +25,7 @@ import {
 	type Session,
 	STORE_CONFIG,
 	session,
+	withStart,
 } from "./coordinator-first-time-invitation-start-test-harness.js";
 
 /** Only devices that an admin reviewed get anything from the Team. */
@@ -35,6 +40,7 @@ async function reviewedDevicesOnly(context: Context) {
 const textOf = (html: string) =>
 	html
 		.replace(/<style>.*?<\/style>/gsu, "")
+		.replace(/<\/?bdi>|[\u2068\u2069]/gu, "")
 		.replace(/<[^>]+>/gu, " ")
 		.replace(/\s+/gu, " ")
 		.trim();
@@ -82,12 +88,14 @@ function registerPlans(run: Run, capture?: CapturePage) {
 			await capture?.(`join-${name}`, consent.body);
 			const text = textOf(consent.body);
 			expect(text).toContain(
-				`Joining adds you to the Team and links this device to your account. ${memories}`,
+				`Joining adds you to ${TEAM_NAME} and links this device to your account. ${memories}`,
 			);
 			expect(text).toContain("person@example.test");
 			expect(text).toContain("Device name Laptop");
 			expect(text).toMatch(/Device key SHA256:[0-9a-f]{8}\.\.\.[0-9a-f]{8} /u);
-			expect(text).toMatch(/Join Team Cancel$/u);
+			expect(text).toMatch(new RegExp(`Join ${TEAM_NAME} Cancel$`, "u"));
+			expect(text).toContain(`Join ${TEAM_NAME} An admin approved your invitation to this Team.`);
+			expect(consent.body).toContain(`<title>Join ${TEAM_NAME} · Codemem</title>`);
 			expect(text).not.toMatch(INTERNAL);
 
 			const { response, outcome } = await confirming(web, pending, csrf);
@@ -95,7 +103,7 @@ function registerPlans(run: Run, capture?: CapturePage) {
 			const finishing = await response.text();
 			await capture?.(`finishing-${name}`, finishing);
 			expect(textOf(finishing)).toContain(
-				`You join the Team when codemem finishes on this device. ${memories}`,
+				`You join ${TEAM_NAME} when codemem finishes on this device. ${memories}`,
 			);
 			expect(textOf(finishing)).not.toMatch(INTERNAL);
 			const says = [consent.body, finishing].map((page) => page.includes("will sync"));
@@ -118,6 +126,8 @@ function registerOtherPages(run: Run, capture?: CapturePage) {
 				"Choose the Google account that you accepted the invitation with. You confirm before you join.",
 			);
 			expect(html).not.toContain("does not change project access");
+			// Nobody has proved whose browser this is.
+			expect(html).not.toContain(TEAM_NAME);
 		}));
 
 	it("says that a cancelled sign-in didn't join the Team", () =>
@@ -135,8 +145,32 @@ function registerOtherPages(run: Run, capture?: CapturePage) {
 			expect(textOf(html)).toContain(
 				"You didn’t join the Team To join, return to codemem and sign in again.",
 			);
+			expect(html).not.toContain(TEAM_NAME);
 			expect(await attempts(s.context)).toMatchObject([{ state: "failed" }]);
 		}));
+
+	it.each([
+		["markup", `<b>"Q&A"</b> 'x'`, "&lt;b&gt;&quot;Q&amp;A&quot;&lt;/b&gt; "],
+		["120 characters", "W".repeat(120), "W".repeat(120)],
+		["right to left", "נבחרת", "נבחרת"],
+	])("shows a Team name of %s as text only", (name, teamName, escaped) =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			const request = { ...context.request, teamName };
+			await withStart({ ...context, request }, async (s) => {
+				const web = await webFor(s);
+				const { pending, consent, csrf } = await verified(s, web);
+				await capture?.(`join-name-${name.replaceAll(" ", "-")}`, consent.body);
+				expect(consent.body.split(escaped)).toHaveLength(5);
+				expect(consent.body).toContain(`<h1>Join <bdi>${escaped}`);
+				expect(consent.body).not.toContain("<b>");
+				const { response } = await confirming(web, pending, csrf);
+				const finishing = await response.text();
+				expect(finishing).toContain(`You join \u2068${escaped}`);
+				expect(finishing).not.toContain("<b>");
+			});
+		}),
+	);
 }
 
 async function transactionOf(context: Context, attemptId: string) {
@@ -155,7 +189,11 @@ function registerRefusals(run: Run) {
 			const read = (proof = held) => web.store.readJoin(proof, STORE_CONFIG);
 			expect(await read()).toBeNull();
 			await returned(web, pending);
-			expect(await read()).toMatchObject({ device: { deviceName: "Laptop" }, access: "all" });
+			expect(await read()).toEqual({
+				teamName: TEAM_NAME,
+				device: expect.objectContaining({ deviceName: "Laptop" }),
+				access: "all",
+			});
 			expect(await read({ ...held, browserTransactionHash: "c".repeat(64) })).toBeNull();
 			await s.context.sql(`UPDATE coordinator_auth_link_attempts
 			 SET account_subject = 'subject-other' WHERE attempt_id = '${started.attemptId}'`);

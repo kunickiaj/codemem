@@ -9,6 +9,8 @@ import type { PersonInvitationDevice } from "./coordinator-person-invitation-dev
 export type FirstTimeJoinAccess = "all" | "some" | "waiting" | "none";
 
 export interface FirstTimeJoin {
+	/** As the admin approved it. Escape it: another person chose it. */
+	readonly teamName: string;
 	readonly device: PersonInvitationDevice;
 	readonly access: FirstTimeJoinAccess;
 }
