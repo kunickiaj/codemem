@@ -13,6 +13,7 @@ import {
 	createRelayCoordinatorClient,
 	createRelayPeerClient,
 	createRelayPeerReachability,
+	type ExchangeServer,
 	noteCurrentPeerVersion,
 	RELAY_LOGICAL_ORIGIN,
 	type RelayGroupClientConfig,
@@ -38,6 +39,8 @@ export interface ViewerRelayReachabilityOptions {
 	/** Cancels relay passes and registration maintenance that the daemon starts. */
 	readonly signal?: AbortSignal;
 	readonly log?: (message: string, level: RelayLogLevel) => void;
+	/** Answers the single exchange. Nothing outside tests sets it yet. */
+	readonly exchange?: ExchangeServer;
 	/** Test seam that replaces the coordinator fetch and pin check for one group. */
 	readonly resolveGroup?: (db: Database, groupId: string) => Promise<RelayGroupResolution>;
 	/** Test seam for the `/v1/relay/info` request. */
@@ -147,7 +150,10 @@ export function serveRelayInbound({
 		} catch (error) {
 			options.log?.(`[codemem] couldn't note a device's codemem version: ${error}`, "warn");
 		}
-		return context.serve({ origin: RELAY_LOGICAL_ORIGIN, dispatch });
+		return context.serve({
+			origin: RELAY_LOGICAL_ORIGIN,
+			dispatch: (request) => dispatch({ ...request, peerDeviceId: context.peerDeviceId }),
+		});
 	};
 }
 
@@ -193,9 +199,12 @@ function buildClient(deps: Deps, config: RelayGroupClientConfig): RelayPeerClien
 }
 
 /** What this device's inbound relay channel serves. */
-export function relayDispatcherOptions(options: ViewerRelayReachabilityOptions) {
+export function relayDispatcherOptions(
+	options: ViewerRelayReachabilityOptions,
+): Parameters<typeof createSyncChannelDispatcher>[0] {
 	return {
 		storeFactory: () => options.store,
+		exchange: options.exchange,
 	};
 }
 

@@ -395,6 +395,8 @@ function answerOf(server: Server, asked: Asked, kind: string): ExchangeAnswer {
 	}
 }
 
+export type ExchangeServer = ReturnType<typeof createExchangeServer>;
+
 /**
  * Answers one request at a time. Make one per store and keep it, because the limits live in it.
  * Whoever calls it turns an unexpected error into a refusal.

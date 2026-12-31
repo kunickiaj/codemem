@@ -1,6 +1,8 @@
 import { COORDINATOR_FREE_LANE, type MemoryStore } from "@codemem/core";
+import type { ExchangeServer } from "@codemem/core/internal/relay-runtime";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { createSyncApp } from "./sync-app.js";
+import { answerExchange, exchangeKind } from "./sync-channel-exchange.js";
 import type {
 	KeepReadRecheck,
 	NoiseChannelPeer,
@@ -15,7 +17,7 @@ export interface SyncChannelRequest {
 	readonly headers: Readonly<Record<string, string>>;
 	readonly bodyBytes: Uint8Array;
 	readonly peerPin: string;
-	/** The device a direct Noise channel admitted. Relay channels bind the key only. */
+	/** The device that the channel admitted under `peerPin`. Only the exchange reads it on relay. */
 	readonly peerDeviceId?: string;
 	readonly signal: AbortSignal;
 }
@@ -29,6 +31,8 @@ export interface SyncChannelResponse {
 	 * write and sends the response it returns, if any, in place of this one.
 	 */
 	readonly recheck?: () => SyncChannelResponse | null;
+	/** Called once the response is written, or its connection failed. */
+	readonly release?: () => void;
 }
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -114,6 +118,13 @@ async function collectResponse(response: Response, signal: AbortSignal): Promise
 	}
 }
 
+function exchangeRefusal(input: SyncChannelRequest): SyncChannelResponse | null {
+	if (!validLogicalUrl(input.url, input.target)) return errorResponse(400, "invalid_request");
+	if (input.bodyBytes.byteLength > MAX_REQUEST_BYTES)
+		return errorResponse(413, "payload_too_large");
+	return null;
+}
+
 function prepareChannelRequest(
 	input: SyncChannelRequest,
 ): { request: Request; peerPin: string } | SyncChannelResponse {
@@ -184,6 +195,11 @@ export function createSyncChannelDispatcher(options: {
 	readonly legacySourceChannelOpsScopeIds?: ReadonlySet<string>;
 	readonly legacySourceChannelSnapshotScopeIds?: ReadonlySet<string>;
 	readonly legacySourceChannelPostScopeIds?: ReadonlySet<string>;
+	/**
+	 * Answers `/v3/exchange/*`. Unset, as it is everywhere outside tests, those paths don't exist.
+	 * Make one per store, because its limits live in it.
+	 */
+	readonly exchange?: ExchangeServer;
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
@@ -199,7 +215,14 @@ export function createSyncChannelDispatcher(options: {
 		legacySourceChannelPostScopeIds: options.legacySourceChannelPostScopeIds,
 		syncRequestRateLimit: options.limiter ? { limiter: options.limiter } : undefined,
 	});
+	const { exchange } = options;
+	const direct = options.mode === "noise-direct";
 	return async (input) => {
+		const kind = exchange ? exchangeKind(input) : null;
+		if (exchange && kind) {
+			checkCancellation(input.signal);
+			return exchangeRefusal(input) ?? answerExchange(exchange, input, { kind, direct });
+		}
 		const prepared = prepareChannelRequest(input);
 		if (!("request" in prepared)) return prepared;
 		const { request, peerPin } = prepared;
