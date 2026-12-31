@@ -2121,6 +2121,20 @@ describe("buildMemoryPack delta baseline page validation", () => {
 		},
 	);
 
+	it.each([
+		{ history: 1, reads: 1 },
+		{ history: 260, reads: 2 },
+	])("reads the pack history $reads times for $history invisible packs", ({ history, reads }) => {
+		insertPackHistory(Array.from({ length: history }, (_, i) => ({ ids: [900_000 + i] })));
+		const prepare = vi.spyOn(store.db, "prepare");
+
+		buildMemoryPack(store, "page baseline", 10);
+
+		const queries = prepare.mock.calls.filter(([sql]) => /FROM usage_events\s+WHERE/.test(sql));
+		prepare.mockRestore();
+		expect(queries).toHaveLength(reads);
+	});
+
 	it("checks only the newest baseline's IDs when it is fully visible", () => {
 		const older = rememberFact("Older baseline");
 		const newest = rememberFact("Newest baseline");

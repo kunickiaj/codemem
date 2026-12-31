@@ -1202,10 +1202,10 @@ function findLatestSummaryLike(
 
 type PackDeltaBaselineCandidate = { ids: number[]; tokens: number };
 
-function readPackUsagePage(
+function readPackUsageRows(
 	store: StoreHandle,
 	project: string | null,
-	page: { limit: number; offset: number },
+	range: { limit: number; offset: number },
 ): PackUsageBaselineRow[] {
 	const metaProjectExpr =
 		"CASE WHEN json_valid(metadata_json) = 1 THEN json_extract(metadata_json, '$.project') ELSE NULL END";
@@ -1220,7 +1220,26 @@ function readPackUsagePage(
 			 ORDER BY created_at DESC
 			 LIMIT ? OFFSET ?`,
 		)
-		.all(...projectParams, page.limit, page.offset) as PackUsageBaselineRow[];
+		.all(...projectParams, range.limit, range.offset) as PackUsageBaselineRow[];
+}
+
+/**
+ * The newest packs, in pages. It queries once for the first page and once for all the others:
+ * every query walks the pack history from the newest row again, and for a Project with few packs
+ * that is the whole history.
+ */
+function* packUsagePages(
+	store: StoreHandle,
+	project: string | null,
+): Generator<{ rows: PackUsageBaselineRow[]; isFirst: boolean }> {
+	const size = PACK_BASELINE_BATCH_SIZE;
+	const first = readPackUsageRows(store, project, { limit: size, offset: 0 });
+	yield { rows: first, isFirst: true };
+	if (first.length < size) return;
+	const limit = MAX_PACK_BASELINE_SCAN_ROWS - size;
+	const rest = readPackUsageRows(store, project, { limit, offset: size });
+	for (let start = 0; start < rest.length; start += size)
+		yield { rows: rest.slice(start, start + size), isFirst: false };
 }
 
 function parsePackDeltaBaselineCandidate(
@@ -1287,19 +1306,12 @@ function scanPackDeltaBaseline(
 	summarySessionId: number | null | undefined,
 ): PackDeltaBaselineCandidate | null {
 	const project = filters?.project ?? null;
-	let offset = 0;
-	while (offset < MAX_PACK_BASELINE_SCAN_ROWS) {
-		const limit = Math.min(PACK_BASELINE_BATCH_SIZE, MAX_PACK_BASELINE_SCAN_ROWS - offset);
-		const rows = readPackUsagePage(store, project, { limit, offset });
-		if (rows.length === 0) break;
-		const isFirstPage = offset === 0;
-		offset += rows.length;
-
+	for (const { rows, isFirst } of packUsagePages(store, project)) {
 		const candidates = rows
 			.map((row) => parsePackDeltaBaselineCandidate(row, project))
 			.filter((candidate) => candidate != null);
 		// The newest baseline usually still holds, so check its IDs alone first.
-		const batches = isFirstPage ? [candidates.slice(0, 1), candidates.slice(1)] : [candidates];
+		const batches = isFirst ? [candidates.slice(0, 1), candidates.slice(1)] : [candidates];
 		for (const batch of batches) {
 			const baseline = findVisiblePackBaseline(store, batch, filters, summarySessionId);
 			if (baseline) return baseline;
