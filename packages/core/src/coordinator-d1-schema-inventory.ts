@@ -79,6 +79,7 @@ export const COORDINATOR_D1_MIGRATION_NAMES: readonly string[] = Object.freeze([
 	"0069_add_team_membership_history.sql",
 	"0070_gate_team_readmission.sql",
 	"0071_add_kept_access.sql",
+	"0072_add_invitation_link_reviews.sql",
 ]);
 
 /** Every V2 table and column, including auth tables, required by every baseline stage. */
