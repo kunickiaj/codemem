@@ -32,6 +32,7 @@ import {
 	setLegacySourceGenerationQuery,
 } from "./legacy-source-generation-wire.js";
 import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
+import { isTransientSqliteBusy } from "./maintenance-jobs.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
@@ -87,6 +88,7 @@ import {
 } from "./sync-failure-classification.js";
 import { buildBaseUrl, type RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
+import { isStoreLocked, writeOrKeepSyncAttempt, writeUnlessLocked } from "./sync-locked-store.js";
 import { peerTransportExecutorFor } from "./sync-peer-transport.js";
 import {
 	ACCESS_CLEANUP_OP_TYPE,
@@ -492,23 +494,24 @@ export function recordSyncAttempt(
 		transport?: SyncResult["transport"];
 	},
 ): void {
-	ensureSyncAttemptTransportColumn(db);
-	const d = drizzle(db, { schema });
 	const now = new Date().toISOString();
-	d.insert(schema.syncAttempts)
-		.values({
-			peer_device_id: peerDeviceId,
-			started_at: now,
-			finished_at: now,
-			ok: options.ok ? 1 : 0,
-			ops_in: options.opsIn ?? 0,
-			ops_out: options.opsOut ?? 0,
-			error: options.error ?? null,
-			failure_category: options.ok ? null : (options.failureCategory ?? "other"),
-			transport:
-				options.transport === "direct" || options.transport === "relay" ? options.transport : null,
-		})
-		.run();
+	const write = () => {
+		ensureSyncAttemptTransportColumn(db);
+		drizzle(db, { schema }).insert(schema.syncAttempts).values(row).run();
+	};
+	const row = {
+		peer_device_id: peerDeviceId,
+		started_at: now,
+		finished_at: now,
+		ok: options.ok ? 1 : 0,
+		ops_in: options.opsIn ?? 0,
+		ops_out: options.opsOut ?? 0,
+		error: options.error ?? null,
+		failure_category: options.ok ? null : (options.failureCategory ?? "other"),
+		transport:
+			options.transport === "direct" || options.transport === "relay" ? options.transport : null,
+	};
+	writeOrKeepSyncAttempt(db, { peerDeviceId, error: options.error, write });
 }
 
 /**
@@ -1044,12 +1047,14 @@ async function runScopedSync(
 		});
 		results.push(scopeResult);
 		if (!scopeResult.ok)
-			recordSyncTransferObservation(db, options.peerDeviceId, "receive", {
-				scopeId: scope.scope_id,
-				pairingInstanceId: options.pairingInstanceId,
-				pinnedFingerprint: options.pinnedFingerprint,
-				errorCode: scopeReceiveFailure(scopeResult),
-			});
+			writeUnlessLocked(db, scopeResult.error, () =>
+				recordSyncTransferObservation(db, options.peerDeviceId, "receive", {
+					scopeId: scope.scope_id,
+					pairingInstanceId: options.pairingInstanceId,
+					pinnedFingerprint: options.pinnedFingerprint,
+					errorCode: scopeReceiveFailure(scopeResult),
+				}),
+			);
 		if (scopeResult.ok) totalOpsIn += scopeResult.opsIn;
 	}
 	return { results, totalOpsIn };
@@ -3415,7 +3420,9 @@ async function finishIncrementalExchange(
 	const ok = scopes.ok && !inboundIncomplete;
 	const error = errors.length > 0 ? errors.join("; ") : undefined;
 	const failureCategory = inboundIncomplete ? "other" : scopes.failureCategory;
-	if (!inboundIncomplete) recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
+	const locked = scoped.results.some((result) => isStoreLocked(result.error));
+	if (!inboundIncomplete && !locked)
+		recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
 		opsIn: applied.applied + scoped.totalOpsIn,
@@ -3447,6 +3454,7 @@ function recordReceiveResult<
 		ok: boolean;
 		failureCategory?: SyncFailureCategory;
 		receiveFailureCode?: SyncTransferErrorCode;
+		error?: string;
 	},
 >(context: SyncExchangeContext, result: T, options: { preserveError?: boolean } = {}): T {
 	let errorCode: SyncTransferErrorCode | undefined;
@@ -3455,10 +3463,12 @@ function recordReceiveResult<
 			result.receiveFailureCode ??
 			(result.failureCategory === "scope" ? "scope_rejected" : "exchange_failed");
 	}
-	recordSyncTransferObservation(context.db, context.peerDeviceId, "receive", {
-		...options,
-		errorCode,
-	});
+	writeUnlessLocked(context.db, result.error, () =>
+		recordSyncTransferObservation(context.db, context.peerDeviceId, "receive", {
+			...options,
+			errorCode,
+		}),
+	);
 	return result;
 }
 
@@ -3723,6 +3733,8 @@ async function tryPeerAddresses(
 				? exchange.error.message.trim() || exchange.error.constructor.name
 				: "unknown";
 		addressErrors.push({ address: baseUrl, error: detail });
+		// Another address can't help with a locked store, and would wait for it again.
+		if (isTransientSqliteBusy(exchange.error)) break;
 	}
 	return failedAddressResult(context.db, context.peerDeviceId, addressErrors, attemptedAny, {
 		protocolMismatch,

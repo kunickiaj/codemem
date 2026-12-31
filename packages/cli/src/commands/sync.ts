@@ -49,6 +49,7 @@ import {
 	unappliedLines,
 	waitingSpacesLines,
 	withCoordinatorAddress,
+	writeKeptSyncAttempts,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
@@ -415,6 +416,8 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 			process.exitCode = 1;
 		}
 	} finally {
+		// This process has no next write. It may wait here, because nothing else runs in it.
+		writeKeptSyncAttempts(store.db);
 		store.close();
 	}
 });
