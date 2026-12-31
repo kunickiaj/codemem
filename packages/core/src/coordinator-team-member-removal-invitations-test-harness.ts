@@ -252,6 +252,19 @@ function registerRepeated(run: Run) {
 			expect(await stateOf(context, id)).toBe("cancelled");
 		}));
 
+	it("leaves an invitation to the later removal from another Team that it came before", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			await setup.query(signedInWith("person@example.test"));
+			expect((await remove(context)).invitations).toEqual(cancels(1));
+			const { id } = await invite(context.t);
+			await removeWithoutCancelling(setup, memberOf(OTHER_TEAM));
+			expect((await remove(context)).invitations).toEqual(cancels(0));
+			expect(await stateOf(context, id)).toBe("invited");
+			expect((await remove(context, OTHER_TEAM)).invitations).toEqual(cancels(1));
+			expect(await stateOf(context, id)).toBe("cancelled");
+		}));
+
 	it("cancels on a repeat what an earlier removal left open", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);

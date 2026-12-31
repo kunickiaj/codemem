@@ -717,7 +717,9 @@ batch also ends the person's memberships in every active Space that names the Te
   - Its claim names the person.
   - Its claim names nobody, and the account that claimed it has only been connected to the person.
   - Nobody has claimed it, and it was sent to the verified address of the person's connected
-    account. An address that was also verified for somebody else's account doesn't count.
+    account. It doesn't count when another person's account shows the same verified address. The
+    coordinator only knows the address from each account's last sign-in. If an address has passed
+    to somebody else since then, their invitation can be cancelled and has to be sent again.
 - An admin still has to cancel the person's other invitations. The coordinator can't recognize
   one that went to another address. Space invitations stay open, because no Space invitation can be
   approved yet. Repeating a removal leaves invitations alone that were created after it.

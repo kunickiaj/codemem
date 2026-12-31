@@ -8,7 +8,11 @@
  * - its claim names the person's Identity,
  * - its claim names none, and the account that made it has only ever been connected to the person, or
  * - nobody has claimed it, and its address is the verified one of the person's connected account
- *   and of no account that was ever connected to somebody else.
+ *   and of no account that is, or was, connected to somebody else.
+ *
+ * The address is the one from an account's last sign-in, because no earlier ones are kept. If it
+ * passed to somebody whose account doesn't show it, their invitation is cancelled and has to be
+ * sent again.
  *
  * Invitations to a Space stay open. Approval refuses them all, so none is refused for a removal.
  *
@@ -81,7 +85,7 @@ const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfileColumn
 
 const shows = (table: string) => `EXISTS (SELECT 1 FROM main.${table} a
   WHERE a.coordinator_id = c.coordinator_id AND a.link_id = c.link_id AND ${isAddress("a")})`;
-/** The address was verified for an account that is, or was, somebody else's. */
+/** The address is the last verified one of an account that is, or was, somebody else's. */
 const SOMEBODY_ELSES_ADDRESS = `EXISTS (SELECT 1 FROM ${CONNECTIONS} c
  WHERE c.coordinator_id = p.coordinator_id AND c.identity_id <> q.identity_id
   AND (${shows("coordinator_auth_account_profiles")} OR ${shows("coordinator_auth_link_profiles")}))`;
@@ -89,13 +93,14 @@ const SOMEBODY_ELSES_ADDRESS = `EXISTS (SELECT 1 FROM ${CONNECTIONS} c
 const SENT_TO_PERSON = `(p.state = 'invited' AND ${PERSONS_ADDRESS} AND NOT ${SOMEBODY_ELSES_ADDRESS})`;
 
 /**
- * Issued before the removal. One that isn't recorded yet comes after every invitation. Repeating a
- * recorded one leaves later invitations alone.
+ * Issued before this removal. One that isn't recorded yet comes after every invitation. Repeating a
+ * recorded one leaves later invitations alone, also when the person was removed from another Team
+ * since. Repeating that other removal cancels them.
  */
 const ISSUED_BEFORE = `(NOT EXISTS (SELECT 1 FROM main.coordinator_team_member_removals r
   WHERE r.group_id = q.group_id AND r.team_id = q.team_id AND r.identity_id = q.identity_id)
  OR EXISTS (${TEAM_REMOVAL_AFTER({ groupId: "p.group_id", seq: "p.issued_after_removal_seq" })}
-  AND v.identity_id = q.identity_id))`;
+  AND v.team_id = q.team_id AND v.identity_id = q.identity_id))`;
 
 /** The person's pending invitations. An expired one is left to the admin's next request. */
 const PERSONS_SQL = `SELECT p.invitation_id, p.destination_kind
