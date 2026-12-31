@@ -173,19 +173,24 @@ describe("a Viewer that other computers can reach", () => {
 				app = createApp({ storeFactory: () => store });
 			},
 		],
-	])("gives out no texts and stores nothing when it %s", async (_case, start) => {
-		start();
-		const refused = [403, { error: "local_viewer_required" }];
-		expect(await outcome(await compare(1))).toEqual(refused);
-		const body = { memory_id: 2, shown: "a".repeat(64) };
-		expect(await outcome(await post("use", body))).toEqual(refused);
-		expect(await outcome(await post("show", { memory_id: 2 }))).toEqual(refused);
-		expect(setAside()).toBe(1);
+	])(
+		"gives out nothing about unused copies and stores nothing when it %s",
+		async (_case, start) => {
+			store.db.prepare("UPDATE memory_items SET title = 'Earlier title' WHERE id = 2").run();
+			expect(await devices()).toMatchObject({ not_used: { copies: [{ title: "Earlier title" }] } });
+			start();
+			const refused = [403, { error: "local_viewer_required" }];
+			expect(await outcome(await compare(1))).toEqual(refused);
+			const body = { memory_id: 2, shown: "a".repeat(64) };
+			expect(await outcome(await post("use", body))).toEqual(refused);
+			expect(await outcome(await post("show", { memory_id: 2 }))).toEqual(refused);
+			expect(setAside()).toBe(1);
 
-		const listed = await devices();
-		expect(listed).toMatchObject({ can_choose: false, not_used: { total: 1 } });
-		expect(JSON.stringify(listed)).not.toContain("Check the logs");
-	});
+			// The Feed here doesn't show the copy any more, so nothing else may name it.
+			const nothing = { copies: [], total: 0 };
+			expect(await devices()).toEqual({ can_choose: false, devices: [], not_used: nothing });
+		},
+	);
 });
 
 describe("the Feed", () => {

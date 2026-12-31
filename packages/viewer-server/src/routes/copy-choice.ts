@@ -72,10 +72,12 @@ export function copyChoiceRoutes(
 	app.get("/api/sync/devices/copies", (c) => {
 		c.header("Cache-Control", "no-store");
 		const store = getStore();
+		const canChoose = isAllowed();
 		return c.json({
-			can_choose: isAllowed(),
+			can_choose: canChoose,
 			devices: readDeviceCopyChoices(store, MAX_LISTED),
-			not_used: newestSetAsideCopies(store, MAX_LISTED),
+			// The Feed doesn't show these copies any more, so other computers don't learn of them here.
+			not_used: canChoose ? newestSetAsideCopies(store, MAX_LISTED) : { copies: [], total: 0 },
 		});
 	});
 

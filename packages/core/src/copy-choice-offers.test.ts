@@ -171,6 +171,15 @@ describe("the memories to choose for under a device", () => {
 		expect(offered()).toEqual([]);
 	});
 
+	it("name no copy that was set aside, while two others are undecided", () => {
+		const third = hold(store.db, { title: "Third" }, "key");
+		const [one, other] = twice("key");
+		store.db.prepare("UPDATE memory_items SET title = 'Unused' WHERE id = ?").run(one);
+		setCopyAside(store.db, one, at(4));
+		list([one, other, third]);
+		expect(offered()).toMatchObject([{ choices: [{ memory_id: other, title: "Title of key" }] }]);
+	});
+
 	it("are none for a pairing that ended", () => {
 		list(twice("key"));
 		store.db.prepare("UPDATE sync_peers SET pairing_instance_id = 'another'").run();
