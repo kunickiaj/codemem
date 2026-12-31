@@ -11,10 +11,6 @@ import {
 	renderAuthBrowserNotice,
 } from "./coordinator-auth-browser-view.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
-import {
-	decodeCoordinatorAuthProof32,
-	hashCoordinatorAuthProofBytes32,
-} from "./coordinator-auth-proof.js";
 import { createCoordinatorBrowserAuthCallback } from "./coordinator-browser-auth-callback.js";
 import { captureCoordinatorBrowserAuthConfig } from "./coordinator-browser-auth-config.js";
 import { readBrowserCookie } from "./coordinator-browser-credential.js";
@@ -75,35 +71,11 @@ async function startPage(result: FirstTimeSignInResult): Promise<Response | null
 	return pageResponse(await renderAuthBrowserNotice("auth_unavailable"), 403);
 }
 
-const sha256 = async (value: string) =>
-	Array.from(
-		new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
-		(byte) => byte.toString(16).padStart(2, "0"),
-	).join("");
-
-const binderOf = async (request: Request) => {
-	const cookie = await readBrowserCookie(request.headers.get("cookie"), "transaction");
-	return cookie.kind === "present" ? cookie.cookieHash : null;
-};
-
-async function startProof(copy: Request): Promise<FirstTimeBrowserProof | null> {
-	const form = new URLSearchParams(await copy.text());
-	const attemptId = form.get("attempt_id");
-	const code = decodeCoordinatorAuthProof32(form.get("start_code") ?? "");
-	if (!attemptId || !code) return null;
-	return { attemptId, browserStartHash: await hashCoordinatorAuthProofBytes32(code) };
-}
-
-async function callbackProof(request: Request): Promise<FirstTimeBrowserProof | null> {
-	const state = new URL(request.url).searchParams.get("state");
-	const binderHash = await binderOf(request);
-	return state && binderHash ? { binderHash, stateHash: await sha256(state) } : null;
-}
-
 async function formProof(copy: Request): Promise<FirstTimeBrowserProof | null> {
-	const binderHash = await binderOf(copy);
+	const cookie = await readBrowserCookie(copy.headers.get("cookie"), "transaction");
 	const attemptId = new URLSearchParams(await copy.text()).get("attempt_id");
-	return attemptId && binderHash ? { binderHash, attemptId } : null;
+	if (cookie.kind !== "present" || !attemptId) return null;
+	return { attemptId, binderHash: cookie.cookieHash };
 }
 
 export interface FirstTimeInvitationAnswer {
@@ -117,22 +89,24 @@ interface Refusals {
 	readonly config: Parameters<FirstTimeInvitationBrowser["needsApprovalAgain"]>[1];
 }
 
-/** Replaces the ordinary handler's page only for a limit, or for a proven stale approval. */
-async function answered(
+/** The limit page in place of the ordinary one, which says only that linking is unavailable. */
+async function limited(ordinary: FirstTimeInvitationAnswer): Promise<FirstTimeInvitationAnswer> {
+	// The shared handler also uses start_limited for a clock check, not just quota.
+	if (ordinary.outcome !== "rate_limited") return ordinary;
+	const retryAfter = ordinary.response.headers.get("Retry-After");
+	const response = await noticeResponse("too_many_attempts", retryAfter);
+	return { response, outcome: "too_many_attempts" };
+}
+
+/** Tells the claimant whose account this sign-in verified that a refused form needs an approval. */
+async function refusedForm(
 	{ store, config }: Refusals,
 	ordinary: FirstTimeInvitationAnswer,
-	proof: (() => Promise<FirstTimeBrowserProof | null>) | null,
+	copy: Request,
 ): Promise<FirstTimeInvitationAnswer> {
-	const { response, outcome } = ordinary;
-	// The shared handler also uses start_limited for a clock check, not just quota.
-	if (outcome === "rate_limited") {
-		const retryAfter = response.headers.get("Retry-After");
-		const limited = await noticeResponse("too_many_attempts", retryAfter);
-		return { response: limited, outcome: "too_many_attempts" };
-	}
-	if (!proof) return ordinary;
+	if (ordinary.outcome !== "link_rejected") return limited(ordinary);
 	try {
-		const held = await proof();
+		const held = await formProof(copy);
 		if (!held || !(await store.needsApprovalAgain(held, config))) return ordinary;
 		return { response: await noticeResponse("approval_needed"), outcome: "approval_needed" };
 	} catch {
@@ -192,30 +166,21 @@ async function ordinaryHandlers(
 type Ordinary = NonNullable<Awaited<ReturnType<typeof ordinaryHandlers>>>;
 
 function browserRoutes(refusals: Refusals, { links, starts, callbacks }: Ordinary) {
-	const posted = async (
-		request: Request,
-		handle: (request: Request) => Promise<FirstTimeInvitationAnswer>,
-		refused: string,
-		proof: (copy: Request) => Promise<FirstTimeBrowserProof | null>,
-	) => {
-		const copy = request.clone();
-		const ordinary = await handle(request);
-		const check = ordinary.outcome === refused ? () => proof(copy) : null;
-		return answered(refusals, ordinary, check);
-	};
+	const form =
+		(handle: typeof links.confirm) =>
+		async (request: Request, clientKey: string): Promise<FirstTimeInvitationAnswer> => {
+			const copy = request.clone();
+			return refusedForm(refusals, await handle(request, clientKey), copy);
+		};
 	return {
-		linkStartPage: (request: Request) => starts.linkStartPage(request),
-		linkStart: (request: Request, clientKey: string) =>
-			posted(request, (r) => starts.linkStart(r, clientKey), "attempt_unavailable", startProof),
-		confirm: (request: Request, clientKey: string) =>
-			posted(request, (r) => links.confirm(r, clientKey), "link_rejected", formProof),
-		cancel: (request: Request, clientKey: string) =>
-			posted(request, (r) => links.cancel(r, clientKey), "link_rejected", formProof),
-		callback: async (request: Request) => {
-			const ordinary = await callbacks.callback(request);
-			const refused = ordinary.response.status === 403;
-			return answered(refusals, ordinary, refused ? () => callbackProof(request) : null);
-		},
+		linkStartPage: (request: Request): Promise<FirstTimeInvitationAnswer> =>
+			starts.linkStartPage(request),
+		linkStart: async (request: Request, clientKey: string) =>
+			limited(await starts.linkStart(request, clientKey)),
+		confirm: form(links.confirm),
+		cancel: form(links.cancel),
+		// No refusal here says why. The account may be another one, or not verified at all.
+		callback: (request: Request): Promise<FirstTimeInvitationAnswer> => callbacks.callback(request),
 	};
 }
 

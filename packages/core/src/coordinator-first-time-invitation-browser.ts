@@ -3,8 +3,8 @@
  * start, callback and confirmation handlers need, for the attempt that the signed start selected.
  * It takes that attempt no further than `confirmed`. Off unless a caller turns it on, and nothing
  * routes here yet. Each call runs the current review's guards in the batch that writes, so a
- * review that no longer matches stops the attempt. Only a request that brings its own browser
- * proof can learn that the approval no longer matches, and never why.
+ * review that no longer matches stops the attempt. Only a browser whose sign-in has verified the
+ * account that claimed the invitation can learn that the approval no longer matches, and never why.
  */
 
 import { CoordinatorAuthBrowserTransactions } from "./coordinator-auth-browser-transaction.js";
@@ -125,54 +125,45 @@ async function selected(
 	};
 }
 
-/** What a browser request itself holds that ties it to one unfinished attempt. */
-export type FirstTimeBrowserProof =
-	/** The start form: the code that the claimed device put in the start. */
-	| { readonly attemptId: string; readonly browserStartHash: string }
-	/** The provider's redirect back: its state and the browser's transaction cookie. */
-	| { readonly binderHash: string; readonly stateHash: string }
-	/** The confirmation form: the browser's transaction cookie. */
-	| { readonly binderHash: string; readonly attemptId: string };
-
-function provenAttempt(proof: FirstTimeBrowserProof, coordinatorId: string, now: number) {
-	if ("browserStartHash" in proof)
-		return {
-			sql: `a.attempt_id = ? AND a.browser_start_hash = ?`,
-			values: [proof.attemptId, proof.browserStartHash],
-		};
-	const [column, value] =
-		"stateHash" in proof ? ["state_hash", proof.stateHash] : ["attempt_id", proof.attemptId];
-	return {
-		sql: `EXISTS (SELECT 1 FROM ${TRANSACTIONS} b WHERE b.coordinator_id = ?
-		 AND b.attempt_id = a.attempt_id AND b.purpose = 'link' AND b.binder_hash = ?
-		 AND b.${column} = ? AND b.state IN ('pending','consumed') AND b.expires_at_ms > ?)`,
-		values: [coordinatorId, proof.binderHash, value, now],
-	};
+/** What a confirmation or cancel form holds: its attempt, and the browser's transaction cookie. */
+export interface FirstTimeBrowserProof {
+	readonly attemptId: string;
+	readonly binderHash: string;
 }
 
 /**
- * Whether a proven, still unfinished attempt is held up only because its review no longer matches.
- * Anything else, an ended invitation included, answers false.
+ * The account that this browser's own sign-in has verified for a still unfinished attempt. An
+ * attempt gets a subject only when the provider's answer is recorded.
+ */
+const verifiedAccount = (
+	{ backend, clock }: FirstTimeSignInStorage,
+	{ attemptId, binderHash }: FirstTimeBrowserProof,
+	{ coordinatorId, issuer, revision }: CoordinatorAuthLinkConfig,
+) =>
+	backend.first<{ issuer: string; subject: string }>({
+		sql: `SELECT a.issuer AS issuer, a.account_subject AS subject FROM ${ATTEMPTS} a
+		 JOIN ${TRANSACTIONS} b ON b.coordinator_id = a.coordinator_id AND b.attempt_id = a.attempt_id
+		  AND b.browser_transaction_hash = a.browser_transaction_hash
+		 WHERE a.coordinator_id = ? AND a.attempt_id = ? AND a.issuer = ?
+		 AND a.auth_config_revision = ? AND a.state IN ('oidc_verified','confirmed')
+		 AND a.expires_at_ms > ? AND b.purpose = 'link' AND b.binder_hash = ?`,
+		values: [coordinatorId, attemptId, issuer, revision, clock(), binderHash],
+	});
+
+/**
+ * Whether an unfinished attempt is held up only because its review no longer matches. Anything
+ * else answers false: an ended invitation, or an account that isn't verified as the claimant's.
  */
 async function needsApprovalAgain(
 	context: FirstTimeSignInStorage,
 	proof: FirstTimeBrowserProof,
 	config: CoordinatorAuthLinkConfig,
 ): Promise<boolean> {
-	if (!config.enabled) return false;
-	const { coordinatorId, issuer, revision } = config;
-	const now = context.clock();
-	const proven = provenAttempt(proof, coordinatorId, now);
-	const row = await context.backend.first<{ attemptId: string }>({
-		sql: `SELECT a.attempt_id AS attemptId FROM ${ATTEMPTS} a
-		 WHERE a.coordinator_id = ? AND a.issuer = ? AND a.auth_config_revision = ?
-		 AND a.state IN ('pending','browser_claimed','oidc_verified','confirmed')
-		 AND a.expires_at_ms > ? AND ${proven.sql}`,
-		values: [coordinatorId, issuer, revision, now, ...proven.values],
-	});
-	if (!isInvitationAttemptId(row?.attemptId)) return false;
-	const claim = await readFirstTimeClaim(context, "r.attempt_id", row.attemptId);
-	if (!claim) return false;
+	if (!config.enabled || !isInvitationAttemptId(proof.attemptId)) return false;
+	const account = await verifiedAccount(context, proof, config);
+	if (!account) return false;
+	const claim = await readFirstTimeClaim(context, "r.attempt_id", proof.attemptId);
+	if (claim?.issuer !== account.issuer || claim.subject !== account.subject) return false;
 	return (await currentFirstTimeReview(context, claim, config)).kind === "stale";
 }
 

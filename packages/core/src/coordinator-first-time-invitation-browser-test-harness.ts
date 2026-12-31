@@ -4,6 +4,7 @@
  * for this attempt: each test builds them here.
  */
 import { expect, it, vi } from "vitest";
+import { renderAuthBrowserNotice } from "./coordinator-auth-browser-view.js";
 import { importBrowserCsrfKey } from "./coordinator-browser-csrf.js";
 import { firstTimeInvitationBrowser } from "./coordinator-first-time-invitation-browser.js";
 import { createFirstTimeInvitationPages } from "./coordinator-first-time-invitation-pages.js";
@@ -98,8 +99,19 @@ async function returned(web: Web, pending: Pending, subject = "subject-new") {
 	Object.assign(web.oidc.claims, { sub: subject, email: "person@example.test" });
 	const request = new Request(pending.callbackUrl, { headers: { cookie: pending.jar.header() } });
 	const { response, outcome } = await web.pages.callback(request);
+	const headers = Object.fromEntries(response.headers);
 	const body = await response.text();
-	return { status: response.status, csrf: hiddenField(body, "csrf"), body, outcome };
+	return { status: response.status, headers, csrf: hiddenField(body, "csrf"), body, outcome };
+}
+
+/** The one page that every refused redirect back answers, whoever signed in and whatever changed. */
+async function expectGeneric({ status, headers, body }: Awaited<ReturnType<typeof returned>>) {
+	const page = await renderAuthBrowserNotice("auth_unavailable");
+	expect({ status, headers, body }).toEqual({
+		status: 403,
+		headers: Object.fromEntries(new Headers(page.headers)),
+		body: page.body,
+	});
 }
 
 const confirm = async (web: Web, pending: Pending, csrf: string) => {
@@ -115,7 +127,7 @@ async function verified(s: Session, web: Web) {
 	expect(pending.outcome).toBe("link_started");
 	const consent = await returned(web, pending);
 	expect(consent.status).toBe(200);
-	return { client, started, pending, csrf: consent.csrf };
+	return { client, started, pending, consent, csrf: consent.csrf };
 }
 
 const browsing = (run: Run, use: (s: Session, web: Web) => Promise<void>) =>
@@ -126,7 +138,7 @@ const CEREMONY = new Set([
 	"coordinator_auth_account_connection_orders",
 ]);
 
-function registerFlow(run: Run) {
+function registerFlow(run: Run, capture?: CapturePage) {
 	it("stays off unless both its switch and browser sign-in are on", () =>
 		session(run, async ({ context }) => {
 			await withPrivateStorage(context, async (_backend, invitations) => {
@@ -152,7 +164,8 @@ function registerFlow(run: Run) {
 			const access = async () =>
 				(await authority(s.context)).filter(([table]) => !CEREMONY.has(table));
 			const before = await access();
-			const { started, pending, csrf } = await verified(s, web);
+			const { started, pending, consent, csrf } = await verified(s, web);
+			await capture?.("confirmation", consent.body);
 			expect(await confirm(web, pending, csrf)).toBe("link_confirmed");
 			expect(
 				await s.context.sql(`SELECT * FROM ${ATTEMPTS}
@@ -179,8 +192,7 @@ function registerFlow(run: Run) {
 			const { client, started } = await begun(s);
 			const pending = await toProvider(web, started.attemptId, client);
 			const answer = await returned(web, pending, "subject-other");
-			expect(answer.status).toBe(403);
-			expect(answer.body).not.toContain("subject-");
+			await expectGeneric(answer);
 			expect(await attempts(s.context)).toMatchObject([
 				{ state: "browser_claimed", account_subject: null },
 			]);
@@ -354,59 +366,39 @@ const LIMITED = [
 ];
 type Expected = readonly [number, string, string];
 
-/** Each browser step reached after the plan shrank, with that browser's own proof. */
-const STALE_STEPS: [string, (s: Session, web: Web) => Promise<Response>][] = [
-	[
-		"the start form",
-		async (s, web) => {
-			const { client, started } = await begun(s);
-			await shrink(s.context);
-			return (await toProvider(web, started.attemptId, client)).started.response;
-		},
-	],
-	[
-		"the provider's redirect back",
-		async (s, web) => {
-			const { client, started } = await begun(s);
-			const pending = await toProvider(web, started.attemptId, client);
-			await shrink(s.context);
-			const headers = { cookie: pending.jar.header() };
-			return (await web.pages.callback(new Request(pending.callbackUrl, { headers }))).response;
-		},
-	],
-	...["confirm", "cancel"].map((step): [string, (s: Session, web: Web) => Promise<Response>] => [
-		`the ${step} form`,
-		async (s, web) => {
-			const { pending, csrf } = await verified(s, web);
-			await shrink(s.context);
-			const fields = { attempt_id: pending.attemptId, csrf };
-			const request = form(`/auth/link/${step}`, pending.jar, fields);
-			return (await web.pages[step as "confirm" | "cancel"](request, "client")).response;
-		},
-	]),
-];
+/** After the plan shrank, everything that one sign-in's browser requests could still write. */
+const progress = async (context: Context) => ({
+	attempts: await context.sql(`SELECT * FROM ${ATTEMPTS}`),
+	transactions: await context.sql("SELECT * FROM coordinator_auth_browser_transactions"),
+});
 
-function registerNotices(run: Run, capture?: CapturePage) {
-	it.each(STALE_STEPS)("asks for another approval at %s", (_name, step) =>
-		session(run, async (s) => {
-			const web = await webFor(s);
-			const response = await step(s, web);
-			await expectNotice(response, APPROVAL as unknown as Expected, capture);
-		}),
+/** The transaction cookie's hash and attempt that a browser's own form proves. */
+async function heldProof(context: Context, attemptId: string) {
+	const [row] = await context.sql(`SELECT binder_hash
+	 FROM coordinator_auth_browser_transactions WHERE attempt_id = '${attemptId}'`);
+	return { attemptId, binderHash: String(row?.binder_hash) };
+}
+
+function registerStaleVerified(run: Run, capture?: CapturePage) {
+	it.each(["confirm", "cancel"] as const)(
+		"asks the verified claimant for another approval at the %s form",
+		(step) =>
+			browsing(run, async (s, web) => {
+				const { pending, csrf } = await verified(s, web);
+				await shrink(s.context);
+				const before = await progress(s.context);
+				const fields = { attempt_id: pending.attemptId, csrf };
+				const request = form(`/auth/link/${step}`, pending.jar, fields);
+				const { response } = await web.pages[step](request, "client");
+				await expectNotice(response, APPROVAL as unknown as Expected, capture);
+				expect(await progress(s.context)).toEqual(before);
+			}),
 	);
-
-	it("stays generic for a start form without the start's own code", () =>
-		browsing(run, async (s, web) => {
-			const { started } = await begun(s);
-			await shrink(s.context);
-			const answer = await toProvider(web, started.attemptId, await proofs());
-			expect(answer.outcome).toBe("attempt_unavailable");
-		}));
 
 	it.each(["cancelled", "out of time"])("stays generic for an attempt that is %s", (how) =>
 		timed(run, async (s) => {
 			const web = await webFor(s);
-			const { client, pending, csrf, started } = await verified(s, web);
+			const { pending, csrf } = await verified(s, web);
 			if (how === "out of time") vi.setSystemTime(Date.now() + 11 * 60_000);
 			else {
 				const fields = { attempt_id: pending.attemptId, csrf };
@@ -414,18 +406,56 @@ function registerNotices(run: Run, capture?: CapturePage) {
 				expect((await web.pages.cancel(request, "client")).outcome).toBe("link_cancelled");
 			}
 			await shrink(s.context);
-			// Another browser with the start's own code, so no open transaction is in the way.
-			const again = await toProvider(web, started.attemptId, client);
-			expect(again.outcome).toBe("attempt_unavailable");
+			expect(await confirm(web, pending, csrf)).toBe("link_rejected");
 		}),
 	);
+}
 
-	it("stays generic for another account", () =>
+/** Only an account that this sign-in verified as the claimant's learns that a review is stale. */
+function registerStaleUnverified(run: Run) {
+	it("stays generic at the start form, where no account is verified yet", () =>
+		browsing(run, async (s, web) => {
+			const { client, started } = await begun(s);
+			await shrink(s.context);
+			const answer = await toProvider(web, started.attemptId, client);
+			expect(answer.outcome).toBe("attempt_unavailable");
+		}));
+
+	// The review is checked before the provider's answer, so even the right account isn't known yet.
+	it.each(["subject-other", "subject-new"])(
+		"stays generic and writes nothing when %s returns to a stale review",
+		(subject) =>
+			browsing(run, async (s, web) => {
+				const { client, started } = await begun(s);
+				const pending = await toProvider(web, started.attemptId, client);
+				await shrink(s.context);
+				const before = await progress(s.context);
+				await expectGeneric(await returned(web, pending, subject));
+				expect(await progress(s.context)).toEqual(before);
+			}),
+	);
+
+	it("stays generic when the review goes stale while another account is verified", () =>
 		browsing(run, async (s, web) => {
 			const { client, started } = await begun(s);
 			const pending = await toProvider(web, started.attemptId, client);
-			const answer = await returned(web, pending, "subject-other");
-			expect(answer.outcome).toBe("link_dispatched");
+			await expectGeneric(await returned(web, pending, "subject-other"));
+			await shrink(s.context);
+			const proof = await heldProof(s.context, started.attemptId);
+			expect(await web.store.needsApprovalAgain(proof, STORE_CONFIG)).toBe(false);
+		}));
+
+	it("answers only the browser and account that this sign-in verified", () =>
+		browsing(run, async (s, web) => {
+			const { started } = await verified(s, web);
+			await shrink(s.context);
+			const proof = await heldProof(s.context, started.attemptId);
+			const ask = (held = proof) => web.store.needsApprovalAgain(held, STORE_CONFIG);
+			expect(await ask()).toBe(true);
+			expect(await ask({ ...proof, binderHash: "c".repeat(64) })).toBe(false);
+			await s.context.sql(`UPDATE ${ATTEMPTS} SET account_subject = 'subject-other'
+			 WHERE attempt_id = '${started.attemptId}'`);
+			expect(await ask()).toBe(false);
 		}));
 }
 
@@ -578,9 +608,10 @@ export function registerFirstTimeInvitationBrowserTests(
 	run: Run,
 	{ capturePage }: { capturePage?: CapturePage } = {},
 ) {
-	registerNotices(run, capturePage);
+	registerStaleVerified(run, capturePage);
+	registerStaleUnverified(run);
 	registerLimits(run, capturePage);
-	registerFlow(run);
+	registerFlow(run, capturePage);
 	registerRefusals(run);
 	registerRaces(run);
 	registerRetirement(run);
