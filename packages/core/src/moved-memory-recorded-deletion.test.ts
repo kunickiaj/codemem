@@ -284,6 +284,8 @@ function change(scopeId: string, rev: number, version: Version = {}): Replicatio
 	};
 }
 
+const DELETED = { removed: "deleted" } as const;
+
 type Arrives = (scopeId: string, rev: number, version?: Version) => void;
 
 const batch = (version: Version): Version[] =>
@@ -756,6 +758,7 @@ describe.each(PATHS)(
 			[CREATOR, SOURCE],
 			[CREATOR, MOVED_TO],
 			[MEMBER, SOURCE],
+			[MEMBER, MOVED_TO],
 		] as const;
 
 		it.each(deletions)(
@@ -783,22 +786,6 @@ describe.each(PATHS)(
 			expect(live()).toEqual([
 				[MOVED_TO, 5],
 				[SOURCE, 4],
-			]);
-		});
-
-		it("stores the version beside the copy when the member's deletion in the new Space was refused", async () => {
-			await moveProject();
-			holdCopy(SOURCE, 4, { origin: MEMBER });
-			const [before] = rows();
-			deletionArrives(MOVED_TO, 3, MEMBER);
-			arrives(MOVED_TO, 3, { origin: MEMBER });
-			expect(rows()[0]).toEqual(before);
-			expect(db.prepare("SELECT scope_id, body_text FROM memory_items").raw().all()).toEqual([
-				[SOURCE, "Revision 4"],
-				[MOVED_TO, "Revision 3"],
-			]);
-			expect(db.prepare("SELECT kind, reason FROM unapplied_changes").raw().all()).toEqual([
-				["deletion", "author_not_checked"],
 			]);
 		});
 
@@ -1366,6 +1353,24 @@ describe("an older deletion that arrives in the new Space", () => {
 		}
 	});
 });
+
+it.each<[string, () => void]>([
+	["a change", () => deletionArrives(MOVED_TO, 3)],
+	["a merged snapshot", () => bySnapshot(mergeBootstrapSnapshot, "delete")(MOVED_TO, 3, DELETED)],
+	[
+		"a replacing snapshot",
+		() => bySnapshot(applyBootstrapSnapshot, "delete")(MOVED_TO, 3, DELETED),
+	],
+])(
+	"a deletion that loses to the creator's newer copy changes nothing, as %s",
+	async (_how, lose) => {
+		await moveProject();
+		holdCopy(SOURCE, 4);
+		const before = { rows: rows(), offers: offers() };
+		lose();
+		expect({ rows: rows(), offers: offers() }).toEqual(before);
+	},
+);
 
 it.each([
 	["merged", mergeBootstrapSnapshot],

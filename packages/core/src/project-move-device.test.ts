@@ -1481,20 +1481,6 @@ const attributedCases: HistoricalCase[] = [
 		rev: 3,
 	},
 	{
-		name: "equal-clock delete leaves the live source winner readable",
-		path: "ops",
-		kind: "delete",
-		state: "live",
-		rev: 2,
-	},
-	{
-		name: "older delete leaves the newer source winner readable",
-		path: "ops",
-		kind: "delete",
-		state: "live",
-		rev: 3,
-	},
-	{
 		name: "paired reassignment tied with a delete",
 		path: "snapshot merge",
 		kind: "reassignment",
@@ -1524,6 +1510,29 @@ it.each(attributedCases)("keeps live content for $name ($path)", async (input) =
 	expect(liveMoveRows("received-copy")).toMatchObject([
 		{ scope_id: boundary, body_text: input.kind === "delete" ? "Test body" : "Incoming version" },
 	]);
+});
+
+it.each<HistoricalCase>([
+	{
+		name: "equal-clock delete leaves the live copy in its Space",
+		path: "ops",
+		kind: "delete",
+		state: "live",
+		rev: 2,
+	},
+	{
+		name: "older delete leaves the newer copy in its Space",
+		path: "ops",
+		kind: "delete",
+		state: "live",
+		rev: 3,
+	},
+])("a losing deletion changes nothing: $name", async (input) => {
+	await announce();
+	seedHistoricalMoveCase(input);
+	const before = receiveCaseRows();
+	await deliverMoveCase(input.path, input.kind);
+	expect(receiveCaseRows()).toEqual(before);
 });
 
 function receiveCaseRows() {
