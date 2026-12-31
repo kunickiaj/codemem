@@ -277,7 +277,20 @@ export interface SyncPeerUnapplied {
 	spaces: Array<{ label: string | null; open: number; seen: number; since: string }>;
 }
 
+/** Changes from a peer that this device can't apply yet. The server words them. */
+export interface SyncPeerWaiting {
+	/** Shown where the device would otherwise read as synced. */
+	label: string;
+	spaces: Array<{
+		label: string | null;
+		changes: Array<{ cause: string; count: number; message: string; titles: string[] }>;
+		/** What else waits because of these changes. */
+		note: string | null;
+	}>;
+}
+
 export interface SyncPeer {
+	waiting?: SyncPeerWaiting;
 	unapplied?: SyncPeerUnapplied;
 	unapplied_earlier?: string;
 	sync_health?: import("./sync-health").PeerSyncHealth | null;

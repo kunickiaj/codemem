@@ -35,7 +35,7 @@ import {
 import { copyToClipboard } from "../lib/dom";
 import { formatTimestamp } from "../lib/format";
 import { hasPendingPairingCode, onPendingPairingCode } from "../lib/pairing-handoff";
-import { type SyncPeerUnapplied, state } from "../lib/state";
+import { type SyncPeerUnapplied, type SyncPeerWaiting, state } from "../lib/state";
 import { syncHealthLabel as evidenceLabel, type PeerSyncHealth } from "../lib/sync-health";
 import { confirmAndBlockEnrolledDevice } from "./device-block-enrolled";
 import { confirmAndDisconnectDevice, type DeviceDisconnectDependencies } from "./device-disconnect";
@@ -65,6 +65,7 @@ import {
 import { RenameDevicePanel } from "./device-rename";
 import { SyncAllDevicesButton } from "./device-sync-all";
 import { RefusedAccess } from "./devices-refused-access";
+import { DeviceWaitingChanges } from "./devices-waiting-changes";
 import type { CoordinatorAccess } from "./recipient-policy-team-create";
 import type { TeamSyncDiscoveredRow } from "./sync/team-sync/discovered-devices";
 import { directSyncRefusalView } from "./sync/view-model/peer-status";
@@ -100,6 +101,7 @@ export interface DevicePeerSyncInput {
 	/** Why this device refused to sync with the peer directly, as the server's code. */
 	directSyncRefusal?: string | null;
 	updateHint?: string | null;
+	waiting?: SyncPeerWaiting | null;
 	unapplied?: SyncPeerUnapplied | null;
 	unappliedEarlier?: string | null;
 }
@@ -1807,8 +1809,8 @@ function syncHealthLabel(
 	if (receiveFailed) return "Receive failed";
 	if (peer.syncHealth?.state === "needs_attention") return "Attempt failed";
 	// A device whose changes are missing here never reads as OK.
-	if (peer.syncHealth?.state === "exchange_succeeded" && peer.unapplied)
-		return peer.unapplied.label;
+	const missing = peer.waiting ?? peer.unapplied;
+	if (peer.syncHealth?.state === "exchange_succeeded" && missing) return missing.label;
 	return evidenceLabel(peer.syncHealth);
 }
 
@@ -1823,8 +1825,8 @@ function deviceSyncStatusUnavailable(device: DeviceProjection, options: DevicesR
 /** Missing changes color a device that would otherwise read as working. */
 function syncHealthTone(peer: DevicePeerSyncInput | null | undefined) {
 	const health = peer?.syncHealth?.state;
-	if (health !== "needs_attention" && peer?.unapplied?.state === "incomplete") return "stale";
-	return health;
+	const incomplete = Boolean(peer?.waiting) || peer?.unapplied?.state === "incomplete";
+	return incomplete && health !== "needs_attention" ? "stale" : health;
 }
 
 function DeviceNameSyncState({
@@ -1844,6 +1846,7 @@ function DeviceNameSyncState({
 				label={`Sync: ${syncHealthLabel(device, isLocal, unavailable)}`}
 				state={showState ? syncHealthTone(device.syncPeer) : undefined}
 			/>
+			{showState ? <DeviceWaitingChanges waiting={device.syncPeer?.waiting} /> : null}
 			{showState ? <DeviceUnapplied peer={device.syncPeer} /> : null}
 		</>
 	);

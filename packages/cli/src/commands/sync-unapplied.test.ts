@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, MemoryStore } from "@codemem/core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectStatusReport, renderStatusReport } from "./status.js";
 import { syncCommand } from "./sync.js";
 
@@ -232,4 +232,83 @@ it("keeps reporting unlisted changes in hidden Spaces once the listed ones are s
 
 	expect(text).toContain("More changes were not applied and are not listed.");
 	expect(report.attention.map((item) => item.code)).toContain("sync_unapplied");
+});
+
+describe("a change that waits", () => {
+	const WAITING =
+		"The deletion of a memory from Work laptop is waiting, because this device has two copies of this memory.";
+	const codes = async () => (await status()).report.attention.map((item) => item.code);
+
+	/** The change from the start of each test, but waiting instead of not applied. */
+	beforeEach(() => {
+		const db = connect(dbPath);
+		db.prepare("DELETE FROM unapplied_changes").run();
+		db.prepare("UPDATE memory_items SET import_key = 'key'").run();
+		// The fixture's two memories have the same text, so codemem stored them as one.
+		db.exec(`INSERT INTO memory_items (session_id, kind, title, body_text, created_at, updated_at,
+			import_key, scope_id, visibility, active, rev, metadata_json)
+			SELECT session_id, kind, title, body_text, created_at, updated_at, import_key, scope_id,
+				visibility, active, rev, metadata_json FROM memory_items`);
+		db.prepare("UPDATE sync_peers SET last_sync_at = ?").run(STAMP);
+		db.prepare(`INSERT INTO exchange_waiting (peer_device_id, stream, memory_key, op_id, op_type,
+			reason, tried_at) VALUES ('peer', 'space:team', 'key', 'op', 'delete', 'two_copies', ?)`).run(
+			STAMP,
+		);
+		db.close();
+	});
+
+	it("is shown in every output, with its title only in the list", async () => {
+		const list = await cli("unapplied");
+		expect(list).toContain(WAITING.replace("a memory", '"Release checklist"'));
+		expect(list).toContain("Newer updates from Work laptop in Team notes are waiting too.");
+		expect(list).not.toContain("No unapplied changes");
+		expect(JSON.parse(await cli("unapplied", "--json"))).toMatchObject({
+			entries: [],
+			waiting: { devices: [{ peer_device_id: "peer", count: 1 }], hidden: 0 },
+		});
+
+		const health = await doctor();
+		expect(health).toContain(WAITING);
+		expect(health.match(/Sync is incomplete\./g)).toHaveLength(1);
+		expect(health).not.toContain("OK: sync looks healthy");
+		expect(JSON.parse(await doctor("--json"))).toMatchObject({
+			waiting_changes: { devices: [{ count: 1 }] },
+		});
+		expect(await cli("peers")).toContain(`status: Waiting for your choice. ${WAITING}`);
+
+		const { report, text, json } = await status();
+		expect(text).toContain(WAITING);
+		expect(report.sync.state).toBe("incomplete");
+		expect(await codes()).toContain("sync_waiting");
+		expect(health + text + json).not.toContain("Release checklist");
+	});
+
+	it("is only a number once access to its Space has ended", async () => {
+		endAccess();
+		const outputs = [
+			await cli("unapplied"),
+			await cli("unapplied", "--json"),
+			await cli("peers"),
+			(await status()).text,
+			(await status()).json,
+		];
+		for (const output of outputs)
+			expect(output).not.toMatch(/Team notes|Release checklist|two copies|two_copies|deletion/);
+		for (const output of [outputs[0], outputs[3]])
+			expect(output).toContain("1 change is waiting in a Space not available on this device.");
+		expect(outputs[2]).toContain("status: ok");
+		expect(await codes()).toContain("sync_waiting");
+	});
+});
+
+it("adds nothing to any output while no change waits", async () => {
+	const { report, json } = await status();
+	expect(report.attention.map((item) => item.code)).not.toContain("sync_waiting");
+	for (const output of [
+		json,
+		await cli("unapplied", "--json"),
+		await cli("peers", "--json"),
+		await doctor("--json"),
+	])
+		expect(output).not.toMatch(/"waiting"|"waiting_changes"/);
 });

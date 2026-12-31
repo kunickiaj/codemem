@@ -707,8 +707,10 @@ it("is read only by status output", () => {
 			.map((file) => relative(packages, file))
 			.sort();
 
-	// The package's exports, the status collector and the tables' two owners.
+	// The package's exports, the status collector, the view of changes that wait, and the tables' two
+	// owners.
 	expect(using(/unapplied-changes-status\.js/)).toEqual([
+		"core/src/exchange-waiting-status.ts",
 		"core/src/index.ts",
 		"core/src/operational-status.ts",
 	]);

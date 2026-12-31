@@ -797,6 +797,13 @@ export {
 	getInjectionEvalScenarioPrompts,
 	INJECTION_EVAL_SCENARIO_PACKS,
 } from "./eval-scenarios.js";
+export {
+	isWaiting,
+	readWaitingChanges,
+	type WaitingDevice,
+	type WaitingReport,
+	waitingLines,
+} from "./exchange-waiting-status.js";
 export type { ExportOptions, ExportPayload, ImportOptions, ImportResult } from "./export-import.js";
 export {
 	buildImportKey,

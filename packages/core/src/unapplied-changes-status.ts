@@ -313,6 +313,14 @@ export function dismissUnlistedChanges(
 		.immediate();
 }
 
+/** The names of the Spaces, for those that have one. */
+export function readSpaceLabels(db: Database): Map<string, string> {
+	const rows = db.prepare("SELECT scope_id, label FROM replication_scopes").raw();
+	return new Map((rows.all() as [string, string | null][]).filter(hasLabel));
+}
+
+const hasLabel = (row: [string, string | null]): row is [string, string] => Boolean(row[1]);
+
 function readContext(db: Database, rows: Row[], visibleScopeIds: readonly string[]): Readable {
 	const peers = db
 		.prepare("SELECT peer_device_id, name, pairing_instance_id, created_at FROM sync_peers")
@@ -326,10 +334,6 @@ function readContext(db: Database, rows: Row[], visibleScopeIds: readonly string
 	const copies = db
 		.prepare("SELECT id, scope_id FROM memory_items WHERE id IN (SELECT value FROM json_each(?))")
 		.all(JSON.stringify(copyIds)) as Array<{ id: number; scope_id: string | null }>;
-	const labels = db.prepare("SELECT scope_id, label FROM replication_scopes").all() as Array<{
-		scope_id: string;
-		label: string | null;
-	}>;
 	return {
 		peers: new Map(
 			peers.map((peer) => [
@@ -342,7 +346,7 @@ function readContext(db: Database, rows: Row[], visibleScopeIds: readonly string
 			]),
 		),
 		copies: new Map(copies.map((copy) => [copy.id, copy.scope_id ?? ""])),
-		labels: new Map(labels.flatMap((row) => (row.label ? [[row.scope_id, row.label]] : []))),
+		labels: readSpaceLabels(db),
 		visible: new Set(visibleScopeIds),
 	};
 }
@@ -368,7 +372,7 @@ function placeOf(row: Row, { copies, visible }: Readable): { spaceId: string | n
 }
 
 /** Text that others chose, without characters that could rewrite a terminal. */
-const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, "");
+export const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, "");
 
 const spaceName = ({ labels }: Readable, spaceId: string) =>
 	printable(labels.get(spaceId) ?? spaceId);
