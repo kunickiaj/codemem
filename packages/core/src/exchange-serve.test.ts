@@ -736,6 +736,25 @@ describe("starting over: a page token", () => {
 		expect(rowsBody(rows(asked)).answer).toBe("snapshot_page");
 	});
 
+	it("fits into a request whatever the length of the key that it goes on after", () => {
+		const made = memories(2);
+		const long = `key:x${"x".repeat(800_000)}`;
+		db.prepare("UPDATE memory_items SET import_key = ? WHERE id = ?").run(long, made[1]?.id);
+		memory("y");
+		const start = started(startOver());
+		const first = rows(start);
+		const second = rows({ mark: start.mark, page: rowsBody(first).next });
+		const next = rowsBody(second).next;
+		expect(next?.length).toBeLessThan(3_000);
+		expect(keys(rows({ mark: start.mark, page: next }))).toEqual(["y"]);
+
+		db.prepare("UPDATE memory_items SET import_key = 'key:renamed' WHERE id = ?").run(made[1]?.id);
+		expect(rows({ mark: start.mark, page: next }).body).toMatchObject({
+			answer: "start_over",
+			reason: "restored",
+		});
+	});
+
 	it("ends with the filter and with a log that was pruned past the start", () => {
 		const asked = startedWithPages();
 		db.prepare("UPDATE sync_peers SET projects_exclude_json = ?").run(toJson(["other"]));

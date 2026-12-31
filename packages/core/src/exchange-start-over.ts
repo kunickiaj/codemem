@@ -147,8 +147,10 @@ export function nextSnapshotPage(
 	const checked = checkSpacePosition(db, { scopeId, writer, reader, filterHash }, mark);
 	if (checked.answer !== "good") return checked;
 	const binding = { writer, reader, stream: spaceStream(scopeId) };
-	const cursor = openSnapshotCursor(db, binding, { sealed: request.page, mark, others });
-	if (cursor === null) return { answer: "bad_position" };
+	const opened = openSnapshotCursor(db, binding, { sealed: request.page, mark, others });
+	if (opened === "foreign") return { answer: "bad_position" };
+	if (opened === "lost") return { answer: "start_over", reason: "restored" };
+	const { cursor } = opened;
 	// An empty page would tell the reader that it has everything.
 	if (isSnapshotWithheld(db, scopeId, reader.deviceId)) return { answer: "wait" };
 	const boundary = getSyncResetState(db, scopeId);
