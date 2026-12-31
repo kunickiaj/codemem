@@ -13,6 +13,7 @@ import {
 	getReplicationCursor,
 	pruneReplicationOps,
 	readWaitingSpaces,
+	recordAccessCleanupOp,
 	syncOnce,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
@@ -345,6 +346,25 @@ it("records a push that finds the peer's store locked as failed, and sends it ag
 	expect(f.client.db.prepare(attempt).get()).toMatchObject({ ok: 0, error: expect.any(String) });
 	expect(await f.sync()).toMatchObject({ ok: true });
 	expect(f.titles("remote")).toEqual(["first", "second"]);
+});
+
+it("removes a copy with a pushed notice that names the peer, which pulls nothing", async () => {
+	const f = await twoDevices();
+	f.write("client", "withdrawn");
+	expect(await f.sync()).toMatchObject({ ok: true });
+	expect(f.titles("remote")).toEqual(["withdrawn"]);
+	recordAccessCleanupOp(f.client.db, {
+		importKey: String(f.client.db.prepare("SELECT import_key FROM memory_items").pluck().get()),
+		deviceId: f.client.deviceId,
+		cleanupScopeId: SCOPE,
+		targetPeerDeviceId: f.remote.localDeviceId,
+		clockRev: 2,
+		clockUpdatedAt: new Date().toISOString(),
+	});
+
+	expect(await f.sync()).toMatchObject({ ok: true });
+
+	expect(f.titles("remote")).toEqual([]);
 });
 
 it("brings a deletion behind more than 2,000 waiting changes once the wait ends", async () => {

@@ -4357,8 +4357,9 @@ function receivedOpRefusal(
 	if (retirementBlocksMemoryOp(db, op)) return scopeRefusal;
 	if (op.entity_type !== "memory_item") return null;
 	const payload = parsePayload(op.payload_json);
+	// A notice for another device says nothing about this device's copy, as on a pull.
 	if (op.op_type === ACCESS_CLEANUP_OP_TYPE)
-		return accessCleanupTargetsPeer(op, sender.peerDeviceId)
+		return accessCleanupTargetsPeer(op, sender.localDeviceId)
 			? null
 			: { ...scopeRefusal, scope_id: cleanText(payload?.cleanup_scope_id ?? op.scope_id) };
 	const move = receivedMoveDecision(db, op, payload, sender);
