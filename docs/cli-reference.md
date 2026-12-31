@@ -362,9 +362,10 @@ Run it on an enrolled device that has the admin secret.
   `--add-device` in the same command.
 - A new device of a Team member gets access when its owner signs in on it, if the Team
   takes all devices of its people. If it takes reviewed devices only, an admin has to
-  include the device in the Team. The first device that a group ever adds, and a new
-  device of a person who was added with `--add-person`, wait for an admin. Add the Team
-  or person again to give waiting devices access.
+  include the device in the Team. A new device of a person who was added with
+  `--add-person` also gets access on sign-in, if the person is on a Team that takes all
+  devices and no Team has excluded the device. The first device that a group ever adds
+  waits for an admin. Add the Team or person again to give waiting devices access.
 - It saves nothing while a device would lose access only because nobody has reviewed it
   in its Team. That happens when a device that is listed on its own gets its ownership
   record later. Include the device in the Team, or remove it with `--remove-device`.

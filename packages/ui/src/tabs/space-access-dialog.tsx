@@ -468,7 +468,7 @@ function AccessChoices({
 				busy={flow.busy}
 				chosen={step.identityIds}
 				legend="People"
-				note="A person's new device gets no access until you review and save this Space again."
+				note="A person's new device usually gets access when they sign in on it. If it's missing here, review and save this Space again."
 				onToggle={(id) =>
 					flow.setStep(withSubjects(step, { identityIds: toggled(step.identityIds, id) }))
 				}

@@ -224,8 +224,9 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 			const query = queryOf(f.db);
 			const backend = required(await f.store.readDeviceRebindBackend?.());
 			const readBatch = async <T>(statements: AuthLinkStatement[]) => {
-				const last = JSON.stringify(statements.at(-1));
-				if (last.includes("audience") && last.includes("group-a")) throw new Error("unavailable");
+				const readsAudience = statements.some((statement) => statement.sql.includes("audience"));
+				if (readsAudience && statements.some(({ values }) => values.includes("group-a")))
+					throw new Error("unavailable");
 				return required(backend.readBatch)<T>(statements);
 			};
 			f.db.prepare("UPDATE enrolled_devices SET key_id = ?").run(f.attempt.key_id);

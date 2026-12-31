@@ -401,7 +401,7 @@ function registerOtherEvidence(run: Run) {
 }
 
 /** Runs `first` right before the first write, after everything has been read. */
-function beforeWriting(editor: RosterEditor, first: () => Promise<unknown>) {
+export function beforeWriting(editor: RosterEditor, first: () => Promise<unknown>) {
 	let writes = 0;
 	const batch = async (statements: AuthLinkStatement[]) => {
 		if (writes++ === 0) await first();

@@ -402,7 +402,7 @@ it("shares the Space with a person, and stops sharing", async () => {
 	giveOwner(coordinator, "laptop", ADA);
 	const text = await access("--add-person", ADA);
 	expect(text).toContain("No access changes.");
-	expect(text).toContain("only when an admin shares the Space with the person again");
+	expect(text).toContain("usually gets access when they sign in on it");
 	messages.length = 0;
 	expect(await access()).toBe(`Has access:\n  laptop\nShared with people:\n  ${ADA}`);
 

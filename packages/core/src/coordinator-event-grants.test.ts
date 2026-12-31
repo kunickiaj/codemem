@@ -15,6 +15,7 @@ import {
 } from "./coordinator-audience-derivation-test-harness.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { registerChangedAccountTests } from "./coordinator-changed-account-test-harness.js";
+import { registerDirectShareTests } from "./coordinator-event-grants-direct-share-test-harness.js";
 import { disconnectAccount, relinkAccount } from "./coordinator-event-grants-test-fixture.js";
 import {
 	confirmFirst,
@@ -43,6 +44,7 @@ async function withStore(use: (db: AudienceFixture) => Promise<void>) {
 
 describe("SQLite access after an event", () => {
 	registerEventGrantTests((use) => withStore(use));
+	registerDirectShareTests((use) => withStore(use));
 	registerChangedAccountTests((use) => withStore(use));
 });
 
