@@ -991,6 +991,18 @@ describe.each(PATHS)("a version without a text, in %s", (path, arrives) => {
 		expect(listed()).toEqual(["without_text"]);
 	});
 
+	it.each([MOVED_TO, SOURCE])(
+		"updates the copy in %s, and adds none, once a text comes",
+		async (held) => {
+			await moveProject();
+			holdCopy(held, 2);
+			const [copy] = rows();
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([[MOVED_TO, 3]]);
+			expect(rows()).toMatchObject([{ id: copy?.id }]);
+		},
+	);
+
 	it("leaves a copy in another Space as it is when no Project moved", () => {
 		holdCopy(SOURCE, 2);
 		arrives(MOVED_TO, 3, { text: "missing" });

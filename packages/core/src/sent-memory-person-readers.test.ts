@@ -73,9 +73,10 @@ it("has both of its IDs taken out of the table only by its own module", () => {
 it("is written only where a received memory is stored", () => {
 	expect(countByFile(/\b(recordSentPerson|personKeptByUpdate)\(/g)).toEqual({
 		"core/src/coordinator-free-lane.ts": 1,
+		"core/src/received-copy.ts": 1,
 		"core/src/sent-memory-person.ts": 3,
 		"core/src/sync-bootstrap.ts": 1,
-		"core/src/sync-replication.ts": 2,
+		"core/src/sync-replication.ts": 1,
 	});
 });
 

@@ -4,7 +4,7 @@ import { fromJson, toJson } from "./db.js";
 import { hasPendingDedupKeyBackfill } from "./dedup-key-backfill.js";
 import { backfillMemoryDedupKeys } from "./maintenance/dedup-keys.js";
 import { buildMemoryDedupKey } from "./memory-dedup.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { applyReplicationOps } from "./sync-replication.js";
 import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
@@ -46,6 +46,16 @@ const version = (key: string, deleted: boolean) => ({
 	clock_device_id: "peer",
 });
 
+const RESET = {
+	reset_required: true as const,
+	reason: "boundary_mismatch" as const,
+	scope_id: "space-a",
+	generation: 1,
+	snapshot_id: "snapshot",
+	baseline_cursor: null,
+	retained_floor_cursor: null,
+};
+
 function applyOps(keys: Array<[string, "live" | "deleted"]>) {
 	const ops: ReplicationOp[] = keys.map(([key, state]) => ({
 		...version(key, state === "deleted"),
@@ -65,17 +75,8 @@ function applySnapshot(keys: Array<[string, "live" | "deleted"]>) {
 		...version(key, state === "deleted"),
 		op_type: state === "deleted" ? "delete" : "upsert",
 	}));
-	const reset = {
-		reset_required: true as const,
-		reason: "boundary_mismatch" as const,
-		scope_id: "space-a",
-		generation: 1,
-		snapshot_id: "snapshot",
-		baseline_cursor: null,
-		retained_floor_cursor: null,
-	};
 	const sender = pairedSnapshotSender(db, "local", "peer");
-	const result = applyBootstrapSnapshot(db, "peer", items, reset, undefined, sender);
+	const result = applyBootstrapSnapshot(db, "peer", items, RESET, undefined, sender);
 	expect(result.error).toBeUndefined();
 }
 
@@ -90,9 +91,10 @@ const row = (key: string, dedupKey: string | null) => ({
 });
 
 describe.each([
-	["an op", applyOps],
-	["a snapshot", applySnapshot],
-])("a memory received in %s", (_, receive) => {
+	["an op", applyOps, buildMemoryDedupKey(TITLE)],
+	// A deletion in a snapshot is stored without the text it brings.
+	["a snapshot", applySnapshot, null],
+])("a memory received in %s", (_, receive, deletedKey) => {
 	const key = buildMemoryDedupKey(TITLE);
 
 	it("is stored with its dedup key, so the job has nothing to fill", () => {
@@ -111,33 +113,37 @@ describe.each([
 		expect(stored()).toEqual([row("key:a", key), row("key:b", null)]);
 	});
 
-	it("gets its key when it arrives deleted, whoever holds it", () => {
+	it("gets the key of what is stored when it arrives deleted, whoever holds it", () => {
 		receive([
 			["key:a", "live"],
 			["key:b", "deleted"],
 		]);
 
-		expect(stored()).toEqual([row("key:a", key), row("key:b", key)]);
+		expect(stored()).toEqual([row("key:a", key), row("key:b", deletedKey)]);
 	});
 });
 
-describe("a later version received in an op", () => {
+describe.each(["an op", "a merged snapshot"])("a later version received in %s", (path) => {
 	const OTHER = "Another title";
-	const rename = (key: string, title: string) => {
-		const op: ReplicationOp = {
+	const update = (key: string, fields: Record<string, unknown>) => {
+		const later = {
 			...version(key, false),
-			payload_json: toJson({ ...fromJson(payload(false)), title }),
+			payload_json: toJson({ ...fromJson(payload(false)), ...fields }),
 			clock_rev: 2,
-			op_id: `rename-${key}`,
-			entity_type: "memory_item",
-			op_type: "upsert",
-			device_id: "peer",
-			created_at: STAMP,
-			scope_id: null,
+			op_type: "upsert" as const,
 		};
+		if (path === "a merged snapshot") {
+			db.exec("UPDATE memory_items SET scope_id = 'space-a'");
+			const sender = pairedSnapshotSender(db, "local", "peer");
+			mergeBootstrapSnapshot(db, "peer", [later], RESET, undefined, sender);
+			return;
+		}
+		const op = { ...later, op_id: `update-${key}`, entity_type: "memory_item", device_id: "peer" };
+		const received: ReplicationOp = { ...op, created_at: STAMP, scope_id: null };
 		const sender = pairedSender(db, "peer");
-		expect(applyReplicationOps(db, [op], "local", undefined, sender).errors).toEqual([]);
+		expect(applyReplicationOps(db, [received], "local", undefined, sender).errors).toEqual([]);
 	};
+	const rename = (key: string, title: string) => update(key, { title });
 
 	it("takes the new title's key and frees the old one", () => {
 		applyOps([["key:a", "live"]]);
@@ -157,6 +163,29 @@ describe("a later version received in an op", () => {
 		rename("key:b", OTHER);
 
 		expect(stored()).toEqual([row("key:a", buildMemoryDedupKey(OTHER)), row("key:b", null)]);
+	});
+
+	it("is stored when its new Project has another memory with that title", () => {
+		update("key:b", { project: "orchard" });
+		applyOps([["key:a", "live"]]);
+		update("key:a", { project: "orchard" });
+
+		// Only a snapshot changes the session with the Project, and a key is unique in a session.
+		const key = buildMemoryDedupKey(TITLE);
+		const received = path === "an op" ? key : null;
+		expect(db.prepare("SELECT project, rev, dedup_key FROM memory_items").all()).toEqual([
+			{ project: "orchard", rev: 2, dedup_key: key },
+			{ project: "orchard", rev: 2, dedup_key: received },
+		]);
+	});
+
+	it("gets no key when another active memory of its new kind holds the title", () => {
+		applyOps([["key:a", "live"]]);
+		update("key:a", { kind: "decision" });
+		applyOps([["key:b", "live"]]);
+		update("key:b", { kind: "decision" });
+
+		expect(stored()).toEqual([row("key:a", buildMemoryDedupKey(TITLE)), row("key:b", null)]);
 	});
 });
 
