@@ -13,7 +13,7 @@ import {
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { teamWithAda } from "../../../core/src/team-with-ada-test-fixture.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
-import { removalPreviewText } from "./team-removal-text.js";
+import { incompleteText, removalPreviewText } from "./team-removal-text.js";
 
 const mocks = vi.hoisted(() => ({ readConfig: vi.fn(), confirm: vi.fn() }));
 vi.mock("@codemem/core", async (original) => ({
@@ -163,7 +163,10 @@ it("names the devices that may still have access, exits with 1, and finishes in 
 
 	const text = await removePerson();
 
-	expect(text).toContain("may still have access:\n  laptop in work: the coordinator didn't answer");
+	expect(text).toContain(
+		"1 device may still have access in 1 Space:\n  laptop in work: the coordinator didn't answer",
+	);
+	expect(text).toContain("Run this command again to finish the removal.");
 	expect(text).not.toContain("Ada is removed.");
 	expect(process.exitCode).toBe(1);
 
@@ -449,4 +452,29 @@ it("names the limit when the coordinator still refuses after the wait", async ()
 	expect(text).toContain(`${LIMIT} Wait about a minute, then run the command again.`);
 	expect(process.exitCode).toBe(1);
 	expect(access()).toEqual(UNCHANGED);
+});
+
+const openEntry = (deviceId: string, scopeId: string) => ({ deviceId, scopeId, problem: null });
+
+it("counts each device and Space once", () => {
+	const remaining = [
+		openEntry("laptop", "work"),
+		openEntry("laptop", "family"),
+		openEntry("desktop", "family"),
+	];
+	const result = { complete: false, checked: true, kept: [], remaining };
+
+	expect(incompleteText(result, new Map())).toMatch(
+		/^2 devices may still have access in 2 Spaces:\n/,
+	);
+});
+
+it("gives no count when the Spaces couldn't be read again", () => {
+	const remaining = [openEntry("laptop", "work")];
+	const result = { complete: false, checked: false, kept: [], remaining };
+	const text = incompleteText(result, new Map());
+
+	expect(text).toContain("At least these devices may still have access:");
+	expect(text).not.toMatch(/\d devices? may/);
+	expect(incompleteText(null, new Map())).not.toMatch(/\d devices?/);
 });

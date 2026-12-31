@@ -173,7 +173,7 @@ function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
 	}
 	throw new ExportError(
 		"removal_incomplete",
-		`${personName(preview)} is removed from the Team, but ${incompleteText(ownEntries, labels)}\nRun this command again to finish.`,
+		`${personName(preview)} is removed from the Team, but ${incompleteText(ownEntries, labels)}\nRun this command again to finish the removal.`,
 	);
 }
 
