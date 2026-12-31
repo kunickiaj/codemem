@@ -96,6 +96,8 @@ it("lists every read of the membership, proof and Project record tables", () => 
 		"core/src/project-relabel.ts": 1,
 		"core/src/project-scope-settings.ts": 3,
 		"core/src/project-space-refile.ts": 3,
+		// When the exchange reads a Space again, because a Project came back to it. Grants nothing.
+		"core/src/project-space-returns.ts": 2,
 		"core/src/project-split-review.ts": 1,
 		"core/src/project-withdrawal-state.ts": 2,
 		"core/src/recipient-policy-onboarding.ts": 5,
