@@ -17,6 +17,7 @@ import { readClaimedPersonDevice } from "./coordinator-person-invitation-device.
 import { PERSON_INVITATION_SEED } from "./coordinator-person-invitation-schema-test-harness.js";
 import {
 	type App,
+	admin,
 	type Device,
 	deviceStart,
 	invite,
@@ -28,6 +29,8 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 const PATH = `${SIGN_IN_ORIGIN}/auth/person-invitations/start`;
 const SIGN_INS = "coordinator_person_invitation_sign_ins";
+const WAITING_COPY =
+	"An admin needs to approve you. Until then, this device doesn't get the memories this invitation shares.";
 
 const shortKey = (device: Device) =>
 	formatShortKeyFingerprint(fingerprintPublicKey(device.publicKey));
@@ -71,7 +74,12 @@ async function checkPage(setup: Setup, t: App) {
 	expect(shown.page.status).toBe(200);
 	expect(shown.body).toContain("<dt>Device name</dt><dd><bdi>Laptop</bdi></dd>");
 	expect(shown.body).toContain(`<dt>Device key</dt><dd><code>${shortKey(device)}</code></dd>`);
-	expect(shown.body).toContain('<button type="submit">Confirm device and continue</button>');
+	const warning =
+		"Only continue if you started this in codemem on <bdi>Laptop</bdi> and the key matches.</p><p>If not, close this page.";
+	const button = '<button type="submit">Confirm device and continue</button>';
+	expect(shown.body).toContain(warning);
+	expect(shown.body).toContain(button);
+	expect(shown.body.indexOf(warning)).toBeLessThan(shown.body.indexOf(button));
 	expect(shown.body).not.toContain("<script");
 	expect(shown.page.headers.get("content-security-policy")).not.toContain("script-src");
 	for (const hidden of [
@@ -114,8 +122,9 @@ async function checkHostileName(t: App) {
 	const { token } = await invite(t);
 	const name = `<img src=x onerror=alert(1)>"'&</bdi>`;
 	const shown = await openPage(t, token, newDevice("device-hostile"), name);
+	const escaped = "<bdi>&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;&lt;/bdi&gt;</bdi>";
 	expect(shown.body).toContain(
-		"<bdi>&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;&lt;/bdi&gt;</bdi>",
+		`Only continue if you started this in codemem on ${escaped} and the key matches.`,
 	);
 	expect(shown.body).not.toContain("<img");
 	const unnamed = await openPage(t, token, newDevice("device-unnamed"), "");
@@ -217,7 +226,9 @@ async function checkAdminView(setup: Setup, t: App) {
 	const { id, token } = await invite(t);
 	const device = newDevice("device-admin");
 	expect(await adminView(setup, id)).toBeNull();
-	expect(await finish(t, await toProvider(t, token, device), {})).toMatchObject(WAITING);
+	const result = await finish(t, await toProvider(t, token, device), {});
+	expect(result).toMatchObject(WAITING);
+	expect(result.body).toContain(WAITING_COPY);
 	expect(await adminView(setup, id)).toEqual({ deviceName: "Laptop", shortKey: shortKey(device) });
 	// The claim is for the name that was confirmed. Another name for the same key isn't waiting.
 	const renamed = await toProvider(t, token, device, cookieJar(), "Another laptop");
@@ -233,6 +244,20 @@ async function checkAdminView(setup: Setup, t: App) {
 	expect(list).toContain(id);
 	for (const hidden of ["claim_", "Laptop", "SHA256:", fingerprintPublicKey(device.publicKey)])
 		expect(list).not.toContain(hidden);
+}
+
+async function checkSpaceWaitingCopy(t: App) {
+	const { link } = await admin(t, "", {
+		destination_kind: "space",
+		destination_id: "space-active",
+		intended_email: "person@example.test",
+		expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+	});
+	const token = new URL(link).hash.slice(1);
+	const pending = await toProvider(t, token, newDevice("device-space"));
+	const result = await finish(t, pending, {});
+	expect(result).toMatchObject(WAITING);
+	expect(result.body).toContain(WAITING_COPY);
 }
 
 /** A claim made without a confirmation is never shown for approval, or reported as waiting. */
@@ -261,5 +286,6 @@ export async function checkPersonDeviceConfirmation(setup: Setup) {
 	await checkRacedDevice(setup, t);
 	await checkEarlierSignIn(setup, t);
 	await checkAdminView(setup, t);
+	await checkSpaceWaitingCopy(t);
 	await checkEarlierClaim(setup, t);
 }

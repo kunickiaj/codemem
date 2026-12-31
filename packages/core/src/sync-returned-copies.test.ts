@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { applyCoordinatorFreeOps } from "./coordinator-free-lane.js";
 import { type ExportPayload, importMemories } from "./export-import.js";
+import { idFrom } from "./memory-author-check-test-fixtures.js";
 import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { storePlacementId } from "./memory-placement.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
@@ -882,6 +883,25 @@ function breakRecord(db: Db): void {
 	vi.spyOn(console, "warn").mockImplementation(() => {});
 }
 
+/** Leaves room for no other change from the creator. */
+function fillRecord(db: Db): void {
+	db.prepare(`WITH RECURSIVE counted(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counted WHERE n < 1000)
+		INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream, change_token, kind,
+			reason, path, copy_ids, first_seen_at, last_seen_at)
+		SELECT ?, '', 'full', n, 'content', 'two_copies', 'pull', '[]', ?, ? FROM counted`).run(
+		CREATOR,
+		T0,
+		T0,
+	);
+}
+
+const copiesOf = (db: Db, importKey: string) =>
+	db
+		.prepare(`SELECT memory_items.*, placement_id FROM memory_items
+			LEFT JOIN memory_copy_identities ON memory_id = memory_items.id
+			LEFT JOIN memory_copy_placements USING (copy_id) WHERE import_key = ? ORDER BY id`)
+		.all(importKey) as Array<{ active: number }>;
+
 /** Each record as its kind, reason and Space. */
 const recordedRefusals = (db: Db) =>
 	db.prepare("SELECT kind || ' ' || reason || ' ' || stream FROM unapplied_changes").pluck().all();
@@ -891,19 +911,19 @@ const STORES = [
 	["merges into them", mergeBootstrapSnapshot],
 ] as const;
 
+const titles = (peer: Peer) => peer.db.prepare("SELECT title FROM memory_items").pluck().all();
+
+/** The device in the old Space holds the returned copy, and so does the other member. */
+async function returned(): Promise<string> {
+	await refile(NEW);
+	await refile(OLD);
+	for (const peer of [member, oldOnly]) deliver(peer, OLD);
+	const [placement] = placements(oldOnly.db);
+	expect(placement).toEqual(expect.any(String));
+	return placement as string;
+}
+
 describe.each(STORES)("a snapshot that %s", (_how, store) => {
-	const titles = (peer: Peer) => peer.db.prepare("SELECT title FROM memory_items").pluck().all();
-
-	/** The device in the old Space holds the returned copy, and so does the other member. */
-	async function returned(): Promise<string> {
-		await refile(NEW);
-		await refile(OLD);
-		for (const peer of [member, oldOnly]) deliver(peer, OLD);
-		const [placement] = placements(oldOnly.db);
-		expect(placement).toEqual(expect.any(String));
-		return placement as string;
-	}
-
 	it("brings the placement when it is the creator's", async () => {
 		await refile(NEW);
 		await refile(OLD);
@@ -997,26 +1017,6 @@ describe.each(STORES)("a snapshot that %s", (_how, store) => {
 		expect(placements(oldOnly.db)).toEqual([placement]);
 	});
 
-	it.each([
-		["another member's", () => member, false],
-		["the creator's", () => ({ id: CREATOR, db: creator.db }), false],
-		["another member's", () => member, true],
-	])("is refused whole when it is %s (record broken: %#)", async (_whose, sender, broken) => {
-		if (broken) breakRecord(oldOnly.db);
-		await returned();
-		repeatRow(oldOnly.db, key);
-		storePlacementId(oldOnly.db, 1, null);
-		writeMemoryRevision(creator.db, { memoryId, changes: { title: "edited" } });
-		memberEdit();
-		const before = stored(oldOnly.db);
-
-		expect(snapshot(oldOnly, OLD, { from: sender(), store })).toBe("copy_placement_unclear");
-
-		expect(stored(oldOnly.db)).toEqual(before);
-		const records = broken ? [] : [`snapshot unclear_placement ${OLD}`];
-		expect(recordedRefusals(oldOnly.db)).toEqual(records);
-	});
-
 	it("still replaces several copies when none has a placement", () => {
 		repeatRow(oldOnly.db, key);
 		expect(placements(oldOnly.db)).toEqual([null, null]);
@@ -1028,33 +1028,195 @@ describe.each(STORES)("a snapshot that %s", (_how, store) => {
 	});
 });
 
+/** This device stores the memory twice, one of them with a placement, and it was edited since. */
+async function unclearHere() {
+	await returned();
+	repeatRow(oldOnly.db, key);
+	storePlacementId(oldOnly.db, 1, null);
+	writeMemoryRevision(creator.db, { memoryId, changes: { title: "edited" } });
+	memberEdit();
+}
+const senders: Array<[string, () => Pick<Peer, "id" | "db">]> = [
+	["another member's", () => member],
+	["the creator's", () => ({ id: CREATOR, db: creator.db })],
+];
+const OTHER = idFrom(CREATOR, 2);
+/** The snapshot's own item, and one of a memory that isn't stored here. */
+const withOther = (items: SyncMemorySnapshotItem[]) => [
+	...items,
+	...items.slice(0, 1).map((item) => ({ ...item, entity_id: OTHER })),
+];
+const cursors = (db: Db) =>
+	db.prepare("SELECT last_applied_cursor FROM replication_cursors_v2 WHERE scope_id = ?").all(OLD);
+
+describe.each(STORES)("a snapshot with a memory of unclear placement that %s", (_how, store) => {
+	it.each(senders)(
+		"leaves out only the memory with an unclear placement: %s",
+		async (_whose, from) => {
+			await unclearHere();
+			const items = withOther(snapshotItems(oldOnly, OLD, from()));
+			const before = copiesOf(oldOnly.db, key);
+			expect(before).toHaveLength(2);
+
+			expect(snapshot(oldOnly, OLD, { from: from(), store, items })).toBeUndefined();
+
+			expect(copiesOf(oldOnly.db, key)).toEqual(before);
+			expect(copiesOf(oldOnly.db, OTHER)).toMatchObject([{ active: 1 }]);
+			expect(recordedRefusals(oldOnly.db)).toEqual([`content unclear_placement ${OLD}`]);
+			expect(cursors(oldOnly.db)).toContainEqual({ last_applied_cursor: LATER_BASELINE });
+		},
+	);
+
+	it.each(senders)("lists a deletion that it leaves out as one: %s", async (_whose, from) => {
+		await unclearHere();
+		creator.forget(memoryId);
+		// Another member passes the creator's deletion on as it is.
+		const items = snapshotItems(oldOnly, OLD, { id: CREATOR, db: creator.db });
+		const before = copiesOf(oldOnly.db, key);
+
+		expect(snapshot(oldOnly, OLD, { from: from(), store, items })).toBeUndefined();
+
+		expect(copiesOf(oldOnly.db, key)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db)).toEqual([`deletion unclear_placement ${OLD}`]);
+	});
+
+	it.each([
+		["a text and the creator's deletion", "content"],
+		["the creator's deletion twice", "deletion"],
+	])("leaves out and lists both items when it names the memory twice: %s", async (_what, first) => {
+		await unclearHere();
+		const from = { id: CREATOR, db: creator.db };
+		const [text] = snapshotItems(oldOnly, OLD, from);
+		creator.forget(memoryId);
+		const [deletion] = snapshotItems(oldOnly, OLD, from);
+		const earlier = { ...deletion, clock_rev: text.clock_rev };
+		const items = [first === "content" ? text : earlier, deletion];
+		const before = copiesOf(oldOnly.db, key);
+
+		expect(snapshot(oldOnly, OLD, { store, items })).toBeUndefined();
+
+		expect(copiesOf(oldOnly.db, key)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db).sort()).toEqual([
+			`${first} unclear_placement ${OLD}`,
+			`deletion unclear_placement ${OLD}`,
+		]);
+	});
+
+	it("lists every item of a memory that it leaves out", async () => {
+		await returned();
+		repeatRow(oldOnly.db, key);
+		for (const id of [1, 2]) storePlacementId(oldOnly.db, id, null);
+		const [named] = snapshotItems(oldOnly, OLD, { id: CREATOR, db: creator.db });
+		// Only the creator's version names a placement.
+		const items = [{ ...named, clock_device_id: MEMBER, clock_rev: named.clock_rev + 1 }, named];
+		const before = copiesOf(oldOnly.db, key);
+
+		expect(snapshot(oldOnly, OLD, { store, items })).toBeUndefined();
+
+		expect(copiesOf(oldOnly.db, key)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db)).toEqual([
+			`content unclear_placement ${OLD}`,
+			`content unclear_placement ${OLD}`,
+		]);
+	});
+
+	it("lets a later deletion through once one copy is left", async () => {
+		await unclearHere();
+		snapshot(oldOnly, OLD, { store });
+		oldOnly.db.prepare("DELETE FROM memory_items WHERE id = 1").run();
+		creator.forget(memoryId);
+
+		apply(oldOnly, page(oldOnly, OLD));
+
+		expect(live(oldOnly)).toEqual([]);
+		expect(recordedRefusals(oldOnly.db)).toEqual([]);
+	});
+
+	it("lists the memory once, however often the same snapshot arrives", async () => {
+		await unclearHere();
+		for (let times = 0; times < 3; times++) snapshot(oldOnly, OLD, { store });
+		expect(recordedRefusals(oldOnly.db)).toEqual([`content unclear_placement ${OLD}`]);
+	});
+
+	it("is no longer listed once only one copy is left and the memory arrives", async () => {
+		await unclearHere();
+		snapshot(oldOnly, OLD, { store });
+		oldOnly.db.prepare("DELETE FROM memory_items WHERE id = 1").run();
+		snapshot(oldOnly, OLD, { store });
+		expect(titles(oldOnly)).toEqual(["edited"]);
+		expect(recordedRefusals(oldOnly.db)).toEqual([]);
+	});
+
+	it.each<[string, (db: Db) => void]>([
+		["the list can't be written", breakRecord],
+		["the list has no room", fillRecord],
+	])("is refused whole when %s", async (_what, prevent) => {
+		await unclearHere();
+		prevent(oldOnly.db);
+		const before = stored(oldOnly.db);
+		const items = withOther(snapshotItems(oldOnly, OLD, { id: CREATOR, db: creator.db }));
+
+		expect(snapshot(oldOnly, OLD, { store, items })).toBe("copy_placement_unclear");
+
+		expect(stored(oldOnly.db)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db)).not.toContain(`content unclear_placement ${OLD}`);
+	});
+});
+
 describe("a snapshot that names a memory twice", () => {
 	const twice = ([item]: [SyncMemorySnapshotItem]): [
 		SyncMemorySnapshotItem,
 		SyncMemorySnapshotItem,
 	] => [item, { ...withPayload(item, { title: "later" }), clock_rev: item.clock_rev + 1 }];
 
-	it("is refused whole when the stored copy has a placement", async () => {
+	it("leaves out only that memory when the stored copy has a placement", async () => {
 		await refile(NEW);
 		await refile(OLD);
 		for (const peer of [member, oldOnly]) deliver(peer, OLD);
 		const items = twice(snapshotItems(oldOnly, OLD, member));
-		const before = stored(oldOnly.db);
+		const before = copiesOf(oldOnly.db, key);
 
-		expect(snapshot(oldOnly, OLD, { from: member, items })).toBe("copy_placement_unclear");
+		expect(snapshot(oldOnly, OLD, { from: member, items })).toBeUndefined();
 
-		expect(stored(oldOnly.db)).toEqual(before);
+		expect(copiesOf(oldOnly.db, key)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db)).toEqual([
+			`content unclear_placement ${OLD}`,
+			`content unclear_placement ${OLD}`,
+		]);
 	});
 
-	it("is refused whole when the creator names a placement and none is stored", async () => {
+	it("leaves out only that memory when the creator names a placement and none is stored", async () => {
 		await refile(NEW);
 		await refile(OLD);
 		const items = twice(snapshotItems(oldOnly, OLD, { id: CREATOR, db: creator.db }));
-		const before = stored(oldOnly.db);
+		const before = copiesOf(oldOnly.db, key);
 
-		expect(snapshot(oldOnly, OLD, { items })).toBe("copy_placement_unclear");
+		expect(snapshot(oldOnly, OLD, { items })).toBeUndefined();
 
-		expect(stored(oldOnly.db)).toEqual(before);
+		expect(copiesOf(oldOnly.db, key)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db)).toEqual([
+			`content unclear_placement ${OLD}`,
+			`content unclear_placement ${OLD}`,
+		]);
+	});
+
+	it("leaves out the creator's deletion together with a text of the same memory", async () => {
+		await refile(NEW);
+		await refile(OLD);
+		deliver(oldOnly, OLD);
+		const from = { id: CREATOR, db: creator.db };
+		const text = snapshotItems(oldOnly, OLD, from);
+		creator.forget(memoryId);
+		const items = [...text, ...snapshotItems(oldOnly, OLD, from)];
+		const before = copiesOf(oldOnly.db, key);
+
+		expect(snapshot(oldOnly, OLD, { items })).toBeUndefined();
+
+		expect(copiesOf(oldOnly.db, key)).toEqual(before);
+		expect(recordedRefusals(oldOnly.db).sort()).toEqual([
+			`content unclear_placement ${OLD}`,
+			`deletion unclear_placement ${OLD}`,
+		]);
 	});
 
 	it("is applied when no placement is involved", () => {
@@ -1106,8 +1268,8 @@ function followEarlierMove({ db }: Peer) {
 	writeFileSync(join(dir, "config.json"), "{}");
 }
 
-it("does not share a copy's placement with one stored beside it", async () => {
-	// Arrange: after an earlier move, a version that names another origin is kept apart.
+it("keeps one copy with its placement when the same version names another origin", async () => {
+	// Arrange: the key names the creator, so an earlier move doesn't make it another memory.
 	await refile(NEW);
 	await refile(OLD);
 	for (const peer of [member, oldOnly]) deliver(peer, OLD);
@@ -1118,7 +1280,8 @@ it("does not share a copy's placement with one stored beside it", async () => {
 	const items = [withPayload(item, { origin_device_id: MEMBER })];
 	snapshot(oldOnly, OLD, { from: member, items });
 
-	expect(placements(oldOnly.db)).toEqual([placement, null]);
+	expect(placement).toBeTruthy();
+	expect(placements(oldOnly.db)).toEqual([placement]);
 });
 
 describe("a device that files the old Space's copies in the new one", () => {

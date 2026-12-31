@@ -11,7 +11,10 @@ import {
 } from "./coordinator-device-revocation-test-harness.js";
 import { JOIN_NOW } from "./coordinator-join-revocation-test-harness.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
-import { RELAY_ADMISSION_TABLE_KEYS } from "./relay-admission-table-keys-test-fixtures.js";
+import {
+	snapshotOrderBy,
+	sqliteSnapshotKeyColumns,
+} from "./relay-admission-table-keys-test-fixtures.js";
 import {
 	type LifecycleFixture,
 	registerOwnershipWriterLifecycle,
@@ -48,7 +51,7 @@ describe.each(["SQLite", "D1"] as const)(
 						coordinator_legacy_owner_resolutions: "coordinator_id, resolution_id",
 					};
 					const orderBy =
-						snapshotKeys[table] ?? RELAY_ADMISSION_TABLE_KEYS[table]?.join(", ") ?? "rowid";
+						snapshotKeys[table] ?? snapshotOrderBy(sqliteSnapshotKeyColumns(local.db, table));
 					return local.db.prepare(`SELECT * FROM ${table} ORDER BY ${orderBy}`).all();
 				},
 				reopen: async () => {

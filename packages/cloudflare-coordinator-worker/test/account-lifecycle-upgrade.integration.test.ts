@@ -5,7 +5,7 @@ import { AUTH_LIFECYCLE_COPY_TABLE_NAMES } from "../../core/src/coordinator-auth
 import { AUTH_LIFECYCLE_UPGRADE_SQL, AUTH_LIFECYCLE_UPGRADE_STATEMENTS } from "../../core/src/coordinator-auth-lifecycle-upgrade.js";
 import { AUTH_SCHEMA_V2_READINESS_SQL } from "../../core/src/coordinator-auth-lifecycle-predecessor.js";
 import { AUTH_LINK_AUTHORITY_CUTOVER_STATEMENTS } from "../../core/src/coordinator-auth-link-authority-upgrade.js";
-import { RELAY_ADMISSION_TABLE_KEYS } from "./relay-admission-table-keys.js";
+import { d1SnapshotKeyColumns, snapshotOrderBy } from "./relay-admission-table-keys.js";
 
 const db = env.COORDINATOR_DB;
 const links = "coordinator_auth_account_links";
@@ -15,11 +15,10 @@ const snapshotKeys: Record<string, string[]> = {
 	[claims]: ["claim_id"],
 	coordinator_owner_enrollment_qualifications: ["qualification_id"],
 	coordinator_legacy_owner_resolutions: ["coordinator_id", "resolution_id"],
-	...RELAY_ADMISSION_TABLE_KEYS,
-} as Record<string, string[]>;
+};
 const hash = (index: number) => String(index + 1).repeat(64);
 type Definition = { type: string; name: string; tbl_name: string; sql: string | null };
-type Inventory = { table: string; columns: string[]; rowid: boolean }[];
+type Inventory = { table: string; columns: string[]; keys: readonly string[] }[];
 const schema = async () => (await db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").all<Definition>()).results;
 type FixtureMigration = (typeof env.TEST_MIGRATIONS)[number];
 function frozenPredecessorMigrations(all: readonly FixtureMigration[]): FixtureMigration[] {
@@ -45,17 +44,20 @@ async function restoreFrozenAuthPredecessor() {
 	await db.batch(AUTH_LINK_AUTHORITY_CUTOVER_STATEMENTS.map((sql) => db.prepare(sql)));
 }
 async function inventory(tables: readonly string[]): Promise<Inventory> {
-	return Promise.all(tables.map(async (table) => ({ table, columns: (await db.prepare(`PRAGMA table_info("${table}")`).all<{ name: string }>().catch((cause) => { throw new Error(`Cannot inspect fixture table ${table}`, { cause }); })).results.map(({ name }) => name), rowid: snapshotKeys[table] === undefined })));
+	return Promise.all(tables.map(async (table) => ({
+		table,
+		columns: (await db.prepare(`PRAGMA table_info("${table}")`).all<{ name: string }>().catch((cause) => { throw new Error(`Cannot inspect fixture table ${table}`, { cause }); })).results.map(({ name }) => name),
+		keys: snapshotKeys[table] ?? await d1SnapshotKeyColumns(db, table),
+	})));
 }
 async function raw(tables: Inventory) {
-	return Promise.all(tables.map(async ({ table, columns, rowid }) => {
+	return Promise.all(tables.map(async ({ table, columns, keys }) => {
 		const chunks = [];
 		// Native D1 permits at most 100 result columns; three encodings per field need smaller projections.
 		for (let offset = 0; offset < columns.length; offset += 24) {
 			const projection = columns.slice(offset, offset + 24).flatMap((name) => [`typeof(s."${name}") AS "${name}:type"`, `hex(CAST(s."${name}" AS BLOB)) AS "${name}:bytes"`, `CASE WHEN typeof(s."${name}") IN ('integer','real') THEN s."${name}" ELSE NULL END AS "${name}:number"`]);
-			if (rowid) projection.unshift("s.rowid AS source_rowid");
-			const orderBy = (snapshotKeys[table] ?? ["rowid"]).map((name) => `s."${name}"`).join(",");
-			chunks.push((await db.prepare(`SELECT ${projection.join(",")} FROM "${table}" s ORDER BY ${orderBy}`).all()).results);
+			if (keys.length === 0) projection.unshift("s.rowid AS source_rowid");
+			chunks.push((await db.prepare(`SELECT ${projection.join(",")} FROM "${table}" s ORDER BY ${snapshotOrderBy(keys)}`).all()).results);
 		}
 		return { table, chunks };
 	}));

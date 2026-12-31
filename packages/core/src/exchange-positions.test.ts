@@ -520,8 +520,8 @@ it("adds its tables to an existing store once, and gives the log one lasting ide
 	expect(mustStartOverWithEveryPeer(db)).toBe(false);
 });
 
-/** Sync still uses only its earlier positions. */
-it("is used by nothing but its schema step, unpairing and tests", () => {
+/** Sync still uses only its earlier positions, and no route serves the exchange. */
+it("is used by nothing but its schema step, unpairing, status and tests", () => {
 	const packages = join(import.meta.dirname, "../..");
 	const users = readdirSync(packages)
 		.map((name) => join(name, "src"))
@@ -534,9 +534,13 @@ it("is used by nothing but its schema step, unpairing and tests", () => {
 		.filter((file) => /\.tsx?$/.test(file) && !/\.test\.|test-fixtures/.test(file))
 		.filter((file) => !file.startsWith("core/src/exchange-"))
 		.filter((file) =>
-			/\/exchange-(log|notices|positions|schema|sealed-position|waiting)\.js"|exchange_(log|positions|waiting)|withheld_notices/.test(
+			/\/exchange-(limits|log|notices|page|positions|schema|sealed-position|serve|serve-notices|waiting)\.js"|\/v3\/exchange|exchange_(log|positions|waiting)|withheld_notices/.test(
 				readFileSync(join(packages, file), "utf8"),
 			),
 		);
-	expect(users.sort()).toEqual(["core/src/pairing-removal.ts", "core/src/schema-migrations.ts"]);
+	expect(users.sort()).toEqual([
+		"core/src/operational-status.ts",
+		"core/src/pairing-removal.ts",
+		"core/src/schema-migrations.ts",
+	]);
 });

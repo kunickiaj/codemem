@@ -1,0 +1,419 @@
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import type { Database } from "./db.js";
+import { createPeerLimits } from "./exchange-limits.js";
+import { readExchangeLog, startExchange } from "./exchange-log.js";
+import { isRemovalNotice, type NoticePage } from "./exchange-notices.js";
+import {
+	carriesContent,
+	nextSpacePage,
+	type SpacePageContent,
+	type SpaceReadFrom,
+} from "./exchange-page.js";
+import { readPositionForPeer, spaceStream } from "./exchange-positions.js";
+import {
+	type CallerNoticePage,
+	exchangeNotices,
+	type NoticesRequest,
+	recheckOwnList,
+	SERVED_NOTICE_LIMIT,
+} from "./exchange-serve-notices.js";
+import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
+import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
+import type { SecretScanner } from "./secret-scanner.js";
+import { loadSpaceHolds } from "./space-content-hold.js";
+import { SyncEntryTooLargeError } from "./sync-entry-size.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import {
+	extractReplicationOps,
+	prepareReply,
+	type ReplyRevision,
+	watchSending,
+} from "./sync-replication.js";
+import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
+
+/*
+ * What a device answers on the single exchange. The channel has authenticated the peer before a
+ * request gets here, and the same code answers over direct and relay. Nothing outside tests calls
+ * this yet.
+ */
+
+/** The most that the channel carries in one request. */
+export const REQUEST_BODY_LIMIT = 1024 * 1024;
+export const AUTHORIZE_BODY_LIMIT = 128 * 1024;
+export const AUTHORIZE_SPACE_LIMIT = 500;
+const ID_LENGTH = 256;
+/** A sealed position has 424 characters. */
+const POSITION_LENGTH = 1024;
+
+/** `removals_only`: both devices are members, but the content of the Space waits. */
+export type SpaceAccess = "no" | "removals_only" | "ready";
+
+/** The device that the channel admitted, and the key it proved. */
+export interface ExchangePeer {
+	deviceId: string;
+	publicKey: string;
+	/** Set by a direct connection. Only over one do rows of other devices go out. */
+	direct?: boolean;
+}
+
+export interface ExchangeReply {
+	status: number;
+	body: Record<string, unknown>;
+}
+
+export interface ExchangeAnswer extends ExchangeReply {
+	/** Run it right before the reply is written. It returns what goes out instead, or null. */
+	recheck?: () => ExchangeReply | null;
+	/** Call once the reply is written or its connection ends. */
+	release?: () => void;
+	/** Memories that the request removed here. Their vectors have to go too. */
+	deletedMemoryIds?: number[];
+}
+
+export interface ExchangeServerOptions {
+	db: Database;
+	localDeviceId: string;
+	localPublicKey: string;
+	keysDir?: string;
+	scanner?: SecretScanner;
+	/** A clock in milliseconds, for the time limits of pages and requests. */
+	now?: () => number;
+	/** Sources of an older Space setup whose snapshots this server holds back. */
+	legacySourceScopes?: ReadonlySet<string>;
+	/** The time of day, for how often a device may start over. */
+	today?: () => Date;
+}
+
+interface Server extends ExchangeServerOptions {
+	/** Who may exchange a Space with this device, by the coordinator's records. */
+	access: (scopeId: string, peer: ExchangePeer) => SpaceAccess;
+}
+
+interface Asked {
+	peer: ExchangePeer;
+	/** This device's pairing with the peer. */
+	pairingInstanceId: string;
+	body: Uint8Array;
+}
+
+const ok = (body: Record<string, unknown>): ExchangeReply => ({ status: 200, body });
+const failed = (status: number, error: string): ExchangeReply => ({ status, body: { error } });
+const unauthorized = () => failed(401, "unauthorized");
+const invalid = () => failed(400, "invalid_request");
+
+function coordinatorSpaceAccess({ db, localDeviceId, localPublicKey }: ExchangeServerOptions) {
+	return (scopeId: string, peer: ExchangePeer): SpaceAccess => {
+		const allowed = parseSyncScopeRequest(scopeId, true, {
+			db,
+			localDeviceId,
+			localSigningPublicKey: localPublicKey,
+			peerDeviceId: peer.deviceId,
+			authenticatedPeerSigningKey: peer.publicKey,
+		});
+		if (!allowed.ok) return "no";
+		const config = readCoordinatorSyncConfig();
+		if (loadSpaceHolds(db, config)(scopeId) !== null) return "removals_only";
+		const rules = loadProjectSpaceRules(db, config);
+		return followsProjectRecords(rules, scopeId) && !rules.confirmed ? "removals_only" : "ready";
+	};
+}
+
+/** This device's pairing with the peer, while it still pins the key that the channel proved. */
+function pinnedPairing(db: Database, peer: ExchangePeer): string | null {
+	const pin = db
+		.prepare("SELECT public_key, pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
+		.get(peer.deviceId) as
+		| { public_key: string | null; pinned_fingerprint: string | null }
+		| undefined;
+	const publicKey = pin?.public_key?.trim();
+	if (!publicKey || publicKey !== peer.publicKey.trim()) return null;
+	if (fingerprintPublicKey(publicKey) !== pin?.pinned_fingerprint?.trim()) return null;
+	return readPairingInstanceId(db, peer.deviceId);
+}
+
+function parseBody(body: Uint8Array): Record<string, unknown> | null {
+	try {
+		const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		return parsed as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+const isText = (value: unknown, length: number): value is string =>
+	typeof value === "string" && value !== "" && value === value.trim() && value.length <= length;
+
+function spaceList(value: unknown): string[] | null {
+	if (!Array.isArray(value) || value.length > AUTHORIZE_SPACE_LIMIT) return null;
+	if (!value.every((space) => isText(space, ID_LENGTH))) return null;
+	return new Set(value).size === value.length ? (value as string[]) : null;
+}
+
+function authorizedSpace(server: Server, { peer, pairingInstanceId }: Asked, space: string) {
+	const answer = server.access(space, peer);
+	if (answer === "no") return { space, answer };
+	const of = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: spaceStream(space) };
+	const { position, attempt } = readPositionForPeer(server.db, of);
+	return { space, answer, position, attempt };
+}
+
+/** It only reads, so a peer can't make this device work by asking again. */
+function authorize(server: Server, asked: Asked): ExchangeAnswer {
+	if (asked.body.byteLength > AUTHORIZE_BODY_LIMIT) return failed(413, "payload_too_large");
+	const spaces = spaceList(parseBody(asked.body)?.spaces);
+	if (!spaces) return invalid();
+	const answer = () =>
+		ok({
+			log_id: readExchangeLog(server.db).logId,
+			supports: Object.keys(HANDLERS),
+			spaces: spaces.map((space) => authorizedSpace(server, asked, space)),
+		});
+	const prepared = answer();
+	return {
+		...prepared,
+		recheck: () => {
+			if (pinnedPairing(server.db, asked.peer) !== asked.pairingInstanceId) return unauthorized();
+			const current = answer();
+			return JSON.stringify(current) === JSON.stringify(prepared) ? null : current;
+		},
+	};
+}
+
+/** Where the reader goes on from. Undefined when the request names it more than once, or badly. */
+function readFrom(body: Record<string, unknown>): SpaceReadFrom | null | undefined {
+	const named = (
+		[
+			["position", body.position],
+			["look_ahead", body.look_ahead],
+			["older", body.older_cursor],
+		] as const
+	).filter(([, value]) => value !== undefined);
+	const [first] = named;
+	if (!first) return null;
+	const [kind, value] = first;
+	// An earlier release's position holds the entry's ID as it is, whatever its length.
+	const length = kind === "older" ? REQUEST_BODY_LIMIT : POSITION_LENGTH;
+	return named.length === 1 && isText(value, length) ? { kind, value } : undefined;
+}
+
+function readRequest(body: Record<string, unknown> | null) {
+	if (!body) return null;
+	const { space, attempt, pairing_instance_id: readerPairing, removals_only = false } = body;
+	const from = readFrom(body);
+	if (!isText(space, ID_LENGTH) || !isText(readerPairing, ID_LENGTH)) return null;
+	if (!Number.isSafeInteger(attempt) || (attempt as number) < 0 || from === undefined) return null;
+	if (typeof removals_only !== "boolean") return null;
+	return { space, attempt: attempt as number, readerPairing, from, removalsOnly: removals_only };
+}
+
+/** The page without the content that may no longer go, and without any place at or after it. */
+function cutPage(page: SpacePageContent, revision: Exclude<ReplyRevision, null>): SpacePageContent {
+	const kept = new Set(revision === "hold" ? [] : revision.ops);
+	const mayGo = (op: SpacePageContent["ops"][number]) => kept.has(op) || !carriesContent(op);
+	const cut = page.ops.findIndex((op) => !mayGo(op));
+	const positions = page.positions.filter((position) => position.after <= cut);
+	return { ...page, ops: page.ops.filter(mayGo), positions, more: true };
+}
+
+const pageBody = (
+	echo: Record<string, unknown>,
+	{ ops, positions, more, heldBack }: SpacePageContent,
+) => ok({ answer: "page", ...echo, ops, positions, more, held_back: heldBack });
+
+/** What a reader that starts over asks for: the start, or a page of the rows. */
+type Starting = { start: true } | { mark: string; page: string; others: boolean };
+
+/** Undefined when the request is no part of a start over, null when it asks for it badly. */
+function readStarting(body: Record<string, unknown>): Starting | null | undefined {
+	const { start_over: start, snapshot } = body;
+	if (start === undefined && snapshot === undefined) return undefined;
+	if (readFrom(body) !== null || (start !== undefined && snapshot !== undefined)) return null;
+	if (start !== undefined) return start === true ? { start } : null;
+	if (!snapshot || typeof snapshot !== "object") return null;
+	const { mark, page, others = false } = snapshot as Record<string, unknown>;
+	if (!isText(mark, POSITION_LENGTH) || !isText(page, REQUEST_BODY_LIMIT)) return null;
+	return typeof others === "boolean" ? { mark, page, others } : null;
+}
+
+interface StartingAsked {
+	asked: Asked;
+	request: NonNullable<ReturnType<typeof readRequest>>;
+	starting: Starting;
+}
+
+function startingOver(server: Server, { asked, request, starting }: StartingAsked): ExchangeAnswer {
+	const { peer, pairingInstanceId } = asked;
+	const { space, attempt, readerPairing } = request;
+	const { db, localDeviceId, keysDir, legacySourceScopes, today = () => new Date() } = server;
+	const echo = { space, attempt };
+	const no = () => ok({ answer: "no", ...echo });
+	const of = {
+		scopeId: space,
+		writer: { deviceId: localDeviceId, pairingInstanceId },
+		reader: { deviceId: peer.deviceId, pairingInstanceId: readerPairing },
+		keysDir,
+		legacySourceScopes,
+	};
+	const direct = peer.direct === true;
+	const stillRefused = () => {
+		if (pinnedPairing(db, peer) !== pairingInstanceId) return unauthorized();
+		return server.access(space, peer) === "no" ? no() : null;
+	};
+	if ("start" in starting) {
+		const started = startSpaceOver(db, of, { now: today() });
+		return { ...ok({ ...started, ...echo }), recheck: stillRefused };
+	}
+	const wait = () => ok({ answer: "wait", ...echo });
+	if (starting.others && !direct) return no();
+	if (server.access(space, peer) !== "ready") return wait();
+	const changed = watchSending(db, peer.deviceId);
+	const page = nextSnapshotPage(db, { ...of, ...starting });
+	return {
+		...ok({ ...page, ...echo }),
+		recheck: () => {
+			const refused = stillRefused();
+			if (refused || page.answer !== "snapshot_page") return refused;
+			if (server.access(space, peer) !== "ready") return wait();
+			// The reader goes on after a page, so a page that may have changed is made again.
+			return changed() ? ok({ ...nextSnapshotPage(db, { ...of, ...starting }), ...echo }) : null;
+		},
+	};
+}
+
+function read(server: Server, asked: Asked): ExchangeAnswer {
+	const { peer, pairingInstanceId } = asked;
+	const body = parseBody(asked.body);
+	const request = readRequest(body);
+	if (!body || !request) return invalid();
+	const starting = readStarting(body);
+	if (starting === null) return invalid();
+	const { space, attempt, readerPairing, from, removalsOnly } = request;
+	const { db, localDeviceId, keysDir, now } = server;
+	const echo = { space, attempt };
+	const no = () => ok({ answer: "no", ...echo });
+	if (server.access(space, peer) === "no") return no();
+	if (starting) return startingOver(server, { asked, request, starting });
+	const stillRefused = () => {
+		if (pinnedPairing(db, peer) !== pairingInstanceId) return unauthorized();
+		return server.access(space, peer) === "no" ? no() : null;
+	};
+	// Made before the changes are read, so that it sees what changes from then on.
+	const reply = prepareReply(db, { peerDeviceId: peer.deviceId, localDeviceId });
+	const page = nextSpacePage(db, {
+		scopeId: space,
+		writer: { deviceId: localDeviceId, pairingInstanceId },
+		reader: { deviceId: peer.deviceId, pairingInstanceId: readerPairing },
+		from,
+		removalsOnly,
+		keysDir,
+		now,
+	});
+	if (page.answer !== "page") return { ...ok({ ...page, ...echo }), recheck: stillRefused };
+	reply.carries({ ops: page.ops, options: {} });
+	return {
+		...pageBody(echo, page),
+		recheck: () => {
+			const refused = stillRefused();
+			if (refused) return refused;
+			const revision = reply.revision();
+			return revision && pageBody(echo, cutPage(page, revision));
+		},
+	};
+}
+
+const isAttempt = (value: unknown): value is number =>
+	Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The caller's page of notices, which may only hold its own removals. */
+function callerPage(value: unknown, peer: ExchangePeer): CallerNoticePage | null {
+	if (!value || typeof value !== "object") return null;
+	const { ops, position, from, log_id: logId, attempt } = value as Record<string, unknown>;
+	if (!Array.isArray(ops) || ops.length > SERVED_NOTICE_LIMIT) return null;
+	if (!isText(position, POSITION_LENGTH) || !isText(logId, ID_LENGTH)) return null;
+	if (!(from === null || isText(from, POSITION_LENGTH)) || !isAttempt(attempt)) return null;
+	const notices = extractReplicationOps({ ops });
+	const ownRemovals = notices.every(
+		(op) =>
+			op.device_id === peer.deviceId && op.clock_device_id === peer.deviceId && isRemovalNotice(op),
+	);
+	if (notices.length !== ops.length || !ownRemovals) return null;
+	return { ops: notices, position, from, logId, attempt };
+}
+
+function readNoticesRequest(
+	body: Record<string, unknown> | null,
+	peer: ExchangePeer,
+): NoticesRequest | null {
+	if (!body) return null;
+	const { pairing_instance_id: readerPairing, position = null } = body;
+	if (!isText(readerPairing, ID_LENGTH)) return null;
+	if (!(position === null || isText(position, POSITION_LENGTH))) return null;
+	if (body.page === undefined) return { readerPairing, position, page: null };
+	const page = callerPage(body.page, peer);
+	return page && { readerPairing, position, page };
+}
+
+/** The pairing and this device's own notices are decided again before the answer is written. */
+function notices(server: Server, asked: Asked): ExchangeAnswer {
+	const request = readNoticesRequest(parseBody(asked.body), asked.peer);
+	if (!request) return invalid();
+	const { list, read, attempts, deletedMemoryIds } = exchangeNotices(server, asked, request);
+	if (list.answer === "not_paired") return unauthorized();
+	const answer = (own: NoticePage) => ok({ answer: "notices", list: own, read, attempts });
+	return {
+		...answer(list),
+		deletedMemoryIds,
+		recheck: () => {
+			if (pinnedPairing(server.db, asked.peer) !== asked.pairingInstanceId) return unauthorized();
+			const current = recheckOwnList(server, asked, request, list);
+			return current && answer(current);
+		},
+	};
+}
+
+const HANDLERS: Record<string, (server: Server, asked: Asked) => ExchangeAnswer> = {
+	authorize,
+	read,
+	notices,
+};
+
+/** What the handler of this kind answers, or why there is none. */
+function answerOf(server: Server, asked: Asked, kind: string): ExchangeAnswer {
+	if (asked.body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
+	const handler = Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
+	if (!handler) return ok({ answer: "unsupported" });
+	try {
+		return handler(server, asked);
+	} catch (error) {
+		if (!(error instanceof SyncEntryTooLargeError)) throw error;
+		return { status: 409, body: error.toResponseBody() };
+	}
+}
+
+/**
+ * Answers one request at a time. Make one per store and keep it, because the limits live in it.
+ * Whoever calls it turns an unexpected error into a refusal.
+ */
+export function createExchangeServer(options: ExchangeServerOptions) {
+	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
+	const take = createPeerLimits(options.now ?? (() => performance.now()));
+	// Both write once per store. No request has to write for them.
+	startExchange(server.db);
+	readExchangeLog(server.db);
+	return (peer: ExchangePeer, kind: string, body: Uint8Array): ExchangeAnswer => {
+		const pairingInstanceId = pinnedPairing(server.db, peer);
+		if (!pairingInstanceId) return unauthorized();
+		// Every request counts. For `later` nothing more is read or changed, and the caller asks again
+		// in a later pass.
+		const release = take(peer.deviceId);
+		if (!release) return ok({ answer: "later" });
+		try {
+			return { ...answerOf(server, { peer, pairingInstanceId, body }, kind), release };
+		} catch (error) {
+			release();
+			throw error;
+		}
+	};
+}

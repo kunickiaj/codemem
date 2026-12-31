@@ -18,7 +18,7 @@ import {
 	ownerEnrollmentStartMessage,
 } from "../../core/src/owner-enrollment-start.js";
 import { pendingKey, seedOwnerAuthority } from "./owner-authority-test-fixture.js";
-import { RELAY_ADMISSION_TABLE_KEYS } from "./relay-admission-table-keys.js";
+import { d1SnapshotKeyColumns, snapshotOrderBy } from "./relay-admission-table-keys.js";
 import { resetEnrollments } from "./enrollment-reset.js";
 export { pendingKey } from "./owner-authority-test-fixture.js";
 
@@ -48,12 +48,12 @@ export const backend: AuthLinkBackend = {
 export const exec = (sql: string, ...values: AuthLinkStatement["values"]) =>
 	backend.run({ sql, values });
 export const rows = async (table: string) => {
-	let orderBy = "rowid";
-	if (table === "coordinator_auth_device_claims") orderBy = "claim_id";
-	if (table === "coordinator_auth_account_connection_orders") orderBy = "coordinator_id";
-	if (table === "coordinator_owner_enrollment_qualifications") orderBy = "qualification_id";
-	if (table === "coordinator_legacy_owner_resolutions") orderBy = "coordinator_id, resolution_id";
-	orderBy = RELAY_ADMISSION_TABLE_KEYS[table]?.join(", ") ?? orderBy;
+	const snapshotKeys: Record<string, string> = {
+		coordinator_auth_device_claims: "claim_id",
+		coordinator_owner_enrollment_qualifications: "qualification_id",
+		coordinator_legacy_owner_resolutions: "coordinator_id, resolution_id",
+	};
+	const orderBy = snapshotKeys[table] ?? snapshotOrderBy(await d1SnapshotKeyColumns(env.COORDINATOR_DB, table));
 	return (await env.COORDINATOR_DB.prepare(`SELECT * FROM ${table} ORDER BY ${orderBy}`).all()).results;
 };
 export async function attempt() {

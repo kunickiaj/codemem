@@ -58,6 +58,7 @@ import {
 	decideProjectMoveArrival,
 	deleteMoveCopy,
 	keepMoveCopy,
+	lacksText,
 	type MoveArrival,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
@@ -89,7 +90,6 @@ import {
 	crossScopeSnapshotContext,
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
-import { readSnapshotItemClock } from "./snapshot-item-clock.js";
 import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import { recordRefusedUpdates } from "./snapshot-refused-updates.js";
 import { snapshotArrivalWaits } from "./space-content-hold.js";
@@ -131,14 +131,18 @@ import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
 	endAlreadyHere,
 	endArrivedMove,
+	endDeleted,
+	listUnappliedSnapshotItems,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
 } from "./unapplied-changes.js";
+import { reasonForUnclearCopy } from "./unapplied-outcome.js";
 import {
 	queueVectorBackfillForIncrementalSync,
 	queueVectorBackfillForSyncBootstrap,
 } from "./vector-migration.js";
+import { readVersionClock } from "./version-clock.js";
 
 export { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 
@@ -571,29 +575,55 @@ function snapshotPayloadScopeId(
 	return normalizeBootstrapScopeId(payload.scope_id);
 }
 
-/**
- * The payload of an item this version can apply. Leaving out an item it can't read would still
- * move the read position past it, so the memory would be lost without a trace.
- */
-function requireReadableItem(item: SyncMemorySnapshotItem): Record<string, unknown> {
-	// The peer sent this, so any field can be missing or have another type.
+/** Whether this version can use an item. The peer sent it, so any field can have another type. */
+function isReadableItem(item: SyncMemorySnapshotItem): boolean {
 	const received = (item ?? {}) as Partial<Record<keyof SyncMemorySnapshotItem, unknown>>;
 	const { entity_id: key, op_type: type, payload_json: json } = received;
-	const known = type === "upsert" || type === "delete";
-	const payload = typeof json === "string" ? parseSnapshotPayload(item) : null;
-	if (!payload || !known || typeof key !== "string" || !key.trim())
-		throw new Error("snapshot_item_invalid");
-	return payload;
+	if (type !== "upsert" && type !== "delete") return false;
+	if (typeof key !== "string" || !key.trim()) return false;
+	return typeof json === "string" && parseSnapshotPayload(item) !== null;
 }
 
-/** Checks every item before anything is written, so a snapshot is applied as a whole or not at all. */
+/** The list reads these fields as text, and a peer can send a value that can't be read as one. */
+function listable(item: SyncMemorySnapshotItem): SyncMemorySnapshotItem {
+	const fields = item && typeof item === "object" ? item : ({} as SyncMemorySnapshotItem);
+	return {
+		...fields,
+		entity_id: textOrEmpty(fields.entity_id),
+		clock_device_id: textOrEmpty(fields.clock_device_id),
+		clock_updated_at: textOrEmpty(fields.clock_updated_at),
+	};
+}
+
+/** One item that can't be read doesn't stop the others. It is listed, so it isn't lost unseen. */
+function readableItems(
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+): SyncMemorySnapshotItem[] {
+	return items.filter((item) => {
+		if (isReadableItem(item)) return true;
+		noteUnappliedSnapshotItem(target.db, snapshotSource(target), listable(item), "unreadable");
+		return false;
+	});
+}
+
+/**
+ * Checks every item before anything is written. A snapshot that replaces the stored copies is
+ * refused as a whole for an item that can't be read, because it would remove the copy without
+ * storing what the item says. A merge leaves such an item out and lists it.
+ */
 function validateSnapshotItems(
 	items: SyncMemorySnapshotItem[],
 	bootstrapScopeId: string | null,
+	{ replaces }: { replaces: boolean },
 ): void {
 	if (bootstrapScopeId === DEFAULT_SYNC_SCOPE_ID) throw new Error("scope_mismatch");
 	for (const item of items) {
-		const payload = requireReadableItem(item);
+		if (!isReadableItem(item)) {
+			if (replaces) throw new Error("snapshot_item_invalid");
+			continue;
+		}
+		const payload = parseSnapshotPayload(item) ?? {};
 		const payloadScopeId = normalizeBootstrapScopeId(payload.scope_id);
 		if (!bootstrapScopeId) throw new Error("scope_mismatch");
 		if (payloadScopeId && payloadScopeId !== bootstrapScopeId) {
@@ -942,7 +972,7 @@ function recordedSnapshotItems(
  */
 function unreadableUpdates(items: SyncMemorySnapshotItem[]): Set<SyncMemorySnapshotItem> {
 	return new Set(
-		items.filter((item) => item.op_type === "upsert" && readSnapshotItemClock(item) === null),
+		items.filter((item) => item.op_type === "upsert" && readVersionClock(item) === null),
 	);
 }
 
@@ -1036,13 +1066,7 @@ function refuseSnapshotItems(target: SnapshotTarget, refused: RefusedSnapshotIte
 	const localDeviceId = target.authorCheck?.localDeviceId;
 	for (const { item } of traced) {
 		if (repeatsHeldMemory(db, { ...item, scope_id: scopeId }, localDeviceId)) continue;
-		// The list reads these as text, and a peer can send a value that can't be read as one.
-		const listable = {
-			...item,
-			clock_device_id: textOrEmpty(item.clock_device_id),
-			clock_updated_at: textOrEmpty(item.clock_updated_at),
-		};
-		noteUnappliedSnapshotItem(db, snapshotSource(target), listable, "author_not_checked");
+		noteUnappliedSnapshotItem(db, snapshotSource(target), listable(item), "author_not_checked");
 	}
 }
 
@@ -1052,7 +1076,7 @@ function snapshotItemsForApply(
 	items: SyncMemorySnapshotItem[],
 	{ receiptsAtWrite = false } = {},
 ) {
-	const vouched = vouchedSnapshotItems(target, items);
+	const vouched = vouchedSnapshotItems(target, readableItems(target, items));
 	if (!vouched) return null;
 	const allowed = recordedSnapshotItems(
 		target,
@@ -1140,26 +1164,64 @@ function snapshotSource({ peerDeviceId, scopeId }: SnapshotTarget) {
 }
 
 /**
- * Refuses a snapshot that can't tell which copy keeps a placement. A snapshot removes stored rows
- * and adds new ones, and a new row takes over the placement of the one it replaces. That is clear
- * only between one stored copy and one item. Without a placement ID there is nothing to confuse.
+ * Leaves out the memories for which a snapshot can't tell which copy keeps a placement, and returns
+ * the rest. A snapshot removes stored rows and adds new ones, and a new row takes over the placement
+ * of the one it replaces. That is clear only between one stored copy and one item. Without a
+ * placement ID there is nothing to confuse.
+ *
+ * The snapshot moves the read position past what it leaves out, so those memories are listed in its
+ * own transaction. If they can't be listed, the whole snapshot is refused and this returns null.
  */
-function refusesUnclearPlacement(
+function withoutUnclearPlacements<T extends CheckedSnapshotItems>(
 	target: SnapshotTarget,
 	resetInfo: SyncResetRequired,
+	checked: T,
+	options: { replaces: boolean },
+): (T & { leftOutKeys: string[] }) | null {
+	const leftOut = keysWithUnclearPlacement(target, checked.eligible, options);
+	const [firstKey] = leftOut;
+	if (firstKey === undefined) return { ...checked, leftOutKeys: [] };
+	// Every item of such a memory, because each of them is left out.
+	const unclear = checked.eligible.filter(({ entity_id }) => leftOut.has(entity_id));
+	const { db, result } = target;
+	if (!listUnappliedSnapshotItems(db, snapshotSource(target), unclear, "unclear_placement")) {
+		result.error = "copy_placement_unclear";
+		noteRefusedSnapshot(db, snapshotSource(target), resetInfo, firstKey);
+		return null;
+	}
+	const isClear = ({ entity_id }: SyncMemorySnapshotItem) => !leftOut.has(entity_id);
+	return {
+		...checked,
+		allowed: checked.allowed.filter(isClear),
+		eligible: checked.eligible.filter(isClear),
+		leftOutKeys: [...leftOut],
+	};
+}
+
+interface CheckedSnapshotItems {
+	allowed: SyncMemorySnapshotItem[];
+	/** Those of them with a version that can be read. */
+	eligible: SyncMemorySnapshotItem[];
+}
+
+/**
+ * The memories to leave out. A snapshot that replaces the stored copies can't tell two items of one
+ * memory apart either. A merge puts items in one at a time, so there the later one takes over from
+ * the one before it, as long as only one copy is stored.
+ */
+function keysWithUnclearPlacement(
+	target: SnapshotTarget,
 	items: SyncMemorySnapshotItem[],
-	repeatedItems: ReadonlySet<string>,
-): boolean {
-	const unclear = items.find((item) => {
+	{ replaces }: { replaces: boolean },
+): Set<string> {
+	const repeatedItems = replaces ? repeatedKeys(items) : new Set<string>();
+	const unclear = items.filter((item) => {
 		const stored = target.placements.get(item.entity_id);
 		if ((stored?.copies ?? 0) < 2 && !repeatedItems.has(item.entity_id)) return false;
 		if (stored?.placementId) return true;
 		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
 	});
-	if (!unclear) return false;
-	target.result.error = "copy_placement_unclear";
-	noteRefusedSnapshot(target.db, snapshotSource(target), resetInfo, unclear.entity_id);
-	return true;
+	return new Set(unclear.map(({ entity_id }) => entity_id));
 }
 
 /** The memories that a snapshot names more than once. */
@@ -1217,7 +1279,7 @@ function legacyMovePlan(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
 
 /** Whether adding the item would undo what the user did to the copy that is here. */
 function olderThanOwnCopy(db: Database, item: SyncMemorySnapshotItem): boolean {
-	const clock = item.op_type === "upsert" ? readSnapshotItemClock(item) : null;
+	const clock = item.op_type === "upsert" ? readVersionClock(item) : null;
 	return clock !== null && olderThanPrivateOrMovedCopy(db, { key: item.entity_id, clock });
 }
 
@@ -1315,8 +1377,14 @@ function endAddedEntry(
 	item: SyncMemorySnapshotItem,
 	scopeId: string | null,
 ): void {
-	if (item.op_type === "delete") endSkippedEntry(target, item);
+	if (item.op_type === "delete") endDeletedEntries(target, item);
 	else endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
+}
+
+/** Ends the entries of a deletion that was just applied, and of the versions that it deleted. */
+function endDeletedEntries(target: SnapshotTarget, item: SyncMemorySnapshotItem): void {
+	endSkippedEntry(target, item);
+	endDeleted(target.db, { peerDeviceId: target.peerDeviceId, scopeId: target.scopeId }, item);
 }
 
 /** Ends the entries of an item that the author check let through and that is here already. */
@@ -1342,6 +1410,10 @@ function mergeOrdinarySnapshotItem(
 	const [only, ...others] = stored;
 	if (!moves && only && others.length === 0 && deletesCopyInPlace(target, item)) {
 		deactivateSnapshotCopy(target, item, only);
+		return 0;
+	}
+	if (item.op_type === "upsert" && stored.length > 0 && lacksText(parseSnapshotPayload(item))) {
+		noteUnappliedSnapshotItem(target.db, snapshotSource(target), item, "without_text");
 		return 0;
 	}
 	const ids = stored.map((row) => row.id);
@@ -1389,7 +1461,7 @@ function deactivateSnapshotCopy(
 	recordForeignCopyChange(db, id);
 	recordForeignMemoryRevision(db, item.entity_id, "bootstrap");
 	if (accepted.deletion) retainSnapshotMoveDelete(db, { ...accepted.deletion, peer: peerDeviceId });
-	endSkippedEntry(target, item);
+	endDeletedEntries(target, item);
 	target.deactivated.push({ id, updatedAt: item.clock_updated_at });
 	target.result.applied++;
 	recordSnapshotReceipt(db, peerDeviceId, item, scopeId);
@@ -1508,6 +1580,16 @@ function movePlanRefused(
 	});
 }
 
+/** The reason to list for an item whose stored copy is unclear, or undefined when it isn't. */
+function unclearReason(
+	{ db, peerDeviceId }: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	{ unclear }: MoveArrivalPlan,
+) {
+	if (!unclear) return undefined;
+	return reasonForUnclearCopy(db, unclear, item, [peerDeviceId, item.clock_device_id]);
+}
+
 function applyPlannedSnapshotMove(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -1520,7 +1602,8 @@ function applyPlannedSnapshotMove(
 ): number {
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
 	if (plan.action === "none") {
-		if (plan.unclear) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item);
+		const reason = plan.withoutText ? "without_text" : unclearReason(target, item, plan);
+		if (reason) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item, reason);
 		else endSkippedEntry(target, item);
 		return 0;
 	}
@@ -1595,6 +1678,7 @@ function describeMoveSnapshot(
 			evidence?.kind === "retracted" ? evidence.marker?.new_scope_id : undefined,
 		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id] as const,
 		state: evidence?.kind ?? "live",
+		lacksText: lacksText(payload),
 	};
 }
 
@@ -1739,7 +1823,7 @@ export function applyBootstrapSnapshot(
 	// the peer emitted before they ran scanner-aware versions.
 	const activeScanner = scanner ?? new SecretScanner();
 	const bootstrapScopeId = normalizeBootstrapScopeId(resetInfo.scope_id);
-	validateSnapshotItems(items, bootstrapScopeId);
+	validateSnapshotItems(items, bootstrapScopeId, { replaces: true });
 
 	const apply = db.transaction((refusals: SnapshotRefusals) => {
 		const refused = snapshotRefusal(db, bootstrapScopeId, options);
@@ -1767,10 +1851,11 @@ export function applyBootstrapSnapshot(
 			options,
 			refusals,
 		);
-		const checked = replacementSnapshotItems(target, items);
+		const replacement = replacementSnapshotItems(target, items);
+		if (!replacement) return;
+		const checked = withoutUnclearPlacements(target, resetInfo, replacement, { replaces: true });
 		if (!checked) return;
-		const { allowed, eligible, receiptKeys } = checked;
-		if (refusesUnclearPlacement(target, resetInfo, eligible, repeatedKeys(eligible))) return;
+		const { allowed, receiptKeys, leftOutKeys } = checked;
 		const held = heldKeys(target);
 		if (bootstrapScopeId) {
 			// The move planner needs the existing destination clock even when the pair
@@ -1781,6 +1866,7 @@ export function applyBootstrapSnapshot(
 			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId, {
 				moveKeys,
 				receiptKeys,
+				leftOutKeys,
 			});
 		}
 
@@ -1815,10 +1901,14 @@ export function applyBootstrapSnapshot(
 function deleteSyncedMemoriesInScope(
 	db: Database,
 	scopeId: string,
-	{ moveKeys, receiptKeys }: { moveKeys?: string[]; receiptKeys: string[] },
+	{
+		moveKeys,
+		receiptKeys,
+		leftOutKeys,
+	}: { moveKeys?: string[]; receiptKeys: string[]; leftOutKeys: string[] },
 ): number {
 	const d = drizzle(db, { schema });
-	const held = moveKeys ?? receiptKeys;
+	const held = [...(moveKeys ?? receiptKeys), ...leftOutKeys];
 	const candidates = and(
 		isNotNull(schema.memoryItems.import_key),
 		eq(schema.memoryItems.scope_id, scopeId),
@@ -1901,7 +1991,7 @@ export function mergeBootstrapSnapshot(
 	const result = newBootstrapResult();
 	const activeScanner = scanner ?? new SecretScanner();
 	const bootstrapScopeId = normalizeBootstrapScopeId(resetInfo.scope_id);
-	validateSnapshotItems(items, bootstrapScopeId);
+	validateSnapshotItems(items, bootstrapScopeId, { replaces: false });
 	const mergeScopePredicate = bootstrapScopeId
 		? eq(schema.memoryItems.scope_id, bootstrapScopeId)
 		: or(
@@ -1927,12 +2017,11 @@ export function mergeBootstrapSnapshot(
 			options,
 			refusals,
 		);
-		const checked = mergedSnapshotItems(target, items);
+		const merged = mergedSnapshotItems(target, items);
+		const checked =
+			merged && withoutUnclearPlacements(target, resetInfo, merged, { replaces: false });
 		if (!checked) return;
-		const { allowed, eligible } = checked;
-		// A merge puts items in one at a time, so a repeated item replaces the one before it.
-		if (refusesUnclearPlacement(target, resetInfo, eligible, new Set())) return;
-		for (const item of allowed) {
+		for (const item of checked.allowed) {
 			if (!stillVouched(target, item)) continue;
 			const moved = applyRedirectedSnapshotItem(target, item);
 			if (typeof moved === "number") {

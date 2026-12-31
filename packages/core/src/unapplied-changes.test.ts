@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
+import { idFrom } from "./memory-author-check-test-fixtures.js";
 import { storePlacementId } from "./memory-placement.js";
 import { type MoveFacts, planProjectMove } from "./project-move-arrival-plan.js";
 import { applyBootstrapSnapshot as applySnapshot } from "./sync-bootstrap.js";
@@ -160,7 +161,7 @@ describe("an incremental change to a memory this device stores twice", () => {
 				pairing_instance: "pairing-1",
 				stream: "",
 				kind: "content",
-				reason: "two_copies",
+				reason: "copies_not_settled",
 				path: "pull",
 				version: 3,
 				changed_at: "2026-11-27T12:03:00.000Z",
@@ -170,6 +171,22 @@ describe("an incremental change to a memory this device stores twice", () => {
 		const stored = JSON.stringify(rows());
 		for (const text of [KEY, "content-op", "Secret", "secret-project"])
 			expect(stored).not.toContain(text);
+	});
+
+	it.each([
+		["sent and written by its author", {}, "two_copies"],
+		["written by another device", { clock_device_id: "peer-b" }, "copies_not_settled"],
+		["passed on for another device", { device_id: "peer-b" }, "copies_not_settled"],
+		[
+			"that only another device wrote",
+			{ entity_id: idFrom("peer-b"), device_id: "peer-b", clock_device_id: "peer-b" },
+			"author_not_checked",
+		],
+	])("says whether picking a copy settles a change %s", (_what, overrides, reason) => {
+		const op = change("edit", { entity_id: idFrom(PEER), ...overrides });
+		twoCopies(db, op.entity_id);
+		pull([op]);
+		expect(rows()).toMatchObject([{ reason }]);
 	});
 
 	it("records a deletion, the way it arrived and the Space of the request", () => {
@@ -606,7 +623,7 @@ describe("a refused unit", () => {
 		expect(rows()).toMatchObject([{ copy_ids: JSON.stringify(ids) }]);
 	});
 
-	it("names only the copies of the memory that made a snapshot be refused", () => {
+	it("names only the copies of the memory that a snapshot left out", () => {
 		grantScope("scope-a");
 		const ids = twoCopies();
 		copy(db, "key:neighbour");
@@ -625,8 +642,10 @@ describe("a refused unit", () => {
 			reason: "generation_mismatch",
 		});
 
-		expect(result.error).toBe("copy_placement_unclear");
-		expect(rows()).toMatchObject([{ kind: "snapshot", copy_ids: JSON.stringify(ids) }]);
+		expect(result.error).toBeUndefined();
+		expect(rows()).toMatchObject([
+			{ kind: "content", reason: "unclear_placement", copy_ids: JSON.stringify(ids) },
+		]);
 	});
 });
 
@@ -658,7 +677,11 @@ describe("the planner says a change was left out as unclear", () => {
 	it.each(["deleted", "inactive"] as const)(
 		"only for a %s change that is newer than every copy",
 		(state) => {
-			expect(plan(state, 5)).toEqual({ action: "none", scopeId: "source", unclear: true });
+			expect(plan(state, 5)).toEqual({
+				action: "none",
+				scopeId: "source",
+				unclear: "several_copies",
+			});
 			expect(plan(state, 3)).toEqual({ action: "none", scopeId: "source" });
 		},
 	);
@@ -679,7 +702,7 @@ describe("the planner says a change was left out as unclear", () => {
 				durableDeletion: { clock: clock(6), scopes: ["source", "boundary"] },
 			} satisfies MoveFacts);
 
-		expect(covered("deleted", 7)).toMatchObject({ action: "none", unclear: true });
+		expect(covered("deleted", 7)).toMatchObject({ action: "none", unclear: "several_copies" });
 		// Older than a copy, or older than the deletion: it would have had no effect either way.
 		expect(covered("deleted", 3)).toEqual({ action: "none", scopeId: "source" });
 		expect(covered("live", 5)).toEqual({ action: "none", scopeId: "source" });
@@ -707,8 +730,10 @@ it("is read only by status output", () => {
 			.map((file) => relative(packages, file))
 			.sort();
 
-	// The package's exports, the status collector and the tables' two owners.
+	// The package's exports, the status collector, the view of changes that wait, and the tables' two
+	// owners.
 	expect(using(/unapplied-changes-status\.js/)).toEqual([
+		"core/src/exchange-waiting-status.ts",
 		"core/src/index.ts",
 		"core/src/operational-status.ts",
 	]);

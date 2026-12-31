@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStore } from "@codemem/core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 
 const STAMP = "2026-11-01T10:00:00.000Z";
 const SENTENCE =
-	"1 change from Work laptop was not applied, because this device has two copies of the same memory. It will not arrive by itself, and this version cannot fix that yet.";
+	"1 deletion from Work laptop was not applied, because this device has two copies of the same memory. The memory is still on this device.";
 
 let directory = "";
 let store: MemoryStore;
@@ -114,4 +114,56 @@ it("tells the sync status why a Space's content waits, without naming the Space"
 		"New memories and changes in 1 Space are waiting to sync because no coordinator is configured on this device. Some deletions may be waiting too. Add the coordinator URL and group to the codemem config file on this device, or to the environment codemem starts with, and restart codemem.",
 	]);
 	expect(body.unapplied_incomplete).toBe(true);
+});
+
+describe("a change that waits", () => {
+	beforeEach(() => {
+		store.db.prepare("DELETE FROM unapplied_changes").run();
+		store.db.prepare("UPDATE memory_items SET import_key = 'key'").run();
+		// The fixture's two memories have the same text, so codemem stored them as one.
+		store.db.exec(`INSERT INTO memory_items (session_id, kind, title, body_text, created_at, updated_at,
+			import_key, scope_id, visibility, active, rev, metadata_json)
+			SELECT session_id, kind, title, body_text, created_at, updated_at, import_key, scope_id,
+				visibility, active, rev, metadata_json FROM memory_items`);
+		store.db
+			.prepare(`INSERT INTO exchange_waiting (peer_device_id, stream, memory_key, op_id, op_type,
+				reason, tried_at) VALUES ('peer', 'space:team', 'key', 'op-1', 'upsert', 'two_copies', ?)`)
+			.run(STAMP);
+	});
+
+	it.each(["/api/sync/status", "/api/sync/peers"])("is told to %s in words", async (path) => {
+		const { peer, text } = await read(path);
+		expect(peer?.waiting).toMatchObject({
+			label: "Waiting for your choice",
+			spaces: [
+				{
+					label: "Team notes",
+					changes: [
+						{
+							count: 1,
+							message:
+								'An update to "Release checklist" from Work laptop is waiting, because this device has two copies of this memory.',
+						},
+					],
+					note: "Newer updates from Work laptop in Team notes are waiting too. Deletions still arrive.",
+				},
+			],
+		});
+		expect(text).not.toMatch(/op-1|memory_key|tried_at/);
+	});
+
+	it.each(["/api/sync/status", "/api/sync/peers"])(
+		"is told to %s only as a number once access to its Space has ended",
+		async (path) => {
+			store.db.prepare("UPDATE replication_scopes SET authority_type = 'coordinator'").run();
+			const { body, peer, text } = await read(path);
+			expect(peer).not.toHaveProperty("waiting");
+			expect(text).not.toMatch(/Release checklist|two copies/);
+			if (path !== "/api/sync/status") return;
+			expect(body.unapplied_incomplete).toBe(true);
+			expect(body.unapplied_note).toBe(
+				"Sync is incomplete. 1 change is waiting in a Space not available on this device.",
+			);
+		},
+	);
 });

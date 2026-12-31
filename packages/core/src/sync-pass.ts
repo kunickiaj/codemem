@@ -37,6 +37,7 @@ import { isTransientSqliteBusy } from "./maintenance-jobs.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { refreshProjectSpacesForSync, rereadProjectSpaces } from "./project-space-sync-refresh.js";
+import { cleanUpReceivedCopies, deleteCopiesWithoutAccess } from "./received-copy-cleanup.js";
 import type { RelayFailureReason } from "./relay-failure-reason.js";
 import { releaseChannelForVersion } from "./release-discovery.js";
 import {
@@ -111,7 +112,6 @@ import {
 	parseAccessCleanupPayload,
 	parseReassignScopePayload,
 	REASSIGN_SCOPE_OP_TYPE,
-	reconcileStalePeerReceivedRows,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 	withoutWithdrawnScopeOps,
@@ -440,49 +440,6 @@ function persistPeerRuntimeVersion(
 	} catch {
 		// Informational metadata must never affect sync availability or trust.
 	}
-}
-
-async function reconcilePeerRowsBeforeExchange(
-	db: Database,
-	options: { localDeviceId: string; peerDeviceId: string; keysDir?: string },
-): Promise<void> {
-	const reconciliation = reconcileStalePeerReceivedRows(db, {
-		...options,
-		onlyDeletableScopes: true,
-	});
-	if (reconciliation.deleted_memory_ids.length === 0) return;
-	const vectorWork = {
-		upsertMemoryIds: [],
-		deleteMemoryIds: reconciliation.deleted_memory_ids,
-	};
-	try {
-		queueVectorBackfillForIncrementalSync(db, vectorWork);
-	} catch (queueError) {
-		const fallback = await bestEffortMaintainVectorsForSyncFallback(db, vectorWork);
-		if (fallback.errors.length > 0) {
-			const queueDetail = queueError instanceof Error ? queueError.message : String(queueError);
-			throw new Error(
-				`peer recovery vector cleanup failed: ${queueDetail}; fallback failed: ${fallback.errors.join("; ")}`,
-			);
-		}
-	}
-}
-
-function reconcileReceivedRowsForExchange(
-	db: Database,
-	options: LegacySourceReadSelection & {
-		deviceId: string;
-		peerDeviceId: string;
-		keysDir?: string;
-	},
-): ReturnType<typeof reconcileStalePeerReceivedRows> {
-	return reconcileStalePeerReceivedRows(db, {
-		localDeviceId: options.deviceId,
-		peerDeviceId: options.peerDeviceId,
-		keysDir: options.keysDir,
-		onlyDeletableScopes: true,
-		excludedScopeIds: legacySourceReadScopeIds(options),
-	});
 }
 
 /**
@@ -1789,6 +1746,16 @@ function snapshotNotStarted(
 	return snapshotArrivalWaits(db, scopeId) ? pausedScopeResult(scope) : null;
 }
 
+/** The selected legacy sources stay out, because their copies have a check of their own. */
+function deleteCopiesAfterScopedPull(db: Database, options: ScopedPeerPullOptions): number[] {
+	return deleteCopiesWithoutAccess(db, {
+		localDeviceId: options.deviceId,
+		peerDeviceId: options.peerDeviceId,
+		keysDir: options.keysDir,
+		excludedScopeIds: legacySourceReadScopeIds(options),
+	});
+}
+
 async function syncRegularScope(
 	db: Database,
 	options: ScopedPeerPullOptions,
@@ -1927,11 +1894,8 @@ async function syncRegularScope(
 		}
 
 		const failing = settleHeldPull(options.heldPulls, position, { applied, held });
-		const reconciliation = reconcileReceivedRowsForExchange(db, options);
-		const vectorWork = mergedReceiveVectorWork(
-			applied.vectorWork,
-			reconciliation.deleted_memory_ids,
-		);
+		const deletedCopies = deleteCopiesAfterScopedPull(db, options);
+		const vectorWork = mergedReceiveVectorWork(applied.vectorWork, deletedCopies);
 		try {
 			queueVectorBackfillForIncrementalSync(db, vectorWork);
 		} catch (queueErr) {
@@ -2430,7 +2394,7 @@ async function negotiatePeerExchange(
 }
 
 async function prepareReceiveAfterStatus(context: SyncExchangeContext) {
-	await reconcilePeerRowsBeforeExchange(context.db, {
+	await cleanUpReceivedCopies(context.db, {
 		localDeviceId: context.deviceId,
 		peerDeviceId: context.peerDeviceId,
 		keysDir: context.keysDir,
@@ -2935,15 +2899,14 @@ async function applyPulledDefaultOps(
 		applied,
 		held: pulled.held,
 	});
-	const reconciliation = reconcileStalePeerReceivedRows(context.db, {
+	const deletedCopies = deleteCopiesWithoutAccess(context.db, {
 		localDeviceId: context.deviceId,
 		peerDeviceId: context.peerDeviceId,
 		keysDir: context.keysDir,
-		onlyDeletableScopes: true,
 	});
 	const vectorWork = {
 		upsertMemoryIds: applied.vectorWork.upsertMemoryIds,
-		deleteMemoryIds: [...applied.vectorWork.deleteMemoryIds, ...reconciliation.deleted_memory_ids],
+		deleteMemoryIds: [...applied.vectorWork.deleteMemoryIds, ...deletedCopies],
 	};
 	try {
 		queueVectorBackfillForIncrementalSync(context.db, vectorWork);

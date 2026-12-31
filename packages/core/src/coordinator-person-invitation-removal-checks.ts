@@ -190,7 +190,7 @@ const ANOTHER_KEY = `EXISTS (${LOOKED_UP} AND k.value <> ${value("key_id")})`;
  * Removals that may be of the claimed device or key. One without a canonical key ID counts,
  * whatever device it names, unless its own key text is known to name a different key.
  */
-const CLAIMED_REMOVAL = `SELECT 1 FROM main.coordinator_device_removals d
+export const CLAIMED_REMOVAL = `SELECT 1 FROM main.coordinator_device_removals d
  WHERE (d.device_id = ${value("claim_device_id")} OR d.key_id = ${value("key_id")}
   OR d.public_key = ${value("claim_public_key")}
   OR ((${isKeyId("d.key_id")}) IS NOT 1 AND NOT ${ANOTHER_KEY}))`;

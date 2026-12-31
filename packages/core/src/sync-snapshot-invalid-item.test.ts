@@ -73,50 +73,71 @@ const stored = () =>
 		(table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
 	);
 
+const UNREADABLE: Array<[string, unknown]> = [
+	["a payload that is not JSON", item("stored", { payload_json: "{not-json" })],
+	["a payload that is not an object", item("stored", { payload_json: "[]" })],
+	["an empty payload", item("stored", { payload_json: "" })],
+	["a payload that is a list", item("stored", { payload_json: [item("stored").payload_json] })],
+	["a deletion without a payload", item("stored", { op_type: "delete", payload_json: null })],
+	["an unknown operation type", item("stored", { op_type: "archive" })],
+	["no operation type", item("stored", { op_type: undefined })],
+	["no memory key", item("stored", { entity_id: undefined })],
+	["a blank memory key", item("stored", { entity_id: " " })],
+	["nothing but null", null],
+	["nothing but text", "stored"],
+];
+const withUnreadable = (entry: unknown) => [
+	item("valid"),
+	entry as SyncMemorySnapshotItem,
+	item("last"),
+];
+
+// It removes the stored copies first, so leaving an item out would lose the memory.
+it.each(UNREADABLE)(
+	"a replacing snapshot is refused as a whole for an item with %s",
+	(_, entry) => {
+		const before = stored();
+		expect(() => applyBootstrapSnapshot(db, PEER, withUnreadable(entry), RESET)).toThrow(
+			"snapshot_item_invalid",
+		);
+		expect(stored()).toEqual(before);
+	},
+);
+
+it.each(UNREADABLE)("a merged snapshot leaves out and lists an item with %s", (_, entry) => {
+	const copy = db.prepare(
+		"SELECT title, rev, active FROM memory_items WHERE import_key = 'stored'",
+	);
+	const listed = db.prepare("SELECT peer_device_id, stream, reason FROM unapplied_changes");
+	const before = copy.get();
+
+	expect(mergeBootstrapSnapshot(db, PEER, withUnreadable(entry), RESET)).toMatchObject({
+		ok: true,
+		applied: 2,
+	});
+
+	expect(copy.get()).toEqual(before);
+	expect(listed.all()).toEqual([{ peer_device_id: PEER, stream: SPACE, reason: "unreadable" }]);
+});
+
 describe.each([
 	["a replacing snapshot", applyBootstrapSnapshot],
 	["a merged snapshot", mergeBootstrapSnapshot],
 ])("%s", (_name, apply) => {
-	it.each([
-		["a payload that is not JSON", { payload_json: "{not-json" }],
-		["a payload that is not an object", { payload_json: "[]" }],
-		["an empty payload", { payload_json: "" }],
-		["a payload that is a list", { payload_json: [item("stored").payload_json] }],
-		["a deletion without a payload", { op_type: "delete", payload_json: null }],
-		["an unknown operation type", { op_type: "archive" }],
-		["no operation type", { op_type: undefined }],
-		["no memory key", { entity_id: undefined }],
-		["a blank memory key", { entity_id: " " }],
-	])("is refused as a whole for an item with %s", (_case, changes) => {
-		const before = stored();
-		const items = [item("valid"), item("stored", changes)];
-		expect(() => apply(db, PEER, items, RESET)).toThrow("snapshot_item_invalid");
-		expect(stored()).toEqual(before);
-	});
-
-	it.each([
-		["null", null],
-		["text", "stored"],
-	])("is refused as a whole for an item that is %s", (_case, entry) => {
-		const before = stored();
-		const items = [item("valid"), entry as unknown as SyncMemorySnapshotItem];
-		expect(() => apply(db, PEER, items, RESET)).toThrow("snapshot_item_invalid");
-		expect(stored()).toEqual(before);
-	});
-
-	it("leaves no receipts for a refused page and applies a corrected page under the same snapshot ID", () => {
-		const valid = item("valid");
+	it("leaves no receipt for an unreadable item and applies a corrected one under the same snapshot ID", () => {
 		const corrected = item("stored");
 		const unreadable = { ...corrected, payload_json: "{not-json" };
 		const received = db.prepare(
 			"SELECT transfer_id FROM sync_transfer_receipts WHERE kind = 'snapshot' AND direction = 'receive' AND peer_device_id = ?",
 		);
+		const first = () => apply(db, PEER, [unreadable], RESET);
 
-		expect(() => apply(db, PEER, [valid, unreadable], RESET)).toThrow("snapshot_item_invalid");
+		if (apply === applyBootstrapSnapshot) expect(first).toThrow("snapshot_item_invalid");
+		else expect(first()).toMatchObject({ ok: true, applied: 0 });
 		expect(received.all(PEER)).toEqual([]);
 
-		expect(apply(db, PEER, [valid, corrected], RESET)).toMatchObject({ ok: true, applied: 2 });
-		expect(received.all(PEER)).toHaveLength(2);
+		expect(apply(db, PEER, [corrected], RESET)).toMatchObject({ ok: true, applied: 1 });
+		expect(received.all(PEER)).toHaveLength(1);
 	});
 
 	it("applies updates and deletions", () => {

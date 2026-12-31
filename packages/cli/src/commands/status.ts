@@ -21,7 +21,9 @@ import {
 	type UnappliedReport,
 	unappliedLines,
 	VERSION,
+	type WaitingReport,
 	type WithheldSessions,
+	waitingLines,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -82,6 +84,7 @@ export interface OperationalStatusReport {
 	sync: {
 		state: SyncState;
 		unapplied?: Omit<UnappliedReport, "entries">;
+		waiting?: WaitingReport;
 		/** Coordinator groups that refuse this device. Missing without one. */
 		refused_groups?: RefusedGroup[];
 		/** Places where a device that this one refuses still has access. Missing without one. */
@@ -364,17 +367,28 @@ function projectSyncState(
 	attention: StatusAttention[],
 ): OperationalStatusReport["sync"] {
 	const state = projectSync(enabled, snapshot, checkedAt, attention);
-	const report = snapshot?.sync.unapplied;
-	if (!report) return { state };
-	const { entries: _entries, ...unapplied } = report;
-	if (!isIncomplete(report)) return { state, unapplied };
-	attention.push({
-		code: "sync_unapplied",
-		severity: "warning",
-		message: "Changes from paired devices were not applied; run `codemem sync unapplied`",
-	});
-	return { state: state === "healthy" ? "incomplete" : state, unapplied };
+	const { unapplied: report, waiting } = snapshot?.sync ?? {};
+	const notApplied = report !== undefined && isIncomplete(report);
+	if (notApplied)
+		attention.push({
+			code: "sync_unapplied",
+			severity: "warning",
+			message: "Changes from paired devices were not applied; run `codemem sync unapplied`",
+		});
+	if (waiting)
+		attention.push({
+			code: "sync_waiting",
+			severity: "warning",
+			message: "Changes from paired devices are waiting; run `codemem sync unapplied`",
+		});
+	return {
+		state: state === "healthy" && (notApplied || waiting) ? "incomplete" : state,
+		...(report && { unapplied: withoutEntries(report) }),
+		...(waiting && { waiting }),
+	};
 }
+
+const withoutEntries = ({ entries: _, ...counts }: UnappliedReport) => counts;
 
 /** What the snapshot says is missing, as far as the advice depends on it. */
 function missingAuthorParts(sync: OperationalStatusSnapshot["sync"]): string[] {
@@ -677,6 +691,7 @@ export function renderStatusReport(report: OperationalStatusReport): string {
 		...(report.sync.unapplied
 			? unappliedLines(report.sync.unapplied).map((line) => `  ${line}`)
 			: []),
+		...(report.sync.waiting ? waitingLines(report.sync.waiting).map((line) => `  ${line}`) : []),
 		`Maintenance:    ${report.maintenance.state}`,
 		`Semantic index: ${report.semantic_index.state}`,
 		`Raw events:     ${report.raw_events.state}${

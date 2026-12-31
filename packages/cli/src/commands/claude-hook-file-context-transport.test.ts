@@ -95,6 +95,12 @@ async function command(args: string[], input: string) {
 	return { stdout, stderr, status: process.exitCode ?? 0, stdin };
 }
 
+// The child compiles the CLI and core from source, with no cache for the first one. In passing CI
+// runs that took up to 9 s while the other test workers kept every CPU busy. The limit only has to
+// catch a process that never exits.
+const CHILD_TIMEOUT_MS = 30_000;
+const CHILD_TEST_TIMEOUT_MS = CHILD_TIMEOUT_MS + 5_000;
+
 async function child(args: string[], options: { input?: string } = {}) {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
@@ -126,7 +132,7 @@ async function child(args: string[], options: { input?: string } = {}) {
 			cwd: resolve(import.meta.dirname, "../../../.."),
 			env,
 			stdio: "pipe",
-			timeout: 10_000,
+			timeout: CHILD_TIMEOUT_MS,
 		},
 	);
 	let stdout = "";
@@ -365,58 +371,70 @@ describe("CLI transport command input", () => {
 
 // Full source startup is covered here. Input permutations above use real Commander actions.
 describe("real CLI transport entrypoint", () => {
-	it("returns the capability profile while stdin remains open without creating a database", async () => {
-		// Arrange
-		const args = [
-			"--transport-profile",
-			"--db-path",
-			join(directory, "missing-parent", "memory.sqlite"),
-		];
-		// Act
-		const result = await child(args);
-		// Assert
-		expect(result.stdinError).toBeUndefined();
-		expect(result.signal).toBeNull();
-		expect(result.status).toBe(0);
-		expect(result.stderr).toBe("");
-		expect(JSON.parse(result.stdout)).toEqual({
-			file_context_transport: 1,
-			visibility_enforced: true,
-			deferred_delivery: true,
-		});
-		expect(readdirSync(directory)).toEqual([]);
-	}, 15_000);
+	it(
+		"returns the capability profile while stdin remains open without creating a database",
+		async () => {
+			// Arrange
+			const args = [
+				"--transport-profile",
+				"--db-path",
+				join(directory, "missing-parent", "memory.sqlite"),
+			];
+			// Act
+			const result = await child(args);
+			// Assert
+			expect(result.stdinError).toBeUndefined();
+			expect(result.signal).toBeNull();
+			expect(result.status).toBe(0);
+			expect(result.stderr).toBe("");
+			expect(JSON.parse(result.stdout)).toEqual({
+				file_context_transport: 1,
+				visibility_enforced: true,
+				deferred_delivery: true,
+			});
+			expect(readdirSync(directory)).toEqual([]);
+		},
+		CHILD_TEST_TIMEOUT_MS,
+	);
 
-	it("rejects malformed transport input without creating a database", async () => {
-		// Arrange
-		const args = ["--transport", "--db-path", join(directory, "memory.sqlite")];
-		// Act
-		const result = await child(args, { input: "{" });
-		// Assert
-		expect(result.stdinError).toBeUndefined();
-		expect(result.signal).toBeNull();
-		expect(result.status).toBe(1);
-		expect(result.stdout).toBe("");
-		expect(JSON.parse(result.stderr)).toEqual({ error: "parse_error", message: "invalid JSON" });
-		expect(readdirSync(directory)).toEqual([]);
-	}, 15_000);
+	it(
+		"rejects malformed transport input without creating a database",
+		async () => {
+			// Arrange
+			const args = ["--transport", "--db-path", join(directory, "memory.sqlite")];
+			// Act
+			const result = await child(args, { input: "{" });
+			// Assert
+			expect(result.stdinError).toBeUndefined();
+			expect(result.signal).toBeNull();
+			expect(result.status).toBe(1);
+			expect(result.stdout).toBe("");
+			expect(JSON.parse(result.stderr)).toEqual({ error: "parse_error", message: "invalid JSON" });
+			expect(readdirSync(directory)).toEqual([]);
+		},
+		CHILD_TEST_TIMEOUT_MS,
+	);
 
-	it("preserves legacy continuation without creating a database", async () => {
-		// Arrange
-		const args = ["--db-path", join(directory, "memory.sqlite")];
-		const input = JSON.stringify({
-			hook_event_name: "PreToolUse",
-			tool_name: "Read",
-			tool_input: {},
-		});
-		// Act
-		const result = await child(args, { input });
-		// Assert
-		expect(result.stdinError).toBeUndefined();
-		expect(result.signal).toBeNull();
-		expect(result.status).toBe(0);
-		expect(result.stderr).toBe("");
-		expect(JSON.parse(result.stdout)).toEqual({ continue: true });
-		expect(readdirSync(directory)).toEqual([]);
-	}, 15_000);
+	it(
+		"preserves legacy continuation without creating a database",
+		async () => {
+			// Arrange
+			const args = ["--db-path", join(directory, "memory.sqlite")];
+			const input = JSON.stringify({
+				hook_event_name: "PreToolUse",
+				tool_name: "Read",
+				tool_input: {},
+			});
+			// Act
+			const result = await child(args, { input });
+			// Assert
+			expect(result.stdinError).toBeUndefined();
+			expect(result.signal).toBeNull();
+			expect(result.status).toBe(0);
+			expect(result.stderr).toBe("");
+			expect(JSON.parse(result.stdout)).toEqual({ continue: true });
+			expect(readdirSync(directory)).toEqual([]);
+		},
+		CHILD_TEST_TIMEOUT_MS,
+	);
 });

@@ -19,15 +19,34 @@ export interface WaitingChange {
 	reason: string;
 }
 
-export function hasExchangeWaiting(
+type WaitingKey = Pick<WaitingChange, "peerDeviceId" | "stream" | "memoryKey">;
+
+/** The change that a memory of this stream waits for, if it waits. */
+export function readExchangeWaiting(
 	db: Database,
-	{ peerDeviceId, stream, memoryKey }: Pick<WaitingChange, "peerDeviceId" | "stream" | "memoryKey">,
-): boolean {
-	return (
-		db
-			.prepare(`SELECT 1 FROM exchange_waiting
-				WHERE peer_device_id = ? AND stream = ? AND memory_key = ?`)
-			.get(peerDeviceId, stream, memoryKey) !== undefined
+	{ peerDeviceId, stream, memoryKey }: WaitingKey,
+): { opId: string; reason: string; triedAt: string } | undefined {
+	return db
+		.prepare(`SELECT op_id AS opId, reason, tried_at AS triedAt FROM exchange_waiting
+			WHERE peer_device_id = ? AND stream = ? AND memory_key = ?`)
+		.get(peerDeviceId, stream, memoryKey) as
+		| { opId: string; reason: string; triedAt: string }
+		| undefined;
+}
+
+export const hasExchangeWaiting = (db: Database, key: WaitingKey): boolean =>
+	readExchangeWaiting(db, key) !== undefined;
+
+/** The waiting change is stored or decided now, so the memory no longer waits. */
+export function settleExchangeWaiting(
+	db: Database,
+	{ peerDeviceId, stream, memoryKey }: WaitingKey,
+): void {
+	db.prepare(`DELETE FROM exchange_waiting
+		WHERE peer_device_id = ? AND stream = ? AND memory_key = ?`).run(
+		peerDeviceId,
+		stream,
+		memoryKey,
 	);
 }
 
@@ -55,7 +74,7 @@ export function noteExchangeWaiting(db: Database, change: WaitingChange): "noted
 	db.prepare(`INSERT INTO exchange_waiting
 			(peer_device_id, stream, memory_key, op_id, op_type, reason, tried_at)
 		VALUES (@peerDeviceId, @stream, @memoryKey, @opId, @opType, @reason, @triedAt)
-		ON CONFLICT DO UPDATE SET tried_at = @triedAt`).run({
+		ON CONFLICT DO UPDATE SET tried_at = @triedAt, reason = @reason`).run({
 		...change,
 		triedAt: new Date().toISOString(),
 	});

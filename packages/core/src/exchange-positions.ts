@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
+import { clearExchangeFailures } from "./exchange-failures.js";
 import { EXCHANGE_POSITIONS_COUNT_SQL } from "./exchange-log.js";
 import { addExchangeTriggers } from "./exchange-schema.js";
 import { clearExchangeWaiting, deleteExchangeWaiting } from "./exchange-waiting.js";
@@ -35,7 +36,7 @@ const NOTHING_READ_SQL = Object.values(COLUMNS)
 	.map((column) => `${column} = NULL`)
 	.join(", ");
 /** Forgets the progress, and refuses every page that was asked for before. */
-const FORGET_SQL = `${NOTHING_READ_SQL}, attempt = attempt + 1, continues_older = 0`;
+const FORGET_SQL = `${NOTHING_READ_SQL}, attempt = attempt + 1, continues_older = 0, go_back = 0`;
 
 /** What a pass with one peer keeps about one stream from its start. */
 export interface ExchangeReading {
@@ -95,7 +96,10 @@ export function openExchangeStream(
 				WHERE pairing_instance_id <> @pairingInstanceId OR writer_log_id <> @writerLogId
 					OR accept_filter_hash <> @acceptFilterHash`)
 				.run(values);
-			if (changes) clearExchangeWaiting(db, stream);
+			if (changes) {
+				clearExchangeWaiting(db, stream);
+				clearExchangeFailures(db, stream);
+			}
 			return db
 				.prepare(`SELECT attempt, saved_pages AS savedPages, position, snapshot_page AS snapshotPage,
 						snapshot_others_page AS snapshotOthersPage, look_ahead AS lookAhead,
@@ -107,6 +111,38 @@ export function openExchangeStream(
 				.get({ peerDeviceId: stream.peerDeviceId, stream: stream.stream }) as OpenedExchangeStream;
 		})
 		.immediate();
+}
+
+/**
+ * How far this device has read a stream of the peer's, for the peer to build its next page from.
+ * It only reads. There is no position while this device has to start over. A stream that was never
+ * opened gets the attempt number that it will start with.
+ */
+export function readPositionForPeer(
+	db: Database,
+	of: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
+): { position: string | null; lookAhead: string | null; attempt: number } {
+	const saved = db
+		.prepare(`SELECT CASE WHEN ${EXCHANGE_POSITIONS_COUNT_SQL} THEN position END AS position,
+				CASE WHEN ${EXCHANGE_POSITIONS_COUNT_SQL} THEN look_ahead END AS lookAhead,
+				attempt FROM exchange_positions
+			WHERE peer_device_id = @peerDeviceId AND stream = @stream
+				AND pairing_instance_id = @pairingInstanceId`)
+		.get(of) as { position: string | null; lookAhead: string | null; attempt: number } | undefined;
+	return saved ?? { position: null, lookAhead: null, attempt: 1 };
+}
+
+/** The attempt number of every Space of the peer's that this device has read. */
+export function readSpaceAttempts(
+	db: Database,
+	of: Pick<ExchangeReading, "peerDeviceId" | "pairingInstanceId">,
+): { space: string; attempt: number }[] {
+	return db
+		.prepare(`SELECT substr(stream, 7) AS space, attempt FROM exchange_positions
+			WHERE peer_device_id = @peerDeviceId AND pairing_instance_id = @pairingInstanceId
+				AND stream LIKE 'space:%'
+			ORDER BY stream`)
+		.all(of) as { space: string; attempt: number }[];
 }
 
 /**
@@ -160,6 +196,7 @@ export function forgetExchangePositions(
 			stream,
 		);
 		clearExchangeWaiting(db, { peerDeviceId, stream });
+		clearExchangeFailures(db, { peerDeviceId, stream });
 	})();
 }
 
@@ -182,7 +219,7 @@ export function goBackToPosition(
 ): void {
 	db.transaction(() => {
 		clearExchangeWaiting(db, { peerDeviceId, stream });
-		db.prepare(`UPDATE exchange_positions SET look_ahead = NULL, attempt = attempt + 1
+		db.prepare(`UPDATE exchange_positions SET look_ahead = NULL, go_back = 0, attempt = attempt + 1
 			WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
 	}).immediate();
 }
@@ -191,6 +228,7 @@ export function goBackToPosition(
 export function deleteExchangePositions(db: Database, peerDeviceId: string): void {
 	db.prepare("DELETE FROM exchange_positions WHERE peer_device_id = ?").run(peerDeviceId);
 	deleteExchangeWaiting(db, peerDeviceId);
+	clearExchangeFailures(db, { peerDeviceId });
 }
 
 /**
@@ -201,6 +239,7 @@ export function startOverWithEveryPeer(db: Database): void {
 	db.transaction(() => {
 		addExchangeTriggers(db);
 		clearExchangeWaiting(db, {});
+		clearExchangeFailures(db, {});
 		db.exec(`UPDATE exchange_positions SET ${FORGET_SQL};
 			UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 0;`);
 	}).immediate();

@@ -4,7 +4,6 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import net from "node:net";
 
 import * as p from "@clack/prompts";
 import {
@@ -20,6 +19,7 @@ import {
 	expandUserPath,
 	getCodememConfigPath,
 	isIncomplete,
+	isWaiting,
 	listPerPeerScopeSyncState,
 	listProjectsKeptLocal,
 	loadRuntimeSigningPublicKey,
@@ -34,6 +34,7 @@ import {
 	readCoordinatorSyncConfig,
 	readUnappliedChanges,
 	readViewerPidFile,
+	readWaitingChanges,
 	readWaitingSpaces,
 	recheckRemovalFromSharing,
 	releaseSpaceMovePauses,
@@ -47,6 +48,9 @@ import {
 	syncPassPreflight,
 	type UnappliedReport,
 	unappliedLines,
+	type WaitingDevice,
+	type WaitingReport,
+	waitingLines,
 	waitingSpacesLines,
 	withCoordinatorAddress,
 	writeKeptSyncAttempts,
@@ -56,6 +60,7 @@ import { desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { keepSecretChecked } from "../admin-secret-options.js";
 import { helpStyle } from "../help-style.js";
+import { isPortOpen } from "../port-probe.js";
 import {
 	addConfigOption,
 	addDbOption,
@@ -141,21 +146,6 @@ function resolvePeerMatch(
 		.all();
 	if (byName.length > 1) return "ambiguous";
 	return byName[0] ?? null;
-}
-
-async function portOpen(host: string, port: number): Promise<boolean> {
-	return new Promise((resolve) => {
-		const socket = net.createConnection({ host, port });
-		const done = (ok: boolean) => {
-			socket.removeAllListeners();
-			socket.destroy();
-			resolve(ok);
-		};
-		socket.setTimeout(300);
-		socket.once("connect", () => done(true));
-		socket.once("timeout", () => done(false));
-		socket.once("error", () => done(false));
-	});
 }
 
 function readViewerBinding(dbPath: string): { host: string; port: number } | null {
@@ -490,7 +480,7 @@ async function checkDoctorPeers(
 async function doctorPeerReach(address: string): Promise<"ok" | "unreachable" | "unknown"> {
 	const endpoint = parseStoredAddressEndpoint(address);
 	if (!endpoint) return "unknown";
-	return (await portOpen(endpoint.host, endpoint.port)) ? "ok" : "unreachable";
+	return (await isPortOpen(endpoint.host, endpoint.port)) ? "ok" : "unreachable";
 }
 
 /** The last lines of the text report: transport problems, then the verdict. */
@@ -525,6 +515,10 @@ async function readDoctorWaiting(
 		visibleScopeIds: () => store.visibleScopeIds(),
 	});
 	if (isIncomplete(unapplied)) issues.push("changes not applied");
+	const waitingChanges = readWaitingChanges(store.db, {
+		visibleScopeIds: () => store.visibleScopeIds(),
+	});
+	if (isWaiting(waitingChanges)) issues.push("changes from paired devices waiting");
 	const lost = missingMemoryAuthorTriggers(store.db);
 	const triggerMissing = lost.length > 0;
 	if (triggerMissing) issues.push("database trigger missing");
@@ -545,6 +539,7 @@ async function readDoctorWaiting(
 		}),
 		waitingSpaces,
 		unapplied,
+		waitingChanges,
 		withheld,
 		stale,
 	};
@@ -558,9 +553,12 @@ function printWaiting(
 	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
 	for (const line of waitingSpacesLines(waiting.waitingSpaces, "command")) console.log(`- ${line}`);
-	printUnappliedChanges(waiting.unapplied);
+	const incomplete = isIncomplete(waiting.unapplied) || isWaiting(waiting.waitingChanges);
+	// The verdict below lists only a few issues, so this is said here.
+	if (incomplete) console.log("- Sync is incomplete.");
+	printChangesFromDevices(waiting);
 	printWithheldText(waiting.withheld);
-	printStaleGroups(waiting.stale, waiting.unapplied);
+	printStaleGroups(waiting.stale, incomplete);
 	printKeptLocal(waiting.keptLocal);
 	printRefusedAccess(waiting.refused, opts);
 }
@@ -569,6 +567,7 @@ function waitingJson({
 	awaiting,
 	waitingSpaces,
 	unapplied,
+	waitingChanges,
 	withheld,
 	stale,
 	keptLocal,
@@ -578,6 +577,7 @@ function waitingJson({
 		pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
 		waiting_spaces: waitingSpaces,
 		unapplied_changes: { ...unapplied, entries: undefined },
+		...(isWaiting(waitingChanges) && { waiting_changes: waitingChanges }),
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
 		projects_kept_local: keptLocal,
@@ -585,16 +585,19 @@ function waitingJson({
 	};
 }
 
-function printStaleGroups(groups: ReturnType<typeof staleGroups>, unapplied: UnappliedReport) {
-	// The unapplied changes say it first when there are any.
-	if (groups.length > 0 && !isIncomplete(unapplied)) console.log("- Sync is incomplete.");
+function printStaleGroups(groups: ReturnType<typeof staleGroups>, saidIncomplete: boolean) {
+	if (groups.length > 0 && !saidIncomplete) console.log("- Sync is incomplete.");
 	for (const line of staleGroupLines(groups)) console.log(`- ${line}`);
 }
 
-function printUnappliedChanges(report: UnappliedReport) {
-	const lines = unappliedLines(report);
-	// The verdict below lists only a few issues, so this is said here.
-	if (isIncomplete(report)) console.log("- Sync is incomplete.");
+function printChangesFromDevices({
+	unapplied,
+	waitingChanges,
+}: {
+	unapplied: UnappliedReport;
+	waitingChanges: WaitingReport;
+}) {
+	const lines = [...waitingLines(waitingChanges), ...unappliedLines(unapplied)];
 	for (const line of lines) console.log(line.startsWith(" ") ? `  ${line}` : `- ${line}`);
 	if (lines.length > 0) console.log("  Run `codemem sync unapplied` to see them.");
 }
@@ -656,7 +659,7 @@ doctorCmd.action(
 			const viewerBinding = readViewerBinding(dbPath);
 
 			const reachable = viewerBinding
-				? await portOpen(viewerBinding.host, viewerBinding.port)
+				? await isPortOpen(viewerBinding.host, viewerBinding.port)
 				: false;
 
 			if (!reachable) issues.push("daemon not running");
@@ -924,12 +927,19 @@ syncCommand.addCommand(disableCmd);
 function peerStatusText({
 	last_error,
 	unapplied,
+	waiting,
 }: {
 	last_error: string | null;
 	unapplied?: UnappliedReport["devices"][number];
+	waiting?: WaitingDevice;
 }): string {
 	if (last_error) return last_error;
-	return unapplied ? `${unapplied.label}. ${unapplied.message}` : "ok";
+	const messages = waiting?.spaces.flatMap(({ changes }) => changes.map((each) => each.message));
+	const texts = [
+		waiting && [`${waiting.label}.`, ...(messages ?? [])].join(" "),
+		unapplied && `${unapplied.label}. ${unapplied.message}`,
+	];
+	return texts.filter(Boolean).join(" ") || "ok";
 }
 
 const peersCommand = new Command("peers")
@@ -941,9 +951,9 @@ passOptionsToSubcommands(peersCommand);
 peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
-		const { devices } = readUnappliedChanges(store.db, {
-			visibleScopeIds: () => store.visibleScopeIds(),
-		});
+		const access = { visibleScopeIds: () => store.visibleScopeIds() };
+		const { devices } = readUnappliedChanges(store.db, access);
+		const waiting = readWaitingChanges(store.db, access).devices;
 		const peers = syncPeersWithScopes(store).map(({ peer, scopes }) => ({
 			peer_device_id: peer.peer_device_id,
 			name: peer.name,
@@ -951,6 +961,7 @@ peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => 
 			last_sync_at: peer.last_sync_at,
 			last_error: peer.last_error,
 			unapplied: devices.find((device) => device.peer_device_id === peer.peer_device_id),
+			waiting: waiting.find((device) => device.peer_device_id === peer.peer_device_id),
 			scopes,
 		}));
 

@@ -12,7 +12,6 @@ import {
 	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
 import {
-	compareMoveClock,
 	type HeldMoveVersion,
 	type MoveClock,
 	type MoveFacts,
@@ -44,6 +43,7 @@ import {
 } from "./sync-replication.js";
 import { failUnappliedRecording, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+import { compareVersions } from "./version-clock.js";
 
 // These tests share through a coordinator and set up only what they check of it.
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
@@ -1142,6 +1142,49 @@ it("refuses a boundary op for a memory that this device keeps in a local-only sc
 	).toEqual([]);
 });
 
+it("refuses a move of a local-only copy, also when another device has used the change's ID", async () => {
+	await announce();
+	const id = memory({ id: "received-copy", scope: source, origin: peer });
+	db()
+		.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+			VALUES ('received-copy', ?, 'local_creation', ?)`)
+		.run(peer, now);
+	db()
+		.prepare("UPDATE replication_scopes SET authority_type = 'local' WHERE scope_id = ?")
+		.run(source);
+	const change: ReplicationOp = {
+		op_id: "arrived",
+		entity_type: "memory_item",
+		entity_id: "received-copy",
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			scope_id: boundary,
+			kind: "discovery",
+			title: "Incoming",
+			body_text: "incoming",
+			visibility: "shared",
+			origin_device_id: peer,
+		}),
+		clock_rev: 3,
+		clock_updated_at: now,
+		clock_device_id: peer,
+		device_id: peer,
+		created_at: now,
+		scope_id: boundary,
+	};
+	const arrive = () => applyReplicationOps(db(), [change], self, undefined, asPeer());
+	const refused = arrive();
+	expect(refused).toMatchObject({ applied: 0, rejected: 1 });
+	db()
+		.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, clock_rev,
+			clock_updated_at, clock_device_id, device_id, created_at)
+			VALUES (?, 'memory_item', 'memory:other', 'upsert', 1, ?, ?, ?, ?)`)
+		.run(change.op_id, now, "device-other", "device-other", now);
+
+	expect(arrive()).toEqual(refused);
+	expect(scopeOf(id)).toBe(source);
+});
+
 it("applies the creator's boundary op beside a same-key row in a local-only scope", async () => {
 	await announce();
 	const id = memory({ id: identifiedMoveKey, scope: "local-default", origin: self });
@@ -1189,7 +1232,7 @@ it.each([
 				: [
 						{
 							kind: "deletion",
-							reason: "unclear_move",
+							reason: "copies_not_settled",
 							path: path === "ops" ? "pull" : "snapshot",
 							peer_device_id: peer,
 						},
@@ -1438,20 +1481,6 @@ const attributedCases: HistoricalCase[] = [
 		rev: 3,
 	},
 	{
-		name: "equal-clock delete leaves the live source winner readable",
-		path: "ops",
-		kind: "delete",
-		state: "live",
-		rev: 2,
-	},
-	{
-		name: "older delete leaves the newer source winner readable",
-		path: "ops",
-		kind: "delete",
-		state: "live",
-		rev: 3,
-	},
-	{
 		name: "paired reassignment tied with a delete",
 		path: "snapshot merge",
 		kind: "reassignment",
@@ -1481,6 +1510,29 @@ it.each(attributedCases)("keeps live content for $name ($path)", async (input) =
 	expect(liveMoveRows("received-copy")).toMatchObject([
 		{ scope_id: boundary, body_text: input.kind === "delete" ? "Test body" : "Incoming version" },
 	]);
+});
+
+it.each<HistoricalCase>([
+	{
+		name: "equal-clock delete leaves the live copy in its Space",
+		path: "ops",
+		kind: "delete",
+		state: "live",
+		rev: 2,
+	},
+	{
+		name: "older delete leaves the newer copy in its Space",
+		path: "ops",
+		kind: "delete",
+		state: "live",
+		rev: 3,
+	},
+])("a losing deletion changes nothing: $name", async (input) => {
+	await announce();
+	seedHistoricalMoveCase(input);
+	const before = receiveCaseRows();
+	await deliverMoveCase(input.path, input.kind);
+	expect(receiveCaseRows()).toEqual(before);
 });
 
 function receiveCaseRows() {
@@ -1723,7 +1775,7 @@ type PlannedMove = Exclude<MoveOutcome, { action: "ordinary" }>;
 function checkFreshLiveArrival({ incoming, durableDeletion }: MoveFacts, plan: PlannedMove) {
 	if (incoming.state !== "live") return;
 	const writes = plan.action === "apply" || plan.action === "both";
-	if (durableDeletion && compareMoveClock(durableDeletion.clock, incoming.clock) >= 0) {
+	if (durableDeletion && compareVersions(durableDeletion.clock, incoming.clock) >= 0) {
 		assert(!writes, "retained deletion allowed stale or equal-clock content to reappear");
 		return;
 	}
@@ -1732,7 +1784,7 @@ function checkFreshLiveArrival({ incoming, durableDeletion }: MoveFacts, plan: P
 		plan.copy && ["live", "deleted"].includes(plan.copy.state),
 		"live arrival has no surviving candidate",
 	);
-	const order = compareMoveClock(plan.copy.clock, incoming.clock);
+	const order = compareVersions(plan.copy.clock, incoming.clock);
 	assert(plan.copy.state === "live" ? order >= 0 : order > 0);
 }
 
@@ -1740,7 +1792,7 @@ function checkLiveCopyRemoved(facts: MoveFacts, plan: PlannedMove, row: HeldMove
 	const { incoming, durableDeletion } = facts;
 	if (incoming.state === "live" && plan.copy?.id === row.id) {
 		assert(
-			compareMoveClock(incoming.clock, row.clock) >= 0,
+			compareVersions(incoming.clock, row.clock) >= 0,
 			"older live arrival replaced a newer row",
 		);
 		return;
@@ -1748,7 +1800,7 @@ function checkLiveCopyRemoved(facts: MoveFacts, plan: PlannedMove, row: HeldMove
 	const deletion = plan.discardCopyIds?.includes(row.id) ? durableDeletion?.clock : undefined;
 	const proven = deletion ?? (incoming.state === "deleted" ? incoming.clock : undefined);
 	assert(proven, "live row lost without deletion proof");
-	assert(compareMoveClock(proven, row.clock) > 0, "live row lost to an equal or older deletion");
+	assert(compareVersions(proven, row.clock) > 0, "live row lost to an equal or older deletion");
 }
 
 function checkSelectedCopies(facts: MoveFacts, plan: Exclude<MoveOutcome, { action: "ordinary" }>) {

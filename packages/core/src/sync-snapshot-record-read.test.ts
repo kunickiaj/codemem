@@ -311,39 +311,30 @@ it("resumes a merged snapshot at the page the records held", async () => {
 	expect(position()).toBe(BASELINE);
 });
 
-it.each([
-	{ holds: "nothing", prepare: () => {}, kept: [] as string[] },
-	{ holds: "memories", prepare: () => holdRowInSpace(), kept: ["held"] },
-])(
-	"asks again for a snapshot with an unreadable item when the Space holds $holds",
-	async (given) => {
-		given.prepare();
-		const unreadable = { ...item("new", "garden"), payload_json: "{" };
-		const result = await pull([[item("known", "garden"), unreadable]]);
-		expect(result.perScopeResults).toMatchObject([
-			{ scope_id: SPACE, ok: false, error: expect.stringContaining("snapshot_item_invalid") },
-		]);
-		expect(titles()).toEqual(given.kept);
-		expect(position()).toBeNull();
-
-		await pull([[item("known", "garden"), item("new", "garden")]]);
-		expect(titles()).toEqual([...given.kept, "known", "new"]);
-		expect(position()).toBe(BASELINE);
-	},
-);
-
-it("asks again for only the page with an unreadable item", async () => {
-	holdRowInSpace();
-	const first = [item("known", "garden")];
-	const requested: string[] = [];
-	await pull([first, [{ ...item("new", "garden"), payload_json: "{" }]], { requested });
-	expect(titles()).toEqual(["held", "known"]);
+it("asks again for the first snapshot of an empty Space when an item can't be read", async () => {
+	const unreadable = { ...item("new", "garden"), payload_json: "{" };
+	const result = await pull([[item("known", "garden"), unreadable]]);
+	expect(result.perScopeResults).toMatchObject([
+		{ scope_id: SPACE, ok: false, error: expect.stringContaining("snapshot_item_invalid") },
+	]);
+	expect(titles()).toEqual([]);
 	expect(position()).toBeNull();
 
-	await pull([first, [item("new", "garden")]], { requested });
-	expect(requested).toEqual(["0", "1", "1"]);
-	expect(titles()).toEqual(["held", "known", "new"]);
+	await pull([[item("known", "garden"), item("new", "garden")]]);
+	expect(titles()).toEqual(["known", "new"]);
 	expect(position()).toBe(BASELINE);
+});
+
+it("goes on past an unreadable item when the Space holds memories, and lists it", async () => {
+	holdRowInSpace();
+	const unreadable = { ...item("new", "garden"), payload_json: "{" };
+	const pages = [[unreadable, item("known", "garden")], [item("last", "garden")]];
+	expect((await pull(pages)).ok).toBe(true);
+	expect(titles()).toEqual(["held", "known", "last"]);
+	expect(position()).toBe(BASELINE);
+	expect(db.prepare("SELECT stream, reason FROM unapplied_changes").all()).toEqual([
+		{ stream: SPACE, reason: "unreadable" },
+	]);
 });
 
 it("keeps a memory written here while the records were read", async () => {

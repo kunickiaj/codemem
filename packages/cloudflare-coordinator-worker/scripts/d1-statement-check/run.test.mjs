@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
-import { captureRuns } from "./run.mjs";
+import { captureRuns, readCaptures } from "./run.mjs";
 
 const OWNER_PROOF = "src/coordinator-legacy-completion-owner-proof.test.ts";
 const selections = (part) => captureRuns(part).map((run) => run.selection);
@@ -31,4 +34,21 @@ it("gives the owner-proof suite to the first part only, so the parts cover every
 it("refuses a part it cannot read", () => {
 	for (const part of ["0/3", "2", "a/b", "1/0"])
 		assert.throws(() => captureRuns(part), /Invalid D1_CAPTURE_SHARD/u, part);
+});
+
+it("reads records spanning chunks and deduplicates them across nested capture files", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "d1-capture-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const shard = join(directory, "shard");
+	await mkdir(shard);
+	const schema = { hash: "s", objects: [] };
+	const value = { sql: `SELECT 'x${"€".repeat(30_000)}'`, schema: "s", origin: [] };
+	const record = JSON.stringify({ kind: "statement", hash: "p", value });
+	await writeFile(join(directory, "first.jsonl"), `${record}\r\n`);
+	await writeFile(
+		join(shard, "second.jsonl"),
+		`${record}\n\n${JSON.stringify({ kind: "schema", value: schema })}`,
+	);
+	const capture = await readCaptures(directory);
+	assert.deepEqual(capture, { statements: [value], schemas: new Map([["s", []]]) });
 });

@@ -100,6 +100,7 @@ it("classifies every repository migration without replaying unrelated storage as
 		"0069_add_team_membership_history.sql",
 		"0070_gate_team_readmission.sql",
 		"0071_add_kept_access.sql",
+		"0072_add_invitation_link_reviews.sql",
 		...Object.values(COORDINATOR_AUTH_STAGE_MIGRATIONS),
 	];
 	// Act

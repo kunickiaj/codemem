@@ -1,1 +1,5 @@
-export { RELAY_ADMISSION_TABLE_KEYS } from "../../core/src/relay-admission-table-keys-test-fixtures.js";
+export {
+	d1SnapshotKeyColumns,
+	RELAY_ADMISSION_TABLE_KEYS,
+	snapshotOrderBy,
+} from "../../core/src/relay-admission-table-keys-test-fixtures.js";

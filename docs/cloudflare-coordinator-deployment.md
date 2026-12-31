@@ -600,6 +600,12 @@ The migration fails and changes nothing if another object already has the table'
 A built-in SQLite coordinator installs the table when it starts. If the name is taken, it starts without the
 table and behaves like a Worker without `0071`.
 
+### Invitation link review storage (0072)
+
+Migration `0072_add_invitation_link_reviews.sql` adds the table `coordinator_invitation_link_reviews` and its
+triggers. It is storage only: no Worker reads or writes it yet. Apply it before you deploy a later Worker that
+supports approving first-time invitations. The owner must approve applying it to a hosted database.
+
 ### Team group bindings (0053)
 
 Each Team belongs to one coordinator group, and a Team member removal applies only in that group. Migration

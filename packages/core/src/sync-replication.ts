@@ -39,6 +39,7 @@ import {
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
+import { loggedOpId } from "./logged-op-id.js";
 import { keyReceivedMemory } from "./maintenance/dedup-keys.js";
 import {
 	type ArrivingBatch,
@@ -100,6 +101,7 @@ import {
 	decideProjectMoveDelete,
 	deleteMoveCopy,
 	keepMoveCopy,
+	lacksText,
 	type MoveArrival,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
@@ -122,6 +124,7 @@ import {
 	PROJECT_SPACE_RECHECK_ERROR,
 	PROJECT_SPACE_UNCONFIRMED_ERROR,
 	type ProjectSpaceRules,
+	projectOutsideSpace,
 	requestProjectSpaceRefresh,
 } from "./project-space-send.js";
 import {
@@ -136,7 +139,7 @@ import { requestReplicationBackfillRecheck } from "./replication-backfill-state.
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import { isReservedSpaceId, LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
 import * as schema from "./schema.js";
-import { tableExists } from "./schema-lookups.js";
+import { rememberingSchemaLookups, tableExists } from "./schema-lookups.js";
 import {
 	isRefusedApartFromTeamRemoval,
 	isScopeDeviceAdmissionRefused,
@@ -187,12 +190,15 @@ import type {
 import {
 	endAlreadyHere,
 	endArrivedMove,
+	endDeleted,
 	fixedTime,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
 	type UnappliedReason,
 } from "./unapplied-changes.js";
+import { reasonForUnclearCopy } from "./unapplied-outcome.js";
+import { compareVersions, readVersionClock } from "./version-clock.js";
 import {
 	ownWriterStatement,
 	verifyWriterStatement,
@@ -314,6 +320,18 @@ export interface LoadMemorySnapshotPageForPeerOptions {
 	baselineCursor?: string | null;
 	/** Where this device's signing key is, for statements about the versions it wrote. */
 	keysDir?: string;
+	/** Only the rows that this device (`localDeviceId`) created, or only those of other devices. */
+	authors?: "local" | "others";
+	/**
+	 * Ends a page once this many rows of a Space were looked at, also if it holds nothing then. A
+	 * reader goes on while there is a next page token.
+	 */
+	maxScanRows?: number;
+	/**
+	 * Called for a row that is left out because the confirmed records don't put its Project in the
+	 * Space. A caller whose reader goes on past the row's change notes the name first.
+	 */
+	onProjectPassed?: (project: string) => void;
 }
 
 export interface LoadMemorySnapshotPageForPeerResult {
@@ -1128,16 +1146,13 @@ export function clockTuple(
 /**
  * Return true if `candidate` clock is strictly newer than `existing`.
  *
- * Comparison order: rev (higher wins) → updated_at → device_id.
- * Mirrors Python's `_is_newer_clock` which relies on tuple ordering.
+ * Comparison order: rev (higher wins) → updated_at → device_id (compareVersions).
  */
 export function isNewerClock(
 	candidate: [number, string, string],
 	existing: [number, string, string],
 ): boolean {
-	if (candidate[0] !== existing[0]) return candidate[0] > existing[0];
-	if (candidate[1] !== existing[1]) return candidate[1] > existing[1];
-	return candidate[2] > existing[2];
+	return compareVersions(candidate, existing) > 0;
 }
 
 // Record a replication op
@@ -1394,17 +1409,45 @@ function stampReassignmentReceipt(
 	metadata[LEGACY_SOURCE_RECEIPT_FIELD] = proof;
 }
 
+/** The IDs of the two sides of this device's move in its log, and the revision once they are there. */
+function loggedReassignment(
+	db: Database,
+	deviceId: string,
+	move: [operationId: string, memoryId: string, oldScopeId: string, newScopeId: string],
+): { oldOpId: string; newOpId: string; revision: number | null } {
+	const own = (side: "old" | "new") =>
+		loggedOpId(db, {
+			op_id: deterministicReassignOpId(...move, side),
+			device_id: deviceId,
+			entity_id: move[1],
+			op_type: REASSIGN_SCOPE_OP_TYPE,
+		}).id;
+	const ids = { oldOpId: own("old"), newOpId: own("new") };
+	const [first, second] = db
+		.prepare("SELECT clock_rev FROM replication_ops WHERE op_id IN (?, ?)")
+		.pluck()
+		.all(ids.oldOpId, ids.newOpId) as number[];
+	if (first === undefined) return { ...ids, revision: null };
+	if (first !== second) throw new Error("reassign_replay_conflict");
+	return { ...ids, revision: Number(first) };
+}
+
 /** Files a reassigned copy in its new Space. Returns the ID of the placement that ends, if any. */
 function moveReassignedCopy(
 	db: Database,
 	{ memoryId, deviceId, claimLocalOrigin: claims }: RecordScopeReassignmentInput,
-	changes: { scope_id: string; rev: number; updated_at: string; metadata_json: string },
+	{
+		scope_id,
+		rev,
+		updated_at,
+		metadata_json,
+	}: { scope_id: string; rev: number; updated_at: string; metadata_json: string },
 ): string | null {
 	return withNewPlacement(db, { memoryId, deviceId }, () => {
 		if (claims) claimLocalOrigin(db, memoryId, deviceId);
 		drizzle(db, { schema })
 			.update(schema.memoryItems)
-			.set(changes)
+			.set({ scope_id, rev, updated_at, metadata_json })
 			.where(eq(schema.memoryItems.id, memoryId))
 			.run();
 	});
@@ -1437,20 +1480,14 @@ export function recordScopeReassignment(
 		.get();
 	if (!existing) throw new Error("reassign_memory_not_found");
 	const memoryId = reassignmentEntityId(existing);
-	const oldOpId = deterministicReassignOpId(operationId, memoryId, oldScopeId, newScopeId, "old");
-	const newOpId = deterministicReassignOpId(operationId, memoryId, oldScopeId, newScopeId, "new");
-	const existingOps = db
-		.prepare("SELECT op_id, clock_rev FROM replication_ops WHERE op_id IN (?, ?)")
-		.all(oldOpId, newOpId) as Array<{ op_id: string; clock_rev: number }>;
-	if (existingOps.length > 0) {
-		if (
-			existingOps.length !== 2 ||
-			existingOps.some((op) => op.clock_rev !== existingOps[0]?.clock_rev)
-		) {
-			throw new Error("reassign_replay_conflict");
-		}
-		return { revision: Number(existingOps[0]?.clock_rev ?? 0), oldOpId, newOpId };
-	}
+	const { revision: loggedRevision, ...ids } = loggedReassignment(db, deviceId, [
+		operationId,
+		memoryId,
+		oldScopeId,
+		newScopeId,
+	]);
+	if (loggedRevision !== null) return { revision: loggedRevision, ...ids };
+	const { oldOpId, newOpId } = ids;
 	if ((cleanText(existing.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) !== oldScopeId) {
 		throw new Error("reassign_old_scope_mismatch");
 	}
@@ -1563,26 +1600,24 @@ export function reissueOwnOpInScope(
 		| undefined;
 	if (!op || !localDeviceId) return null;
 	if (op.device_id !== localDeviceId || op.clock_device_id !== localDeviceId) return null;
-	const reissuedId = `rescoped:${op.op_id}`;
 	return withOwnOpWriteLock(db, () => {
-		const inserted = db
-			.prepare(`INSERT OR IGNORE INTO replication_ops(op_id, entity_type, entity_id, op_type,
+		const { id: reissuedId, logged } = loggedOpId(db, { ...op, op_id: `rescoped:${op.op_id}` });
+		if (logged) return null;
+		db.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
 				payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-			.run(
-				reissuedId,
-				op.entity_type,
-				op.entity_id,
-				op.op_type,
-				op.payload_json,
-				op.clock_rev,
-				op.clock_updated_at,
-				op.clock_device_id,
-				op.device_id,
-				nextOwnOpStamp(db, localDeviceId, now),
-				op.scope_id,
-			);
-		if (inserted.changes === 0) return null;
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+			reissuedId,
+			op.entity_type,
+			op.entity_id,
+			op.op_type,
+			op.payload_json,
+			op.clock_rev,
+			op.clock_updated_at,
+			op.clock_device_id,
+			op.device_id,
+			nextOwnOpStamp(db, localDeviceId, now),
+			op.scope_id,
+		);
 		if (tableExists(db, "replication_op_copies"))
 			db.prepare(`INSERT OR IGNORE INTO replication_op_copies(op_id, copy_id)
 				SELECT ?, copy_id FROM replication_op_copies WHERE op_id = ?`).run(reissuedId, op.op_id);
@@ -1676,9 +1711,9 @@ export function loadReplicationOpsSince(
 		const parsed = parseCursor(cursor);
 		if (parsed) {
 			const [createdAt, opId] = parsed;
-			conditions.push(
-				or(gt(t.created_at, createdAt), and(eq(t.created_at, createdAt), gt(t.op_id, opId))),
-			);
+			// A row comparison lets the index start at the position. Written as two conditions,
+			// SQLite reads the log from its start to get there.
+			conditions.push(sql`(${t.created_at}, ${t.op_id}) > (${createdAt}, ${opId})`);
 		}
 	}
 
@@ -1892,6 +1927,29 @@ function snapshotDeletionPayload(
 	};
 }
 
+/**
+ * Whether a snapshot leaves this copy out for the peer. A row left out for its Project's record is
+ * reported to the caller.
+ */
+function isSnapshotCopyRefused(
+	db: Database,
+	copy: StoredMemoryCopy,
+	{ peerDeviceId, onProjectPassed }: LoadMemorySnapshotPageForPeerOptions,
+	{
+		duplicated,
+		projectSpaces,
+	}: { duplicated: ReadonlySet<string>; projectSpaces: ProjectSpaceRules | null },
+): boolean {
+	const refusal = storedCopyRefusal(db, copy, peerDeviceId ?? null, duplicated, projectSpaces);
+	if (!refusal) return false;
+	// One that only waits for its first record is passed here too: no later page brings it.
+	if (refusal.projectMoveHeld || refusal.passedProject !== undefined) {
+		const project = projectOutsideSpace(db, projectSpaces, copy);
+		if (project !== null) onProjectPassed?.(project);
+	}
+	return true;
+}
+
 /** The snapshot item for one memory row, or null when the peer may not receive it. */
 function snapshotItemForPeer(
 	db: Database,
@@ -1915,8 +1973,7 @@ function snapshotItemForPeer(
 		scopeId: cleanText(row.memory.scope_id),
 		deleted,
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectSpaces))
-		return null;
+	if (isSnapshotCopyRefused(db, copy, options, { duplicated, projectSpaces })) return null;
 	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
 	const clock = [
 		Number(row.memory.rev ?? 0),
@@ -2162,7 +2219,9 @@ function readMemorySnapshotPage(
 	const rowsAfter = scopedSnapshotRowsReader(db, effectiveScopeId);
 	// Scan at least a page's worth of rows to limit keyset round trips.
 	const scanBatchSize = Math.max(limit, Math.min(limit * 3, 10000));
-	for (;;) {
+	for (let scanned = 0; ; scanned += scanBatchSize) {
+		if (isScanSpent(scanned, page, options))
+			return finishScopedSnapshotPage(boundary, page, rowsAfter(page.after, 1).length > 0);
 		const rows = rowsAfter(page.after, scanBatchSize);
 		const filled = fillScopedSnapshotBatch(db, rows, options, page);
 		if (filled === "more") return finishScopedSnapshotPage(boundary, page, true);
@@ -2170,6 +2229,15 @@ function readMemorySnapshotPage(
 			return finishScopedSnapshotPage(boundary, page, rowsAfter(page.after, 1).length > 0);
 		if (rows.length < scanBatchSize) return finishScopedSnapshotPage(boundary, page, false);
 	}
+}
+
+/** Without a token to go on from, the page isn't ended: it would read as the last one. */
+function isScanSpent(
+	scanned: number,
+	page: ScopedSnapshotFill,
+	{ maxScanRows }: LoadMemorySnapshotPageForPeerOptions,
+): boolean {
+	return maxScanRows !== undefined && scanned >= maxScanRows && page.token !== null;
 }
 
 /** Reads a scope's snapshot rows in (import_key, id) order. Exported for its query-plan test. */
@@ -2255,7 +2323,7 @@ function scopedSnapshotCandidate(
 	page: ScopedSnapshotFill,
 	withheld: ScopedSnapshotWithheld,
 ) {
-	if (withheld.movedOut.has(row.memory.id)) return null;
+	if (withheld.movedOut.has(row.memory.id) || !isFromWantedAuthor(row, options)) return null;
 	const raw = snapshotItemForPeer(
 		db,
 		row,
@@ -2266,6 +2334,14 @@ function scopedSnapshotCandidate(
 	);
 	if (!raw) return null;
 	return page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined };
+}
+
+function isFromWantedAuthor(
+	row: SnapshotRow,
+	{ authors, localDeviceId }: LoadMemorySnapshotPageForPeerOptions,
+): boolean {
+	if (!authors) return true;
+	return (row.memory.origin_device_id === localDeviceId) === (authors === "local");
 }
 
 function fillScopedSnapshotBatch(
@@ -2326,19 +2402,29 @@ function canReadSnapshotBoundary(
 	effectiveScopeId: string,
 	boundary: SyncResetBoundary,
 ): boolean {
-	if (options.scopeId !== undefined) {
-		const scope = db
-			.prepare<[string], { authority_type: string | null }>(
-				"SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1",
-			)
-			.get(effectiveScopeId);
-		if (scope?.authority_type === "local") return false;
-	}
+	if (options.scopeId !== undefined && isLocalScope(db, effectiveScopeId)) return false;
 	assertSnapshotPageBoundary(options, boundary);
 	return (
 		options.scopeId === undefined ||
 		!snapshotScopeBlocked(db, effectiveScopeId, cleanText(options.peerDeviceId))
 	);
+}
+
+function isLocalScope(db: Database, scopeId: string): boolean {
+	const scope = db
+		.prepare<[string], { authority_type: string | null }>(
+			"SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1",
+		)
+		.get(scopeId);
+	return scope?.authority_type === "local";
+}
+
+/**
+ * Whether a snapshot of this Space gives the peer nothing at all for now. A caller that would read
+ * an empty page as the end of the snapshot asks this first.
+ */
+export function isSnapshotWithheld(db: Database, scopeId: string, peerDeviceId: string): boolean {
+	return isLocalScope(db, scopeId) || snapshotScopeBlocked(db, scopeId, peerDeviceId);
 }
 
 function assertSnapshotPageBoundary(
@@ -3099,6 +3185,11 @@ export interface FilterReplicationOpsForSyncOptions {
 	applyScopeFilter?: boolean;
 	supportsReassignScope?: boolean;
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
+	/**
+	 * A change that is passed over because the records don't put its Project in the Space. The name is
+	 * for this device only.
+	 */
+	onProjectPassed?: (op: ReplicationOp, project: string) => void;
 	/** Internal opt-in. Passing no selection preserves the ordinary outbound decision. */
 	legacySourceCutoff?: LegacySourceCutoffSelection;
 	/** Serve local-default to sync without a coordinator, under its rules, and nothing else. */
@@ -3291,7 +3382,11 @@ function sentAsDeletion(row: Pick<MemoryItemRow, "active" | "deleted_at">): bool
 	return Boolean(row.deleted_at) || row.active === 0;
 }
 
-type OutboundRefusal = { projectMoveHeld?: boolean } & Pick<FilterReplicationSkipped, "reason"> &
+/** `passedProject` never goes to a peer. */
+type OutboundRefusal = { projectMoveHeld?: boolean; passedProject?: string } & Pick<
+	FilterReplicationSkipped,
+	"reason"
+> &
 	Partial<Omit<FilterReplicationSkipped, "reason" | "skipped_count">>;
 
 /**
@@ -3355,21 +3450,26 @@ function projectSpaceCopyRefusal(
 	if (copy.payload.deleted_at || Number(copy.payload.active ?? 1) === 0) return null;
 	const refusal = copySendRefusal(db, projectSpaces, copy);
 	if (!refusal) return null;
+	const projectMoveHeld =
+		refusal === "unconfirmed" || copyAwaitsFirstRecord(db, projectSpaces, copy);
+	const passed = projectMoveHeld ? null : projectOutsideSpace(db, projectSpaces, copy);
 	return {
 		reason: "scope_filter",
 		scope_id: copy.scopeId,
-		projectMoveHeld: refusal === "unconfirmed" || copyAwaitsFirstRecord(db, projectSpaces, copy),
+		projectMoveHeld,
+		...(passed === null ? {} : { passedProject: passed }),
 	};
 }
 
 function recordOutboundRefusal(
 	skipped: Parameters<typeof addSkipped>[0],
 	op: ReplicationOp,
-	{ projectMoveHeld, ...refusal }: OutboundRefusal,
+	{ projectMoveHeld, passedProject, ...refusal }: OutboundRefusal,
 	cursor: string | null,
 	options: FilterReplicationOpsForSyncOptions,
 ): void {
 	if (projectMoveHeld) options.onProjectMoveHeld?.(op, cursor);
+	if (passedProject !== undefined) options.onProjectPassed?.(op, passedProject);
 	addSkipped(skipped, op, refusal);
 }
 
@@ -3430,7 +3530,7 @@ function privateCopyRefused(
 }
 
 /** Whether the op carries a memory's content, as against a tombstone, cleanup or move retraction. */
-function opCarriesMemoryContent(
+export function opCarriesMemoryContent(
 	op: ReplicationOp,
 	payload: Record<string, unknown> | null,
 ): boolean {
@@ -4007,6 +4107,12 @@ export function prepareReply(
 			}
 		},
 	};
+}
+
+/** Tells whether anything a sending decision reads may have changed since this call. */
+export function watchSending(db: Database, peerDeviceId: string): () => boolean {
+	const before = sendingState(db, peerDeviceId);
+	return () => sendingState(db, peerDeviceId) !== before;
 }
 
 /** Differs once anything a sending decision reads may have changed, in this process or another. */
@@ -5020,8 +5126,11 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	 * Without it, the first copy with the memory's key is taken.
 	 */
 	cleanupCopyId?: number;
-	/** Called for a change that is skipped because its copy or its author is unclear. */
-	onUnapplied?: (reason: UnappliedReason) => void;
+	/**
+	 * Called for a change that is skipped because its copy or its author is unclear, or because a
+	 * copy is in a Space that the sender can't write.
+	 */
+	onUnapplied?: (reason: UnappliedReason, op: ReplicationOp) => void;
 	/** Keep incoming requests from resolving failures owned by local cursor retries. */
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: {
@@ -5764,15 +5873,15 @@ export function insertBackfillReplicationOp(
 	const rev = Number(row.rev ?? 0);
 	const deletedAt = String(row.deleted_at ?? "").trim();
 	const opType = deletedAt || Number(row.active ?? 1) === 0 ? "delete" : "upsert";
-	const opId = `backfill:memory_item:${importKey}:${rev}:${opType}`;
-
-	const exists = d
-		.select({ one: sql<number>`1` })
-		.from(schema.replicationOps)
-		.where(eq(schema.replicationOps.op_id, opId))
-		.limit(1)
-		.get();
-	if (exists || !originDeviceId) return false;
+	if (!originDeviceId) return false;
+	const { id: opId, logged } = loggedOpId(db, {
+		op_id: `backfill:memory_item:${importKey}:${rev}:${opType}`,
+		device_id: originDeviceId,
+		entity_id: importKey,
+		op_type: opType,
+		clock_rev: rev,
+	});
+	if (logged) return false;
 	const scopeId = ensureBackfilledOpScopeId(db, rowId);
 	const payload = buildPayloadFromMemoryRow({ ...row, scope_id: scopeId });
 
@@ -5935,7 +6044,7 @@ function buildPayloadFromMemoryRow(row: MemoryItemRow): MemoryPayload {
  *
  * Runs all ops in a single transaction. For each op:
  * - Skips if device_id matches localDeviceId (don't re-apply own ops)
- * - Skips if op_id already exists (idempotent)
+ * - Skips if the same device's op with this op_id is recorded (idempotent)
  * - For upsert: finds existing memory by import_key; if existing has a newer
  *   clock, counts as conflict and skips; otherwise INSERT or UPDATE
  * - For delete: soft-deletes (active=0, deleted_at) by import_key
@@ -6521,8 +6630,19 @@ function inboundSender(options: ApplyReplicationOpsOptions): string | null {
 	return cleanText(options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId);
 }
 
-const opWasRecorded = (db: Database, op: ReplicationOp): boolean =>
-	db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id) !== undefined;
+const opWasRecorded = (db: Database, op: ReplicationOp): boolean => loggedOpId(db, op).logged;
+
+function reasonToLeaveOut(
+	db: Database,
+	op: ReplicationOp,
+	localDeviceId: string,
+	options: CheckedApplyOptions,
+	{ move, editedCopyId }: Pick<InboundTarget, "move" | "editedCopyId">,
+): UnappliedReason | null {
+	if (opCreatesContent(op) && !readVersionClock(op)) return "unreadable";
+	const unclear = !move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId);
+	return unclear ? unclearCopyReason(db, op, options, "two_copies") : null;
+}
 
 function skipOwnRetiredOrAppliedOp(
 	db: Database,
@@ -6535,13 +6655,16 @@ function skipOwnRetiredOrAppliedOp(
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) {
-		if (move.unclear) noteUnapplied(db, op, options, "unclear_move");
+		if (move.withoutText) noteUnapplied(db, op, options, "without_text");
+		else if (move.unclear)
+			noteUnapplied(db, op, options, unclearCopyReason(db, op, options, move.unclear));
 		else endSkippedEntry(db, op, options);
 		return true;
 	}
-	// Not recorded either: which copy the op would change is unclear until repaired.
-	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId)) {
-		noteUnapplied(db, op, options, "two_copies");
+	// Not recorded either: a version that nothing orders, or whose copy is unclear until repaired.
+	const reason = reasonToLeaveOut(db, op, localDeviceId, options, { move, editedCopyId });
+	if (reason) {
+		noteUnapplied(db, op, options, reason);
 		return true;
 	}
 	// The move planner already compared author evidence across the authorized
@@ -6552,6 +6675,34 @@ function skipOwnRetiredOrAppliedOp(
 	if (!applied && op.op_type === "delete")
 		recordAuthorizedTombstone(db, op, { options, move, editedCopyId, localDeviceId });
 	return applied;
+}
+
+/** Why a change without a clear copy is listed. It says whether picking a copy would settle it. */
+function unclearCopyReason(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	reason: "two_copies" | "several_copies" | "unclear_move",
+): UnappliedReason {
+	const devices = [inboundSender(options), op.device_id, op.clock_device_id];
+	return reasonForUnclearCopy(db, reason, op, devices);
+}
+
+/**
+ * A change's content. When it can't be read, the change can never be applied. Then it is listed, and
+ * recorded as well, so that it is read only once and the position moves on past it.
+ */
+function readablePayload(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	errors: string[],
+): MemoryPayload | null {
+	const payload = parseMemoryPayload(op, errors);
+	if (payload) return payload;
+	noteUnapplied(db, op, options, "unreadable");
+	insertReplicationOpRow(drizzle(db, { schema }), op);
+	return null;
 }
 
 function noteUnapplied(
@@ -6568,7 +6719,7 @@ function noteUnapplied(
 		path: options.activitySource === "inbound" ? ("push" as const) : ("pull" as const),
 	};
 	noteUnappliedOp(db, source, op, reason);
-	options.onUnapplied?.(reason);
+	options.onUnapplied?.(reason, op);
 }
 
 function projectMoveOpPlan(
@@ -6628,6 +6779,7 @@ function contentMoveArrival(
 		kind: reassignment ? "reassignment" : "upsert",
 		reassignmentSource: reassignment?.old_scope_id,
 		reassignmentBoundary: reassignment?.new_scope_id,
+		lacksText: lacksText(payload),
 	};
 }
 
@@ -7130,8 +7282,10 @@ function recordAppliedOp(
 ): void {
 	insertReplicationOpRow(drizzle(db, { schema }), op);
 	const scopeId = inboundWriteScope(move, op);
-	if (op.op_type === "delete") endSkippedEntry(db, op, options);
-	else endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
+	if (op.op_type === "delete") {
+		endSkippedEntry(db, op, options);
+		endDeleted(db, { peerDeviceId: inboundSender(options), scopeId: cleanText(op.scope_id) }, op);
+	} else endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
 }
 
 /** Ends the entries of a change that the author check let through and that is here already. */
@@ -7394,8 +7548,10 @@ export function applyReplicationOps(
 	// Authorization answers hold for one apply. A caller can pass the same options again later.
 	if (validation) unwritableScopeAnswers.delete(validation);
 	try {
-		return recordingUnapplied(db, () =>
-			applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+		return rememberingSchemaLookups(db, () =>
+			recordingUnapplied(db, () =>
+				applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+			),
 		);
 	} finally {
 		if (validation) unwritableScopeAnswers.delete(validation);
@@ -7860,6 +8016,8 @@ function* legacyInboundWriteOps(
 			continue;
 		}
 		recordInboundScopeRejections(db, [refusal]);
+		// Reported for a caller that keeps a list of what it passed. It isn't listed here.
+		options.onUnapplied?.("copy_in_unshared_space", op);
 		batch.skipped++;
 	}
 }
@@ -7912,9 +8070,27 @@ function inboundApplyMovePlan(
 }
 
 /** The payload of a memory about to be stored as a new row. An edit of a known copy never adds one. */
-function newCopyPayload(op: ReplicationOp, { editedCopyId }: InboundTarget, errors: string[]) {
-	if (editedCopyId !== null) throw new Error("edited_copy_missing");
-	return parseMemoryPayload(op, errors);
+function newCopyPayload(
+	db: Database,
+	op: ReplicationOp,
+	{ target, options }: { target: InboundTarget; options: ApplyReplicationOpsOptions },
+	errors: string[],
+): MemoryPayload | null {
+	if (target.editedCopyId !== null) throw new Error("edited_copy_missing");
+	return readablePayload(db, op, options, errors);
+}
+
+/** What a newer version writes to a stored copy, or null when it is left out and listed. */
+function updatePayload(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	errors: string[],
+): MemoryPayload | null {
+	const payload = readablePayload(db, op, options, errors);
+	if (!payload || !lacksText(parsePayload(op.payload_json))) return payload;
+	noteUnapplied(db, op, options, "without_text");
+	return null;
 }
 
 function requireInboundWriteScope(
@@ -8082,13 +8258,8 @@ function applyReplicationOpsInternal(
 						}
 
 						// Update existing row from payload — skip if malformed
-						const payload = parseMemoryPayload(op, result.errors);
+						const payload = updatePayload(db, op, options, result.errors);
 						if (!payload) {
-							// A malformed payload can never be applied. Record the op so
-							// it is acknowledged exactly once (not re-parsed and re-errored
-							// every pass) and the inbound cursor can eventually advance
-							// past it instead of stalling forever.
-							insertReplicationOpRow(d, op);
 							result.skipped++;
 							continue;
 						}
@@ -8170,11 +8341,8 @@ function applyReplicationOpsInternal(
 						else if (shouldQueueVectorUpsert) queueVectorUpsert(Number(memRow.id));
 					} else {
 						// Insert new memory item — skip if malformed
-						const payload = newCopyPayload(op, target, result.errors);
+						const payload = newCopyPayload(db, op, { target, options }, result.errors);
 						if (!payload) {
-							// See the update branch: record malformed ops so they are
-							// acknowledged once and never block inbound cursor progress.
-							insertReplicationOpRow(d, op);
 							result.skipped++;
 							continue;
 						}
@@ -8432,12 +8600,11 @@ function localOnlyRowRejections(
 	localDeviceId: string,
 	sender: string,
 ): InboundScopeRejection[] {
-	const applied = db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?");
 	const rejections: InboundScopeRejection[] = [];
 	for (const op of ops) {
 		if (!MEMORY_WRITE_OP_TYPES.has(op.op_type) || op.op_type === ACCESS_CLEANUP_OP_TYPE) continue;
 		// The apply skips these without a write.
-		if (op.device_id === localDeviceId || applied.get(op.op_id)) continue;
+		if (op.device_id === localDeviceId || opWasRecorded(db, op)) continue;
 		if (retirementBlocksMemoryOp(db, op) || opInWithdrawnScope(db, op)) continue;
 		const move = projectMoveOpPlan(db, op, sender);
 		if (move?.copyId == null) continue;
@@ -8639,11 +8806,13 @@ export function applyPeerReplicationOps(
 	});
 }
 
-/** Insert a replication op row into the replication_ops table (ignore on conflict). */
+/** Logs a received op, unless it is logged already. */
 function insertReplicationOpRow(d: ReturnType<typeof drizzle>, op: ReplicationOp): void {
+	const { id, logged } = loggedOpId(d.$client, op);
+	if (logged) return;
 	d.insert(schema.replicationOps)
 		.values({
-			op_id: op.op_id,
+			op_id: id,
 			entity_type: op.entity_type,
 			entity_id: op.entity_id,
 			op_type: op.op_type,

@@ -12,7 +12,13 @@
 import type { Database } from "better-sqlite3";
 import { addAccessStateColumns } from "./access-state-schema.js";
 import { assertNoPreparedServingGroups } from "./device-storage-format.js";
-import { addExchangeSchema, addExchangeWaitingSchema } from "./exchange-schema.js";
+import {
+	addExchangeFailureSchema,
+	addExchangePassedSchema,
+	addExchangeSchema,
+	addExchangeStartsSchema,
+	addExchangeWaitingSchema,
+} from "./exchange-schema.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
@@ -1352,6 +1358,24 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "exchange_waiting",
 		// Earlier releases ignore the tables.
 		up: (db) => addExchangeWaitingSchema(db),
+	},
+	{
+		id: 53,
+		name: "passed_projects",
+		// Earlier releases ignore the table.
+		up: (db) => addExchangePassedSchema(db),
+	},
+	{
+		id: 54,
+		name: "exchange_failures",
+		// Earlier releases ignore the table and the column.
+		up: (db) => addExchangeFailureSchema(db),
+	},
+	{
+		id: 55,
+		name: "exchange_starts",
+		// Earlier releases ignore the table.
+		up: (db) => addExchangeStartsSchema(db),
 	},
 ];
 

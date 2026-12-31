@@ -16,6 +16,7 @@ import {
 	hasExchangeWaiting,
 	noteExchangeWaiting,
 } from "./exchange-waiting.js";
+import { loggedOpId } from "./logged-op-id.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { copyWithPlacementId, storedPlacementId } from "./memory-placement.js";
 import { pinnedKeyBinding } from "./scope-membership-cache-read.js";
@@ -57,6 +58,11 @@ export interface NoticeRequest {
 	filterHash: string;
 	limit?: number;
 	scanLimit?: number;
+	/**
+	 * The notices of a page that was built for this request and isn't written yet. The position stays
+	 * in front of one that may no longer go, so that the reader can still get it later.
+	 */
+	unsent?: readonly ReplicationOp[];
 }
 
 export type NoticePage =
@@ -96,17 +102,42 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 					heldAfter ??= cursorBefore ?? after;
 				},
 			});
+			const ops = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
+			const dropped = placeBeforeDropped(scanned.ops, after, request.unsent ?? [], ops);
+			const held = earlierPlace(heldAfter, dropped);
 			const binding = { ...pair, purpose: "position", stream: "notices" } as const;
 			return {
 				answer: "page",
-				ops: allowed.filter((op) => !holdBack(db, op, reader.deviceId)),
-				position: sealPosition(db, binding, { place: heldAfter ?? scanned.place, filterHash }),
+				ops,
+				position: sealPosition(db, binding, { place: held ?? scanned.place, filterHash }),
 				// Nothing further is reached until the hold ends, so the reader isn't to ask again at once.
-				more: heldAfter === null && scanned.more,
+				more: held === null && scanned.more,
 			};
 		})
 		.immediate();
 }
+
+/** The place in front of the first notice of `unsent` that isn't among those that may go now. */
+function placeBeforeDropped(
+	scanned: readonly ReplicationOp[],
+	after: string,
+	unsent: readonly ReplicationOp[],
+	goes: readonly ReplicationOp[],
+): string | null {
+	const stillGoes = new Set(goes.map((op) => op.op_id));
+	// A move out of Local only goes out as a cleanup under another ID. Its time and memory stay, so
+	// those find its log entry. Two entries that share them put the position in front of the first.
+	const entry = (op: ReplicationOp) => `${op.created_at}|${op.entity_id}`;
+	const dropped = new Set(unsent.filter((op) => !stillGoes.has(op.op_id)).map(entry));
+	const first = scanned.findIndex((op) => dropped.has(entry(op)));
+	if (first < 0) return null;
+	const before = scanned[first - 1];
+	return before ? cursorOf(before) : after;
+}
+
+/** The earlier of two places in the log, of which either may be missing. */
+const earlierPlace = (a: string | null, b: string | null): string | null =>
+	a === null || (b !== null && b < a) ? b : a;
 
 const capped = (asked: number | undefined, most: number) =>
 	asked !== undefined && Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, most) : most;
@@ -195,7 +226,7 @@ function scanLocalOnlyLog(
  * Whether a change only removes, and a cleanup names the Space it removes from. A reader takes
  * nothing else from this list.
  */
-function isRemovalNotice(op: ReplicationOp): boolean {
+export function isRemovalNotice(op: ReplicationOp): boolean {
 	if (op.entity_type !== "memory_item") return false;
 	try {
 		if (op.op_type === ACCESS_CLEANUP_OP_TYPE)
@@ -307,7 +338,7 @@ function applyNotice(
 		opType: op.op_type,
 	} as const;
 	// An applied notice stays applied, whatever copies exist now.
-	if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return "next";
+	if (loggedOpId(db, op).logged) return "next";
 	// Nothing later for a memory is applied before the change of it that waits.
 	if (hasExchangeWaiting(db, waiting)) return "next";
 	const wait = (reason: string) => {
