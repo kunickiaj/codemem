@@ -1,6 +1,7 @@
 import { deleteCoordinatorFreeSnapshotState } from "./coordinator-free-snapshot-state.js";
 import type { Database } from "./db.js";
 import { wakeRecipientPoliciesForIdentities } from "./device-identity-binding.js";
+import { asExchangeWrite } from "./exchange-log.js";
 import { deleteExchangePositions } from "./exchange-positions.js";
 import { retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { canonicalKeyId, recordRetiredDeviceAliases } from "./retired-device-aliases.js";
@@ -124,9 +125,12 @@ function deleteSyncProgress(db: Database, deviceId: string) {
 		replicationCursors: db
 			.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?")
 			.run(deviceId).changes,
-		replicationCursorsV2: db
-			.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?")
-			.run(deviceId).changes,
+		replicationCursorsV2: asExchangeWrite(
+			db,
+			() =>
+				db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?").run(deviceId)
+					.changes,
+		),
 		syncChannelProgress: deletePeerSyncChannelProgress(db, deviceId),
 		snapshotResume: clearPeerSnapshotResume(db, deviceId),
 	};

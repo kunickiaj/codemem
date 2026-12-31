@@ -762,7 +762,7 @@ export function getSyncResetState(db: Database, scopeId?: string | null): SyncRe
 	// Seed only when the row is missing: an INSERT takes the write lock even when it
 	// inserts nothing, and status reads call this on every request.
 	if (!existing && effectiveScopeId === DEFAULT_SYNC_SCOPE_ID) {
-		seedDefaultSyncResetStateFromLegacy(db);
+		asExchangeWrite(db, () => seedDefaultSyncResetStateFromLegacy(db));
 		existing = readExisting();
 	}
 	if (existing) {
@@ -778,7 +778,7 @@ export function getSyncResetState(db: Database, scopeId?: string | null): SyncRe
 		retained_floor_cursor: null,
 		updated_at: now,
 	};
-	d.insert(schema.syncResetStateV2).values(created).run();
+	asExchangeWrite(db, () => d.insert(schema.syncResetStateV2).values(created).run());
 	const boundary = resetBoundaryFromRow(created, effectiveScopeId, includeScopeId);
 	if (effectiveScopeId === DEFAULT_SYNC_SCOPE_ID) {
 		mirrorDefaultSyncResetStateToLegacy(db, boundary, now);
@@ -810,26 +810,29 @@ export function setSyncResetState(
 	};
 	if (includeScopeId) next.scope_id = effectiveScopeId;
 	const d = drizzle(db);
-	d.insert(schema.syncResetStateV2)
-		.values({
-			scope_id: effectiveScopeId,
-			generation: next.generation,
-			snapshot_id: next.snapshot_id,
-			baseline_cursor: next.baseline_cursor,
-			retained_floor_cursor: next.retained_floor_cursor,
-			updated_at: now,
-		})
-		.onConflictDoUpdate({
-			target: schema.syncResetStateV2.scope_id,
-			set: {
+	asExchangeWrite(db, () =>
+		d
+			.insert(schema.syncResetStateV2)
+			.values({
+				scope_id: effectiveScopeId,
 				generation: next.generation,
 				snapshot_id: next.snapshot_id,
 				baseline_cursor: next.baseline_cursor,
 				retained_floor_cursor: next.retained_floor_cursor,
 				updated_at: now,
-			},
-		})
-		.run();
+			})
+			.onConflictDoUpdate({
+				target: schema.syncResetStateV2.scope_id,
+				set: {
+					generation: next.generation,
+					snapshot_id: next.snapshot_id,
+					baseline_cursor: next.baseline_cursor,
+					retained_floor_cursor: next.retained_floor_cursor,
+					updated_at: now,
+				},
+			})
+			.run(),
+	);
 	if (effectiveScopeId === DEFAULT_SYNC_SCOPE_ID) {
 		mirrorDefaultSyncResetStateToLegacy(db, next, now);
 	}
@@ -937,12 +940,22 @@ function ensureReplicationCursorTables(db: Database): void {
 }
 
 function seedDefaultReplicationCursorFromLegacy(db: Database): void {
-	db.exec(`
-		INSERT OR IGNORE INTO replication_cursors_v2
-			(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
-		SELECT peer_device_id, '${DEFAULT_SYNC_SCOPE_ID}', last_applied_cursor, last_acked_cursor, updated_at
-		FROM replication_cursors
-	`);
+	// Every read of the position comes here, so it writes only when a row is missing.
+	const missing = db
+		.prepare(`SELECT EXISTS (SELECT 1 FROM replication_cursors AS legacy WHERE NOT EXISTS
+			(SELECT 1 FROM replication_cursors_v2 AS v2
+				WHERE v2.peer_device_id = legacy.peer_device_id AND v2.scope_id = ?))`)
+		.pluck()
+		.get(DEFAULT_SYNC_SCOPE_ID);
+	if (!missing) return;
+	asExchangeWrite(db, () =>
+		db.exec(`
+			INSERT OR IGNORE INTO replication_cursors_v2
+				(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
+			SELECT peer_device_id, '${DEFAULT_SYNC_SCOPE_ID}', last_applied_cursor, last_acked_cursor, updated_at
+			FROM replication_cursors
+		`),
+	);
 }
 
 /*
@@ -1043,22 +1056,26 @@ export function setReplicationCursor(
 	const answers = sameDeviceAnswers(options.deviceAnswers);
 	// One statement: no gap between the checks and the write, and no race
 	// between concurrent sync workers. COALESCE keeps the cursor a caller left unset.
-	db.prepare(
-		`INSERT INTO replication_cursors_v2
-			(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
-		 SELECT ?, ?, ?, ?, ? WHERE ${pairing.sql} AND ${answers.sql}
-		 ON CONFLICT(peer_device_id, scope_id) DO UPDATE SET
-			last_applied_cursor = COALESCE(excluded.last_applied_cursor, last_applied_cursor),
-			last_acked_cursor = COALESCE(excluded.last_acked_cursor, last_acked_cursor),
-			updated_at = excluded.updated_at`,
-	).run(
-		peerDeviceId,
-		effectiveScopeId,
-		options.lastApplied ?? null,
-		options.lastAcked ?? null,
-		now,
-		...pairing.params,
-		...answers.params,
+	asExchangeWrite(db, () =>
+		db
+			.prepare(
+				`INSERT INTO replication_cursors_v2
+					(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
+				 SELECT ?, ?, ?, ?, ? WHERE ${pairing.sql} AND ${answers.sql}
+				 ON CONFLICT(peer_device_id, scope_id) DO UPDATE SET
+					last_applied_cursor = COALESCE(excluded.last_applied_cursor, last_applied_cursor),
+					last_acked_cursor = COALESCE(excluded.last_acked_cursor, last_acked_cursor),
+					updated_at = excluded.updated_at`,
+			)
+			.run(
+				peerDeviceId,
+				effectiveScopeId,
+				options.lastApplied ?? null,
+				options.lastAcked ?? null,
+				now,
+				...pairing.params,
+				...answers.params,
+			),
 	);
 	if (effectiveScopeId === DEFAULT_SYNC_SCOPE_ID) {
 		mirrorDefaultReplicationCursorToLegacy(db, peerDeviceId, options, now);
@@ -1077,33 +1094,28 @@ export function clearReplicationCursorLastApplied(
 	pairingInstanceId?: string | null,
 ): void {
 	ensureReplicationCursorTables(db);
-	const now = new Date().toISOString();
 	const effectiveScopeId = normalizeSyncStateScopeId(scopeId);
-	// A partly merged snapshot resumes only while its sync position stands.
-	clearSnapshotResume(db, peerDeviceId, effectiveScopeId);
-	if (pairingInstanceId) {
-		const pairing = pairingStillExists(peerDeviceId, pairingInstanceId);
+	// The default stream also carries the removal notices, which the exchange reads apart.
+	const stream =
+		effectiveScopeId === DEFAULT_SYNC_SCOPE_ID ? "notices" : spaceStream(effectiveScopeId);
+	// A reset that arrives after a new pairing leaves the new pairing's positions.
+	const pairing = pairingInstanceId
+		? pairingStillExists(peerDeviceId, pairingInstanceId)
+		: { sql: "1", params: [] };
+	asExchangeWrite(db, () => {
+		// A partly merged snapshot resumes only while its sync position stands.
+		clearSnapshotResume(db, peerDeviceId, effectiveScopeId);
 		db.prepare(
 			`UPDATE replication_cursors_v2
 			 SET last_applied_cursor = NULL, last_acked_cursor = NULL, updated_at = ?
 			 WHERE peer_device_id = ? AND scope_id = ? AND ${pairing.sql}`,
-		).run(now, peerDeviceId, effectiveScopeId, ...pairing.params);
-		return;
-	}
-	drizzle(db)
-		.update(schema.replicationCursorsV2)
-		.set({
-			last_applied_cursor: null,
-			last_acked_cursor: null,
-			updated_at: now,
-		})
-		.where(
-			and(
-				eq(schema.replicationCursorsV2.peer_device_id, peerDeviceId),
-				eq(schema.replicationCursorsV2.scope_id, effectiveScopeId),
-			),
-		)
-		.run();
+		).run(new Date().toISOString(), peerDeviceId, effectiveScopeId, ...pairing.params);
+		const applies = db
+			.prepare(`SELECT ${pairing.sql}`)
+			.pluck()
+			.get(...pairing.params);
+		if (applies) forgetExchangePositions(db, { peerDeviceId, stream });
+	});
 }
 
 // Payload extraction

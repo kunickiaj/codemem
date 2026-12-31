@@ -37,15 +37,17 @@ export async function answerExchange(
 ): Promise<SyncChannelResponse> {
 	const { peerDeviceId: deviceId, peerPin: publicKey } = request;
 	if (!deviceId) return channelReply({ status: 401, body: { error: "unauthorized" } });
+	let release: (() => void) | undefined;
 	try {
 		const peer = { deviceId, publicKey, direct };
 		const answer = await exchange(peer, kind, new Uint8Array(request.bodyBytes));
+		release = answer.release;
 		// What was stored isn't reported again, so its search work is noted before the reply goes.
 		if (changedMemories(answer)) {
 			const failed = await updateExchangeSearch(store().db, answer);
 			if (failed) console.warn("[sync] search update after an exchange request failed");
 		}
-		const { recheck, release } = answer;
+		const { recheck } = answer;
 		return {
 			...channelReply(answer),
 			release,
@@ -57,6 +59,8 @@ export async function answerExchange(
 				}),
 		};
 	} catch (error) {
+		// No reply carries the release now, so the device couldn't ask again.
+		release?.();
 		// The message can hold stored content, so only the kind of error is logged.
 		const name = error instanceof Error ? error.name : "unknown";
 		console.warn(`[sync] exchange request failed: ${name}`);

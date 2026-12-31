@@ -6,6 +6,7 @@ import { addExchangeTriggers } from "./exchange-schema.js";
 import { clearExchangeWaiting, deleteExchangeWaiting } from "./exchange-waiting.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { RETURNED_PROJECTS_SQL } from "./project-space-returns.js";
+import { tableExists } from "./schema-lookups.js";
 
 /*
  * How far this device has read each peer's log. A position is a sealed value that only the peer can
@@ -215,6 +216,7 @@ export function forgetExchangePositions(
 	of: { peerDeviceId: string; stream?: ExchangeStream } | { stream: ExchangeStream },
 ): void {
 	const { peerDeviceId = null, stream = null } = { peerDeviceId: null, stream: null, ...of };
+	if (!tableExists(db, "exchange_positions")) return;
 	db.transaction(() => {
 		db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
 			WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
@@ -223,6 +225,25 @@ export function forgetExchangePositions(
 		);
 		clearExchangeWaiting(db, { peerDeviceId, stream });
 		clearExchangeFailures(db, { peerDeviceId, stream });
+	})();
+}
+
+/**
+ * For a Space where this device deleted copies that any peer can have delivered. Every peer is read
+ * from the start there, also one that the exchange has never opened, which would otherwise go on at
+ * its earlier position. That position stays as it is, for today's sync.
+ */
+export function readSpaceFromStart(db: Database, scopeId: string): void {
+	if (!tableExists(db, "exchange_positions")) return;
+	db.transaction(() => {
+		const stream = spaceStream(scopeId);
+		forgetExchangePositions(db, { stream });
+		// Opening forgets a row without a pairing again, and with it the earlier position.
+		db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+				writer_log_id, accept_filter_hash, continues_older)
+			SELECT peer_device_id, ?, '', '', '', 0 FROM replication_cursors_v2
+			WHERE scope_id = ? AND last_applied_cursor IS NOT NULL
+			ON CONFLICT DO NOTHING`).run(stream, scopeId);
 	})();
 }
 

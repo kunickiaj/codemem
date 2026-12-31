@@ -19,6 +19,8 @@ import { allSetAsideAt, setAsideCopyIds, setCopyAside } from "./copies-set-aside
 import type { Database } from "./db.js";
 import { fromJson, toJson } from "./db.js";
 import type { DeviceAnswers } from "./device-answers.js";
+import { asExchangeWrite } from "./exchange-log.js";
+import { readSpaceFromStart } from "./exchange-positions.js";
 import {
 	type LegacySourceAdmission,
 	requireLegacySourceAdmission,
@@ -2003,16 +2005,18 @@ function describeMoveSnapshot(
 }
 
 function clearScopedAckedCursor(db: Database, peerDeviceId: string, scopeId: string): void {
-	drizzle(db)
-		.update(schema.replicationCursorsV2)
-		.set({ last_acked_cursor: null, updated_at: new Date().toISOString() })
-		.where(
-			and(
-				eq(schema.replicationCursorsV2.peer_device_id, peerDeviceId),
-				eq(schema.replicationCursorsV2.scope_id, scopeId),
-			),
-		)
-		.run();
+	asExchangeWrite(db, () =>
+		drizzle(db)
+			.update(schema.replicationCursorsV2)
+			.set({ last_acked_cursor: null, updated_at: new Date().toISOString() })
+			.where(
+				and(
+					eq(schema.replicationCursorsV2.peer_device_id, peerDeviceId),
+					eq(schema.replicationCursorsV2.scope_id, scopeId),
+				),
+			)
+			.run(),
+	);
 }
 
 /** Inserts a replacing snapshot's items. Returns how many need embeddings. */
@@ -2251,6 +2255,8 @@ function deleteSyncedMemoriesInScope(
 		? sql`${schema.memoryItems.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`
 		: candidates;
 	snapshotSessionExportKeysForMemoryIds(db, ids);
+	// Any peer can have delivered one of these copies, so the exchange reads the Space from all again.
+	readSpaceFromStart(db, scopeId);
 	return d.delete(schema.memoryItems).where(deletePredicate).run().changes;
 }
 

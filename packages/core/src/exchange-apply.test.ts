@@ -24,12 +24,8 @@ import { createExchangeServer } from "./exchange-serve.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { nextStartOverStep, saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
-import {
-	countExchangeWaiting,
-	EXCHANGE_WAITING_LIMIT,
-	noteExchangeWaiting,
-	readExchangeWaiting,
-} from "./exchange-waiting.js";
+import { countExchangeWaiting, readExchangeWaiting } from "./exchange-waiting.js";
+import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
@@ -768,17 +764,7 @@ describe("a change that fails", () => {
 	});
 
 	it("stops the page when no more waiting changes can be noted", async () => {
-		reader.transaction(() => {
-			for (let index = 0; index < EXCHANGE_WAITING_LIMIT; index++)
-				noteExchangeWaiting(reader, {
-					peerDeviceId: OWNER,
-					stream: spaceStream(OTHER_SPACE),
-					memoryKey: `key:${index}`,
-					opId: `op-${index}`,
-					opType: "upsert",
-					reason: "apply_failed",
-				});
-		})();
+		fillExchangeWaiting(reader, { peerDeviceId: OWNER, stream: spaceStream(OTHER_SPACE) });
 		writtenMany(12);
 		written("broken");
 		written("behind");

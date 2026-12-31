@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import type { DeviceQuestionKind } from "./device-questions.js";
+import { asExchangeWrite } from "./exchange-log.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 
 /*
@@ -47,10 +48,15 @@ export function countCopyChoice(db: Database): void {
 }
 
 function countAnswer(db: Database, cause: "key_approved" | "device_confirmed"): void {
-	db.prepare(`INSERT INTO authorship_recovery(peer_device_id, pairing_instance_id, scope_id, cause,
-			next_page, requested_at) VALUES ('', '', '', ?, '1', ?)
-		ON CONFLICT DO UPDATE SET cause = excluded.cause, requested_at = excluded.requested_at,
-			next_page = CAST(${ANSWERS_SQL} + 1 AS TEXT)`).run(cause, new Date().toISOString());
+	// What an answer makes this device read again is forgotten by the caller, in the exchange too.
+	asExchangeWrite(db, () =>
+		db
+			.prepare(`INSERT INTO authorship_recovery(peer_device_id, pairing_instance_id, scope_id, cause,
+					next_page, requested_at) VALUES ('', '', '', ?, '1', ?)
+				ON CONFLICT DO UPDATE SET cause = excluded.cause, requested_at = excluded.requested_at,
+					next_page = CAST(${ANSWERS_SQL} + 1 AS TEXT)`)
+			.run(cause, new Date().toISOString()),
+	);
 }
 
 /** SQL for "nobody has answered since", with its parameters. Without answers it's always true. */

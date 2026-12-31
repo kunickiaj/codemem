@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Database } from "./db.js";
 import { addExchangeTriggers, EXCHANGE_TRIGGERS_PRESENT_SQL } from "./exchange-schema.js";
+import { tableExists } from "./schema-lookups.js";
 
 /** What this device's readers know its log by, and the key that seals the positions it gives them. */
 export interface ExchangeLog {
@@ -48,11 +49,14 @@ export function startExchange(db: Database): void {
 }
 
 /**
- * Runs a write of the exchange to a table that earlier releases also use. If the exchange forgets to
- * call this, it starts over once without need. It never misses a write by another codemem: only the
- * process with the write lock sees the flag, and a failed write takes it back.
+ * Runs a write of this codemem to a table that earlier releases also use. Every such write goes
+ * through here, and one that clears a position forgets the exchange's position too. A write that
+ * doesn't makes the exchange start over once without need. It never misses a write by another
+ * codemem: only the process with the write lock sees the flag, and a failed write takes it back.
  */
 export function asExchangeWrite<T>(db: Database, write: () => T): T {
+	// A store from before the exchange's tables has no triggers either.
+	if (!tableExists(db, "exchange_log")) return write();
 	const flag = db.prepare("UPDATE exchange_log SET own_write = ?");
 	return db
 		.transaction(() => {

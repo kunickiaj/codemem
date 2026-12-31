@@ -323,8 +323,9 @@ describe("connect", () => {
 
 		ensureAdditiveSchemaCompatibility(db);
 
-		// One transaction reinstalls the triggers. The one-time cursor cleanup uses the other.
-		expect(transaction).toHaveBeenCalledTimes(2);
+		// One transaction reinstalls the triggers. The one-time cursor cleanup uses the other, and
+		// declares its write in one inside it.
+		expect(transaction).toHaveBeenCalledTimes(3);
 		expect(
 			db
 				.prepare(

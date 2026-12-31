@@ -2,7 +2,13 @@ import type { Database } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
 import { type ApplyPace, applySpacePage, goBackIfDue, type PageStop } from "./exchange-apply.js";
 import { exchangeFilterHash, nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
-import { ask, encodeRequest, PassEndedError, type PassLink } from "./exchange-pass-link.js";
+import {
+	ask,
+	ExchangeRequestError,
+	encodeRequest,
+	PassEndedError,
+	type PassLink,
+} from "./exchange-pass-link.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
@@ -41,7 +47,7 @@ export type StreamOutcome =
 	/** The stream has to be read again from the start. */
 	| "start_over"
 	| "bad_position"
-	/** A change is larger than a request may be. It goes when the peer reads it. */
+	/** A change is larger than a request, or than any connection carries. */
 	| "too_large"
 	| "failed";
 
@@ -147,15 +153,26 @@ interface Page {
 const readPlaceOf = ({ run, space }: Read): PlaceForWriter =>
 	placeForWriter(run.db, run.link.peer.deviceId, run.link.pairingInstanceId, space.space);
 
+/** The peer's answer, or null when the next change is larger than any connection carries. */
+async function askForPage(link: PassLink, request: Record<string, unknown>) {
+	try {
+		return await ask(link, "read", request);
+	} catch (error) {
+		if (error instanceof ExchangeRequestError && error.status === 409) return null;
+		throw error;
+	}
+}
+
 async function requestPage(read: Read, { ahead, place }: Page) {
 	const { run, space, reading } = read;
-	const reply = await ask(run.link, "read", {
+	const reply = await askForPage(run.link, {
 		space: space.space,
 		attempt: reading.attempt,
 		pairing_instance_id: run.link.pairingInstanceId,
 		removals_only: ahead,
 		...fromFields(place, ahead),
 	});
+	if (!reply) return { outcome: "too_large" as const };
 	if (reply.answer !== "page") return { outcome: withoutPage(reply.answer) };
 	const page = readWrittenPage(reply);
 	if (!page || reply.space !== space.space || reply.attempt !== reading.attempt)
@@ -174,11 +191,16 @@ function stopReading({ run, space, reading }: Read, stop: PageStop): StreamOutco
 async function readPage(
 	read: Read,
 	asked: Page,
-): Promise<{ outcome: StreamOutcome } | { outcome: null; ahead: boolean }> {
+): Promise<{ outcome: StreamOutcome } | { outcome: null; ahead: boolean; tooLarge?: boolean }> {
 	const { run, space, reading } = read;
 	const { db, localDeviceId, scanner } = run;
 	const answer = await requestPage(read, asked);
-	if (!answer.page) return { outcome: answer.outcome };
+	if (!answer.page) {
+		// The removals behind a change that can't be carried are still read.
+		if (answer.outcome === "too_large" && !asked.ahead)
+			return { outcome: null, ahead: true, tooLarge: true };
+		return { outcome: answer.outcome };
+	}
 	const { page, heldBack } = answer;
 	const applied = await applySpacePage(db, {
 		reading,
@@ -205,10 +227,15 @@ async function readPage(
 	return { outcome: null, ahead };
 }
 
+/** How a read ends that went past a change too large to carry. */
+const leftBehind = (outcome: StreamOutcome): StreamOutcome =>
+	outcome === "done" || outcome === "waiting" ? "too_large" : outcome;
+
 /** Reads and applies the peer's changes of one Space. */
 export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<StreamOutcome> {
 	const read = openRead(run, space);
 	let ahead = false;
+	let tooLarge = false;
 	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
 		const access = run.access(space.space);
 		if (access === "no") return "refused";
@@ -217,8 +244,9 @@ export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<S
 		// Forgotten, or gone back, since the Space was opened.
 		if (place.attempt !== read.reading.attempt) return "more";
 		const next = await readPage(read, { ahead, place });
-		if (next.outcome !== null) return next.outcome;
+		if (next.outcome !== null) return tooLarge ? leftBehind(next.outcome) : next.outcome;
 		ahead = next.ahead;
+		tooLarge ||= next.tooLarge === true;
 	}
 	return "more";
 }

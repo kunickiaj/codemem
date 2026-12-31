@@ -23,12 +23,9 @@ import {
 	startOverWithEveryPeer,
 } from "./exchange-positions.js";
 import { checkNoticePosition } from "./exchange-sealed-position.js";
-import {
-	countExchangeWaiting,
-	EXCHANGE_WAITING_LIMIT,
-	noteExchangeWaiting,
-} from "./exchange-waiting.js";
+import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
+import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
 import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
 import { storePlacementId } from "./memory-placement.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
@@ -674,17 +671,7 @@ describe("a notice that waits", () => {
 	});
 
 	it("stops reading ahead when the list of waiting changes is full", () => {
-		reader.transaction(() => {
-			for (let n = 0; n < EXCHANGE_WAITING_LIMIT; n++)
-				noteExchangeWaiting(reader, {
-					peerDeviceId: OWNER,
-					stream: spaceStream(SPACE),
-					memoryKey: `memory:waiting-${n}`,
-					opId: `op-${n}`,
-					opType: "upsert",
-					reason: "apply_failed",
-				});
-		})();
+		fillExchangeWaiting(reader, { peerDeviceId: OWNER, stream: spaceStream(SPACE) });
 
 		const result = exchange();
 

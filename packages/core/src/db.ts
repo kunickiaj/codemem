@@ -39,6 +39,7 @@ import {
 	openDeviceDatabase,
 	withOfflineDeviceDatabase,
 } from "./device-database-open.js";
+import { asExchangeWrite } from "./exchange-log.js";
 import { assertMemoryAuthorTriggers } from "./memory-author-schema.js";
 import { ensureMemoryOwnershipSchemas } from "./memory-ownership-recovery-schema.js";
 import { ensureMemoryReferenceSchema } from "./memory-reference-schema.js";
@@ -1613,6 +1614,56 @@ function promoteLegacySchemaVersion(db: DatabaseType): void {
 	}
 }
 
+/*
+ * These two copy rows into tables that the single exchange watches. Declaring such a write writes,
+ * and they run often, so they declare one only when a row is missing.
+ */
+function bridgeEarlierResetState(db: DatabaseType): void {
+	if (!tableExists(db, "sync_reset_state") || !tableExists(db, "sync_reset_state_v2")) return;
+	try {
+		const missing = db
+			.prepare(`SELECT EXISTS (SELECT 1 FROM sync_reset_state WHERE id = 1)
+				AND NOT EXISTS (SELECT 1 FROM sync_reset_state_v2 WHERE scope_id = 'local-default')`)
+			.pluck()
+			.get();
+		if (!missing) return;
+		asExchangeWrite(db, () =>
+			db.exec(`
+				INSERT OR IGNORE INTO sync_reset_state_v2
+					(scope_id, generation, snapshot_id, baseline_cursor, retained_floor_cursor, updated_at)
+				SELECT 'local-default', generation, snapshot_id, baseline_cursor, retained_floor_cursor, updated_at
+				FROM sync_reset_state
+				WHERE id = 1
+			`),
+		);
+	} catch {
+		// Best-effort bridge from legacy singleton state.
+	}
+}
+
+function bridgeEarlierPositions(db: DatabaseType): void {
+	if (!tableExists(db, "replication_cursors") || !tableExists(db, "replication_cursors_v2")) return;
+	try {
+		const missing = db
+			.prepare(`SELECT EXISTS (SELECT 1 FROM replication_cursors AS legacy WHERE NOT EXISTS
+				(SELECT 1 FROM replication_cursors_v2 AS v2
+					WHERE v2.peer_device_id = legacy.peer_device_id AND v2.scope_id = 'local-default'))`)
+			.pluck()
+			.get();
+		if (!missing) return;
+		asExchangeWrite(db, () =>
+			db.exec(`
+				INSERT OR IGNORE INTO replication_cursors_v2
+					(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
+				SELECT peer_device_id, 'local-default', last_applied_cursor, last_acked_cursor, updated_at
+				FROM replication_cursors
+			`),
+		);
+	} catch {
+		// Best-effort bridge from legacy peer-level cursors.
+	}
+}
+
 function applyAdditiveSchemaCompatibility(
 	db: DatabaseType,
 	{ compatAlreadyApplied }: { compatAlreadyApplied: boolean },
@@ -2022,19 +2073,7 @@ function applyAdditiveSchemaCompatibility(
 			// Keep compatibility shim fail-open for optional additive tables.
 		}
 
-		if (tableExists(db, "sync_reset_state") && tableExists(db, "sync_reset_state_v2")) {
-			try {
-				db.exec(`
-				INSERT OR IGNORE INTO sync_reset_state_v2
-					(scope_id, generation, snapshot_id, baseline_cursor, retained_floor_cursor, updated_at)
-				SELECT 'local-default', generation, snapshot_id, baseline_cursor, retained_floor_cursor, updated_at
-				FROM sync_reset_state
-				WHERE id = 1
-			`);
-			} catch {
-				// Best-effort bridge from legacy singleton state.
-			}
-		}
+		bridgeEarlierResetState(db);
 
 		if (tableExists(db, "sync_retention_state") && tableExists(db, "sync_retention_state_v2")) {
 			try {
@@ -2069,18 +2108,7 @@ function applyAdditiveSchemaCompatibility(
 			}
 		}
 
-		if (tableExists(db, "replication_cursors") && tableExists(db, "replication_cursors_v2")) {
-			try {
-				db.exec(`
-				INSERT OR IGNORE INTO replication_cursors_v2
-					(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
-				SELECT peer_device_id, 'local-default', last_applied_cursor, last_acked_cursor, updated_at
-				FROM replication_cursors
-			`);
-			} catch {
-				// Best-effort bridge from legacy peer-level cursors.
-			}
-		}
+		bridgeEarlierPositions(db);
 
 		// Add phase column to sync_daemon_state for rebootstrap safety gate.
 		if (tableExists(db, "sync_daemon_state") && !columnExists(db, "sync_daemon_state", "phase")) {

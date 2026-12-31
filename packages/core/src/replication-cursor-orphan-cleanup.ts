@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { asExchangeWrite } from "./exchange-log.js";
 import { deleteUnpairedSyncChannelProgress } from "./sync-channel-progress.js";
 
 /*
@@ -63,7 +64,10 @@ export function deleteOrphanReplicationCursorsOnce(db: Database): OrphanCursorCl
 			if (alreadyRan(db)) return null;
 			const counts = {
 				replicationCursors: deleteOrphans(db, "replication_cursors"),
-				replicationCursorsV2: deleteOrphans(db, "replication_cursors_v2"),
+				// A device without a pairing has no positions of the exchange.
+				replicationCursorsV2: asExchangeWrite(db, () =>
+					deleteOrphans(db, "replication_cursors_v2"),
+				),
 				syncChannelProgress: deleteUnpairedSyncChannelProgress(db),
 			};
 			db.prepare(`INSERT INTO ${MARKER_TABLE}(id, completed_at) VALUES (1, ?)`).run(
