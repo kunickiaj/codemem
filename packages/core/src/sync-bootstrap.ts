@@ -1193,7 +1193,8 @@ interface CheckedSnapshotItems {
 /**
  * The memories to leave out. A snapshot that replaces the stored copies can't tell two items of one
  * memory apart either. A merge puts items in one at a time, so there the later one takes over from
- * the one before it, as long as only one copy is stored.
+ * the one before it, as long as only one copy is stored. The author's own deletion removes every
+ * copy, so it doesn't matter which one keeps the placement.
  */
 function keysWithUnclearPlacement(
 	target: SnapshotTarget,
@@ -1203,11 +1204,28 @@ function keysWithUnclearPlacement(
 	const repeatedItems = replaces ? repeatedKeys(items) : new Set<string>();
 	const unclear = items.filter((item) => {
 		const stored = target.placements.get(item.entity_id);
-		if ((stored?.copies ?? 0) < 2 && !repeatedItems.has(item.entity_id)) return false;
+		const repeated = repeatedItems.has(item.entity_id);
+		if ((stored?.copies ?? 0) < 2 && !repeated) return false;
+		if (!repeated && deletesEveryCopy(target, item)) return false;
 		if (stored?.placementId) return true;
 		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
 	});
 	return new Set(unclear.map(({ entity_id }) => entity_id));
+}
+
+/**
+ * Whether the item is a deletion that the memory's author wrote and sent, newer than every copy in
+ * the Space. A device leaves out of its snapshots a memory that it stores twice in the Space, so
+ * the author has no other copy there.
+ */
+function deletesEveryCopy(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	const { db, d, scopeId, peerDeviceId } = target;
+	if (item.op_type !== "delete" || !scopeId) return false;
+	if (!allAreCreator(db, item.entity_id, [peerDeviceId, item.clock_device_id])) return false;
+	const payload = parseSnapshotPayload(item) ?? {};
+	if (snapshotDeletionEvidence(db, item, scopeId, payload).kind !== "deleted") return false;
+	const inSpace = eq(schema.memoryItems.scope_id, scopeId);
+	return shouldReplaceExistingSnapshotRows(copiesInSyncScope(d, item.entity_id, inSpace), item);
 }
 
 /** The memories that a snapshot names more than once. */
@@ -1294,6 +1312,8 @@ function applyLegacySnapshotItem(
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
 	target.result.deleted += deleteReplacedRows(target.db, deletions);
+	// A deletion is stored as an empty deleted row, also when the Space holds only a private copy that
+	// stays. Without the row, an older text in a later snapshot would be added to the Space again.
 	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
 }
 
@@ -1650,12 +1670,13 @@ function movePlanRefused(
 
 /** The reason to list for an item whose stored copy is unclear, or undefined when it isn't. */
 function unclearReason(
-	{ db, peerDeviceId }: SnapshotTarget,
+	{ db, peerDeviceId, scopeId }: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	{ unclear }: MoveArrivalPlan,
 ) {
 	if (!unclear) return undefined;
-	return reasonForUnclearCopy(db, unclear, item, [peerDeviceId, item.clock_device_id]);
+	const devices = [peerDeviceId, item.clock_device_id];
+	return reasonForUnclearCopy(db, unclear, { ...item, scope_id: scopeId }, devices);
 }
 
 function snapshotCopy({ d }: SnapshotTarget, id: number): ExistingSnapshotRow | undefined {
