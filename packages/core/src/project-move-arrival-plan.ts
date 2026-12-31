@@ -17,7 +17,7 @@ export interface HeldMoveVersion extends MoveVersion {
 	deleteAuthorized?: boolean;
 	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
 	hiddenByUser?: boolean;
-	/** The key proves the creator, and the copy names another device. It is never moved. */
+	/** The key proves the creator, and the copy names another device. Its text stays in its Space. */
 	namesOther?: boolean;
 }
 
@@ -161,9 +161,20 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 	);
 }
 
+/**
+ * An update in place keeps each field that the change leaves out, so it could take another device's
+ * text into a Space that never had it. The arriving version is stored on its own instead.
+ */
+function replaceCopy(incoming: Incoming, copy: HeldMoveVersion, scopeId: string): MoveOutcome {
+	if (movesElsewhere(incoming, copy)) return noCopyOutcome(incoming.scopeId, true);
+	return { action: "apply", scopeId, discardCopyIds: [copy.id] };
+}
+
 function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: string): MoveOutcome {
 	if (incomingWins(facts.incoming, copy)) {
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
+		if (copy.namesOther && scopeId !== copy.scopeId)
+			return replaceCopy(facts.incoming, copy, scopeId);
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
 	// It stays where it is, so that no other Space learns of it.

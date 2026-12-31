@@ -4,6 +4,7 @@ import { recordForeignCopyChange } from "./memory-copy-provenance.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { isMemoryScopeRetired } from "./memory-scope-retirement.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
+import { retainedMemoryTombstones } from "./memory-tombstones.js";
 import { hiddenByUser, olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
 import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
 import {
@@ -144,13 +145,19 @@ function planStoredMove(
 		}),
 	);
 	const creator = verifiedMemoryCreator(db, item.key);
-	const { incoming, held, verifiedOrigin } = underCreator(item, stored, { creator, boundOrigin });
+	const deleters =
+		creator === null ? null : validDeleters(db, item.key, { creator, stored, related });
+	const { incoming, held, verifiedOrigin } = underCreator(item, stored, {
+		creator,
+		boundOrigin,
+		deleters,
+	});
 	const authorized = authorizedMovePairs(db, item, related);
-	// Another device's deletion says nothing about a memory whose creator is known.
-	const isCreators = creator === null || creator === incoming.origin;
-	const durableDeletion = isCreators
-		? retainedMoveDeletion(db, incoming, held, authorized, verifiedOrigin)
-		: null;
+	const durableDeletion = retainedMoveDeletion(db, incoming, held, {
+		pairs: authorized,
+		verifiedOrigin,
+		deleters,
+	});
 	const outcome = planProjectMove({
 		incoming,
 		held,
@@ -160,27 +167,78 @@ function planStoredMove(
 		pairs: authorized,
 		olderThanOwnCopy: item.state === "live" && olderThanPrivateOrMovedCopy(db, item),
 	});
-	return storedOutcome(item, unlessDeleted(db, incoming, outcome, durableDeletion));
+	return storedOutcome(
+		item,
+		unlessDeleted(db, incoming, outcome, { durableDeletion, alsoDeletedBy: deleters ?? [] }),
+	);
 }
 
 /**
  * The arriving text and the copies here as versions of the proven creator's memory. The origin that
  * a version names is only what a device said, so it doesn't choose whose deletions or which copies
- * count. A copy that names the creator comes before one that doesn't. A removal keeps the origin it
- * names, because any member can send one in a snapshot.
+ * count. A copy that names the creator comes before one that doesn't. A copy that another member
+ * deleted keeps the origin it names, so that it says nothing about the creator's versions. So does
+ * an arriving removal, because any member can send one in a snapshot.
  */
 function underCreator(
 	item: MoveArrival,
 	held: HeldMoveVersion[],
-	{ creator, boundOrigin }: { creator: string | null; boundOrigin: string | null },
+	{
+		creator,
+		boundOrigin,
+		deleters,
+	}: {
+		creator: string | null;
+		boundOrigin: string | null;
+		deleters: ReadonlySet<string> | null;
+	},
 ): { incoming: MoveArrival; held: HeldMoveVersion[]; verifiedOrigin: string | null } {
 	if (!creator || item.state !== "live" || !item.shared || hasUnattributedOrigin(item.origin))
 		return { incoming: item, held, verifiedOrigin: boundOrigin };
 	const incoming = { ...item, origin: creator };
 	if (held.some((copy) => copy.origin === creator || hasUnattributedOrigin(copy.origin)))
 		return { incoming, held, verifiedOrigin: creator };
-	const named = held.map((copy) => ({ ...copy, origin: creator, namesOther: true }));
+	const named = held.map((copy) =>
+		copy.state === "deleted" && !deleters?.has(copy.clock[2])
+			? copy
+			: { ...copy, origin: creator, namesOther: true },
+	);
 	return { incoming, held: named, verifiedOrigin: creator };
+}
+
+/**
+ * The devices whose deletions here, recorded or in a stored copy, count for a memory with a proven
+ * creator: the creator, and each device that the coordinator's enrollment ties to the same person.
+ * The latter may delete the memory in a change too (canDeleteMoveCopy). Anybody else's deletion
+ * says nothing about it.
+ */
+function validDeleters(
+	db: Database,
+	key: string,
+	{
+		creator,
+		stored,
+		related,
+	}: {
+		creator: string;
+		stored: readonly HeldMoveVersion[];
+		related: ReturnType<typeof projectMovePairs>;
+	},
+): Set<string> {
+	const scopes = [...new Set(related.flatMap(({ source, boundary }) => [source, boundary]))];
+	const deleted = stored.filter(({ state }) => state === "deleted").map(({ clock }) => clock[2]);
+	const authors = scopes.flatMap((scopeId) =>
+		retainedMemoryTombstones(db, key, scopeId).map((deletion) => deletion.author_device_id),
+	);
+	const isSamePerson = (deviceId: string) =>
+		scopes.some((scopeId) => {
+			const person = getVerifiedScopeEnrollmentIdentity(db, { scopeId, deviceId });
+			return (
+				person !== null &&
+				person === getVerifiedScopeEnrollmentIdentity(db, { scopeId, deviceId: creator })
+			);
+		});
+	return new Set([creator, ...[...new Set([...authors, ...deleted])].filter(isSamePerson)]);
 }
 
 /**
@@ -191,7 +249,10 @@ function unlessDeleted(
 	db: Database,
 	incoming: MoveArrival,
 	outcome: MoveOutcome,
-	durableDeletion: MoveFacts["durableDeletion"],
+	{
+		durableDeletion,
+		alsoDeletedBy,
+	}: { durableDeletion: MoveFacts["durableDeletion"]; alsoDeletedBy: Iterable<string> },
 ): MoveOutcome {
 	const { key } = incoming;
 	if (outcome.action === "move" && outcome.copy) {
@@ -200,14 +261,14 @@ function unlessDeleted(
 		const isDeleted =
 			copy.state === "live" &&
 			((durableDeletion && compareMoveClock(durableDeletion.clock, clock) >= 0) ||
-				deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2] }));
+				deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2], alsoDeletedBy }));
 		return copy.namesOther || isDeleted ? { action: "none", scopeId: copy.scopeId, copy } : outcome;
 	}
 	if (outcome.action !== "apply" && outcome.action !== "both") return outcome;
 	if (incoming.state !== "live" || !incoming.shared) return outcome;
 	const { origin, clock } = incoming;
 	const { scopeId } = outcome;
-	return deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2] })
+	return deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2], alsoDeletedBy })
 		? { action: "none", scopeId: incoming.scopeId }
 		: outcome;
 }
@@ -254,25 +315,29 @@ function retainedMoveDeletion(
 	db: Database,
 	item: MoveArrival,
 	held: readonly HeldMoveVersion[],
-	pairs: MoveFacts["pairs"],
-	verifiedOrigin: string | null,
+	{
+		pairs,
+		verifiedOrigin,
+		deleters,
+	}: {
+		pairs: MoveFacts["pairs"];
+		verifiedOrigin: string | null;
+		/** Null when nothing proves the creator. Then the device that the version names counts. */
+		deleters: ReadonlySet<string> | null;
+	},
 ): MoveFacts["durableDeletion"] {
 	const origin = item.origin;
 	if (!item.shared || !origin || hasUnattributedOrigin(origin)) return null;
 	if (verifiedOrigin && verifiedOrigin !== origin) return null;
+	if (deleters && !deleters.has(origin)) return null;
+	const authors = deleters ? [...deleters] : [origin];
 	const scopes = deletionEvidenceScopes(item, held, pairs);
-	let newest: MoveClock | null = null;
-	for (const scopeId of scopes) {
-		const evidence = projectMoveDeletionEvidence(db, {
-			source: "history",
-			key: item.key,
-			scopeId,
-			origin,
-		});
-		if (evidence.kind === "deleted" && (!newest || compareMoveClock(evidence.clock, newest) > 0))
-			newest = evidence.clock;
-	}
-	return newest && { clock: newest, scopes };
+	const [newest] = scopes
+		.flatMap((scopeId) => authors.map((author) => ({ scopeId, origin: author })))
+		.map((from) => projectMoveDeletionEvidence(db, { source: "history", key: item.key, ...from }))
+		.flatMap((evidence) => (evidence.kind === "deleted" ? [evidence.clock] : []))
+		.sort((left, right) => compareMoveClock(right, left));
+	return newest ? { clock: newest, scopes } : null;
 }
 
 const COPY_COLUMNS =

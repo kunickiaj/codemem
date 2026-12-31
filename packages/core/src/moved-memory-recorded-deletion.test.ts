@@ -33,6 +33,9 @@ import type { ReplicationOp } from "./types.js";
 const LOCAL = "device-local";
 const CREATOR = "device-creator";
 const MEMBER = "device-member";
+/** Two more devices of the creator's person, by the coordinator's enrollment. */
+const LAPTOP = "device-laptop";
+const PHONE = "device-phone";
 /** Paired with this device, and in none of the Spaces. The sync routes refuse it both of them. */
 const OUTSIDER = "device-outsider";
 const GROUP = "group-a";
@@ -50,13 +53,20 @@ let db: InstanceType<typeof Database>;
 
 beforeEach(() => {
 	db = new Database(":memory:");
-	initTestSchemaWithPeers(db, [CREATOR, MEMBER, OUTSIDER]);
+	initTestSchemaWithPeers(db, [CREATOR, LAPTOP, PHONE, MEMBER, OUTSIDER]);
 	recordTestLocalIdentity(db, LOCAL);
 });
 afterEach(() => db.close());
 
 const at = (rev: number) => `2026-11-28T12:0${rev}:00.000Z`;
 const clockOf = (rev: number, device = CREATOR): MoveClock => [rev, at(rev), device];
+
+const PERSON_OF: Record<string, string> = {
+	[CREATOR]: "person-creator",
+	[LAPTOP]: "person-creator",
+	[PHONE]: "person-creator",
+	[MEMBER]: "person-member",
+};
 
 /** This device is in the Spaces, and an earlier release recorded that the Project moved. */
 async function moveProject(boundaries = [MOVED_TO]): Promise<void> {
@@ -77,10 +87,13 @@ async function moveProject(boundaries = [MOVED_TO]): Promise<void> {
 			getScopeSnapshot: async (_group, id) => {
 				const scope = scopes.find(({ scope_id }) => scope_id === id) ?? scopes[0];
 				if (!scope) throw new Error("no scope");
-				return cacheWireSnapshot(
+				const snapshot = cacheWireSnapshot(
 					scope,
-					[LOCAL, CREATOR, MEMBER].map((device) => cacheMember(scope, device)),
+					[LOCAL, CREATOR, LAPTOP, PHONE, MEMBER].map((device) => cacheMember(scope, device)),
 				);
+				for (const { enrollment } of snapshot.items)
+					enrollment.identity_id = PERSON_OF[enrollment.device_id] ?? null;
+				return snapshot;
 			},
 		},
 	});
@@ -242,10 +255,11 @@ const PATHS: [string, Arrives][] = [
 	["a replacing snapshot", bySnapshot(applyBootstrapSnapshot)],
 ];
 
-/** The creator's own deletion, as a change. */
-function deletionArrives(scopeId: string, rev: number): void {
-	const op: ReplicationOp = { ...change(scopeId, rev), op_type: "delete", op_id: `delete-${rev}` };
-	const result = applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, CREATOR));
+/** A device's own deletion, as a change. */
+function deletionArrives(scopeId: string, rev: number, writer = CREATOR): void {
+	const version = change(scopeId, rev, { origin: writer, writer });
+	const op: ReplicationOp = { ...version, op_type: "delete", op_id: `delete-${rev}` };
+	const result = applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, writer));
 	expect(result.errors).toEqual([]);
 }
 
@@ -502,4 +516,131 @@ it.each([
 	recordDeletion(SOURCE, 5, { writer: MEMBER });
 	bySnapshot(apply, "delete")(SOURCE, 3, { origin: MEMBER, writer: MEMBER });
 	expect(live()).toEqual([[SOURCE, 2]]);
+});
+
+describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
+	describe("deleted on another device of the creator's person", () => {
+		it.each([CREATOR, LAPTOP, PHONE])("goes when the stored copy names %s", async (origin) => {
+			await moveProject();
+			holdCopy(SOURCE, 2, { origin });
+			recordDeletion(SOURCE, 4, { writer: LAPTOP });
+			arrives(MOVED_TO, 3, { origin });
+			expect(live()).toEqual([]);
+		});
+
+		it.each([SOURCE, MOVED_TO])("doesn't come back after a deletion in %s", async (where) => {
+			await moveProject();
+			recordDeletion(where, 4, { writer: LAPTOP });
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([]);
+		});
+
+		it("is stored again when the creator wrote a newer version", async () => {
+			await moveProject();
+			recordDeletion(SOURCE, 4, { writer: LAPTOP });
+			arrives(MOVED_TO, 5);
+			expect(live()).toEqual([[MOVED_TO, 5]]);
+		});
+
+		it("doesn't come back past an older record in the Space it's written to", async () => {
+			await moveProject();
+			recordOldRemoval(MOVED_TO, 4, { writer: LAPTOP });
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([]);
+		});
+
+		it("doesn't come back past the stored copy that they deleted", async () => {
+			await moveProject();
+			holdCopy(SOURCE, 2, { origin: LAPTOP });
+			deletionArrives(SOURCE, 4, LAPTOP);
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([]);
+		});
+	});
+
+	it("doesn't come back past their deleted copy when only its change is left", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 2, { origin: LAPTOP });
+		deletionArrives(SOURCE, 4, LAPTOP);
+		db.exec("DELETE FROM memory_tombstones");
+		arrives(MOVED_TO, 3);
+		expect(live()).toEqual([]);
+	});
+
+	it("is stored after another member deleted only the copy that names them", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 2, { origin: MEMBER });
+		deletionArrives(SOURCE, 4, MEMBER);
+		expect(live()).toEqual([]);
+		arrives(MOVED_TO, 3);
+		expect(live()).toEqual([[MOVED_TO, 3]]);
+	});
+
+	describe("that arrives in one new Space while a copy is in another", () => {
+		it("is stored beside it, and the copy stays as it is", async () => {
+			await moveProject([MOVED_TO, SECOND]);
+			holdCopy(SECOND, 2);
+			const [before] = rows();
+			const offer = [CREATOR, MEMBER, OUTSIDER].map((peer) => offered(peer, SECOND));
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([
+				[MOVED_TO, 3],
+				[SECOND, 2],
+			]);
+			expect(rows()[0]).toEqual(before);
+			expect([CREATOR, MEMBER, OUTSIDER].map((peer) => offered(peer, SECOND))).toEqual(offer);
+		});
+
+		it.each([3, 5])("isn't stored after its creator deleted revision %i", async (rev) => {
+			await moveProject([MOVED_TO, SECOND]);
+			holdCopy(SECOND, 2);
+			const before = rows();
+			recordDeletion(MOVED_TO, rev);
+			arrives(MOVED_TO, 3, { origin: MEMBER });
+			expect(rows()).toEqual(before);
+		});
+	});
+});
+
+it.each([
+	["merged", mergeBootstrapSnapshot],
+	["replacing", applyBootstrapSnapshot],
+])("their other device's deletion in a %s snapshot removes its copy", async (_what, apply) => {
+	await moveProject();
+	holdCopy(SOURCE, 2, { origin: LAPTOP });
+	recordDeletion(SOURCE, 5, { writer: LAPTOP });
+	bySnapshot(apply, "delete")(SOURCE, 3, { origin: LAPTOP, writer: LAPTOP });
+	expect(live()).toEqual([]);
+});
+
+it("a change without a text doesn't take another device's text into the new Space", async () => {
+	await moveProject();
+	holdCopy(SOURCE, 2, { origin: MEMBER });
+	const op = change(MOVED_TO, 3);
+	const { body_text: _omitted, ...partial } = JSON.parse(op.payload_json ?? "{}");
+	const arrived = { ...op, payload_json: JSON.stringify(partial) };
+	applyReplicationOps(db, [arrived], LOCAL, undefined, pairedSender(db, CREATOR));
+	const texts = db.prepare("SELECT scope_id, body_text, origin_device_id FROM memory_items");
+	expect(texts.raw().all()).toEqual([[MOVED_TO, "", CREATOR]]);
+});
+
+it("a move from a third Space leaves a copy that names another device, and is listed", async () => {
+	await moveProject();
+	holdCopy(SOURCE, 2, { origin: MEMBER });
+	const before = rows();
+	const op = change(MOVED_TO, 3);
+	const move = {
+		...JSON.parse(op.payload_json ?? "{}"),
+		operation_id: "operation",
+		memory_id: KEY,
+		old_scope_id: SECOND,
+		new_scope_id: MOVED_TO,
+		side: "new",
+		revision: 3,
+	};
+	const arrived = { ...op, op_type: "reassign_scope", payload_json: JSON.stringify(move) };
+	applyReplicationOps(db, [arrived], LOCAL, undefined, pairedSender(db, CREATOR));
+	expect(rows()).toEqual(before);
+	const reasons = db.prepare("SELECT reason FROM unapplied_changes").pluck();
+	expect(reasons.all()).toEqual(["unclear_move"]);
 });

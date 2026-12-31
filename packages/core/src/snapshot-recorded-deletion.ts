@@ -14,6 +14,8 @@ export interface StoredVersion {
 	/** Null when it can't order versions. */
 	clock: MoveClock | null;
 	writer: unknown;
+	/** Other devices whose deletions count, although the key or a binding proves the creator. */
+	alsoDeletedBy?: Iterable<string>;
 }
 
 /**
@@ -25,11 +27,11 @@ export interface StoredVersion {
  */
 function deletionAuthors(
 	db: Database,
-	{ key, origin, writer }: StoredVersion,
+	{ key, origin, writer, alsoDeletedBy = [] }: StoredVersion,
 	recorded: readonly TombstoneRecord[],
 ): Set<unknown> {
 	const creator = verifiedMemoryCreator(db, key);
-	if (creator) return new Set([creator]);
+	if (creator) return new Set([creator, ...alsoDeletedBy]);
 	return new Set([
 		writer,
 		origin,
