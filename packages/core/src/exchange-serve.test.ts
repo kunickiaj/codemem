@@ -5,14 +5,24 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import { readDeviceAnswers } from "./device-answers.js";
+import { startExchange } from "./exchange-log.js";
 import { exchangeFilterHash } from "./exchange-page.js";
 import { writePassedProjectsAgain } from "./exchange-passed.js";
+import { type ExchangeReading, openExchangeStream, spaceStream } from "./exchange-positions.js";
 import { checkSpacePosition } from "./exchange-sealed-position.js";
 import {
 	createExchangeServer,
 	type ExchangeAnswer,
 	type ExchangeServerOptions,
 } from "./exchange-serve.js";
+import {
+	forgetForStartOver,
+	nextStartOverStep,
+	saveRemovalsRead,
+	saveRowsPage,
+	saveStart,
+} from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -628,7 +638,7 @@ interface Start {
 	mark: string;
 	removals_from: string;
 	page: string;
-	others_page: string | null;
+	others_page: string;
 }
 
 const startOver = (space = SPACE, server = serve(), from = peer) =>
@@ -668,7 +678,7 @@ describe("starting over: what is read", () => {
 	it("gives every row in pages, then what changed since the start", () => {
 		const made = memories(250);
 		const start = started(startOver());
-		expect(start).toMatchObject({ answer: "start", others_page: null });
+		expect(start).toMatchObject({ answer: "start" });
 
 		const first = rows(start);
 		expect(rowsBody(first).next).not.toBeNull();
@@ -928,5 +938,217 @@ describe("starting over: a Project that the records don't put in the Space", () 
 		db.exec(`CREATE TRIGGER no_list BEFORE INSERT ON passed_projects
 			BEGIN SELECT RAISE(ABORT, 'no list'); END`);
 		expect(() => rows(start)).toThrow("no list");
+	});
+});
+
+/** A store that reads the Space, and everything it keeps between two requests. */
+function readingStore(path = ":memory:") {
+	const reader = new Database(path);
+	initTestSchema(reader);
+	recordTestLocalIdentity(reader, PEER);
+	insertTestPeer(reader, LOCAL);
+	startExchange(reader);
+	const pairingInstanceId = readPairingInstanceId(reader, LOCAL) ?? "";
+	const stream = spaceStream(SPACE);
+	/** What a new pass, or a new process, finds. */
+	const open = () => {
+		const saved = openExchangeStream(
+			reader,
+			{ peerDeviceId: LOCAL, stream, pairingInstanceId },
+			{ writerLogId: "log", acceptFilterHash: "a".repeat(64) },
+		);
+		const reading: ExchangeReading = {
+			peerDeviceId: LOCAL,
+			stream,
+			pairingInstanceId,
+			deviceAnswers: readDeviceAnswers(reader),
+			attempt: saved.attempt,
+			savedPages: saved.savedPages,
+		};
+		return { reading, saved };
+	};
+	return { reader, open };
+}
+
+/** Does one step as a pass would, against the writer of this file. Returns what rows arrived. */
+function takeStep(
+	{ reader, open }: ReturnType<typeof readingStore>,
+	{ direct: overDirect = false, now = new Date() } = {},
+): { step: string; keys: string[] } {
+	const { reading, saved } = open();
+	const next = nextStartOverStep(reader, reading, saved, { direct: overDirect, now });
+	const from = overDirect ? direct : peer;
+	if (next?.step === "start") {
+		saveStart(reader, reading, startOver(SPACE, serve(), from).body as never);
+		return { step: "start", keys: [] };
+	}
+	if (next?.step === "removals") {
+		const answer = serve()(
+			from,
+			"read",
+			encode(readBody({ look_ahead: next.lookAhead, removals_only: true })),
+		);
+		saveRemovalsRead(reader, reading, { more: page(answer).more, stopped: null });
+		return { step: "removals", keys: titles(answer) };
+	}
+	if (next?.step === "rows") {
+		const answer = rows(next, {}, from);
+		if (rowsBody(answer).answer === "start_over") {
+			forgetForStartOver(reader, reading);
+			return { step: "start_over", keys: [] };
+		}
+		const arrived = keys(answer);
+		saveRowsPage(reader, reading, { step: next, next: rowsBody(answer).next }, () => {});
+		return { step: next.others ? "others" : "own", keys: arrived };
+	}
+	return { step: next?.step ?? "log", keys: [] };
+}
+
+/** Steps until the log is read, or a start has to wait. */
+function takeSteps(store: ReturnType<typeof readingStore>, options = {}) {
+	const taken: ReturnType<typeof takeStep>[] = [];
+	do taken.push(takeStep(store, options));
+	while (!["log", "later"].includes(taken.at(-1)?.step ?? "") && taken.length < 20);
+	return taken;
+}
+
+const stepsOf = (taken: ReturnType<typeof takeStep>[]) => taken.map(({ step }) => step);
+const keysOf = (taken: ReturnType<typeof takeStep>[]) => taken.flatMap((step) => step.keys);
+
+describe("starting over: the reader's steps", () => {
+	it("reads removals, its peer's rows page by page, then the log from the mark", () => {
+		memories(150);
+		forgotten("gone");
+		const store = readingStore();
+		const taken = takeSteps(store);
+		expect(stepsOf(taken)).toEqual(["start", "removals", "own", "own", "log"]);
+		expect(taken[1]?.keys).toEqual(["gone"]);
+		const later = memory("later");
+		expect(page(read({ position: store.open().saved.position })).ops.map((op) => op.op_id)).toEqual(
+			[later.op],
+		);
+	});
+
+	it("keeps the rows of other devices for a direct connection, also from a relayed start", () => {
+		memory("own");
+		othersMemory("passed-on");
+		const store = readingStore();
+		expect(keysOf(takeSteps(store))).toEqual(["own"]);
+		const overDirect = takeSteps(store, { direct: true });
+		expect(stepsOf(overDirect)).toEqual(["others", "log"]);
+		expect(keysOf(overDirect)).toEqual(["passed-on"]);
+	});
+
+	it("asks for the same page again after a restart, a lost answer or rows that didn't store", () => {
+		memories(150);
+		const store = readingStore();
+		takeStep(store);
+		takeStep(store);
+		const first = takeStep(store);
+		const { reading, saved } = store.open();
+		const next = nextStartOverStep(store.reader, reading, saved, {
+			direct: false,
+			now: new Date(),
+		});
+		if (next?.step !== "rows") throw new Error("expected a page of rows");
+		expect(() =>
+			saveRowsPage(store.reader, reading, { step: next, next: null }, () => {
+				throw new Error("disk full");
+			}),
+		).toThrow("disk full");
+		const again = takeStep(store);
+		expect(again.step).toBe("own");
+		expect(new Set([...first.keys, ...again.keys]).size).toBe(150);
+		// The same store a week later goes on where it stopped.
+		expect(takeStep(store, { now: new Date(Date.now() + 7 * 24 * 3_600_000) }).step).toBe("log");
+	});
+
+	it("doesn't count the removals as read before their last page is applied", () => {
+		memory("kept");
+		const store = readingStore();
+		takeStep(store);
+		const { reading, saved } = store.open();
+		for (const unfinished of [
+			{ more: true, stopped: null },
+			{ more: false, stopped: "device_failed" },
+		])
+			saveRemovalsRead(store.reader, reading, unfinished);
+		expect(store.open().saved.lookAhead).toBe(saved.lookAhead);
+		const [mark] = JSON.parse(saved.snapshotPage ?? "[]") as string[];
+		const step = { others: false, mark: mark ?? "" };
+		expect(() => saveRowsPage(store.reader, reading, { step, next: null }, () => {})).toThrow(
+			"exchange_position_refused",
+		);
+		expect(store.open().saved.position).toBeNull();
+	});
+
+	it("starts again when the peer's log was pruned past the mark", () => {
+		memories(150);
+		const store = readingStore();
+		takeStep(store);
+		takeStep(store);
+		takeStep(store);
+		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
+		expect(takeStep(store).step).toBe("start_over");
+		const { saved } = store.open();
+		expect([saved.position, saved.snapshotPage, saved.snapshotOthersPage]).toEqual([
+			null,
+			null,
+			null,
+		]);
+	});
+
+	it("doesn't let an answer that was overtaken forget or save anything", () => {
+		memories(150);
+		const store = readingStore();
+		takeStep(store);
+		const late = store.open().reading;
+		takeStep(store);
+		const before = store.open().saved;
+		expect(() => forgetForStartOver(store.reader, late)).toThrow("exchange_position_refused");
+		const done = { more: false, stopped: null };
+		expect(() => saveRemovalsRead(store.reader, late, done)).toThrow("exchange_position_refused");
+		expect(store.open().saved).toEqual(before);
+	});
+});
+
+describe("starting over: what a reader's steps keep to", () => {
+	it("decides about a start while no other process can write", () => {
+		const path = join(dir, "reader.sqlite");
+		const store = readingStore(path);
+		const { reading, saved } = store.open();
+		const options = { direct: false, now: new Date(STAMP) };
+		expect(nextStartOverStep(store.reader, reading, saved, options)?.step).toBe("start");
+		const other = new Database(path);
+		other.exec("BEGIN IMMEDIATE");
+		store.reader.pragma("busy_timeout = 0");
+		// Even a `later`, which writes nothing, is decided under the write lock.
+		expect(() => nextStartOverStep(store.reader, reading, saved, options)).toThrow("locked");
+		other.close();
+		store.reader.close();
+	});
+
+	it("starts at once, then after 1, 2, 4 and at most 24 hours, unless a person asks", () => {
+		const store = readingStore();
+		const at = (hours: number) => new Date(Date.parse(STAMP) + hours * 3_600_000);
+		const ask = (hours: number, ignoreLimit = false) => {
+			const { reading, saved } = store.open();
+			const options = { direct: false, now: at(hours), ignoreLimit };
+			return nextStartOverStep(store.reader, reading, saved, options)?.step;
+		};
+		expect([ask(0), ask(0.5), ask(1), ask(2.5), ask(3), ask(6), ask(7)]).toEqual([
+			"start",
+			"later",
+			"start",
+			"later",
+			"start",
+			"later",
+			"start",
+		]);
+		expect(ask(7.5, true)).toBe("start");
+		// Five starts so far: 16 hours, then never more than 24.
+		expect([ask(23), ask(23.5), ask(47), ask(47.5)]).toEqual(["later", "start", "later", "start"]);
+		// After two quiet days, and after the clock was set back, a start doesn't wait.
+		expect([ask(100), ask(1)]).toEqual(["start", "start"]);
 	});
 });

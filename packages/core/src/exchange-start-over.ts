@@ -98,14 +98,14 @@ export type StartAnswer =
 			/** Where reading ahead for the removals begins. */
 			removals_from: string;
 			page: string;
-			/** Null where only the writer's own rows go. */
-			others_page: string | null;
+			/** The rows of other devices. Only a direct connection reads them, also later. */
+			others_page: string;
 	  };
 
 export function startSpaceOver(
 	db: Database,
 	request: StartOverRequest,
-	{ direct, now }: { direct: boolean; now: Date },
+	{ now }: { now: Date },
 ): StartAnswer {
 	const { scopeId, writer, reader } = request;
 	const binding = { writer, reader, stream: spaceStream(scopeId) };
@@ -126,7 +126,7 @@ export function startSpaceOver(
 				mark,
 				removals_from: seal("look_ahead", readPrunedThrough(db, scopeId)),
 				page: firstPage(false),
-				others_page: direct ? firstPage(true) : null,
+				others_page: firstPage(true),
 			};
 		})
 		.immediate();
