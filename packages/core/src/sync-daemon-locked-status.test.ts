@@ -49,7 +49,10 @@ const result = (ok: boolean, extra: Partial<SyncResult> = {}): SyncResult => ({
 });
 
 /** One tick in which each peer's pass ends as given. `locked` takes the store as they end. */
-async function tick(results: SyncResult[], locked = false): Promise<number> {
+async function tick(
+	results: SyncResult[],
+	{ locked = false, callback }: { locked?: boolean; callback?: () => void } = {},
+): Promise<number> {
 	let next = 0;
 	let started = 0;
 	vi.spyOn(orchestration, "runSyncPass").mockImplementation(async (db) => {
@@ -61,28 +64,32 @@ async function tick(results: SyncResult[], locked = false): Promise<number> {
 		}
 		return current;
 	});
-	await runTickOnce(path, join(dir, "keys"));
+	await runTickOnce(path, join(dir, "keys"), undefined, callback);
 	const elapsed = performance.now() - started;
 	if (other.inTransaction) other.exec("ROLLBACK");
 	return elapsed;
 }
 
 const state = () =>
-	other.prepare("SELECT last_ok_at, last_error FROM sync_daemon_state WHERE id = 1").get() as {
+	other
+		.prepare("SELECT last_ok_at, last_error, last_error_at, phase FROM sync_daemon_state")
+		.get() as {
 		last_ok_at: string;
 		last_error: string | null;
+		last_error_at: string | null;
+		phase: string | null;
 	};
 const failed = () => [result(false), result(false)];
 const busy = () => [result(false, { busy: true }), result(false, { busy: true })];
 
 describe("the daemon's status after a pass that failed on a locked store", () => {
 	it("isn't written by waiting for the lock", async () => {
-		expect(await tick(failed(), true)).toBeLessThan(BUSY_TIMEOUT_MS / 2);
+		expect(await tick(failed(), { locked: true })).toBeLessThan(BUSY_TIMEOUT_MS / 2);
 		expect(state().last_error).toBeNull();
 	});
 
 	it("is written by the next tick that fails too", async () => {
-		await tick(failed(), true);
+		await tick(failed(), { locked: true });
 
 		await tick(failed());
 
@@ -90,7 +97,7 @@ describe("the daemon's status after a pass that failed on a locked store", () =>
 	});
 
 	it("is written by the next tick even when that tick attempts nobody", async () => {
-		await tick(failed(), true);
+		await tick(failed(), { locked: true });
 
 		await tick(busy());
 
@@ -98,7 +105,7 @@ describe("the daemon's status after a pass that failed on a locked store", () =>
 	});
 
 	it("is forgotten once a later tick has newer health to show", async () => {
-		await tick(failed(), true);
+		await tick(failed(), { locked: true });
 
 		await tick([result(true), result(true)]);
 		await tick(busy());
@@ -108,24 +115,93 @@ describe("the daemon's status after a pass that failed on a locked store", () =>
 	});
 
 	it("doesn't wait when only one of the peers failed", async () => {
-		expect(await tick([result(true), result(false)], true)).toBeLessThan(BUSY_TIMEOUT_MS / 2);
+		expect(await tick([result(true), result(false)], { locked: true })).toBeLessThan(
+			BUSY_TIMEOUT_MS / 2,
+		);
 
 		await tick(busy());
 
 		expect(state().last_ok_at).not.toBe("2026-01-01T00:00:00Z");
 	});
+});
 
-	it("doesn't wait to report a tick that the lock ended", async () => {
-		let started = 0;
-		vi.spyOn(orchestration, "runSyncPass").mockImplementation(async (db) => {
-			db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
-			other.exec("BEGIN IMMEDIATE");
-			started = performance.now();
-			throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+/** A tick whose pass throws while another writer holds the store. */
+async function thrownTick(error: Error): Promise<number> {
+	let started = 0;
+	vi.spyOn(orchestration, "runSyncPass").mockImplementation(async (db) => {
+		db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+		other.exec("BEGIN IMMEDIATE");
+		started = performance.now();
+		throw error;
+	});
+	vi.spyOn(console, "error").mockImplementation(() => undefined);
+	await runTickOnce(path, join(dir, "keys"));
+	const elapsed = performance.now() - started;
+	other.exec("ROLLBACK");
+	return elapsed;
+}
+
+describe("a daemon error that a locked store kept from being written", () => {
+	it.each([
+		["the lock", Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })],
+		["something else", new Error("unexpected")],
+	])("isn't waited for when %s ended the tick, and is written later", async (_name, error) => {
+		expect(await thrownTick(error)).toBeLessThan(BUSY_TIMEOUT_MS / 2);
+
+		await tick(busy());
+
+		expect(state().last_error).toBe(error.message);
+	});
+
+	it("keeps the time it happened", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime("2026-02-01T10:00:00Z");
+		await thrownTick(new Error("unexpected"));
+		vi.setSystemTime("2026-02-01T11:00:00Z");
+
+		await tick(busy());
+		vi.useRealTimers();
+
+		expect(state().last_error_at).toBe("2026-02-01T10:00:00.000Z");
+	});
+
+	it("is replaced by a newer callback error", async () => {
+		await tick(failed(), { locked: true });
+
+		await tick(failed(), {
+			callback: () => {
+				throw new Error("coordinator refused");
+			},
+		});
+		await tick(busy());
+
+		expect(state().last_error).toContain("coordinator refused");
+	});
+});
+
+describe("an obsolete phase that a locked store kept from being cleared", () => {
+	const seedPhase = () =>
+		other.prepare("UPDATE sync_daemon_state SET phase = 'needs_attention'").run();
+
+	it("is cleared by the next write, even one that records a callback error", async () => {
+		seedPhase();
+		await tick(failed(), { locked: true });
+		expect(state().phase).toBe("needs_attention");
+
+		await tick(failed(), {
+			callback: () => {
+				throw new Error("coordinator refused");
+			},
 		});
 
-		await runTickOnce(path, join(dir, "keys"));
+		expect(state().phase).toBeNull();
+	});
 
-		expect(performance.now() - started).toBeLessThan(BUSY_TIMEOUT_MS / 2);
+	it("isn't cleared when a newer tick asks for attention again", async () => {
+		await tick(failed(), { locked: true });
+
+		await tick([result(false, { error: "needs_attention: reset" }), result(false)]);
+
+		expect(state()).toMatchObject({ phase: "needs_attention", last_error: null });
 	});
 });
