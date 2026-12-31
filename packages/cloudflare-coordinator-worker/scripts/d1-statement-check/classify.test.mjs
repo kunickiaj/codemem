@@ -238,7 +238,7 @@ test("an exclusion that matched no statement fails the check as stale", () => {
 
 // ---- capture records ----
 
-test("readCapture keeps each statement with the schema it was prepared on, and its origin", () => {
+test("readCapture keeps each statement with the schema it was prepared on, and its origin", async () => {
 	const first = [{ type: "table", name: "t", sql: "CREATE TABLE t (a)" }];
 	const second = [{ type: "table", name: "t", sql: "CREATE TABLE t (a, b)" }];
 	const origin = [{ file: "x.ts", function: "f" }];
@@ -250,7 +250,10 @@ test("readCapture keeps each statement with the schema it was prepared on, and i
 		JSON.stringify({ kind: "statement", hash: "b", value: { sql: "SELECT b FROM t", schema: "h2", origin } }),
 		"",
 	];
-	const capture = readCapture(lines);
+	async function* streamed() {
+		yield* lines;
+	}
+	const capture = await readCapture(streamed());
 	assert.deepEqual(capture.statements, [
 		{ sql: "SELECT a FROM t", schema: "h1", origin },
 		{ sql: "SELECT b FROM t", schema: "h2", origin },
