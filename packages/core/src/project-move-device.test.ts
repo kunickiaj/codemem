@@ -1160,6 +1160,7 @@ it("refuses a move of a local-only copy, also when another device has used the c
 		payload_json: JSON.stringify({
 			scope_id: boundary,
 			kind: "discovery",
+			title: "Incoming",
 			body_text: "incoming",
 			visibility: "shared",
 			origin_device_id: peer,
