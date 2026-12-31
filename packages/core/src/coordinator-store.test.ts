@@ -45,6 +45,7 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_headless_link_code_limits",
 	"coordinator_headless_link_provenance",
 	"coordinator_identity_group_grants",
+	"coordinator_invitation_link_reviews",
 	"coordinator_invites",
 	"coordinator_join_requests",
 	"coordinator_kept_access",

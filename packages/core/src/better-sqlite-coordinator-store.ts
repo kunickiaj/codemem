@@ -274,6 +274,10 @@ import {
 	IDENTITY_GROUP_GRANT_SOURCE_SQL,
 } from "./coordinator-identity-group-grant.js";
 import {
+	INVITATION_LINK_REVIEW_SCHEMA_SQL,
+	INVITATION_LINK_REVIEW_TAKEN_SQL,
+} from "./coordinator-invitation-link-review-schema.js";
+import {
 	type CoordinatorRevokeInviteInput,
 	InviteRevocationOperations,
 } from "./coordinator-invite-revocation.js";
@@ -1483,6 +1487,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 	if (db.prepare(SQLITE_SPACE_AUDIENCE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(SPACE_AUDIENCE_SCHEMA_SQL)).immediate();
 	initializePersonInvitationStorage(db);
+	initializeInvitationLinkReviewStorage(db);
 	initializeTeamMembershipHistory(db);
 	initializeKeptAccessStorage(db);
 	fillInviteTokenDigestsSync(db);
@@ -1516,6 +1521,20 @@ function initializePersonInvitationStorage(db: DatabaseType): void {
 		const taken = (error as { code?: unknown }).code === "SQLITE_ERROR";
 		if (error !== incomplete && !taken) throw error;
 	}
+}
+
+/**
+ * Installed only where none of it exists, beside the person invitation storage that its triggers
+ * read. A partial or altered install is left as it is.
+ */
+function initializeInvitationLinkReviewStorage(db: DatabaseType): void {
+	const invitations = db.prepare(SQLITE_PERSON_INVITATION_PRESENT_SQL).pluck();
+	const taken = db.prepare(INVITATION_LINK_REVIEW_TAKEN_SQL).pluck();
+	const installable = () => invitations.get() === 1 && taken.get() === 0;
+	if (!installable()) return;
+	db.transaction(() => {
+		if (installable()) db.exec(INVITATION_LINK_REVIEW_SCHEMA_SQL);
+	}).immediate();
 }
 
 /** Where the name is taken, nothing is added, and every entry is listed as before. */
