@@ -101,6 +101,8 @@ const RECALL_HINT_QUERY = "session summary recap remember last time previous wor
 
 const PACK_BASELINE_BATCH_SIZE = 25;
 const MAX_PACK_BASELINE_SCAN_ROWS = 250;
+/** How many packs of all Projects to look back through. Each one's metadata has to be decoded. */
+const PACK_BASELINE_LOOKBACK = 20_000;
 const MAX_SEMANTIC_REVALIDATION_IDS = 200;
 const TRACE_CANDIDATE_LIMIT = Math.min(20, MAX_RETRIEVAL_DIAGNOSTIC_EXPOSURES);
 const TRACE_PREVIEW_LIMIT = 160;
@@ -1211,11 +1213,14 @@ function readPackUsageRows(
 		"CASE WHEN json_valid(metadata_json) = 1 THEN json_extract(metadata_json, '$.project') ELSE NULL END";
 	const projectClause = project ? `AND (${metaProjectExpr} = ? OR ${metaProjectExpr} = ?)` : "";
 	const projectParams = project ? [project, projectBasename(project) ?? project] : [];
+	// The date index alone finds the oldest pack to look at.
 	return store.db
 		.prepare(
 			`SELECT metadata_json, tokens_read
 			 FROM usage_events
 			 WHERE event = 'pack'
+			   AND created_at >= COALESCE((SELECT created_at FROM usage_events WHERE event = 'pack'
+			     ORDER BY created_at DESC LIMIT 1 OFFSET ${PACK_BASELINE_LOOKBACK - 1}), '')
 			   ${projectClause}
 			 ORDER BY created_at DESC
 			 LIMIT ? OFFSET ?`,
@@ -1226,7 +1231,7 @@ function readPackUsageRows(
 /**
  * The newest packs, in pages. It queries once for the first page and once for all the others:
  * every query walks the pack history from the newest row again, and for a Project with few packs
- * that is the whole history.
+ * that is everything it may look back through.
  */
 function* packUsagePages(
 	store: StoreHandle,
