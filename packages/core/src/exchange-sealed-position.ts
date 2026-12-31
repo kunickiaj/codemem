@@ -167,9 +167,12 @@ export function readPrunedThrough(db: Database, scopeId: string): string {
 function logHasEntry(db: Database, scopeId: string, place: string): boolean {
 	const separator = place.indexOf("|");
 	if (separator < 0) return false;
+	// Older entries of the Local-only log name no Space.
+	const filed =
+		scopeId === DEFAULT_SYNC_SCOPE_ID ? "(scope_id IS NULL OR scope_id = ?)" : "scope_id = ?";
 	return (
 		db
-			.prepare("SELECT 1 FROM replication_ops WHERE op_id = ? AND created_at = ? AND scope_id = ?")
+			.prepare(`SELECT 1 FROM replication_ops WHERE op_id = ? AND created_at = ? AND ${filed}`)
 			.get(place.slice(separator + 1), place.slice(0, separator), scopeId) !== undefined
 	);
 }

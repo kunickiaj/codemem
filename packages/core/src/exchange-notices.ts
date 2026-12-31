@@ -125,9 +125,25 @@ const cursorOf = (entry: { created_at: string; op_id: string }) =>
 	`${entry.created_at}|${entry.op_id}`;
 
 /**
+ * A read of the Local-only log as today's pull makes it: the entries filed under its name, and
+ * older ones that name no Space. Each half is read in the order of the log's index, up to `@most`,
+ * and the two are merged. `columns` must include `created_at` and `op_id`.
+ */
+function localOnlyRead(columns: string, condition: string, direction: "ASC" | "DESC"): string {
+	const order = `ORDER BY created_at ${direction}, op_id ${direction}`;
+	const half = (filed: string) =>
+		`SELECT * FROM (SELECT ${columns} FROM replication_ops
+			WHERE ${filed} AND (created_at, op_id) > (@afterTime, @afterId) ${condition}
+			${order} LIMIT @most)`;
+	return `${half("scope_id = @scope")} UNION ALL ${half("scope_id IS NULL")} ${order}`;
+}
+
+type LogPlace = { created_at: string; op_id: string };
+
+/**
  * The next cleanups and moves of this device in the Local-only log after `after`, and the place up
- * to which it looked. Both reads go in the order of the log's index, so a request looks through no
- * more than `scanLimit` entries. Notices are always filed under the scope's name.
+ * to which it looked. A request looks through a limited number of entries: no more than
+ * `scanLimit` of each half of the read.
  */
 function scanLocalOnlyLog(
 	db: Database,
@@ -136,41 +152,42 @@ function scanLocalOnlyLog(
 	{ limit, scanLimit }: { limit: number; scanLimit: number },
 ): { ops: ReplicationOp[]; place: string; more: boolean } {
 	const separator = after.indexOf("|");
-	const from = `FROM replication_ops WHERE scope_id = ? AND (created_at, op_id) > (?, ?)`;
-	const start = [
-		DEFAULT_SYNC_SCOPE_ID,
-		separator < 0 ? "" : after.slice(0, separator),
-		separator < 0 ? "" : after.slice(separator + 1),
-	];
+	const start = {
+		scope: DEFAULT_SYNC_SCOPE_ID,
+		afterTime: separator < 0 ? "" : after.slice(0, separator),
+		afterId: separator < 0 ? "" : after.slice(separator + 1),
+	};
+	const places = (direction: "ASC" | "DESC") => localOnlyRead("created_at, op_id", "", direction);
 	const lastInReach = (db
-		.prepare(`SELECT created_at, op_id ${from} ORDER BY created_at, op_id LIMIT 1 OFFSET ?`)
-		.get(...start, scanLimit - 1) ??
-		db
-			.prepare(`SELECT created_at, op_id ${from} ORDER BY created_at DESC, op_id DESC LIMIT 1`)
-			.get(...start)) as { created_at: string; op_id: string } | undefined;
+		.prepare(`${places("ASC")} LIMIT 1 OFFSET @skip`)
+		.get({ ...start, most: scanLimit, skip: scanLimit - 1 }) ??
+		db.prepare(`${places("DESC")} LIMIT 1`).get({ ...start, most: 1 })) as LogPlace | undefined;
 	if (!lastInReach) return { ops: [], place: after, more: false };
-	const found = db
-		.prepare(`SELECT op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
-				clock_updated_at, clock_device_id, device_id, created_at, scope_id
-			${from} AND (created_at, op_id) <= (?, ?) AND op_type IN (?, ?)
-				AND ((device_id = ? AND clock_device_id = ?) OR device_id = 'local')
-			ORDER BY created_at, op_id LIMIT ?`)
-		.all(
-			...start,
-			lastInReach.created_at,
-			lastInReach.op_id,
-			ACCESS_CLEANUP_OP_TYPE,
-			REASSIGN_SCOPE_OP_TYPE,
-			deviceId,
-			deviceId,
-			limit + 1,
-		) as ReplicationOp[];
+	const notices = localOnlyRead(
+		`op_id, entity_type, entity_id, op_type, payload_json, clock_rev, clock_updated_at,
+			clock_device_id, device_id, created_at, scope_id`,
+		`AND (created_at, op_id) <= (@reachTime, @reachId) AND op_type IN (@cleanup, @move)
+			AND ((device_id = @device AND clock_device_id = @device) OR device_id = 'local')`,
+		"ASC",
+	);
+	const found = db.prepare(`${notices} LIMIT @most`).all({
+		...start,
+		reachTime: lastInReach.created_at,
+		reachId: lastInReach.op_id,
+		cleanup: ACCESS_CLEANUP_OP_TYPE,
+		move: REASSIGN_SCOPE_OP_TYPE,
+		device: deviceId,
+		most: limit + 1,
+	}) as ReplicationOp[];
 	const ops = found.slice(0, limit);
 	const last = ops.at(-1);
 	if (found.length > limit && last) return { ops, place: cursorOf(last), more: true };
-	const beyond = db
-		.prepare(`SELECT 1 ${from} LIMIT 1`)
-		.get(DEFAULT_SYNC_SCOPE_ID, lastInReach.created_at, lastInReach.op_id);
+	const beyond = db.prepare(`${places("ASC")} LIMIT 1`).get({
+		scope: DEFAULT_SYNC_SCOPE_ID,
+		afterTime: lastInReach.created_at,
+		afterId: lastInReach.op_id,
+		most: 1,
+	});
 	return { ops, place: cursorOf(lastInReach), more: beyond !== undefined };
 }
 

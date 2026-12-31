@@ -307,6 +307,15 @@ const SAME_AS_TODAY: Array<[string, () => Held[], number]> = [
 		1,
 	],
 	[
+		"a cleanup stored without a Space, as older releases could leave it",
+		() => {
+			cleanup();
+			owner.prepare("UPDATE replication_ops SET scope_id = NULL").run();
+			return [{}];
+		},
+		0,
+	],
+	[
 		"a cleanup of a Local-only copy",
 		() => {
 			cleanup(LOCAL_ONLY);
@@ -574,6 +583,44 @@ describe("the writer", () => {
 				.join(),
 		).not.toContain('"side":"new"');
 	});
+});
+
+describe("a log with entries that name no Space", () => {
+	beforeEach(() => {
+		cleanup(SPACE, { key: "memory:one" });
+		cleanup(SPACE, { key: "memory:two" });
+	});
+
+	it.each([
+		["a page holds one", { limit: 1 }],
+		["a request may look through one", { scanLimit: 1 }],
+	])(
+		"reads entries without a Space in their place, and goes on from one, when %s",
+		(_name, most) => {
+			cleanup(SPACE, { key: "memory:three" });
+			const file = owner.prepare(
+				"UPDATE replication_ops SET scope_id = ?, created_at = ? WHERE entity_id = ?",
+			);
+			file.run(null, "2026-01-01T00:00:01.000Z", "memory:one");
+			file.run(LOCAL_ONLY, "2026-01-01T00:00:02.000Z", "memory:two");
+			file.run(null, "2026-01-01T00:00:03.000Z", "memory:three");
+			const after = (position: string | null) =>
+				nextNoticePage(owner, { ...request(position), ...most });
+			const seen: string[] = [];
+			let next = after(null);
+			for (let pages = 0; next.answer === "page" && pages < 5; pages++) {
+				seen.push(...next.ops.map((op) => op.entity_id));
+				if (!next.more) break;
+				next = after(next.position);
+			}
+
+			expect(seen).toEqual(["memory:one", "memory:two", "memory:three"]);
+			expect(next.answer === "page" && after(next.position)).toMatchObject({
+				answer: "page",
+				ops: [],
+			});
+		},
+	);
 });
 
 describe("a notice that waits", () => {
