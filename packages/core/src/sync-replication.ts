@@ -1395,17 +1395,40 @@ function stampReassignmentReceipt(
 	metadata[LEGACY_SOURCE_RECEIPT_FIELD] = proof;
 }
 
+/** The IDs of the two sides of this device's move in its log, and the revision once they are there. */
+function loggedReassignment(
+	db: Database,
+	deviceId: string,
+	move: [operationId: string, memoryId: string, oldScopeId: string, newScopeId: string],
+): { oldOpId: string; newOpId: string; revision: number | null } {
+	const own = (side: "old" | "new") =>
+		loggedOpId(db, { op_id: deterministicReassignOpId(...move, side), device_id: deviceId }).id;
+	const ids = { oldOpId: own("old"), newOpId: own("new") };
+	const [first, second] = db
+		.prepare("SELECT clock_rev FROM replication_ops WHERE op_id IN (?, ?)")
+		.pluck()
+		.all(ids.oldOpId, ids.newOpId) as number[];
+	if (first === undefined) return { ...ids, revision: null };
+	if (first !== second) throw new Error("reassign_replay_conflict");
+	return { ...ids, revision: Number(first) };
+}
+
 /** Files a reassigned copy in its new Space. Returns the ID of the placement that ends, if any. */
 function moveReassignedCopy(
 	db: Database,
 	{ memoryId, deviceId, claimLocalOrigin: claims }: RecordScopeReassignmentInput,
-	changes: { scope_id: string; rev: number; updated_at: string; metadata_json: string },
+	{
+		scope_id,
+		rev,
+		updated_at,
+		metadata_json,
+	}: { scope_id: string; rev: number; updated_at: string; metadata_json: string },
 ): string | null {
 	return withNewPlacement(db, { memoryId, deviceId }, () => {
 		if (claims) claimLocalOrigin(db, memoryId, deviceId);
 		drizzle(db, { schema })
 			.update(schema.memoryItems)
-			.set(changes)
+			.set({ scope_id, rev, updated_at, metadata_json })
 			.where(eq(schema.memoryItems.id, memoryId))
 			.run();
 	});
@@ -1438,20 +1461,14 @@ export function recordScopeReassignment(
 		.get();
 	if (!existing) throw new Error("reassign_memory_not_found");
 	const memoryId = reassignmentEntityId(existing);
-	const oldOpId = deterministicReassignOpId(operationId, memoryId, oldScopeId, newScopeId, "old");
-	const newOpId = deterministicReassignOpId(operationId, memoryId, oldScopeId, newScopeId, "new");
-	const existingOps = db
-		.prepare("SELECT op_id, clock_rev FROM replication_ops WHERE op_id IN (?, ?)")
-		.all(oldOpId, newOpId) as Array<{ op_id: string; clock_rev: number }>;
-	if (existingOps.length > 0) {
-		if (
-			existingOps.length !== 2 ||
-			existingOps.some((op) => op.clock_rev !== existingOps[0]?.clock_rev)
-		) {
-			throw new Error("reassign_replay_conflict");
-		}
-		return { revision: Number(existingOps[0]?.clock_rev ?? 0), oldOpId, newOpId };
-	}
+	const { revision: loggedRevision, ...ids } = loggedReassignment(db, deviceId, [
+		operationId,
+		memoryId,
+		oldScopeId,
+		newScopeId,
+	]);
+	if (loggedRevision !== null) return { revision: loggedRevision, ...ids };
+	const { oldOpId, newOpId } = ids;
 	if ((cleanText(existing.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) !== oldScopeId) {
 		throw new Error("reassign_old_scope_mismatch");
 	}
@@ -1564,26 +1581,27 @@ export function reissueOwnOpInScope(
 		| undefined;
 	if (!op || !localDeviceId) return null;
 	if (op.device_id !== localDeviceId || op.clock_device_id !== localDeviceId) return null;
-	const reissuedId = `rescoped:${op.op_id}`;
 	return withOwnOpWriteLock(db, () => {
-		const inserted = db
-			.prepare(`INSERT OR IGNORE INTO replication_ops(op_id, entity_type, entity_id, op_type,
+		const { id: reissuedId, logged } = loggedOpId(db, {
+			op_id: `rescoped:${op.op_id}`,
+			device_id: localDeviceId,
+		});
+		if (logged) return null;
+		db.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
 				payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-			.run(
-				reissuedId,
-				op.entity_type,
-				op.entity_id,
-				op.op_type,
-				op.payload_json,
-				op.clock_rev,
-				op.clock_updated_at,
-				op.clock_device_id,
-				op.device_id,
-				nextOwnOpStamp(db, localDeviceId, now),
-				op.scope_id,
-			);
-		if (inserted.changes === 0) return null;
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+			reissuedId,
+			op.entity_type,
+			op.entity_id,
+			op.op_type,
+			op.payload_json,
+			op.clock_rev,
+			op.clock_updated_at,
+			op.clock_device_id,
+			op.device_id,
+			nextOwnOpStamp(db, localDeviceId, now),
+			op.scope_id,
+		);
 		if (tableExists(db, "replication_op_copies"))
 			db.prepare(`INSERT OR IGNORE INTO replication_op_copies(op_id, copy_id)
 				SELECT ?, copy_id FROM replication_op_copies WHERE op_id = ?`).run(reissuedId, op.op_id);
@@ -5765,15 +5783,12 @@ export function insertBackfillReplicationOp(
 	const rev = Number(row.rev ?? 0);
 	const deletedAt = String(row.deleted_at ?? "").trim();
 	const opType = deletedAt || Number(row.active ?? 1) === 0 ? "delete" : "upsert";
-	const opId = `backfill:memory_item:${importKey}:${rev}:${opType}`;
-
-	const exists = d
-		.select({ one: sql<number>`1` })
-		.from(schema.replicationOps)
-		.where(eq(schema.replicationOps.op_id, opId))
-		.limit(1)
-		.get();
-	if (exists || !originDeviceId) return false;
+	if (!originDeviceId) return false;
+	const { id: opId, logged } = loggedOpId(db, {
+		op_id: `backfill:memory_item:${importKey}:${rev}:${opType}`,
+		device_id: originDeviceId,
+	});
+	if (logged) return false;
 	const scopeId = ensureBackfilledOpScopeId(db, rowId);
 	const payload = buildPayloadFromMemoryRow({ ...row, scope_id: scopeId });
 

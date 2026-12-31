@@ -100,18 +100,37 @@ describe("a deletion whose ID another device has used", () => {
 		]);
 	});
 
-	it("changes nothing when either change arrives again", () => {
+	it.each([
+		["", ""],
+		["once the change that had the ID is pruned", SHARED_ID],
+	])("changes nothing when it arrives again %s", (_when, pruned) => {
 		const { db } = receive({ first: [SHARED_ID], deletion: SHARED_ID });
+		db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(pruned);
 		const before = [log(db), outcome(db)];
 
-		for (const again of [
-			op(FIRST, 1, { id: SHARED_ID }),
-			op(SECOND, 4, { id: SHARED_ID, type: "delete" }),
-		])
+		const deletion = op(SECOND, 4, { id: SHARED_ID, type: "delete" });
+		for (const again of pruned ? [deletion] : [op(FIRST, 1, { id: SHARED_ID }), deletion])
 			expect(send(db, again)).toMatchObject({ applied: 0, skipped: 1, conflicts: 0, errors: [] });
 
 		expect([log(db), outcome(db)]).toEqual(before);
 	});
+});
+
+it("counts a change once when its device later sends it under the longer ID", () => {
+	const { db } = receive({ first: [SHARED_ID], deletion: SHARED_ID });
+	const before = [log(db), outcome(db)];
+
+	const again = op(SECOND, 4, { id: `${SHARED_ID}~${SECOND}`, type: "delete" });
+	expect(send(db, again)).toMatchObject({ applied: 0, skipped: 1, conflicts: 0, errors: [] });
+
+	expect([log(db), outcome(db)]).toEqual(before);
+});
+
+it("applies a change although its device logged another one whose ID only starts the same", () => {
+	const db = store();
+	send(db, op(SECOND, 1, { id: `${SHARED_ID}~${SECOND}-2` }));
+
+	expect(send(db, op(SECOND, 2, { id: SHARED_ID, type: "delete" })).applied).toBe(1);
 });
 
 it("lists a skipped change unless the same device's change was applied", () => {
