@@ -29,7 +29,7 @@ const KEPT_STARTS = 6;
 const CLOCK_CORRECTION_MS = 5 * 60 * 1000;
 
 export type StartOverStep =
-	/** Ask the peer to start: `start_over: true`. */
+	/** Ask the peer to start: `start_over: true`. It is counted when this step is given. */
 	| { step: "start" }
 	| { step: "later"; until: string }
 	/** Read with `look_ahead` and `removals_only`. */
@@ -64,8 +64,8 @@ function startTimes(db: Database, { peerDeviceId, stream }: ExchangeReading, now
 	return age >= -CLOCK_CORRECTION_MS && age < QUIET_MS ? times : [];
 }
 
-/** Counts a start that was asked for. Unpairing keeps the count. */
-export function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void {
+/** Counts a start that is asked for. Unpairing keeps the count. */
+function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void {
 	const times = [...startTimes(db, reading, now), now.getTime()].slice(-KEPT_STARTS);
 	db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
 		VALUES (?, ?, 'reader', ?)
@@ -94,7 +94,10 @@ export interface NextStepOptions {
 	ignoreLimit?: boolean;
 }
 
-/** The next step of a start over, or null when the log is read from the saved position. */
+/**
+ * The next step of a start over, or null when the log is read from the saved position. A `start` is
+ * counted here, so that a request whose answer never arrives waits like any other.
+ */
 export function nextStartOverStep(
 	db: Database,
 	reading: ExchangeReading,
@@ -105,7 +108,9 @@ export function nextStartOverStep(
 	if (position === null && snapshotPage === null) {
 		// The first contact after the upgrade goes on from where an earlier release stopped.
 		if (olderCursor !== null) return null;
-		return ignoreLimit ? { step: "start" } : startStep(db, reading, now);
+		const next: StartOverStep = ignoreLimit ? { step: "start" } : startStep(db, reading, now);
+		if (next.step === "start") noteStartAsked(db, reading, now);
+		return next;
 	}
 	if (snapshotPage !== null) {
 		if (lookAhead !== null) return { step: "removals", lookAhead };
@@ -119,24 +124,33 @@ export function saveStart(
 	db: Database,
 	reading: ExchangeReading,
 	{ mark, removals_from, page, others_page }: StartedAnswer,
-	now: Date,
 ): ExchangeReading {
-	return db
-		.transaction(() => {
-			noteStartAsked(db, reading, now);
-			return saveExchangeProgress(db, reading, {
-				snapshotPage: pending(mark, page),
-				snapshotOthersPage: pending(mark, others_page),
-				lookAhead: removals_from,
-			});
-		})
-		.immediate();
+	const to = {
+		snapshotPage: pending(mark, page),
+		snapshotOthersPage: pending(mark, others_page),
+		lookAhead: removals_from,
+	};
+	return db.transaction(() => saveExchangeProgress(db, reading, to)).immediate();
 }
 
-/** Call once a removals page says that there is no more, and applying it did not stop. */
-export function saveRemovalsRead(db: Database, reading: ExchangeReading): ExchangeReading {
+/**
+ * Call after applying a removals page. The removals count as read only when the page says that
+ * there is no more and applying it did not stop. Otherwise the same step comes again.
+ */
+export function saveRemovalsRead(
+	db: Database,
+	reading: ExchangeReading,
+	{ more, stopped }: { more: boolean; stopped: string | null },
+): ExchangeReading {
+	if (more || stopped !== null) return reading;
 	return db.transaction(() => saveExchangeProgress(db, reading, { lookAhead: null })).immediate();
 }
+
+const readingAhead = (db: Database, { peerDeviceId, stream }: ExchangeReading) =>
+	db
+		.prepare(`SELECT 1 FROM exchange_positions
+			WHERE peer_device_id = ? AND stream = ? AND look_ahead IS NOT NULL`)
+		.get(peerDeviceId, stream) !== undefined;
 
 /**
  * Stores a page of rows and where the next one starts, in one transaction. When storing the rows
@@ -155,6 +169,9 @@ export function saveRowsPage(
 	if (!others && next === null) to.position = mark;
 	return db
 		.transaction(() => {
+			// The position must not pass removals that are still to be read.
+			if (to.position !== undefined && readingAhead(db, reading))
+				throw new ExchangePositionRefusedError();
 			apply();
 			return saveExchangeProgress(db, reading, to);
 		})

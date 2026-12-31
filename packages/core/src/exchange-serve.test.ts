@@ -19,7 +19,6 @@ import {
 import {
 	forgetForStartOver,
 	nextStartOverStep,
-	noteStartAsked,
 	saveRemovalsRead,
 	saveRowsPage,
 	saveStart,
@@ -980,7 +979,7 @@ function takeStep(
 	const next = nextStartOverStep(reader, reading, saved, { direct: overDirect, now });
 	const from = overDirect ? direct : peer;
 	if (next?.step === "start") {
-		saveStart(reader, reading, startOver(SPACE, serve(), from).body as never, now);
+		saveStart(reader, reading, startOver(SPACE, serve(), from).body as never);
 		return { step: "start", keys: [] };
 	}
 	if (next?.step === "removals") {
@@ -989,7 +988,7 @@ function takeStep(
 			"read",
 			encode(readBody({ look_ahead: next.lookAhead, removals_only: true })),
 		);
-		saveRemovalsRead(reader, reading);
+		saveRemovalsRead(reader, reading, { more: page(answer).more, stopped: null });
 		return { step: "removals", keys: titles(answer) };
 	}
 	if (next?.step === "rows") {
@@ -1064,6 +1063,25 @@ describe("starting over: the reader's steps", () => {
 		expect(takeStep(store, { now: new Date(Date.now() + 7 * 24 * 3_600_000) }).step).toBe("log");
 	});
 
+	it("doesn't count the removals as read before their last page is applied", () => {
+		memory("kept");
+		const store = readingStore();
+		takeStep(store);
+		const { reading, saved } = store.open();
+		for (const unfinished of [
+			{ more: true, stopped: null },
+			{ more: false, stopped: "device_failed" },
+		])
+			saveRemovalsRead(store.reader, reading, unfinished);
+		expect(store.open().saved.lookAhead).toBe(saved.lookAhead);
+		const [mark] = JSON.parse(saved.snapshotPage ?? "[]") as string[];
+		const step = { others: false, mark: mark ?? "" };
+		expect(() => saveRowsPage(store.reader, reading, { step, next: null }, () => {})).toThrow(
+			"exchange_position_refused",
+		);
+		expect(store.open().saved.position).toBeNull();
+	});
+
 	it("starts again when the peer's log was pruned past the mark", () => {
 		memories(150);
 		const store = readingStore();
@@ -1088,7 +1106,8 @@ describe("starting over: the reader's steps", () => {
 		takeStep(store);
 		const before = store.open().saved;
 		expect(() => forgetForStartOver(store.reader, late)).toThrow("exchange_position_refused");
-		expect(() => saveRemovalsRead(store.reader, late)).toThrow("exchange_position_refused");
+		const done = { more: false, stopped: null };
+		expect(() => saveRemovalsRead(store.reader, late, done)).toThrow("exchange_position_refused");
 		expect(store.open().saved).toEqual(before);
 	});
 
@@ -1098,9 +1117,7 @@ describe("starting over: the reader's steps", () => {
 		const ask = (hours: number, ignoreLimit = false) => {
 			const { reading, saved } = store.open();
 			const options = { direct: false, now: at(hours), ignoreLimit };
-			const next = nextStartOverStep(store.reader, reading, saved, options);
-			if (next?.step === "start") noteStartAsked(store.reader, reading, at(hours));
-			return next?.step;
+			return nextStartOverStep(store.reader, reading, saved, options)?.step;
 		};
 		expect([ask(0), ask(0.5), ask(1), ask(2.5), ask(3), ask(6), ask(7)]).toEqual([
 			"start",
