@@ -15,7 +15,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { coordinatorGap } from "./coordinator-settings.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
+import { fromJson, fromJsonStrict, toJson } from "./db.js";
 import { refusals, spaceDecision } from "./delivery-decision.js";
 import { countDeletedCopies, type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
 import { importedOrRecoveredCopy } from "./imported-copy.js";
@@ -40,7 +40,6 @@ import {
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { loggedOpId } from "./logged-op-id.js";
-import { keyReceivedMemory } from "./maintenance/dedup-keys.js";
 import {
 	type ArrivingBatch,
 	type ArrivingEffect,
@@ -128,12 +127,15 @@ import {
 	requestProjectSpaceRefresh,
 } from "./project-space-send.js";
 import {
-	receivedEvidence,
-	recordReceivedEvidence,
-	updateCoversCopy,
-} from "./received-memory-evidence.js";
+	deletionFields,
+	indexReceivedCopy,
+	newCopyColumns,
+	updatedCopyColumns,
+	updateOfCopy,
+} from "./received-copy.js";
+import { receivedEvidence, recordReceivedEvidence } from "./received-memory-evidence.js";
 import { decideReceive } from "./receiving-decision.js";
-import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
+import { clearMemoryRefs } from "./ref-populate.js";
 import { knownSpace } from "./refused-memory-text.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
@@ -155,7 +157,6 @@ import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import {
 	type KeptPerson,
 	keptPerson,
-	personKeptByUpdate,
 	type ReadVersion,
 	recordSentPerson,
 	withSentPerson,
@@ -343,7 +344,7 @@ export interface LoadMemorySnapshotPageForPeerResult {
 
 type MemoryItemRow = typeof schema.memoryItems.$inferSelect;
 
-interface MemoryPayload {
+export interface MemoryPayload {
 	session_id: number | null;
 	kind: string | null;
 	title: string | null;
@@ -552,14 +553,7 @@ function asStringOrNull(value: unknown): string | null {
 	return String(value);
 }
 
-/** Coerce an unknown payload field to `string[] | null` for ref population. */
-function asStringArrayOrNull(value: unknown): string[] | null {
-	if (!Array.isArray(value)) return null;
-	const strings = value.filter((v): v is string => typeof v === "string");
-	return strings.length > 0 ? strings : null;
-}
-
-function parseMemoryPayload(
+export function parseMemoryPayload(
 	op: Pick<ReplicationOp, "op_id" | "payload_json">,
 	errors: string[],
 ): MemoryPayload | null {
@@ -7002,7 +6996,10 @@ interface CopyActivity {
  * would go out as one, with the time this person removed the copy. So its record ends here, and
  * from this write on the copy is like any other.
  */
-function takeActivityLeftByAuthor(db: Database, held: CopyActivity & { id: number }): CopyActivity {
+export function takeActivityLeftByAuthor(
+	db: Database,
+	held: CopyActivity & { id: number },
+): CopyActivity {
 	const inactive = held.active === 0 || held.deleted_at !== null;
 	if (!inactive || !copyRemovedHere(db, held.id)) return held;
 	endCopyRemovedHere(db, held.id);
@@ -7361,20 +7358,6 @@ function settleInboundPlacement(
 		storePlacementId(db, memoryId, namedPlacementId(parsePayload(op.payload_json)));
 }
 
-/** What to remember about an update before it is written. */
-function updateOfCopy(
-	db: Database,
-	op: ReplicationOp,
-	{ id, payload, options }: { id: number; payload: MemoryPayload; options: CheckedApplyOptions },
-) {
-	const evidence = options.authorCheck?.evidenceOf(op);
-	if (!evidence) return { coversCopy: false, sentActorId: null };
-	return {
-		coversCopy: updateCoversCopy(db, id, payload, evidence),
-		sentActorId: payload.actor_id ?? personKeptByUpdate(db, id),
-	};
-}
-
 /**
  * Stores what a copy keeps beside its row: its placement, its file and concept refs, and who vouched
  * for its text.
@@ -7392,16 +7375,8 @@ function settleInboundCopy(
 	},
 ): void {
 	const { memoryId, payload, options, update } = stored;
-	if (update) clearMemoryRefs(db, memoryId);
-	keyReceivedMemory(db, memoryId);
+	indexReceivedCopy(db, memoryId, payload);
 	settleInboundPlacement(db, op, memoryId, stored);
-	populateMemoryRefs(
-		db,
-		memoryId,
-		asStringArrayOrNull(payload.files_read),
-		asStringArrayOrNull(payload.files_modified),
-		asStringArrayOrNull(payload.concepts),
-	);
 	const evidence = options.authorCheck?.evidenceOf(op);
 	if (evidence) {
 		const actorId = update ? update.sentActorId : payload.actor_id;
@@ -8265,7 +8240,8 @@ function applyReplicationOpsInternal(
 						}
 						redactMemoryFields(payload, activeScanner);
 						const metaObj = inboundMemoryMetadata(db, op, payload, move, memRow);
-						const update = updateOfCopy(db, op, { id: Number(memRow.id), payload, options });
+						const evidence = options.authorCheck?.evidenceOf(op);
+						const update = updateOfCopy(db, Number(memRow.id), payload, evidence);
 						const nextTitle = resolveReplicatedTextUpdate(payload.title, memRow.title);
 						const nextBodyText = resolveReplicatedTextUpdate(payload.body_text, memRow.body_text);
 						const contentChanged =
@@ -8291,45 +8267,12 @@ function applyReplicationOpsInternal(
 						releaseCollidingDedupKey(db, Number(memRow.id), payload, writtenActive);
 						d.update(schema.memoryItems)
 							.set({
-								kind: sql`COALESCE(${payload.kind}, ${schema.memoryItems.kind})`,
-								title: sql`COALESCE(${payload.title}, ${schema.memoryItems.title})`,
-								subtitle: payload.subtitle,
-								body_text: sql`COALESCE(${payload.body_text}, ${schema.memoryItems.body_text})`,
-								confidence: sql`COALESCE(${payload.confidence != null ? Number(payload.confidence) : null}, ${schema.memoryItems.confidence})`,
-								tags_text: sql`COALESCE(NULLIF(TRIM(${payload.tags_text}), ''), ${schema.memoryItems.tags_text})`,
-								active: writtenActive,
-								updated_at: op.clock_updated_at,
 								rev: op.clock_rev,
-								// Honor the wire intent flag: only clear/set the tombstone
-								// when the payload actually carried `deleted_at`; otherwise
-								// preserve the existing value (nextDeletedAt). Guards against
-								// a field-omitting upsert resurrecting a tombstoned row.
-								deleted_at: nextDeletedAt,
-								actor_id: sql`COALESCE(${payload.actor_id}, ${schema.memoryItems.actor_id})`,
-								actor_display_name: sql`COALESCE(${payload.actor_display_name}, ${schema.memoryItems.actor_display_name})`,
-								visibility: sql`COALESCE(${payload.visibility}, ${schema.memoryItems.visibility})`,
-								workspace_id: sql`COALESCE(${payload.workspace_id}, ${schema.memoryItems.workspace_id})`,
-								workspace_kind: sql`COALESCE(${payload.workspace_kind}, ${schema.memoryItems.workspace_kind})`,
-								// A stored creator stays: an update can fill in a missing or "local"
-								// origin, as a claimed origin arrives, but never relabel a creator.
-								origin_device_id: sql`CASE
-									WHEN COALESCE(TRIM(${schema.memoryItems.origin_device_id}), '') IN ('', 'local')
-									THEN COALESCE(${payload.origin_device_id}, ${schema.memoryItems.origin_device_id})
-									ELSE ${schema.memoryItems.origin_device_id} END`,
-								origin_source: sql`COALESCE(${payload.origin_source}, ${schema.memoryItems.origin_source})`,
-								trust_state: sql`COALESCE(${payload.trust_state}, ${schema.memoryItems.trust_state})`,
-								narrative: payload.narrative,
-								facts: toJsonNullable(payload.facts),
-								concepts: toJsonNullable(payload.concepts),
-								files_read: toJsonNullable(payload.files_read),
-								files_modified: toJsonNullable(payload.files_modified),
-								user_prompt_id: payload.user_prompt_id,
-								prompt_number: payload.prompt_number,
-								scope_id: sql`COALESCE(${inboundWriteScope(move, op)}, ${schema.memoryItems.scope_id})`,
-								// Backfill project on existing rows when the inbound
-								// payload carries it; preserve the existing value when
-								// the sender (older code) omitted the field.
-								project: sql`COALESCE(${typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null}, ${schema.memoryItems.project})`,
+								...updatedCopyColumns(payload, op.clock_updated_at, {
+									active: writtenActive,
+									deletedAt: nextDeletedAt,
+									scopeId: inboundWriteScope(move, op),
+								}),
 								...storedAuthor(db, op, options.authorCheck?.evidenceOf(op), metaObj),
 							})
 							// Only the row whose clock was compared: another copy under the same
@@ -8357,38 +8300,11 @@ function applyReplicationOpsInternal(
 							.insert(schema.memoryItems)
 							.values({
 								session_id: sessionId,
-								kind: payload.kind ?? "discovery",
-								title: payload.title ?? "",
-								subtitle: payload.subtitle,
-								body_text: payload.body_text ?? "",
-								confidence: payload.confidence != null ? Number(payload.confidence) : 0.5,
-								tags_text: receivedTagsText(payload),
-								active: payload.active != null ? Number(payload.active) : 1,
-								created_at: payload.created_at ?? op.clock_updated_at,
-								updated_at: op.clock_updated_at,
-								import_key: op.entity_id,
-								deleted_at: payload.deleted_at,
-								rev: op.clock_rev,
-								actor_id: payload.actor_id,
-								actor_display_name: payload.actor_display_name,
-								visibility: payload.visibility,
-								workspace_id: payload.workspace_id,
-								workspace_kind: payload.workspace_kind,
-								origin_device_id: payload.origin_device_id,
-								origin_source: payload.origin_source,
-								trust_state: payload.trust_state,
-								narrative: payload.narrative,
-								facts: toJsonNullable(payload.facts),
-								concepts: toJsonNullable(payload.concepts),
-								files_read: toJsonNullable(payload.files_read),
-								files_modified: toJsonNullable(payload.files_modified),
-								user_prompt_id: payload.user_prompt_id,
-								prompt_number: payload.prompt_number,
-								scope_id: inboundWriteScope(move, op),
-								// Persist replicated project name so the Projects read
-								// model can surface this memory under its originating
-								// project identity without joining through sessions.
-								project: replicatedProject,
+								...newCopyColumns(payload, op, {
+									active: payload.active != null ? Number(payload.active) : 1,
+									deletedAt: payload.deleted_at,
+									scopeId: inboundWriteScope(move, op),
+								}),
 								...storedAuthor(db, op, options.authorCheck?.evidenceOf(op), metaObj),
 							})
 							.returning({ id: schema.memoryItems.id })
@@ -8432,7 +8348,7 @@ function applyReplicationOpsInternal(
 						d.update(schema.memoryItems)
 							.set({
 								active: 0,
-								deleted_at: deleted_at ?? new Date().toISOString(),
+								deleted_at: deleted_at ?? (op.clock_updated_at || new Date().toISOString()),
 								rev: op.clock_rev,
 								updated_at: op.clock_updated_at,
 								metadata_json: toJson(deleteMetadata),
@@ -8806,6 +8722,12 @@ export function applyPeerReplicationOps(
 	});
 }
 
+/** A deletion keeps only its own fields, because a peer can send it with the memory's text. */
+function loggedPayload(op: ReplicationOp): string | null {
+	const payload = op.op_type === "delete" ? parsePayload(op.payload_json) : null;
+	return payload ? toJson(deletionFields(payload)) : op.payload_json;
+}
+
 /** Logs a received op, unless it is logged already. */
 function insertReplicationOpRow(d: ReturnType<typeof drizzle>, op: ReplicationOp): void {
 	const { id, logged } = loggedOpId(d.$client, op);
@@ -8816,7 +8738,7 @@ function insertReplicationOpRow(d: ReturnType<typeof drizzle>, op: ReplicationOp
 			entity_type: op.entity_type,
 			entity_id: op.entity_id,
 			op_type: op.op_type,
-			payload_json: op.payload_json,
+			payload_json: loggedPayload(op),
 			clock_rev: op.clock_rev,
 			clock_updated_at: op.clock_updated_at,
 			clock_device_id: op.clock_device_id,
@@ -8836,7 +8758,7 @@ function insertReplicationOpRow(d: ReturnType<typeof drizzle>, op: ReplicationOp
  * otherwise fail on every retry and hold the inbound cursor. The dedup job keys the row
  * again later.
  */
-function releaseCollidingDedupKey(
+export function releaseCollidingDedupKey(
 	db: Database,
 	memoryId: number,
 	payload: { kind?: unknown; visibility?: unknown; workspace_id?: unknown },

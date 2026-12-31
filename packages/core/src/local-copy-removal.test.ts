@@ -620,9 +620,8 @@ describe.each(BACKFILLS)(
 
 			deliver(authorOp({ op_type: "delete", ...fields }), options);
 
-			const deletedAt = rowOf(id).deleted_at;
-			expect(rowOf(id)).toMatchObject({ active: 0, scope_id: SPACE });
-			expect(Date.parse(String(deletedAt))).toBeGreaterThan(Date.parse(removedAt));
+			const deletedAt = fields.clock_updated_at ?? (fields.clock_rev ? LATER : NOW);
+			expect(rowOf(id)).toMatchObject({ active: 0, scope_id: SPACE, deleted_at: deletedAt });
 			expect(rebuildOps(prepare)).toEqual(["delete"]);
 			const sent = offeredItems(OTHER_PEER);
 			expect(sent.map((item) => item.op_type)).toEqual(["delete", "delete"]);

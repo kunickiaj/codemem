@@ -19,6 +19,8 @@ export function copiesInSyncScope(
 			scope_id: memoryItems.scope_id,
 			rev: memoryItems.rev,
 			updated_at: memoryItems.updated_at,
+			active: memoryItems.active,
+			deleted_at: memoryItems.deleted_at,
 			origin_device_id: memoryItems.origin_device_id,
 			...storedSyncVisibilityFields,
 		})

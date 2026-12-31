@@ -394,6 +394,19 @@ describe("a held copy", () => {
 		expect(stored()).toEqual(before);
 	});
 
+	it.each([
+		[null, true],
+		["trusted", false],
+	])("with %j as its trust is covered by a version that names none: %j", (trust, covered) => {
+		const id = holdCopy(BOUNDARY);
+		db.prepare("UPDATE memory_items SET trust_state = ?").run(trust);
+
+		deliver(mergeBootstrapSnapshot, AUTHOR, [item()]);
+
+		expect(stored().copies).toMatchObject([{ id, rev: 3, trust_state: trust }]);
+		expect(receivedEvidence(db, id) !== null).toBe(covered);
+	});
+
 	it("takes later versions from the creator below the one that was refused", () => {
 		holdCopy(BOUNDARY);
 		deliver(mergeBootstrapSnapshot, CARRIER, [item({ rev: 9 })]);
@@ -413,7 +426,7 @@ describe("a held copy", () => {
 			const result = deliver(apply, AUTHOR, [item({ payload: { concepts } })]);
 			expect(result).toMatchObject({ ok: true, applied: 1 });
 			const [stored] = db.prepare("SELECT tags_text, concepts FROM memory_items").all();
-			expect(stored).toEqual({ tags_text: "", concepts: JSON.stringify(concepts) });
+			expect(stored).toEqual({ tags_text: "decision sync", concepts: JSON.stringify(concepts) });
 		},
 	);
 
@@ -461,7 +474,7 @@ describe("the list of refused items", () => {
 
 	it("leaves out an item that differs from the held copy only by its version", () => {
 		// The fields a sender takes from its own copy, so that the two can be compared.
-		const payload = { active: 1, confidence: 0.5, tags_text: "", trust_state: "trusted" };
+		const payload = { active: 1, confidence: 0.5, tags_text: "sync", trust_state: "trusted" };
 		deliver(mergeBootstrapSnapshot, AUTHOR, [item({ payload })]);
 
 		const result = deliver(mergeBootstrapSnapshot, CARRIER, [item({ rev: 4, payload })]);
@@ -535,7 +548,7 @@ describe("the list of refused items", () => {
 	});
 
 	it("has an item that only names another placement than the held copy", () => {
-		const complete = { active: 1, confidence: 0.5, tags_text: "", trust_state: "trusted" };
+		const complete = { active: 1, confidence: 0.5, tags_text: "sync", trust_state: "trusted" };
 		const [held, other] = ["1", "2"].map((n) => `${n.repeat(8)}-0000-4000-8000-000000000000`);
 		const placed = (placement_id?: string) => item({ payload: { ...complete, placement_id } });
 		deliver(mergeBootstrapSnapshot, AUTHOR, [placed(held)]);

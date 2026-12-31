@@ -452,7 +452,7 @@ describe("applyBootstrapSnapshot", () => {
 
 		expect(result.ok).toBe(true);
 		expect(result.applied).toBe(1);
-		expect(result.deleted).toBe(1);
+		expect(result.deleted).toBe(0);
 		expect(
 			db
 				.prepare("SELECT title FROM memory_items WHERE import_key = ? AND scope_id = ?")

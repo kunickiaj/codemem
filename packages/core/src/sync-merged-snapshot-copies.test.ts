@@ -453,7 +453,7 @@ describe("an older version than the copy that this device changed", () => {
 		const winner = atClock(2, at, "zz-later-device");
 		expect(mergeSnapshot(author, second, winner)).toMatchObject({ applied: 1, deleted: 0 });
 		const later = atClock(2, LATER, "a-device");
-		expect(mergeSnapshot(author, second, later)).toMatchObject({ applied: 1, deleted: 1 });
+		expect(mergeSnapshot(author, second, later)).toMatchObject({ applied: 1, deleted: 0 });
 	});
 
 	it("isn't added beside a private copy that another device of the user changed last", () => {
@@ -484,6 +484,16 @@ describe("an older version than the copy that this device changed", () => {
 	});
 });
 
+it("leaves a memory created here in its session when another device sends a newer version", () => {
+	const { author, second, authoredId } = devices;
+	const session = author.db.prepare(`SELECT m.id, m.rev, s.cwd FROM memory_items m
+		JOIN sessions s ON s.id = m.session_id`);
+
+	mergeSnapshot(second, author, (item) => ({ ...item, clock_rev: 3 }));
+
+	expect(session.all()).toEqual([{ id: authoredId, rev: 3, cwd: "/fixture" }]);
+});
+
 describe("what a snapshot still adds beside a copy that this device changed", () => {
 	const added = { rev: 1, active: 1, visibility: "shared", body_text: SHARED_TEXT };
 
@@ -507,7 +517,7 @@ describe("what a snapshot still adds beside a copy that this device changed", ()
 		const [mine] = rows(second);
 
 		const between = atClock(3, LATER, author.deviceId);
-		expect(mergeSnapshot(author, second, between)).toMatchObject({ applied: 1, deleted: 1 });
+		expect(mergeSnapshot(author, second, between)).toMatchObject({ applied: 1, deleted: 0 });
 
 		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 3 })]);
 	});
