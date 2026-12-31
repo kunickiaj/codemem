@@ -37,8 +37,11 @@ function emptyLookups(db: Database): SchemaLookups {
 }
 
 /**
- * Runs `work`, which must not yield, and asks each table or column question once inside its
- * transactions. Applying received changes asks the same ones for every change.
+ * Runs `work`, and asks each table or column question once inside its transactions. Applying
+ * received changes asks the same ones for every change.
+ *
+ * `work` must not yield, and must not roll back a transaction or savepoint that its caller opened,
+ * because the schema it began with could then be gone while the counter reads the same again.
  */
 export function rememberingSchemaLookups<T>(db: Database, work: () => T): T {
 	if (lookupsForThisCall.has(db)) return work();
