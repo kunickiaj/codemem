@@ -86,8 +86,12 @@ it("lists every file that holds the table name as a value", () => {
 	const named = productionSources().filter(({ path, text }) => {
 		return !path.endsWith(".sql") && /(["'`])(main\.)?enrolled_devices\1/.test(text);
 	});
-	// The removal schema check, which only reads the table's layout.
-	expect(named.map(({ path }) => path)).toEqual(["core/src/coordinator-device-removal.ts"]);
+	expect(named.map(({ path }) => path)).toEqual([
+		// Checks the table's layout.
+		"core/src/coordinator-device-removal.ts",
+		// Reads existing enrollments and key history when planning an invitation.
+		"core/src/coordinator-first-time-invitation-checks.ts",
+	]);
 });
 
 /**

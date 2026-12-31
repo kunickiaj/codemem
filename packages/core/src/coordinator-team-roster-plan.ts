@@ -508,6 +508,13 @@ async function rosterRefusal(
 }
 
 /**
+ * Adds somebody who isn't stored yet to what was read, so that a plan can show what the Team would
+ * give them. It changes no guard: those still pin the storage as it is, and the plan can't be
+ * committed.
+ */
+export type ProspectiveProjection = <Reading extends AudienceReading>(reading: Reading) => Reading;
+
+/**
  * Works out what a new roster would change in every Space that names the Team. It writes nothing
  * and authorizes nothing: a write has to run the guards in its own batch.
  */
@@ -516,12 +523,40 @@ export async function planTeamRoster(
 	input: TeamRosterEdit,
 	options: StorageLayoutOptions = {},
 ): Promise<PinnedTeamRosterPlan | TeamRosterRefusal> {
+	return planFrom({ backend, options, project: (reading) => reading }, input);
+}
+
+/**
+ * The same plan for a person whom an invitation would create. Only the planner for that invitation
+ * calls this, with a projection that it derives from the stored claim.
+ */
+export async function planInvitedTeamRoster(
+	backend: AudienceReadBackend,
+	input: TeamRosterEdit,
+	{ options, project }: { options: StorageLayoutOptions; project: ProspectiveProjection },
+): Promise<PinnedTeamRosterPlan | TeamRosterRefusal> {
+	return planFrom({ backend, options, project }, input);
+}
+
+async function planFrom(
+	{
+		backend,
+		options,
+		project,
+	}: {
+		backend: AudienceReadBackend;
+		options: StorageLayoutOptions;
+		project: ProspectiveProjection;
+	},
+	input: TeamRosterEdit,
+): Promise<PinnedTeamRosterPlan | TeamRosterRefusal> {
 	const invalid = editRefusal(input);
 	if (invalid) return invalid;
 	const { groupId, teamId, revision, returning: names } = input;
 	const readOptions = { ...options, returns: names !== undefined };
-	const reading = await readTeam(backend, { groupId, teamId }, readOptions);
-	if ("kind" in reading) return reading;
+	const stored = await readTeam(backend, { groupId, teamId }, readOptions);
+	if ("kind" in stored) return stored;
+	const reading = project(stored);
 	const contents = withRemovedMembers(input.contents, reading);
 	if (contents.memberIdentityIds.length > AUDIENCE_LIMITS.people)
 		return refuse("audience_too_large");
