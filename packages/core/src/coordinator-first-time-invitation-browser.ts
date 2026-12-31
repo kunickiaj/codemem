@@ -2,8 +2,8 @@
  * The browser steps of a first-time Team invitation's second sign-in: what the ordinary link
  * start, callback and confirmation handlers need, for the attempt that the signed start selected.
  * It takes that attempt no further than `confirmed`. Off unless a caller turns it on, and nothing
- * routes here yet. Each call runs the current review's guards in the batch that writes, so a
- * review that no longer matches stops the attempt. Only a browser whose sign-in has verified the
+ * routes here yet. Each step forward runs the current review's guards in the batch that writes, so
+ * a review that no longer matches stops the attempt. Only a browser whose sign-in has verified the
  * account that claimed the invitation can learn that the approval no longer matches, and never why.
  */
 
