@@ -96,26 +96,76 @@ export function decideProjectMoveDelete(
 	);
 }
 
+/**
+ * The stored copies, and which of them a deletion in a change may remove. A newer one from the
+ * proven creator removes the only copy, or both copies of the move, whatever they name. An older
+ * one decides nothing, and may not move a copy.
+ */
+function withDeletionRights(
+	db: Database,
+	item: MoveArrival,
+	rows: readonly Copy[],
+	{
+		pairs,
+		sender,
+		creator,
+		boundOrigin,
+	}: {
+		pairs: ReturnType<typeof projectMovePairs>;
+		sender: DeleteSender;
+		creator: string | null;
+		boundOrigin: string | null;
+	},
+): HeldMoveVersion[] {
+	const copies = rows.map((row) => ({ row, copy: storedMoveVersion(db, item.key, row) }));
+	const isCreators =
+		item.state === "deleted" &&
+		creator !== null &&
+		sender?.deviceId === creator &&
+		isOnlyCopyOrOneMove(db, item.key, copies, pairs);
+	return copies.map(({ row, copy }) => {
+		const deletedByCreator =
+			isCreators && mayBeDeletedHere(db, row) && compareMoveClock(item.clock, copy.clock) > 0;
+		const deleteAuthorized = deletedByCreator || canDeleteMoveCopy(db, sender, row, boundOrigin);
+		return { ...copy, deletedByCreator, deleteAuthorized };
+	});
+}
+
+/** Whether no other copy of the memory is stored than this one, or these two live ones of a move. */
+function isOnlyCopyOrOneMove(
+	db: Database,
+	key: string,
+	copies: readonly { copy: HeldMoveVersion }[],
+	pairs: ReturnType<typeof projectMovePairs>,
+): boolean {
+	const count = db
+		.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?")
+		.pluck()
+		.get(key);
+	if (count !== copies.length || copies.length > 2) return false;
+	if (copies.length === 1) return true;
+	const liveIn = (scopeId: string) =>
+		copies.some(({ copy }) => copy.scopeId === scopeId && copy.state === "live");
+	return pairs.some(({ source, boundary }) => liveIn(source) && liveIn(boundary));
+}
+
+function mayBeDeletedHere(db: Database, row: Copy): boolean {
+	return (
+		!!row.origin_device_id &&
+		!hasUnattributedOrigin(row.origin_device_id) &&
+		storedSyncVisibilityAllowed(row) &&
+		!isProjectScopeWithdrawn(db, row.scope_id)
+	);
+}
+
 function canDeleteMoveCopy(
 	db: Database,
 	sender: DeleteSender,
 	row: Copy,
-	{
-		boundOrigin,
-		mayDeleteAs,
-	}: {
-		boundOrigin: string | null;
-		/**
-		 * The proven creator, when this is the only stored copy and the deletion is newer. Whatever
-		 * the copy names, it's theirs. An older deletion decides nothing, and may not move the copy.
-		 */
-		mayDeleteAs: string | null;
-	},
+	boundOrigin: string | null,
 ): boolean {
 	const { scope_id: scopeId, origin_device_id: origin } = row;
-	if (!sender || !origin || hasUnattributedOrigin(origin)) return false;
-	if (!storedSyncVisibilityAllowed(row) || isProjectScopeWithdrawn(db, scopeId)) return false;
-	if (mayDeleteAs === sender.deviceId) return true;
+	if (!sender || !origin || !mayBeDeletedHere(db, row)) return false;
 	if (boundOrigin && boundOrigin !== origin) return false;
 	if (origin === sender.deviceId) return true;
 	const senderIdentity = getVerifiedScopeEnrollmentIdentity(db, {
@@ -152,15 +202,14 @@ function planStoredMove(
 	const boundOrigin = verified ? verified.sourceDeviceId : null;
 	const creator = verifiedMemoryCreator(db, item.key);
 	const rows = readMoveCopies(db, item, related);
-	const copyCount = db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck();
-	const isOnlyCopy = !!deletion && copyCount.get(item.key) === 1;
-	const stored = rows.map((row): HeldMoveVersion => {
-		const copy = storedMoveVersion(db, item.key, row);
-		const isNewer = item.state === "deleted" && compareMoveClock(item.clock, copy.clock) > 0;
-		const proof = { boundOrigin, mayDeleteAs: isOnlyCopy && isNewer ? creator : null };
-		const deleteAuthorized = deletion && canDeleteMoveCopy(db, deletion.sender, row, proof);
-		return { ...copy, deleteAuthorized };
-	});
+	const stored = deletion
+		? withDeletionRights(db, item, rows, {
+				pairs: related,
+				sender: deletion.sender,
+				creator,
+				boundOrigin,
+			})
+		: rows.map((row) => storedMoveVersion(db, item.key, row));
 	const authorized = authorizedMovePairs(db, item, related);
 	const deleters =
 		creator === null ? null : validDeleters(db, item, { creator, stored, pairs: authorized });

@@ -12,6 +12,7 @@ import { storeTombstone } from "./memory-tombstones.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import type { MoveClock } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
+import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -26,6 +27,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
+	recordScopeReassignment,
 } from "./sync-replication.js";
 import {
 	initTestSchemaWithPeers,
@@ -133,6 +135,51 @@ function undoMove(): void {
 	});
 }
 
+/** The creator's own changes when its memory leaves a Space (first two) and comes back (last). */
+function thereAndBack(release: string): [ReplicationOp, ReplicationOp, ReplicationOp] {
+	const receiver = db;
+	db = new Database(":memory:");
+	try {
+		initTestSchemaWithPeers(db, []);
+		recordTestLocalIdentity(db, CREATOR);
+		holdCopy(MOVED_TO, 2);
+		const move = (oldScopeId: string, newScopeId: string, now: string) => {
+			const row = db.prepare("SELECT * FROM memory_items").get() as {
+				id: number;
+				import_key: string;
+				rev: number;
+				metadata_json: string;
+			};
+			const places = { deviceId: CREATOR, oldScopeId, newScopeId };
+			if (release === "a current release")
+				recordOwnMemoryScopeMove(db, row, { ...places, now, reason: { key: "moved", value: {} } });
+			else
+				recordScopeReassignment(db, {
+					...places,
+					memoryId: row.id,
+					operationId: now,
+					createdAt: now,
+				});
+		};
+		move(MOVED_TO, SOURCE, at(3));
+		move(SOURCE, MOVED_TO, at(4));
+		const sent = db
+			.prepare("SELECT * FROM replication_ops WHERE op_type <> 'access_cleanup' ORDER BY rowid")
+			.all() as ReplicationOp[];
+		const [left, away, , back] = sent;
+		if (!left || !away || !back) throw new Error("no moves");
+		expect([left, away, back].map(({ scope_id }) => scope_id)).toEqual([
+			MOVED_TO,
+			SOURCE,
+			MOVED_TO,
+		]);
+		return [left, away, back];
+	} finally {
+		db.close();
+		db = receiver;
+	}
+}
+
 interface Version {
 	key?: string;
 	origin?: string;
@@ -190,7 +237,7 @@ function holdCopy(scopeId: string, rev: number, { key = KEY, origin = CREATOR }:
 	);
 }
 
-const rows = () => db.prepare("SELECT * FROM memory_items ORDER BY id").all();
+const rows = () => db.prepare("SELECT * FROM memory_items ORDER BY id").all() as { id: number }[];
 
 /** The Space and revision of each copy that isn't deleted. */
 const live = () =>
@@ -486,6 +533,20 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 			expect(live()).toEqual([]);
 		});
 
+		it.each(["a current release", "an earlier release"])(
+			"is stored when it comes back to the Space that has the record, by %s",
+			async (release) => {
+				const [left, away, back] = thereAndBack(release);
+				await moveProject();
+				recordOldRemoval(MOVED_TO, left.clock_rev);
+				arrives(SOURCE, away.clock_rev, { updatedAt: away.clock_updated_at });
+				expect(live()).toEqual([[SOURCE, away.clock_rev]]);
+
+				arrives(MOVED_TO, back.clock_rev, { updatedAt: back.clock_updated_at });
+				expect(live()).toEqual([[MOVED_TO, back.clock_rev]]);
+			},
+		);
+
 		it("is stopped by it in the same way without a move", async () => {
 			recordOldRemoval(MOVED_TO, 4);
 			arrives(MOVED_TO, 3);
@@ -722,15 +783,73 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 		arrives(MOVED_TO, 3);
 		expect(rows()).toEqual(before);
 	});
+});
 
-	it("doesn't take a newer copy that names the same other device along", async () => {
-		await moveProject();
-		holdCopy(SOURCE, 4, { origin: MEMBER });
-		const before = { rows: rows(), offers: offers() };
-		arrives(MOVED_TO, 3, { origin: MEMBER });
-		expect({ rows: rows(), offers: offers() }).toEqual(before);
+describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
+	describe("beside a copy in the old Space that names the same member", () => {
+		it.each([3, 4])("is stored at revision %i, and the copy with revision 4 stays", async (rev) => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			const before = { rows: rows(), offers: offers() };
+			arrives(MOVED_TO, rev, { origin: MEMBER });
+			expect(rows()[0]).toEqual(before.rows[0]);
+			const texts = db.prepare("SELECT scope_id, rev, body_text FROM memory_items ORDER BY id");
+			expect(texts.raw().all()).toEqual([
+				[SOURCE, 4, "Revision 4"],
+				[MOVED_TO, rev, `Revision ${rev}`],
+			]);
+			expect(offers().filter((_, i) => i % 2 === 0)).toEqual(
+				before.offers.filter((_, i) => i % 2 === 0),
+			);
+
+			// Later versions change the new copy only, and add none.
+			arrives(MOVED_TO, 5, { origin: MEMBER });
+			expect(rows()[0]).toEqual(before.rows[0]);
+			expect(live()).toEqual([
+				[MOVED_TO, 5],
+				[SOURCE, 4],
+			]);
+		});
+
+		it.each([
+			[CREATOR, 3],
+			[CREATOR, 4],
+			[LAPTOP, 5],
+			[MEMBER, 3],
+			[MEMBER, 5],
+		])("isn't stored after %s deleted revision %i", async (writer, rev) => {
+			for (const where of [SOURCE, MOVED_TO]) {
+				db.exec("DELETE FROM memory_items; DELETE FROM memory_tombstones");
+				await moveProject();
+				holdCopy(SOURCE, 4, { origin: MEMBER });
+				recordDeletion(where, rev, { writer });
+				arrives(MOVED_TO, 3, { origin: MEMBER });
+				expect(live()).not.toContainEqual([MOVED_TO, 3]);
+			}
+		});
+
+		it.each([3, 4, 5])("is still there at revision %i once the old Space is lost", async (rev) => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			arrives(MOVED_TO, rev, { origin: MEMBER });
+			endAccess(SOURCE);
+			expect(live()).toEqual([[MOVED_TO, rev]]);
+		});
+
+		it.each([SOURCE, MOVED_TO])("goes with it when the creator deletes it in %s", async (where) => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			arrives(MOVED_TO, 3, { origin: MEMBER });
+			deletionArrives(where, 6);
+			expect(live()).toEqual([]);
+
+			for (const [, again] of PATHS) again(MOVED_TO, 5, { origin: MEMBER });
+			expect(live()).toEqual([]);
+		});
 	});
+});
 
+describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
 	it("doesn't count a device whose person only a third Space knows", async () => {
 		await moveProject([MOVED_TO, SECOND], { personKnownIn: SECOND });
 		holdCopy(MOVED_TO, 2);
@@ -834,6 +953,26 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 	});
 });
 
+/** Forgets these copies on this device. None may be left, then and after the later arrivals. */
+function forgetHere(ids: readonly number[], arriveLater: () => void): void {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-moved-memory-"));
+	writeFileSync(join(directory, "mem.sqlite"), db.serialize());
+	db.close();
+	vi.stubEnv("CODEMEM_DEVICE_ID", LOCAL);
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	const store = new MemoryStore(join(directory, "mem.sqlite"));
+	try {
+		db = store.db as typeof db;
+		for (const id of ids) store.forget(id);
+		expect(live()).toEqual([]);
+		arriveLater();
+		expect(live()).toEqual([]);
+	} finally {
+		vi.unstubAllEnvs();
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
 describe("a copy that names another device of the creator's person, which nothing here proves", () => {
 	beforeEach(async () => {
 		await moveProject([MOVED_TO], { personKnownIn: "no Space" });
@@ -851,23 +990,12 @@ describe("a copy that names another device of the creator's person, which nothin
 
 		it("goes when this device forgets the memory, and stays away", () => {
 			holdCopy(where, 2, { origin: LAPTOP });
-			const directory = mkdtempSync(join(tmpdir(), "codemem-moved-memory-"));
-			writeFileSync(join(directory, "mem.sqlite"), db.serialize());
-			db.close();
-			vi.stubEnv("CODEMEM_DEVICE_ID", LOCAL);
-			vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-			const store = new MemoryStore(join(directory, "mem.sqlite"));
-			try {
-				db = store.db as typeof db;
-				store.forget(db.prepare("SELECT id FROM memory_items").pluck().get() as number);
-				expect(live()).toEqual([]);
-
-				for (const [, arrives] of PATHS) arrives(MOVED_TO, 3, { origin: LAPTOP });
-				expect(live()).toEqual([]);
-			} finally {
-				vi.unstubAllEnvs();
-				rmSync(directory, { recursive: true, force: true });
-			}
+			forgetHere(
+				rows().map(({ id }) => id),
+				() => {
+					for (const [, arrives] of PATHS) arrives(MOVED_TO, 3, { origin: LAPTOP });
+				},
+			);
 		});
 	});
 
@@ -880,17 +1008,46 @@ describe("a copy that names another device of the creator's person, which nothin
 		expect(rows()).toEqual(before);
 	});
 
+	it("stays when the creator deletes the memory in the old Space of two moves", async () => {
+		await moveProject([MOVED_TO, SECOND], { personKnownIn: "no Space" });
+		holdCopy(MOVED_TO, 2);
+		holdCopy(SECOND, 2, { origin: LAPTOP });
+		deletionArrives(SOURCE, 5);
+		expect(live()).toEqual([[SECOND, 2]]);
+	});
+
 	it("stays when a device deletes the memory that is neither the creator nor named", () => {
 		holdCopy(SOURCE, 2, { origin: LAPTOP });
 		deletionArrives(SOURCE, 5, MEMBER);
 		expect(live()).toEqual([[SOURCE, 2]]);
 	});
 
-	it("stays beside the creator's own copy when the creator deletes that one", () => {
-		holdCopy(SOURCE, 2);
-		holdCopy(MOVED_TO, 2, { origin: LAPTOP });
-		deletionArrives(SOURCE, 5);
-		expect(live()).toEqual([[MOVED_TO, 2]]);
+	it.each([SOURCE, MOVED_TO])(
+		"goes with the creator's own copy when the creator deletes the memory in %s",
+		(where) => {
+			holdCopy(SOURCE, 2);
+			holdCopy(MOVED_TO, 2, { origin: LAPTOP });
+			deletionArrives(where, 5);
+			expect(live()).toEqual([]);
+		},
+	);
+
+	it("stays when it's newer than the creator's deletion of their own copy", () => {
+		holdCopy(SOURCE, 6, { origin: LAPTOP });
+		holdCopy(MOVED_TO, 2);
+		deletionArrives(MOVED_TO, 5);
+		expect(live()).toEqual([[SOURCE, 6]]);
+	});
+
+	it("goes with the creator's own copy when this device forgets both", () => {
+		holdCopy(SOURCE, 4, { origin: LAPTOP });
+		holdCopy(MOVED_TO, 3);
+		forgetHere(
+			rows().map(({ id }) => id),
+			() => {
+				for (const [, arrives] of PATHS) arrives(MOVED_TO, 3, { origin: LAPTOP });
+			},
+		);
 	});
 });
 

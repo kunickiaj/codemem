@@ -15,6 +15,8 @@ export interface MoveVersion {
 export interface HeldMoveVersion extends MoveVersion {
 	id: number;
 	deleteAuthorized?: boolean;
+	/** The proven creator sent the arriving deletion, and it is newer. Whatever the copy names, it's theirs. */
+	deletedByCreator?: boolean;
 	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
 	hiddenByUser?: boolean;
 	/**
@@ -140,11 +142,11 @@ function multiCopyDeleteOutcome(
 	if (live.length < 2) return null;
 	const { scopeId } = incoming;
 	const pair = boundaryFor(facts, live);
+	const creators = verifiedOrigin && live.every((copy) => copy.origin === verifiedOrigin);
 	const sameMemory =
-		verifiedOrigin &&
+		(creators || live.every((copy) => copy.deletedByCreator)) &&
 		pair &&
 		copies.length === 2 &&
-		live.every((copy) => copy.origin === verifiedOrigin) &&
 		live.some((copy) => copy.scopeId === pair.source) &&
 		live.some((copy) => copy.scopeId === pair.boundary);
 	const newer = newerThanAll(incoming, live);
@@ -181,8 +183,16 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: string): MoveOutcome {
 	const wins = incomingWins(facts.incoming, copy);
 	// Its text and Space can be ones that the sender may not change, so the arrival goes beside it.
-	const inOtherSpace = copy.namesOther === "differently" && boundary !== copy.scopeId;
-	if (inOtherSpace && (wins || copy.state !== "deleted")) return besideOthers(facts);
+	// So does one that isn't newer: the copy can't follow it, and may go when its Space is lost.
+	const inOtherSpace = !!copy.namesOther && boundary !== copy.scopeId;
+	const replaces = wins && copy.namesOther === "as the arrival";
+	if (
+		inOtherSpace &&
+		!replaces &&
+		facts.incoming.state === "live" &&
+		(wins || copy.state !== "deleted")
+	)
+		return besideOthers(facts);
 	if (wins) {
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
