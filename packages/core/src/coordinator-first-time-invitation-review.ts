@@ -17,6 +17,7 @@ import {
 	writeGuarded,
 } from "./coordinator-auth-read-set.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { endSelectedAttempt } from "./coordinator-first-time-invitation-attempt-end.js";
 import {
 	type FirstTimeTeamPlan,
 	type FirstTimeTeamRefusal,
@@ -87,8 +88,9 @@ export interface FirstTimeInvitationReviewOperations {
 		request: PersonTeamApprovalRequest,
 	): Promise<FirstTimeReviewPreview | FirstTimeTeamRefusal>;
 	/**
-	 * Saves the reviewed approval, or nothing. An error from the write means that its outcome is
-	 * unknown.
+	 * Saves the reviewed approval, or nothing. Replacing an earlier one ends the sign-in attempt
+	 * that it selected, in the same write, so nothing that started on it can finish on the new one.
+	 * An error from the write means that its outcome is unknown.
 	 */
 	stage(
 		request: FirstTimeReviewRequest,
@@ -131,13 +133,12 @@ const now = ({ invitations }: Context) => new Date(invitations.storage().clock()
 const storedReview = ({ backend }: Context, invitationId: string) =>
 	backend.first<{
 		approvalId: string;
-		attemptId: string | null;
 		identityId: string;
 		digest: string;
 		approvedByDeviceId: string;
 	}>({
-		sql: `SELECT approval_id AS approvalId, attempt_id AS attemptId, identity_id AS identityId,
-		 review_digest AS digest, approved_by_device_id AS approvedByDeviceId
+		sql: `SELECT approval_id AS approvalId, identity_id AS identityId, review_digest AS digest,
+		 approved_by_device_id AS approvedByDeviceId
 		 FROM ${TABLE} WHERE invitation_id = ?`,
 		values: [invitationId],
 	});
@@ -179,7 +180,6 @@ async function previewReview(context: Context, request: PersonTeamApprovalReques
 	if (plan.kind === "refused") return plan;
 	const stored = await storedReview(context, request.invitationId);
 	if (!stored) return { ...plan, replaces: null, needsApprovalAgain: false };
-	if (stored.attemptId) return refuse("review_in_use");
 	const seen = await readSnapshot<{ approver: { publicKey: string }[] }>(context.backend, {
 		approver: approverRead(request.invitationId),
 	});
@@ -187,7 +187,7 @@ async function previewReview(context: Context, request: PersonTeamApprovalReques
 	return { ...plan, replaces: stored.approvalId, needsApprovalAgain: !matching };
 }
 
-/** Only the review that the admin saw may be replaced, and only before an attempt selects it. */
+/** Only the review that the admin saw may be replaced. */
 function replaceable({ invitationId, replaces }: FirstTimeReviewRequest) {
 	if (replaces === null)
 		return snapshotGuard({
@@ -195,8 +195,7 @@ function replaceable({ invitationId, replaces }: FirstTimeReviewRequest) {
 			values: [invitationId],
 		});
 	return snapshotGuard({
-		sql: `EXISTS (SELECT 1 FROM ${TABLE}
-		 WHERE invitation_id = ? AND approval_id = ? AND attempt_id IS NULL)`,
+		sql: `EXISTS (SELECT 1 FROM ${TABLE} WHERE invitation_id = ? AND approval_id = ?)`,
 		values: [invitationId, replaces],
 	});
 }
@@ -207,8 +206,16 @@ interface NewReview extends FirstTimeStagedReview {
 	readonly approvedAt: string;
 }
 
-function reviewStatements({ invitationId, replaces }: FirstTimeReviewRequest, review: NewReview) {
+function reviewStatements(
+	{ invitationId, replaces, config }: FirstTimeReviewRequest,
+	review: NewReview,
+) {
+	const { coordinatorId } = config;
+	const now = Date.parse(review.approvedAt);
 	return [
+		...(replaces === null
+			? []
+			: endSelectedAttempt({ coordinatorId, invitationId, approvalId: replaces, now })),
 		{
 			sql: `DELETE FROM ${TABLE} WHERE invitation_id = ? AND approval_id IS ?`,
 			values: [invitationId, replaces],
@@ -240,7 +247,6 @@ async function lostWrite(context: Context, request: FirstTimeReviewRequest) {
 	const plan = await context.planner.plan(request);
 	if (plan.kind === "refused") return plan;
 	const stored = await storedReview(context, request.invitationId);
-	if (stored?.attemptId) return refuse("review_in_use");
 	if ((stored?.approvalId ?? null) !== request.replaces) return refuse("review_changed");
 	return refuse("approval_plan_changed");
 }

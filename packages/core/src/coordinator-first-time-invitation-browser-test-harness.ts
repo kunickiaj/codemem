@@ -12,6 +12,7 @@ import {
 	type Context,
 	withPrivateStorage,
 } from "./coordinator-first-time-invitation-plan-test-harness.js";
+import { firstTimeInvitationReviewOperations } from "./coordinator-first-time-invitation-review.js";
 import { cancel, shrink } from "./coordinator-first-time-invitation-review-test-harness.js";
 import {
 	ATTEMPTS,
@@ -24,11 +25,14 @@ import {
 	ORIGIN,
 	type Proofs,
 	proofs,
+	REVIEWS,
 	type Run,
 	type Session,
 	STORE_CONFIG,
+	selectedId,
 	session,
 	signedStart,
+	startKind,
 	timed,
 } from "./coordinator-first-time-invitation-start-test-harness.js";
 import { oidcFixture, PROVIDER } from "./coordinator-oidc-test-fixtures.js";
@@ -276,25 +280,173 @@ const WRITES: [string, string, string, (s: Session, web: Web) => Promise<() => P
 		],
 	];
 
+/** An admin approves again, as shown now, over the session's hooked backend. */
+async function approveAgain({ context, backend, storage: [invitations, options] }: Session) {
+	const reviews = firstTimeInvitationReviewOperations(backend, invitations, {
+		...options,
+		enabled: true,
+	});
+	const shown = await reviews.preview(context.request);
+	if (shown.kind !== "planned") throw new Error(`refused: ${shown.reason}`);
+	const { digest, replaces, needsApprovalAgain } = shown;
+	const saved = await reviews.stage({ ...context.request, digest, replaces });
+	if (saved.kind !== "staged") throw new Error(`refused: ${saved.reason}`);
+	return { ...saved, replaces, needsApprovalAgain };
+}
+
+const review = async (context: Context) =>
+	(
+		await context.sql(`SELECT approval_id, review_digest, identity_id, attempt_id FROM ${REVIEWS}`)
+	)[0];
+
+/** Nothing of an ended attempt is left to finish: no open state, account, secret or profile. */
+async function expectEnded(context: Context, attemptId: string) {
+	const where = `WHERE attempt_id = '${attemptId}'`;
+	expect(
+		await context.sql(`SELECT state, account_subject, link_id FROM ${ATTEMPTS} ${where}`),
+	).toEqual([{ state: "failed", account_subject: null, link_id: null }]);
+	expect(
+		await context.sql(`SELECT 1 FROM coordinator_auth_browser_transactions ${where}
+		 AND (state = 'pending' OR nonce IS NOT NULL OR pkce_verifier IS NOT NULL)`),
+	).toEqual([]);
+	expect(await context.sql(`SELECT 1 FROM coordinator_auth_link_profiles ${where}`)).toEqual([]);
+}
+
 function registerRaces(run: Run) {
-	it.each(WRITES)(
-		"writes nothing when the invitation is cancelled just before %s",
-		(_name, sql, told, prepareStep) =>
+	const changes: [string, (s: Session) => Promise<unknown>][] = [
+		["cancelled", (s) => cancel(s.context)],
+		["approved again", approveAgain],
+	];
+	const cases = changes.flatMap(([how, change]) =>
+		WRITES.map(([name, sql, told, prepareStep]) => ({ how, change, name, sql, told, prepareStep })),
+	);
+	it.each(cases)(
+		"writes nothing when the invitation is $how just before $name",
+		({ change, sql, told, prepareStep }) =>
 			browsing(run, async (s, web) => {
 				const send = await prepareStep(s, web);
 				let before: unknown;
 				s.hooks.before = [
 					sql,
 					async () => {
-						await cancel(s.context);
-						before = await attempts(s.context);
+						await change(s);
+						before = await progress(s.context);
 					},
 				];
 				expect(await send()).toBe(told);
 				expect(s.hooks.before).toBeUndefined();
-				expect(await attempts(s.context)).toEqual(before);
+				expect(await progress(s.context)).toEqual(before);
 			}),
 	);
+}
+
+/** The state that each browser write leaves, when nothing stops it. */
+const REACHED: Record<string, string> = {
+	"the transaction's start": "browser_claimed",
+	"the callback's consume": "oidc_verified",
+	"the account's record": "oidc_verified",
+	"the confirmation": "confirmed",
+	"the browser's cancel": "failed",
+};
+
+function registerApprovedAgain(run: Run) {
+	it.each(WRITES)(
+		"ends the attempt when the approval is replaced just after %s",
+		(name, _sql, _told, prepareStep) =>
+			browsing(run, async (s, web) => {
+				const send = await prepareStep(s, web);
+				const old = await review(s.context);
+				let reached: unknown;
+				s.hooks.before = [
+					`DELETE FROM main.${REVIEWS}`,
+					async () => {
+						await send();
+						reached = await attempts(s.context);
+					},
+				];
+				const next = await approveAgain(s);
+				expect(reached).toMatchObject([{ state: REACHED[name] }]);
+				await expectEnded(s.context, String(old?.attempt_id));
+				expect(next.replaces).toBe(old?.approval_id);
+				// The same plan for the same person: only the approval itself tells the two apart.
+				expect(await review(s.context)).toEqual({
+					...old,
+					approval_id: next.approvalId,
+					attempt_id: null,
+				});
+			}),
+	);
+
+	it("never finishes an earlier sign-in on the new approval", () =>
+		browsing(run, async (s, web) => {
+			const old = await verified(s, web);
+			expect((await approveAgain(s)).needsApprovalAgain).toBe(false);
+			const { attemptId } = old.started;
+			const refusesOld = async () => {
+				expect(await confirm(web, old.pending, old.csrf)).toBe("link_rejected");
+				await expectGeneric(await returned(web, old.pending));
+				const again = await toProvider(web, attemptId, old.client);
+				expect(again.outcome).toBe("attempt_unavailable");
+				const reused = await s.signIn.start(signedStart(s.context, old.client));
+				expect(reused).toEqual({ kind: "conflict" });
+				await expectEnded(s.context, attemptId);
+			};
+			await refusesOld();
+			expect(await selectedId(s.context)).toBeNull();
+
+			const next = await verified(s, web);
+			await refusesOld();
+			expect(await confirm(web, next.pending, next.csrf)).toBe("link_confirmed");
+			expect(await selectedId(s.context)).toBe(next.started.attemptId);
+		}));
+
+	it("lets a stale sign-in start again once an admin approves the changed plan", () =>
+		browsing(run, async (s, web) => {
+			const old = await verified(s, web);
+			await shrink(s.context);
+			expect(await confirm(web, old.pending, old.csrf)).toBe("approval_needed");
+			expect((await approveAgain(s)).needsApprovalAgain).toBe(true);
+			expect(await confirm(web, old.pending, old.csrf)).toBe("link_rejected");
+			const next = await verified(s, web);
+			expect(await confirm(web, next.pending, next.csrf)).toBe("link_confirmed");
+		}));
+}
+
+function registerApprovedAgainLimits(run: Run) {
+	it("replaces an approval whose attempt ran out of time", () =>
+		timed(run, async (s) => {
+			const { started } = await begun(s);
+			vi.setSystemTime(Date.now() + 11 * 60_000);
+			await approveAgain(s);
+			expect(await attempts(s.context)).toMatchObject([
+				{ attempt_id: started.attemptId, state: "expired" },
+			]);
+			expect(await selectedId(s.context)).toBeNull();
+		}));
+
+	it("still counts every earlier start toward the limits", () =>
+		session(run, async (s) => {
+			for (let count = 0; count < 6; count += 1) {
+				await begun(s);
+				await approveAgain(s);
+			}
+			expect(await startKind(s)).toBe("try_again_later");
+			expect(await attempts(s.context)).toHaveLength(6);
+		}));
+
+	it("keeps the approval and the attempt when the replacement can't be saved", () =>
+		browsing(run, async (s, web) => {
+			await verified(s, web);
+			const before = { ...(await progress(s.context)), review: await review(s.context) };
+			const batch = s.backend.batch.bind(s.backend);
+			const forced = { sql: "SELECT json_extract('{}', 'forced')", values: [] };
+			const failing: Session["backend"] = {
+				...s.backend,
+				batch: (statements) => batch([...statements, forced]),
+			};
+			await expect(approveAgain({ ...s, backend: failing })).rejects.toThrow();
+			expect({ ...(await progress(s.context)), review: await review(s.context) }).toEqual(before);
+		}));
 }
 
 function registerRefusals(run: Run) {
@@ -620,6 +772,8 @@ export function registerFirstTimeInvitationBrowserTests(
 	registerFlow(run, capturePage);
 	registerRefusals(run);
 	registerRaces(run);
+	registerApprovedAgain(run);
+	registerApprovedAgainLimits(run);
 	registerRetirement(run);
 	registerNamespace(run);
 }
