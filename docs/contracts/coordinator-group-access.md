@@ -418,6 +418,17 @@ A preview and a commit return these lists of device IDs:
 - One edit can hold 1,000 entries, 50 of them Teams. The group can have 500 enrolled devices, and
   the edit can change 2,000 memberships. A larger one answers `413 audience_too_large`.
   Revoking, removing and blocking have no such limit.
+- **A save that takes a person out cancels their pending invitations to the Space,** in the same
+  write. Taken out means that the stored audience named them, by their own entry, by one of their
+  devices or through a Team, and the new one doesn't. An invitation counts as theirs as it does
+  for a Team removal, below.
+- When such a person had no device with access, nothing records that they were taken out. The save
+  then also cancels the Space's unclaimed invitations to any address that isn't another account's,
+  and these may have been meant for somebody else. While the coordinator can't check the
+  invitations, this save answers `409 audience_invitations_unchecked` and writes nothing. Every
+  other save is written, and cancels nothing it couldn't check.
+- The preview and the answer of such a save have `invitations`: `checked`, `cancelled` when
+  checked, and `may_be_others`. The `digest` doesn't cover it.
 - After `503 audience_unavailable`, a commit may have been applied. Read the audience again.
 
 ### What the admin's own device checks
