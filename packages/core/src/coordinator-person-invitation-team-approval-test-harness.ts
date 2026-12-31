@@ -21,6 +21,7 @@ import {
 	type App,
 	invite,
 	newDevice,
+	removeWithoutCancelling,
 	row,
 	type Setup,
 } from "./coordinator-person-invitation-sign-in-test-harness.js";
@@ -53,7 +54,7 @@ export interface Context {
 	approvals<T>(use: (operations: PersonTeamApprovalOperations) => Promise<T>): Promise<T>;
 }
 
-async function withStore<T>(
+export async function withStore<T>(
 	setup: Setup,
 	use: (store: ReturnType<Setup["storeFactory"]>) => Promise<T>,
 ) {
@@ -65,7 +66,7 @@ async function withStore<T>(
 	}
 }
 
-async function enroll(setup: Setup, deviceId: string, identityId: string | null) {
+export async function enroll(setup: Setup, deviceId: string, identityId: string | null) {
 	const device = newDevice(deviceId);
 	const { publicKey } = device;
 	await withStore(setup, (store) =>
@@ -86,7 +87,7 @@ async function enroll(setup: Setup, deviceId: string, identityId: string | null)
 	return device;
 }
 
-const membership = (setup: Setup, scopeId: string, deviceId: string) =>
+export const membership = (setup: Setup, scopeId: string, deviceId: string) =>
 	setup.query(`INSERT INTO coordinator_scope_memberships
 	 (scope_id, device_id, status, membership_epoch, coordinator_id, group_id, updated_at)
 	 VALUES ('${scopeId}', '${deviceId}', 'active', 1, 'coordinator', 'adopted', '${AT}')`);
@@ -228,8 +229,7 @@ async function checkApproval(context: Context) {
 }
 
 const removeFrom = (teamId: string, identityId: string, groupId = "adopted") => {
-	return (setup: Setup) =>
-		withStore(setup, (store) => store.recordTeamMemberRemoval({ groupId, teamId, identityId }));
+	return (setup: Setup) => removeWithoutCancelling(setup, { groupId, teamId, identityId });
 };
 
 /** A real direct revoke of a membership in a Space that the Team doesn't reach. */
@@ -262,7 +262,7 @@ const sql =
 		setup.query(statement);
 
 /** Stores what the table's own triggers would refuse. */
-const forced = (table: string, statement: string): Change => {
+export const forced = (table: string, statement: string): Change => {
 	return async (setup) => {
 		const triggers = await setup.query(
 			`SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = '${table}'`,
@@ -348,6 +348,14 @@ const RACES: [string, string, Change][] = [
 		sql("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'device-admin'"),
 	],
 	["a cancellation", STALE, cancel],
+	[
+		"a removal that cancels the invitation",
+		STALE,
+		(setup) =>
+			withStore(setup, (store) =>
+				store.recordTeamMemberRemoval({ groupId: "adopted", teamId: TEAM, identityId: PERSON }),
+			),
+	],
 	["an archived group", STALE, sql("UPDATE groups SET archived_at = 'then'")],
 	["another claimant name", STALE, pinned("claim_display_name = 'Another'")],
 	["an unconfirmed claim", STALE, pinned("claim_key_fingerprint = 'plain'")],

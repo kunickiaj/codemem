@@ -396,6 +396,7 @@ import {
 	revokedMembershipEpoch,
 } from "./coordinator-store-input-rules.js";
 import { TeamGroupBindingOperations } from "./coordinator-team-group-bindings.js";
+import { removalInvitationOperations } from "./coordinator-team-member-removal-invitations.js";
 import {
 	type CoordinatorListTeamMemberRemovalsInput,
 	type CoordinatorRecordTeamMemberRemovalInput,
@@ -2259,7 +2260,9 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend);
-		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
+		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock, {
+			invitations: removalInvitationOperations(ledgerBackend),
+		});
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
 		const authBackend = createD1AuthLinkBackend(db);
