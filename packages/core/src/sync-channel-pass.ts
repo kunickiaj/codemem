@@ -1888,6 +1888,7 @@ export async function syncCoordinatorFreeChannelOnce(
 			recordSyncAttempt(context.db, context.peerDeviceId, {
 				ok: false,
 				error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
+				pairingInstanceId: context.pairingInstanceId,
 			});
 			return { ...result, error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE };
 		}
@@ -1896,6 +1897,7 @@ export async function syncCoordinatorFreeChannelOnce(
 			recordSyncAttempt(context.db, context.peerDeviceId, {
 				ok: false,
 				error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
+				pairingInstanceId: context.pairingInstanceId,
 			});
 			return { ...result, opsIn, error: COORDINATOR_FREE_RECOVERY_UNAVAILABLE };
 		}

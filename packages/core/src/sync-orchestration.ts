@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { readCoordinatorSyncConfig } from "./coordinator-runtime.js";
 import type { Database } from "./db.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import {
 	coordinatorPeersWhileRemoved,
@@ -57,6 +58,8 @@ export async function runSyncPass(
 	// Here, because a device with no Space left on the relay has no route to clean up from.
 	dropUnsharedScopeErrors(db, peerDeviceId);
 	if (!options?.reachability) return syncOnce(db, peerDeviceId, addresses, options);
+	// Read before contact, so that a late row is never written for a later pairing.
+	const pairingInstanceId = readPairingInstanceId(db, peerDeviceId);
 	let directRecord: Parameters<typeof recordSyncAttempt>[2] | undefined;
 	const result = await runReachableSyncPass(db, peerDeviceId, addresses, {
 		...options,
@@ -71,6 +74,10 @@ export async function runSyncPass(
 		result.transport === "direct" ||
 		(result.transport === "wait" && result.error === directRecord?.error);
 	const record = inheritsDirect && directRecord ? directRecord : result;
-	recordSyncAttempt(db, peerDeviceId, { ...record, transport: result.transport });
+	recordSyncAttempt(db, peerDeviceId, {
+		...record,
+		transport: result.transport,
+		pairingInstanceId,
+	});
 	return result;
 }

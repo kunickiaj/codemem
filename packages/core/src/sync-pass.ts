@@ -123,7 +123,6 @@ import {
 	recordSyncTransferReceipts,
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
-import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { recordingUnapplied } from "./unapplied-changes.js";
@@ -2587,6 +2586,7 @@ async function finishInitialBootstrap(
 	return {
 		ok,
 		address: peer.baseUrl,
+		error,
 		failureCategory,
 		opsIn: bootstrap.applied + scoped.totalOpsIn,
 		opsOut: 0,
@@ -3521,10 +3521,11 @@ async function syncAddress(
 			),
 		};
 	} catch (error) {
-		recordSyncTransferFailure(context.db, context.peerDeviceId, direction, {
-			error,
-			errorCode: "exchange_failed",
-		});
+		writeWithoutWaiting(context.db, () =>
+			recordSyncTransferObservation(context.db, context.peerDeviceId, direction, {
+				errorCode: "exchange_failed",
+			}),
+		);
 		return { kind: "failure", error };
 	}
 }

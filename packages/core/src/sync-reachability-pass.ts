@@ -321,7 +321,9 @@ async function relayPass(
 		// Relay gets its own lifetime, bounded only by an explicit caller deadline.
 		deadlineMs: reachability.deadlineMs,
 	});
-	recordRelayOutcome(db, peerDeviceId, scoped);
+	if (scoped.ok) recordRelayOutcome(db, peerDeviceId, scoped);
+	// A failed pass must return its own result, so this doesn't wait for a locked store.
+	else writeWithoutWaiting(db, () => recordRelayOutcome(db, peerDeviceId, scoped));
 	return relayResult(scoped, direct);
 }
 

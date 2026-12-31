@@ -1,20 +1,28 @@
 /* codemem-qv7pf: another writer holds the store from the apply of a pull through its reporting. */
+import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { createRelayPeerClient } from "./relay-peer-client.js";
+import { relayAudienceId, relayBodyDigest } from "./relay-service-proof.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import * as syncAuth from "./sync-auth.js";
+import * as channelPass from "./sync-channel-pass.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as syncIdentity from "./sync-identity.js";
 import { fingerprintPublicKey } from "./sync-identity.js";
 import { writeKeptSyncAttempts } from "./sync-locked-store.js";
+import { runSyncPass } from "./sync-orchestration.js";
 import * as syncPass from "./sync-pass.js";
 import { isConnectivityError, recordSyncAttempt, syncOnce } from "./sync-pass.js";
 import { runReachableSyncPass } from "./sync-reachability-pass.js";
@@ -240,7 +248,23 @@ describe("a pull that gives up on a locked store", () => {
 		});
 
 		expect(result.perScopeResults?.[0]?.error).toContain("database is locked");
+		expect(result.error).toContain("database is locked");
 		expect(performance.now() - started).toBeLessThan(2 * BUSY_TIMEOUT_MS);
+	});
+
+	it("returns a network failure while another writer holds the store", async () => {
+		const result = await syncOnce(store.db, PEER, ["http://127.0.0.1:9090"], {
+			requestExecutor: async (method, url, options) => {
+				if (new URL(url).pathname !== "/v1/ops") return lockingPeer(method, url, options);
+				other.exec("BEGIN IMMEDIATE");
+				throw new Error("connection dropped");
+			},
+		});
+
+		expect(result.error).toContain("connection dropped");
+		other.exec("ROLLBACK");
+		writeKeptSyncAttempts(store.db);
+		expect(attempts()).toEqual([{ ok: 0, error: expect.stringContaining("connection dropped") }]);
 	});
 });
 
@@ -299,6 +323,86 @@ describe("a failed attempt kept while the store is locked", () => {
 		expect(attempts()).toEqual([]);
 	});
 
+	it("is dropped once its peer has been removed", () => {
+		store.db.prepare("UPDATE sync_peers SET pairing_instance_id = NULL").run();
+		recordWhileLocked(store.db, "late");
+		store.db.prepare("DELETE FROM sync_peers").run();
+
+		writeKeptSyncAttempts(store.db);
+
+		expect(attempts()).toEqual([]);
+	});
+
+	it("keeps the time it failed, and goes in ahead of the newer attempt", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime("2026-01-01T10:00:00Z");
+		recordWhileLocked(store.db, "earlier");
+		vi.setSystemTime("2026-01-01T11:00:00Z");
+
+		recordSyncAttempt(store.db, PEER, failed("later"));
+		vi.useRealTimers();
+
+		expect(
+			store.db.prepare("SELECT error, started_at FROM sync_attempts ORDER BY id").all(),
+		).toEqual([
+			{ error: "earlier", started_at: "2026-01-01T10:00:00.000Z" },
+			{ error: "later", started_at: "2026-01-01T11:00:00.000Z" },
+		]);
+	});
+
+	it("is one of at most 100, and the oldest goes first", () => {
+		const errors = Array.from({ length: 102 }, (_, index) => `failure ${index}`);
+		store.db.pragma("busy_timeout = 0");
+		recordWhileLocked(store.db, ...errors);
+
+		writeKeptSyncAttempts(store.db);
+
+		expect(attempts().map((row) => row.error)).toEqual(errors.slice(2));
+	});
+
+	it("doesn't hold back the newer attempt when it can't be written itself", () => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		recordWhileLocked(store.db, "unwritable");
+		store.db.exec(`CREATE TRIGGER refuse_row BEFORE INSERT ON sync_attempts
+			WHEN NEW.error = 'unwritable' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+
+		recordSyncAttempt(store.db, PEER, { ok: true });
+		recordSyncAttempt(store.db, PEER, failed("after"));
+
+		expect(attempts()).toEqual([{ ok: 1, error: null }, asRow(failed("after"))]);
+	});
+
+	it("is dropped for a replaced pairing when the store is free too", () => {
+		recordSyncAttempt(store.db, PEER, { ...failed("late"), pairingInstanceId: "old" });
+
+		expect(attempts()).toEqual([]);
+	});
+
+	it("goes in ahead of a success that waits for the same writer", async () => {
+		recordWhileLocked(store.db, "earlier");
+		// The other writer holds the store from another thread, and lets go during the wait.
+		const writer = new Worker(
+			`const { parentPort, workerData } = require("node:worker_threads");
+			const db = new (require(workerData.sqlite))(workerData.path);
+			db.exec("BEGIN IMMEDIATE");
+			parentPort.postMessage("locked");
+			setTimeout(() => { db.exec("COMMIT"); db.close(); }, 100);`,
+			{
+				eval: true,
+				workerData: {
+					sqlite: createRequire(import.meta.url).resolve("better-sqlite3"),
+					path: store.db.name,
+				},
+			},
+		);
+		await once(writer, "message");
+
+		recordSyncAttempt(store.db, PEER, { ok: true });
+		await once(writer, "exit");
+
+		expect(attempts()).toEqual([asRow(failed("earlier")), { ok: 1, error: null }]);
+	});
+
 	it("never also leaves a successful row for the same pass", () => {
 		other.exec("BEGIN IMMEDIATE");
 		expect(() => recordSyncAttempt(store.db, PEER, { ok: true })).toThrow("database is locked");
@@ -333,5 +437,68 @@ describe("a direct pass with a relay configured", () => {
 		});
 
 		expect(reached.error).toBe("refused");
+	});
+});
+
+describe("a relay pass", () => {
+	/** A client the reachability pass accepts. The exchange over it is mocked. */
+	function relayClient() {
+		const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+		const raw = Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url");
+		const wire = Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), raw]);
+		const pin = `ssh-ed25519 ${wire.toString("base64")}`;
+		return createRelayPeerClient({
+			enabled: false,
+			url: "wss://relay.invalid/v1/relay",
+			servicePublicKey: pin,
+			deviceId: "local-device",
+			localIdentity: { key: privateKey, expectedPin: pin },
+			authorityId: "authority",
+			groupId: "group",
+			relayAudienceId: relayAudienceId("wss://relay.invalid", relayBodyDigest(wire)),
+			externalPathname: "/v1/relay/admission-check",
+			coordinator: { check: vi.fn(async () => null) },
+			resolvePeerPin: () => pin,
+			validateLocal: () => true,
+			onInbound: vi.fn(async () => {}),
+		});
+	}
+
+	const relayPass = (during: () => void) => {
+		vi.spyOn(channelPass, "syncScopedChannelOnce").mockImplementation(async () => {
+			during();
+			return {
+				ok: false,
+				scope_id: SPACE,
+				opsIn: 0,
+				opsOut: 0,
+				bootstrapped: false,
+				error: "relay refused",
+				relayFailureReason: "relay_rejected",
+			};
+		});
+		return runSyncPass(store.db, PEER, {
+			reachability: {
+				scopeId: SPACE,
+				logicalOrigin: "https://peer.invalid",
+				relay: relayClient(),
+			},
+		});
+	};
+
+	it("returns the relay's refusal while another writer holds the store", async () => {
+		const result = await relayPass(() => other.exec("BEGIN IMMEDIATE"));
+
+		expect(result.error).toBe("relay refused");
+	});
+
+	it("records nothing against a pairing made while it ran", async () => {
+		await relayPass(() => {
+			other
+				.prepare("UPDATE sync_peers SET pairing_instance_id = 'new' WHERE peer_device_id = ?")
+				.run(PEER);
+		});
+
+		expect(attempts()).toEqual([]);
 	});
 });

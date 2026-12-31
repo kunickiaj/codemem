@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Database, ensureSyncAttemptTransportColumn, withoutBusyWait } from "./db.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
-import { readPairingInstanceId } from "./pairing-instance.js";
+import { pairingStillExists, readPairingInstanceId } from "./pairing-instance.js";
 import * as schema from "./schema.js";
 
 export type SyncAttemptRow = typeof schema.syncAttempts.$inferInsert;
@@ -38,23 +38,39 @@ function insert(db: Database, row: SyncAttemptRow): void {
 	drizzle(db, { schema }).insert(schema.syncAttempts).values(row).run();
 }
 
-/**
- * Writes the failures that are still kept, oldest first, and stops at a locked store. A failure
- * of a pairing that has ended since is dropped.
- */
-export function writeKeptSyncAttempts(db: Database): void {
+/** A kept row is written only while the pairing it began under still exists. */
+function insertKept(db: Database, { row, pairing }: KeptAttempt): void {
+	// An empty peer ID is a device-wide diagnostic, which belongs to no pairing.
+	if (row.peer_device_id !== "") {
+		const exists = pairingStillExists(row.peer_device_id, pairing);
+		if (db.prepare(`SELECT ${exists.sql}`).pluck().get(exists.params) !== 1) return;
+	}
+	insert(db, row);
+}
+
+/** Writes the kept failures, oldest first. Throws when the store is locked. */
+function drain(db: Database): void {
 	const queue = kept.get(keyOf(db));
 	// A transaction that rolls back would take the kept rows with it.
 	if (!queue || db.inTransaction) return;
-	try {
-		for (let next = queue[0]; next; next = queue[0]) {
-			const { row, pairing } = next;
-			db.transaction(() => {
-				if (readPairingInstanceId(db, row.peer_device_id) === pairing) insert(db, row);
-			}).immediate();
-			queue.shift();
+	for (let next = queue[0]; next; next = queue[0]) {
+		const attempt = next;
+		try {
+			db.transaction(() => insertKept(db, attempt)).immediate();
+		} catch (error) {
+			if (isTransientSqliteBusy(error)) throw error;
+			// A row that can't be written would hold back every later one.
+			console.warn("[codemem] dropped a failed sync attempt that could not be written");
 		}
-		kept.delete(keyOf(db));
+		queue.shift();
+	}
+	kept.delete(keyOf(db));
+}
+
+/** Writes what is kept, and leaves it kept when the store is locked. */
+export function writeKeptSyncAttempts(db: Database): void {
+	try {
+		drain(db);
 	} catch (error) {
 		if (!isTransientSqliteBusy(error)) throw error;
 	}
@@ -68,12 +84,17 @@ export function writeKeptSyncAttempts(db: Database): void {
  * `pairing` is the peer's pairing when the attempt began, where the caller knows it.
  */
 export function writeSyncAttempt(db: Database, row: SyncAttemptRow, pairing?: string | null): void {
-	writeWithoutWaiting(db, () => writeKeptSyncAttempts(db));
+	const write = () => {
+		drain(db);
+		// A failure of a pairing that has ended is dropped, whether or not it had to be kept.
+		if (row.ok || pairing === undefined) insert(db, row);
+		else db.transaction(() => insertKept(db, { row, pairing })).immediate();
+	};
 	if (row.ok || db.inTransaction) {
-		insert(db, row);
+		write();
 		return;
 	}
-	if (writeWithoutWaiting(db, () => insert(db, row))) return;
+	if (writeWithoutWaiting(db, write)) return;
 	const queue = kept.get(keyOf(db)) ?? [];
 	queue.push({
 		row,
