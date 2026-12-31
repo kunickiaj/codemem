@@ -20,6 +20,7 @@ import {
 } from "./health";
 import { renderAutomaticRecall, renderUpdateBanner } from "./health/components";
 import { cancelHealthUpdateStatus, loadHealthData } from "./health/lifecycle";
+import { keptLocalProjects } from "./projects/project-record-state";
 
 vi.mock("../components/primitives/tooltip", () => ({
 	Tooltip: ({ children, label }: { children?: ComponentChildren; label?: string }) =>
@@ -1797,5 +1798,61 @@ describe("Update banner", () => {
 			"npm install -g codemem@0.55.1",
 		);
 		expect(container.textContent).toContain("Copy command");
+	});
+});
+
+describe("Projects whose new memories stay on this device", () => {
+	const kept = (project_name: string) => ({
+		project_name,
+		memories: 1,
+		newest_at: "2026-12-29T10:00:00.000Z",
+		reason: "no_record" as const,
+		name_source: "chosen" as const,
+		remote: null,
+	});
+	const actions = () => document.getElementById("healthActions")?.textContent ?? "";
+
+	afterEach(() => {
+		keptLocalProjects.value = [];
+		window.location.hash = "";
+	});
+
+	it("names one Project with the admin's step, without reporting a sync problem", () => {
+		keptLocalProjects.value = [kept("garden")];
+		renderOverview();
+
+		expect(actions()).toContain(
+			"New memories of garden stay on this device. An admin chooses its Space.",
+		);
+		expect(actions()).toContain("codemem sync doctor");
+		expect(document.getElementById("healthMeta")?.textContent).toContain("0 issues");
+		const open = [...document.querySelectorAll<HTMLButtonElement>("#healthActions button")].find(
+			(button) => button.textContent === "Open Projects",
+		);
+		act(() => open?.click());
+		expect(window.location.hash).toBe("#projects");
+	});
+
+	it("names two of several Projects", () => {
+		keptLocalProjects.value = ["garden", "notes", "orchard"].map(kept);
+		renderOverview();
+
+		expect(actions()).toContain(
+			"New memories of 3 Projects stay on this device: garden, notes +1 more.",
+		);
+	});
+
+	it("reads them with the other Health data", async () => {
+		mockSuccessfulHealthReads();
+		vi.stubGlobal("fetch", async (url: string) =>
+			url.endsWith("/kept-local")
+				? new Response(JSON.stringify({ items: [kept("garden")] }))
+				: new Response("{}", { status: 503 }),
+		);
+
+		await loadHealthData();
+
+		expect(actions()).toContain("New memories of garden stay on this device.");
+		vi.unstubAllGlobals();
 	});
 });

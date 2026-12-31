@@ -576,3 +576,77 @@ describe("incomplete counts for a Space other than the record's", () => {
 		expect(warnings()).toEqual(["Counts incomplete: can't read Garden team"]);
 	});
 });
+
+describe("a Project whose new memories stay on this device", () => {
+	const kept = {
+		project_name: "garden",
+		memories: 2,
+		newest_at: "2026-12-29T10:00:00.000Z",
+		reason: "no_record",
+		name_source: "remote",
+		remote: "example.com/team/garden",
+	};
+	const cell = () => mount.querySelector(".project-inventory-space")?.textContent;
+
+	it.each([
+		["admin", true, "Choose its Space and approve example.com/team/garden."],
+		["member", false, "An admin chooses its Space and approves example.com/team/garden."],
+	])("says so in the %s's row, with the step", async (_role, admin, step) => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, admin, records: [] } };
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [kept] } };
+
+		await renderTab();
+
+		expect(cell()).toContain(`New memories stay on this device${step}`);
+	});
+
+	it("says nothing for another Project, or once the report can't be read", async () => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, records: [] } };
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, project_name: "notes" }] } };
+		await renderTab();
+		expect(cell()).not.toContain("New memories");
+
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [kept] } };
+		await act(async () => {
+			await refreshProjectRecords();
+		});
+		expect(cell()).toContain("New memories stay on this device");
+
+		delete routes[`GET ${PATH}/kept-local`];
+		await act(async () => {
+			await refreshProjectRecords();
+		});
+		expect(cell()).not.toContain("New memories");
+	});
+
+	it.each([
+		[
+			"a record that doesn't approve the remote",
+			{ reason: "no_record" },
+			[],
+			"Choose Space to approve example.com/team/garden.",
+		],
+		[
+			"a record that covers it",
+			{ reason: "remote_not_approved" },
+			["example.com/team/garden"],
+			"This device applies the change at its next sync.",
+		],
+		[
+			"a record and a name from a folder",
+			{ reason: "no_record", name_source: "folder", remote: null },
+			[],
+			"To share them, set CODEMEM_PROJECT to “garden” where you work on it.",
+		],
+	])("says what is still needed with %s", async (_case, item, approved_remotes, step) => {
+		const [record] = LIST.records;
+		routes[`GET ${PATH}`] = {
+			body: { ...LIST, records: [{ ...record, project_name: "garden", approved_remotes }] },
+		};
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, ...item }] } };
+
+		await renderTab();
+
+		expect(cell()).toContain(`New memories stay on this device${step}`);
+	});
+});

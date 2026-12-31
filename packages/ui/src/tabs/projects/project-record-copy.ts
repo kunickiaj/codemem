@@ -1,5 +1,9 @@
 /** The approved Projects tab copy for coordinator records (ADR 0009 slices 4 and 5). */
-import type { ProjectRecordPreview, SplitReviewItem } from "../../lib/api/project-records";
+import type {
+	KeptLocalProject,
+	ProjectRecordPreview,
+	SplitReviewItem,
+} from "../../lib/api/project-records";
 
 export type ChangeKind = "move" | "add" | "stop";
 
@@ -10,6 +14,67 @@ export const memoryCount = (count: number | null) => {
 
 const nameOf = (device: { device_id: string; name: string | null }) =>
 	device.name ?? device.device_id;
+
+export const KEPT_LOCAL_TITLE = "New memories stay on this device";
+
+const projectOverride = (project: string) =>
+	`set CODEMEM_PROJECT to “${project}” where you work on it.`;
+
+function chooseSpaceStep(item: KeptLocalProject, canChoose: boolean): string {
+	const choose = canChoose ? "Choose its Space" : "An admin chooses its Space";
+	if (item.remote) return `${choose} and ${canChoose ? "approve" : "approves"} ${item.remote}.`;
+	return canChoose ? `${choose} to share them.` : `${choose}.`;
+}
+
+function firstRecordStep(item: KeptLocalProject, canChoose: boolean): string {
+	const step = chooseSpaceStep(item, canChoose);
+	if (item.name_source !== "folder") return step;
+	return `${step} Its name comes from a folder, so also ${projectOverride(item.project_name)}`;
+}
+
+/** What to do so a kept-local Project's new memories are shared again. */
+export function keptLocalStep(item: KeptLocalProject, canChoose: boolean): string {
+	switch (item.reason) {
+		case "no_record":
+			return firstRecordStep(item, canChoose);
+		case "remote_not_approved":
+			return `${canChoose ? "Choose Space to approve" : "An admin approves"} ${item.remote ?? "this checkout's remote"}.`;
+		case "folder_name":
+			return `To share them, ${projectOverride(item.project_name)}`;
+		case "no_access":
+			return "An admin gives this device access to its Space.";
+		case "groups_disagree":
+			return "An admin files it in one Space in every group.";
+	}
+}
+
+/**
+ * The row's step, given the listed record. The report only knows the record this device had cached,
+ * so a newer one may already cover part of the reason.
+ */
+export function keptLocalRowStep(
+	item: KeptLocalProject,
+	record: { approved_remotes: string[] } | null,
+	canChoose: boolean,
+): string {
+	const settledByRecord = item.reason === "no_record" || item.reason === "remote_not_approved";
+	if (!record || !settledByRecord) return keptLocalStep(item, canChoose);
+	if (item.remote && !record.approved_remotes.includes(item.remote))
+		return keptLocalStep({ ...item, reason: "remote_not_approved" }, canChoose);
+	if (item.name_source === "folder")
+		return keptLocalStep({ ...item, reason: "folder_name" }, canChoose);
+	return "This device applies the change at its next sync.";
+}
+
+/** Health's line for the kept-local Projects. */
+export function keptLocalSummary(items: readonly KeptLocalProject[]): string {
+	const [first, second] = items;
+	if (!first) return "";
+	if (!second)
+		return `New memories of ${first.project_name} stay on this device. ${keptLocalStep(first, false)}`;
+	const more = items.length > 2 ? ` +${items.length - 2} more` : "";
+	return `New memories of ${items.length} Projects stay on this device: ${first.project_name}, ${second.project_name}${more}.`;
+}
 
 export function changeKind(preview: ProjectRecordPreview): ChangeKind {
 	if (preview.proposed.scope_id === null) return "stop";

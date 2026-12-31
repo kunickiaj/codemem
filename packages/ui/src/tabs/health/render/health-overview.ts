@@ -23,6 +23,8 @@ import {
 	state,
 } from "../../../lib/state";
 import { syncHealthLabel, syncHealthSummary } from "../../../lib/sync-health";
+import { keptLocalSummary } from "../../projects/project-record-copy";
+import { keptLocalProjects } from "../../projects/project-record-state";
 import { formatAgentClientList } from "../../settings/data/value-helpers";
 import {
 	buildHealthCard,
@@ -621,8 +623,23 @@ function appendMaintenanceRecommendation(
 	});
 }
 
+/** Sync isn't failing for these Projects, so this names them without changing the status. */
+function appendKeptLocalRecommendation(recommendations: HealthAction[]): void {
+	const label = keptLocalSummary(keptLocalProjects.value);
+	if (!label || recommendations.length >= 3) return;
+	recommendations.push({
+		label,
+		command: "codemem sync doctor",
+		action: () => {
+			window.location.hash = "projects";
+		},
+		actionLabel: "Open Projects",
+	});
+}
+
 function buildRecommendations(signals: OverviewSignals): HealthAction[] {
 	const recommendations = primaryRecommendations(signals);
+	appendKeptLocalRecommendation(recommendations);
 	appendMaintenanceRecommendation(recommendations, signals.hasFailedMaintenance);
 	if (signals.hasLowTagCoverage && recommendations.length < 2) {
 		recommendations.push({

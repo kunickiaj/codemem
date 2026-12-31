@@ -4,7 +4,7 @@
  * devices receive a Project's memories, so every route but the two lists needs the coordinator admin
  * secret. Without it, the records list answers with the records this device cached for its own
  * Spaces. The review list reads this device's database: each Project whose memories are split across
- * Spaces (Decision 8).
+ * Spaces (Decision 8). So does the list of Projects whose new memories stay on this device.
  */
 import {
 	applyConfirmedProjectRecord,
@@ -15,6 +15,7 @@ import {
 	createSplitReviewReader,
 	inOneSnapshot,
 	listCachedProjectRecords,
+	listProjectsKeptLocal,
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordProposal,
@@ -261,6 +262,45 @@ async function applyChange(c: Context, store: MemoryStore, target: ProjectRecord
 	}
 }
 
+const KEPT_LOCAL_CACHE_MS = 60_000;
+
+/** Changes with every write to the database, by this connection or another one. */
+function databaseVersion(db: MemoryStore["db"]): string {
+	const others = db.prepare("PRAGMA data_version").pluck().get();
+	const own = db.prepare("SELECT total_changes()").pluck().get();
+	return `${others}:${own}`;
+}
+
+/**
+ * The Projects whose new memories stay on this device. The report walks the device's recent
+ * memories, so it is reused for a minute, but only while the database, the coordinator settings
+ * and this device's key are unchanged.
+ */
+function keptLocalReader(getStore: StoreFactory, readConfig: ReadConfig) {
+	let cached: {
+		db: MemoryStore["db"];
+		version: string;
+		at: number;
+		items: ReturnType<typeof listProjectsKeptLocal>;
+	} | null = null;
+	return (c: Context) => {
+		const config = readConfig();
+		const store = getStore();
+		const { db } = store;
+		const version = JSON.stringify([
+			databaseVersion(db),
+			// The device's key is read from outside the database and decides what it may read.
+			store.localReader(),
+			config.syncCoordinatorUrl,
+			config.syncCoordinatorGroups,
+		]);
+		const reusable = cached?.db === db && cached.version === version;
+		if (!cached || !reusable || Date.now() - cached.at >= KEPT_LOCAL_CACHE_MS)
+			cached = { db, version, at: Date.now(), items: listProjectsKeptLocal(store, config) };
+		return c.json({ items: cached.items });
+	};
+}
+
 export function projectRecordRoutes(
 	getStore: StoreFactory,
 	readConfig: ReadConfig = readCoordinatorSyncConfig,
@@ -295,6 +335,7 @@ export function projectRecordRoutes(
 		`${PROJECT_RECORDS_PATH}/preview`,
 		withAdmin((c, target) => previewChange(c, getStore(), target)),
 	);
+	app.get(`${PROJECT_RECORDS_PATH}/kept-local`, keptLocalReader(getStore, readConfig));
 	app.post(
 		`${PROJECT_RECORDS_PATH}/apply`,
 		withAdmin((c, target) => applyChange(c, getStore(), target)),

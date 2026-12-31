@@ -1,3 +1,4 @@
+import type { ReadRequestOptions } from "../read-request";
 import { payloadError, readJsonPayload } from "./internal";
 
 const PATH = "/api/sync/project-records/v1";
@@ -92,6 +93,27 @@ const changeBody = (proposal: ProjectRecordProposal) => ({
 
 export function loadProjectRecords(): Promise<ProjectRecordListing> {
 	return request<ProjectRecordListing>("");
+}
+
+/** A Project whose new memories stay on this device although they look shared. */
+export interface KeptLocalProject {
+	project_name: string;
+	/** Shared memories of the last 30 days that stayed on this device. */
+	memories: number;
+	newest_at: string;
+	reason: "no_record" | "groups_disagree" | "no_access" | "folder_name" | "remote_not_approved";
+	name_source: "chosen" | "remote" | "folder";
+	/** The repository remote the name was derived from, which the record must approve. */
+	remote: string | null;
+}
+
+export async function loadKeptLocalProjects(
+	options: ReadRequestOptions = {},
+): Promise<KeptLocalProject[]> {
+	const response = await fetch(`${PATH}/kept-local`, { signal: options.signal });
+	const { payload } = await readJsonPayload<{ items?: KeptLocalProject[] }>(response);
+	if (!response.ok || !payload?.items) throw new ProjectRecordError("kept_local_unavailable");
+	return payload.items;
 }
 
 /** A Project whose memories on this device are split across Spaces (ADR 0009 Decision 8). */

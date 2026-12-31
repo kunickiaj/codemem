@@ -11,6 +11,7 @@ import {
 	state,
 } from "../../lib/state";
 import { loadFeedData, updateFeedView } from "../feed";
+import { refreshKeptLocalProjects } from "../projects/project-record-state";
 import { renderAutomaticRecall } from "./components";
 import { renderHealthOverview } from "./render/health-overview";
 import { renderSessionSummary } from "./render/session-summary";
@@ -106,6 +107,9 @@ export async function loadHealthData(options: ReadRequestOptions = {}) {
 			if (!isCurrent()) return;
 			state.healthRawEvents = applyHealthResult(state.healthRawEvents, result);
 			renderHealthSections();
+		}),
+		refreshKeptLocalProjects(options).then(() => {
+			if (isCurrent()) renderHealthSections();
 		}),
 	]);
 }
