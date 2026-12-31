@@ -170,9 +170,10 @@ function removalTitle(preview: TeamMemberRemovalPreview): string {
 	if (!alreadyRemoved) return `Remove ${person} from ${team}`;
 	const hasAccess =
 		ownEntries?.spaces.length || teamAccess?.ended || teamAccess?.sharedDirectly.length;
-	return hasAccess
-		? `${person} is already removed from ${team}, but some Spaces are still shared with them or their devices.`
-		: `${person} is already removed from ${team}, but still has pending email invitations.`;
+	if (hasAccess)
+		return `${person} is already removed from ${team}, but some Spaces are still shared with them or their devices.`;
+	const has = preview.emailInvitations?.checked === false ? "may still have" : "still has";
+	return `${person} is already removed from ${team}, but ${has} pending email invitations.`;
 }
 
 export function removalPreviewText(preview: TeamMemberRemovalPreview): string {

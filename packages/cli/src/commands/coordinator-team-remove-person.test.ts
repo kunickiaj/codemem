@@ -535,3 +535,15 @@ it("finishes a removal that left only an email invitation open", async () => {
 	expect(text).toContain("Email invitations cancelled: 1");
 	expect(state()).toBe("cancelled");
 });
+
+it("runs a removal again when email invitations couldn't be checked", async () => {
+	await removePerson();
+	coordinator.db.exec("DROP TABLE coordinator_person_invitation_sign_ins");
+
+	const text = await removePerson();
+
+	expect(text).toContain(
+		"Ada is already removed from Core, but may still have pending email invitations.",
+	);
+	expect(text).toContain("The coordinator couldn't check email invitations for Ada.");
+});

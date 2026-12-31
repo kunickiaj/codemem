@@ -257,6 +257,25 @@ it("cancels an email invitation that an earlier removal left open", async () => 
 	expect(state()).toBe("cancelled");
 });
 
+it("can be run again when the coordinator couldn't check what an earlier removal left open", async () => {
+	await commit(await ready(), [
+		{ scopeId: "listed", deviceId: "phone", decision: "take_out" as never },
+	]);
+	coordinator.db.exec("DELETE FROM coordinator_space_audience_entries WHERE kind = 'identity'");
+	const state = invite("left-open");
+	const send = coordinator.fetch.getMockImplementation();
+	sayAboutInvitations({ checked: false });
+
+	const preview = await ready();
+	expect(preview).toMatchObject({ alreadyRemoved: true, emailInvitations: { checked: false } });
+	coordinator.fetch.mockImplementation(send as never);
+	expect(await commit(preview, [])).toMatchObject({
+		state: "removed",
+		emailInvitations: { checked: true, cancelled: 1 },
+	});
+	expect(state()).toBe("cancelled");
+});
+
 /** Changes what the coordinator says about invitations, in the preview and in the answer. */
 function sayAboutInvitations(invitations: unknown) {
 	const send = coordinator.fetch.getMockImplementation();

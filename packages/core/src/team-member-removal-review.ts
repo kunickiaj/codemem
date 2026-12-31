@@ -308,7 +308,9 @@ async function findSpacesAccess(
 			teamAccess.sharedDirectly.length,
 			invitations?.checked ? invitations.cancelled : 0,
 		];
-		if (alreadyRemoved && left.every((count) => count === 0)) return NOTHING_LEFT;
+		// Invitations that couldn't be checked may still be open, and running it again can cancel them.
+		const isKnown = invitations?.checked !== false;
+		if (alreadyRemoved && isKnown && left.every((count) => count === 0)) return NOTHING_LEFT;
 		const person = { groupId, identityId: input.identityId };
 		const keepReview = context.isCommit
 			? null

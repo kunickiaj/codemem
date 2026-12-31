@@ -461,9 +461,10 @@ function removalText(preview: api.TeamMemberRemovalPreview, teamName: string): s
 		return `Removing ${displayName} is permanent. They stop receiving ${teamName}'s Projects, and can rejoin only as a new person, through a new Team invitation.`;
 	const hasAccess =
 		ownEntries?.spaces.length || teamAccess?.ended || teamAccess?.sharedDirectly.length;
-	return hasAccess
-		? `${displayName} was already removed from ${teamName}, but some Spaces are still shared with them or their devices.`
-		: `${displayName} was already removed from ${teamName}, but still has pending email invitations.`;
+	if (hasAccess)
+		return `${displayName} was already removed from ${teamName}, but some Spaces are still shared with them or their devices.`;
+	const has = preview.emailInvitations?.checked === false ? "may still have" : "still has";
+	return `${displayName} was already removed from ${teamName}, but ${has} pending email invitations.`;
 }
 
 function ReviewStep({

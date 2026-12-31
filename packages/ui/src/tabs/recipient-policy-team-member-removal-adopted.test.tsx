@@ -556,6 +556,15 @@ describe("a removed person's email invitations", () => {
 		);
 	});
 
+	it("says that an earlier removal may have left some open when they couldn't be checked", async () => {
+		const emailInvitations = { checked: false };
+		await reviewRemoval({ ...noSpaces, alreadyRemoved: true, emailInvitations });
+		expect(mount.textContent).toContain(
+			"Casey was already removed from Product, but may still have pending email invitations.",
+		);
+		expect(button("Finish removal").disabled).toBe(false);
+	});
+
 	it("rejects an answer whose numbers it can't read", async () => {
 		const emailInvitations = { checked: true, cancelled: "2", spacesOpen: 0 };
 		answers.preview?.push(Response.json({ ...PREVIEW, emailInvitations }));
