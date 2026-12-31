@@ -6107,9 +6107,7 @@ function rejectUnretiredScopeFailures(
 function opTargetsAmbiguousCopies(
 	db: Database,
 	op: ReplicationOp,
-	localDeviceId: string,
-	options: CheckedApplyOptions,
-	editedCopyId: number | null,
+	{ editedCopyId, kept }: InboundTarget,
 ): boolean {
 	if (editedCopyId !== null) return false;
 	if (op.entity_type !== "memory_item" || op.op_type === ACCESS_CLEANUP_OP_TYPE) return false;
@@ -6117,7 +6115,6 @@ function opTargetsAmbiguousCopies(
 		db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(op.entity_id),
 	);
 	if (copies <= 1) return false;
-	const kept = untouchedCopyIds(db, op, options, localDeviceId);
 	if (oldSideMoveCopyId(db, op, kept) !== null) return false;
 	return copies - kept.length > 1;
 }
@@ -6705,20 +6702,16 @@ const opWasRecorded = (db: Database, op: ReplicationOp): boolean => loggedOpId(d
 function reasonToLeaveOut(
 	db: Database,
 	op: ReplicationOp,
-	localDeviceId: string,
 	options: CheckedApplyOptions,
 	target: InboundTarget,
 ): UnappliedReason | null {
-	const { move, editedCopyId, kept } = target;
+	const { move, kept } = target;
 	if (opCreatesContent(op) && !readVersionClock(op)) return "unreadable";
-	const unclear = !move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId);
-	const isText = !move && op.op_type === "upsert";
-	const unsure =
-		isText &&
-		maybeDeletedBesideOlder(db, arrivingVersion(op), copyIdsExcept(db, op.entity_id, kept));
-	if (!unsure && !unclear) return null;
+	const unclear = !move && opTargetsAmbiguousCopies(db, op, target);
+	const version = !move && op.op_type === "upsert" ? arrivingVersion(op) : null;
+	if (!unclear && !(version && maybeDeletedBesideOlder(db, version, kept))) return null;
 	// No choice between the copies would store a text that a recorded deletion stops.
-	if (isText && deletionRecorded(db, arrivingVersion(op))) return null;
+	if (version && deletionRecorded(db, version)) return null;
 	return unclearCopyReason(db, op, options, "two_copies");
 }
 
@@ -6741,7 +6734,7 @@ function skipOwnRetiredOrAppliedOp(
 		return true;
 	}
 	// Not recorded either: a version that nothing orders, or whose copy is unclear until repaired.
-	const reason = reasonToLeaveOut(db, op, localDeviceId, options, target);
+	const reason = reasonToLeaveOut(db, op, options, target);
 	if (reason) {
 		noteUnapplied(db, op, options, reason);
 		return true;
@@ -6787,7 +6780,7 @@ export function placeArrivingText(
 		return { kind: "refused" };
 	}
 	const target = targetWithoutMove(db, options, op, options, localDeviceId);
-	const reason = reasonToLeaveOut(db, op, localDeviceId, options, target);
+	const reason = reasonToLeaveOut(db, op, options, target);
 	if (reason) return { kind: "left_out", reason };
 	if (decidedAgainstOp(db, op, target)) return { kind: "decided" };
 	const [found] = copyIdsExcept(db, op.entity_id, target.kept);

@@ -83,16 +83,19 @@ export function rowsNotMeant(
 	candidates: ReadonlySet<number>,
 	{ skipsLeftBehind }: { skipsLeftBehind: boolean },
 ): number[] {
+	// One row or none leaves nothing to compare, and every change that arrives comes through here.
+	if (candidates.size === 0 || (candidates.size === 1 && !skipsLeftBehind)) return [];
 	const all = copyRows(db, version.key).filter(({ id }) => candidates.has(id));
 	const left = all.filter((row) => leftBehind(db, version, row));
 	const skipped = skipsLeftBehind ? left : [];
 	const rows = all.filter((row) => !skipped.includes(row));
-	const unsure = left.length > skipped.length || maybeDeleted(db, version);
 	const blank = rows.filter((row) => row.blank === 1);
 	const target = blank.find((row) => row.scope_id === version.scopeId) ?? blank[0];
 	const beside = blank.length < rows.length ? blank : blank.filter((row) => row !== target);
-	const notMeant = unsure && rows.some((row) => isOlder(row, version)) ? [] : beside;
-	return [...skipped, ...notMeant].map(({ id }) => id);
+	const unsure = () => left.length > skipped.length || maybeDeleted(db, version);
+	if (beside.length > 0 && rows.some((row) => isOlder(row, version)) && unsure())
+		return skipped.map(({ id }) => id);
+	return [...skipped, ...beside].map(({ id }) => id);
 }
 
 /** The rows without text that the version isn't newer than. */
@@ -102,12 +105,16 @@ const blankRowsNotOlder = (db: Database, version: ArrivingVersion): CopyRow[] =>
 	);
 
 /** Whether a deletion of this version, or of a newer one, is recorded. */
-export function deletionRecorded(db: Database, version: ArrivingVersion): boolean {
+export function deletionRecorded(
+	db: Database,
+	version: ArrivingVersion,
+	blank = blankRowsNotOlder(db, version),
+): boolean {
 	const { key, scopeId, origin, clock } = version;
 	const writer = clock[2];
 	const recorded = { key, origin, clock, writer, alsoDeletedBy: [writer] };
 	if (scopeId && deletedBeforeVersion(db, { ...recorded, scopeId })) return true;
-	return blankRowsNotOlder(db, version).some((row) => whyInactive(db, key, row) === "deleted");
+	return blank.some((row) => whyInactive(db, key, row) === "deleted");
 }
 
 /**
@@ -115,23 +122,25 @@ export function deletionRecorded(db: Database, version: ArrivingVersion): boolea
  * deletion or a move. A row in another Space with exactly this version isn't one, because a deletion
  * has a version of its own.
  */
-function maybeDeleted(db: Database, version: ArrivingVersion): boolean {
-	return blankRowsNotOlder(db, version).some((row) => {
+function maybeDeleted(
+	db: Database,
+	version: ArrivingVersion,
+	blank = blankRowsNotOlder(db, version),
+): boolean {
+	return blank.some((row) => {
 		if (whyInactive(db, version.key, row) !== "inactive") return false;
 		return row.scope_id === version.scopeId || compareVersions(version.clock, clockOf(row)) < 0;
 	});
 }
 
-/** Whether the version would replace one of the copies, but may have been deleted. */
+/** Whether the version would replace a copy that isn't in `kept`, but may have been deleted. */
 export function maybeDeletedBesideOlder(
 	db: Database,
 	version: ArrivingVersion,
-	copies: ReadonlySet<number>,
+	kept: readonly number[],
 ): boolean {
-	const older = copyRows(db, version.key).some(
-		(row) => copies.has(row.id) && isOlder(row, version),
-	);
-	return older && maybeDeleted(db, version);
+	if (!maybeDeleted(db, version)) return false;
+	return copyRows(db, version.key).some((row) => !kept.includes(row.id) && isOlder(row, version));
 }
 
 /**
@@ -143,7 +152,8 @@ export function decidedAgainst(
 	version: ArrivingVersion,
 	{ hasCopy }: { hasCopy: boolean },
 ): boolean {
-	if (deletionRecorded(db, version) || maybeDeleted(db, version)) return true;
+	const blank = blankRowsNotOlder(db, version);
+	if (deletionRecorded(db, version, blank) || maybeDeleted(db, version, blank)) return true;
 	return !hasCopy && olderThanPrivateOrMovedCopy(db, version);
 }
 
