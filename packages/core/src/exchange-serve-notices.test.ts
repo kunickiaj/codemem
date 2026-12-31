@@ -163,6 +163,23 @@ describe("the caller's page", () => {
 		expect(result(await send({ page: next })).read).toMatchObject({ position: null });
 	});
 
+	it("tries a waiting notice again once the caller's list has ended", async () => {
+		copy(KEY, "0b6f3c1a-2d4e-4f8a-9b1c-7d5e3a2f1c01");
+		copy(KEY);
+		db.prepare("UPDATE memory_items SET origin_device_id = 'other' WHERE id = 1").run();
+		db.prepare("DELETE FROM memory_copy_placements").run();
+		cleanup(caller, PEER, LOCAL);
+		const page = callerPage();
+		await send({ page });
+		db.prepare("UPDATE exchange_waiting SET tried_at = ?").run("2026-01-01T00:00:00.000Z");
+		const ended = callerPage(page.position);
+		expect(ended.ops).toEqual([]);
+
+		const answer = await send({ page: ended });
+
+		expect(result(answer).read).toEqual({ position: null, from: null, attempt: 2 });
+	});
+
 	it("raises the attempt number of the Spaces that were read from the caller", async () => {
 		startExchange(db);
 		openExchangeStream(

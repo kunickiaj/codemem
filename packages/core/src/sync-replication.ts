@@ -42,6 +42,8 @@ import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson } from "./db.js";
 import { refusals, spaceDecision } from "./delivery-decision.js";
 import { countDeletedCopies, type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
+import { asExchangeWrite } from "./exchange-log.js";
+import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
 import { importedOrRecoveredCopy } from "./imported-copy.js";
 import { accountCaptureWrite } from "./learning-capture.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./legacy-memory-scope.js";
@@ -4988,16 +4990,20 @@ function stalePeerCandidateRows(
 function forgetReadPositions(db: Database, scopeIds: ReadonlySet<string>): void {
 	if (scopeIds.size === 0) return;
 	ensureReplicationCursorTables(db);
-	countDeletedCopies(db);
 	const clearCursors = db.prepare(
 		`UPDATE replication_cursors_v2
 		 SET last_applied_cursor = NULL, last_acked_cursor = NULL, updated_at = ? WHERE scope_id = ?`,
 	);
-	for (const scopeId of scopeIds) {
-		clearScopeSnapshotResume(db, scopeId);
-		clearCursors.run(new Date().toISOString(), scopeId);
-		deleteScopeSyncChannelProgress(db, scopeId);
-	}
+	// The exchange's positions are forgotten with them, so this isn't news to it.
+	asExchangeWrite(db, () => {
+		countDeletedCopies(db);
+		for (const scopeId of scopeIds) {
+			clearScopeSnapshotResume(db, scopeId);
+			clearCursors.run(new Date().toISOString(), scopeId);
+			deleteScopeSyncChannelProgress(db, scopeId);
+			forgetExchangePositions(db, { stream: spaceStream(scopeId) });
+		}
+	});
 }
 
 function reconcileStalePeerReceivedRowsInternal(

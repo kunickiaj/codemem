@@ -315,6 +315,22 @@ describe("a change that waits", () => {
 	});
 });
 
+it("names a device that a removal couldn't be delivered to, while its Space is visible", async () => {
+	const db = connect(dbPath);
+	db.prepare(`INSERT INTO withheld_notices (peer_device_id, op_id, memory_key, scope_id,
+		withheld_at) VALUES ('peer', 'op', 'key', 'team', ?)`).run(STAMP);
+	db.close();
+	const said = "A removal couldn't be delivered to Work laptop.";
+
+	expect(await doctor()).toContain(said);
+	expect(JSON.parse(await doctor("--json"))).toMatchObject({
+		undelivered_removals: [{ peer_device_id: "peer", count: 1 }],
+	});
+
+	endAccess();
+	expect(await doctor()).not.toContain(said);
+});
+
 it("adds nothing to any output while no change waits", async () => {
 	const { report, json } = await status();
 	expect(report.attention.map((item) => item.code)).not.toContain("sync_waiting");

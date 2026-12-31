@@ -56,6 +56,32 @@ export interface WaitingReadOptions extends UnappliedReadOptions {
 
 const DEFAULT_MAX_TITLES = 10;
 
+/** Removals that a device didn't get. They never count as delivered. */
+export interface UndeliveredRemovals {
+	peer_device_id: string;
+	name: string;
+	count: number;
+}
+
+export function readUndeliveredRemovals(
+	db: Database,
+	{ visibleScopeIds }: UnappliedReadOptions,
+): UndeliveredRemovals[] {
+	return db
+		.prepare(`SELECT removal.peer_device_id, COALESCE(NULLIF(peers.name, ''),
+				removal.peer_device_id) AS name, COUNT(*) AS count
+			FROM withheld_notices AS removal JOIN sync_peers AS peers USING (peer_device_id)
+			WHERE removal.scope_id IN (SELECT value FROM json_each(?))
+			GROUP BY removal.peer_device_id ORDER BY removal.peer_device_id`)
+		.all(JSON.stringify([...visibleScopeIds()])) as UndeliveredRemovals[];
+}
+
+export const undeliveredRemovalLines = (removals: readonly UndeliveredRemovals[]): string[] =>
+	removals.map(({ name, count }) => {
+		const what = count === 1 ? "A removal" : `${count} removals`;
+		return `${what} couldn't be delivered to ${printable(name)}.`;
+	});
+
 interface Row {
 	peer: string;
 	name: string | null;

@@ -34,6 +34,7 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	readUnappliedChanges,
+	readUndeliveredRemovals,
 	readViewerPidFile,
 	readWaitingChanges,
 	readWaitingSpaces,
@@ -49,6 +50,7 @@ import {
 	syncPassPreflight,
 	type UnappliedReport,
 	unappliedLines,
+	undeliveredRemovalLines,
 	type WaitingDevice,
 	type WaitingReport,
 	waitingLines,
@@ -521,6 +523,10 @@ async function readDoctorWaiting(
 		visibleScopeIds: () => store.visibleScopeIds(),
 	});
 	if (isWaiting(waitingChanges)) issues.push("changes from paired devices waiting");
+	const undelivered = readUndeliveredRemovals(store.db, {
+		visibleScopeIds: () => store.visibleScopeIds(),
+	});
+	if (undelivered.length > 0) issues.push("removals not delivered");
 	const lost = missingMemoryAuthorTriggers(store.db);
 	const triggerMissing = lost.length > 0;
 	if (triggerMissing) issues.push("database trigger missing");
@@ -543,6 +549,7 @@ async function readDoctorWaiting(
 		waitingSpaces,
 		unapplied,
 		waitingChanges,
+		undelivered,
 		withheld,
 		stale,
 	};
@@ -560,6 +567,7 @@ function printWaiting(
 	// The verdict below lists only a few issues, so this is said here.
 	if (incomplete) console.log("- Sync is incomplete.");
 	printChangesFromDevices(waiting);
+	for (const line of undeliveredRemovalLines(waiting.undelivered)) console.log(`- ${line}`);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, incomplete);
 	printKeptLocal(waiting.keptLocal);
@@ -573,6 +581,7 @@ function waitingJson({
 	waitingSpaces,
 	unapplied,
 	waitingChanges,
+	undelivered,
 	withheld,
 	stale,
 	keptLocal,
@@ -584,6 +593,7 @@ function waitingJson({
 		waiting_spaces: waitingSpaces,
 		unapplied_changes: { ...unapplied, entries: undefined },
 		...(isWaiting(waitingChanges) && { waiting_changes: waitingChanges }),
+		...(undelivered.length > 0 && { undelivered_removals: undelivered }),
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
 		projects_kept_local: keptLocal,
