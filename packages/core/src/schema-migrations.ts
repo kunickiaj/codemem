@@ -16,6 +16,7 @@ import {
 	addExchangeFailureSchema,
 	addExchangePassedSchema,
 	addExchangeSchema,
+	addExchangeStartsSchema,
 	addExchangeWaitingSchema,
 } from "./exchange-schema.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
@@ -1369,6 +1370,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "exchange_failures",
 		// Earlier releases ignore the table and the column.
 		up: (db) => addExchangeFailureSchema(db),
+	},
+	{
+		id: 55,
+		name: "exchange_starts",
+		// Earlier releases ignore the table.
+		up: (db) => addExchangeStartsSchema(db),
 	},
 ];
 

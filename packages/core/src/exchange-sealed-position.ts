@@ -125,6 +125,95 @@ function openPosition(
 	}
 }
 
+/** Where the next page of a snapshot starts. */
+export interface SnapshotCursor {
+	/** The position that the reader goes on from once it has all pages. */
+	mark: string;
+	/** Whether the pages hold the rows of other devices. */
+	others: boolean;
+	/** What the loader of the rows goes on after. Empty for the first page. */
+	cursor: string;
+}
+
+/** A cursor names a memory's key. Padding hides most of its length. */
+const CURSOR_BLOCK = 512;
+/**
+ * A key can have any length, and the token has to fit into a request. The loader's cursor is
+ * `key|id`, so a longer one is sealed as the row's ID and a hash of its key.
+ */
+const CURSOR_BYTES = 1024;
+
+function sealedCursor(cursor: string): string {
+	if (Buffer.byteLength(cursor) <= CURSOR_BYTES) return `=${cursor}`;
+	const separator = cursor.lastIndexOf("|");
+	return `#${cursor.slice(separator + 1)}|${idHash(cursor.slice(0, separator))}`;
+}
+
+/** Null once the row that a short form names is gone or has another key. */
+function wholeCursor(db: Database, sealed: string): string | null {
+	if (sealed.startsWith("=")) return sealed.slice(1);
+	const [id, hash] = halves(sealed.slice(1));
+	const stored = db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id);
+	const key = String(stored ?? "").trim();
+	return key && idHash(key) === hash ? `${key}|${id}` : null;
+}
+
+const boundToSnapshot = (
+	binding: Omit<PositionBinding, "purpose">,
+	logId: string,
+	{ mark, others }: Omit<SnapshotCursor, "cursor">,
+) =>
+	Buffer.concat([
+		boundTo({ ...binding, purpose: "snapshot_page" }),
+		Buffer.from(JSON.stringify([logId, mark, others])),
+	]);
+
+export function sealSnapshotCursor(
+	db: Database,
+	binding: Omit<PositionBinding, "purpose">,
+	{ cursor, ...of }: SnapshotCursor,
+): string {
+	const { sealingKey, logId } = readExchangeLog(db);
+	const bytes = Buffer.from(sealedCursor(cursor));
+	const plain = Buffer.alloc(Math.ceil((bytes.length + 4) / CURSOR_BLOCK) * CURSOR_BLOCK);
+	plain.writeUInt32BE(bytes.length);
+	bytes.copy(plain, 4);
+	const nonce = randomBytes(NONCE_BYTES);
+	const cipher = createCipheriv(CIPHER, sealingKey, nonce);
+	cipher.setAAD(boundToSnapshot(binding, logId, of));
+	const sealed = [nonce, cipher.update(plain), cipher.final(), cipher.getAuthTag()];
+	return Buffer.concat(sealed).toString("base64url");
+}
+
+/**
+ * The cursor, or why there is none: `foreign` unless this device sealed it for this pair, Space,
+ * mark and set of rows, and `lost` when the row it goes on after can't be found again.
+ */
+export function openSnapshotCursor(
+	db: Database,
+	binding: Omit<PositionBinding, "purpose">,
+	{ sealed, ...of }: Omit<SnapshotCursor, "cursor"> & { sealed: string },
+): { cursor: string } | "foreign" | "lost" {
+	const log = storedExchangeLog(db);
+	const bytes = Buffer.from(sealed, "base64url");
+	if (!log || bytes.length < NONCE_BYTES + CURSOR_BLOCK + TAG_BYTES) return "foreign";
+	const decipher = createDecipheriv(CIPHER, log.sealingKey, bytes.subarray(0, NONCE_BYTES), {
+		authTagLength: TAG_BYTES,
+	});
+	decipher.setAAD(boundToSnapshot(binding, log.logId, of));
+	decipher.setAuthTag(bytes.subarray(-TAG_BYTES));
+	try {
+		const plain = Buffer.concat([
+			decipher.update(bytes.subarray(NONCE_BYTES, -TAG_BYTES)),
+			decipher.final(),
+		]);
+		const cursor = wholeCursor(db, plain.toString("utf8", 4, 4 + plain.readUInt32BE(0)));
+		return cursor === null ? "lost" : { cursor };
+	} catch {
+		return "foreign";
+	}
+}
+
 export type PositionAnswer =
 	| { answer: "good"; place: string }
 	/** Nothing changes on either side. It must not start a snapshot. */

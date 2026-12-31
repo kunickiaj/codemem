@@ -17,13 +17,19 @@ import {
 	recheckOwnList,
 	SERVED_NOTICE_LIMIT,
 } from "./exchange-serve-notices.js";
+import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { loadSpaceHolds } from "./space-content-hold.js";
 import { SyncEntryTooLargeError } from "./sync-entry-size.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { extractReplicationOps, prepareReply, type ReplyRevision } from "./sync-replication.js";
+import {
+	extractReplicationOps,
+	prepareReply,
+	type ReplyRevision,
+	watchSending,
+} from "./sync-replication.js";
 import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
 
 /*
@@ -47,6 +53,8 @@ export type SpaceAccess = "no" | "removals_only" | "ready";
 export interface ExchangePeer {
 	deviceId: string;
 	publicKey: string;
+	/** Set by a direct connection. Only over one do rows of other devices go out. */
+	direct?: boolean;
 }
 
 export interface ExchangeReply {
@@ -71,6 +79,10 @@ export interface ExchangeServerOptions {
 	scanner?: SecretScanner;
 	/** A clock in milliseconds, for the time limits of pages and requests. */
 	now?: () => number;
+	/** Sources of an older Space setup whose snapshots this server holds back. */
+	legacySourceScopes?: ReadonlySet<string>;
+	/** The time of day, for how often a device may start over. */
+	today?: () => Date;
 }
 
 interface Server extends ExchangeServerOptions {
@@ -210,14 +222,79 @@ const pageBody = (
 	{ ops, positions, more, heldBack }: SpacePageContent,
 ) => ok({ answer: "page", ...echo, ops, positions, more, held_back: heldBack });
 
-function read(server: Server, { peer, pairingInstanceId, body }: Asked): ExchangeAnswer {
-	const request = readRequest(parseBody(body));
-	if (!request) return invalid();
+/** What a reader that starts over asks for: the start, or a page of the rows. */
+type Starting = { start: true } | { mark: string; page: string; others: boolean };
+
+/** Undefined when the request is no part of a start over, null when it asks for it badly. */
+function readStarting(body: Record<string, unknown>): Starting | null | undefined {
+	const { start_over: start, snapshot } = body;
+	if (start === undefined && snapshot === undefined) return undefined;
+	if (readFrom(body) !== null || (start !== undefined && snapshot !== undefined)) return null;
+	if (start !== undefined) return start === true ? { start } : null;
+	if (!snapshot || typeof snapshot !== "object") return null;
+	const { mark, page, others = false } = snapshot as Record<string, unknown>;
+	if (!isText(mark, POSITION_LENGTH) || !isText(page, REQUEST_BODY_LIMIT)) return null;
+	return typeof others === "boolean" ? { mark, page, others } : null;
+}
+
+interface StartingAsked {
+	asked: Asked;
+	request: NonNullable<ReturnType<typeof readRequest>>;
+	starting: Starting;
+}
+
+function startingOver(server: Server, { asked, request, starting }: StartingAsked): ExchangeAnswer {
+	const { peer, pairingInstanceId } = asked;
+	const { space, attempt, readerPairing } = request;
+	const { db, localDeviceId, keysDir, legacySourceScopes, today = () => new Date() } = server;
+	const echo = { space, attempt };
+	const no = () => ok({ answer: "no", ...echo });
+	const of = {
+		scopeId: space,
+		writer: { deviceId: localDeviceId, pairingInstanceId },
+		reader: { deviceId: peer.deviceId, pairingInstanceId: readerPairing },
+		keysDir,
+		legacySourceScopes,
+	};
+	const direct = peer.direct === true;
+	const stillRefused = () => {
+		if (pinnedPairing(db, peer) !== pairingInstanceId) return unauthorized();
+		return server.access(space, peer) === "no" ? no() : null;
+	};
+	if ("start" in starting) {
+		const started = startSpaceOver(db, of, { direct, now: today() });
+		return { ...ok({ ...started, ...echo }), recheck: stillRefused };
+	}
+	const wait = () => ok({ answer: "wait", ...echo });
+	if (starting.others && !direct) return no();
+	if (server.access(space, peer) !== "ready") return wait();
+	const changed = watchSending(db, peer.deviceId);
+	const page = nextSnapshotPage(db, { ...of, ...starting });
+	return {
+		...ok({ ...page, ...echo }),
+		recheck: () => {
+			const refused = stillRefused();
+			if (refused || page.answer !== "snapshot_page") return refused;
+			if (server.access(space, peer) !== "ready") return wait();
+			// The reader goes on after a page, so a page that may have changed is made again.
+			return changed() ? ok({ ...nextSnapshotPage(db, { ...of, ...starting }), ...echo }) : null;
+		},
+	};
+}
+
+function read(server: Server, asked: Asked): ExchangeAnswer {
+	const { peer, pairingInstanceId } = asked;
+	const body = parseBody(asked.body);
+	const request = readRequest(body);
+	if (!body || !request) return invalid();
+	const starting = readStarting(body);
+	if (starting === null) return invalid();
 	const { space, attempt, readerPairing, from, removalsOnly } = request;
 	const { db, localDeviceId, keysDir, now } = server;
 	const echo = { space, attempt };
 	const no = () => ok({ answer: "no", ...echo });
 	if (server.access(space, peer) === "no") return no();
+	if (starting) return startingOver(server, { asked, request, starting });
 	const stillRefused = () => {
 		if (pinnedPairing(db, peer) !== pairingInstanceId) return unauthorized();
 		return server.access(space, peer) === "no" ? no() : null;

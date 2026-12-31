@@ -122,6 +122,24 @@ export function addExchangeFailureSchema(db: Database): void {
 			ADD COLUMN go_back INTEGER NOT NULL DEFAULT 0 CHECK (go_back IN (0, 1))`);
 }
 
+/**
+ * Adds the table that counts how often a Space is read again from its start. Running it again
+ * changes nothing. Earlier releases ignore it.
+ */
+export function addExchangeStartsSchema(db: Database): void {
+	db.exec(`
+		-- The times of the last starts, per peer and stream. A writer counts what it serves and a
+		-- reader what it asks for. Unpairing keeps the rows.
+		CREATE TABLE IF NOT EXISTS exchange_starts (
+			peer_device_id TEXT NOT NULL,
+			stream TEXT NOT NULL,
+			role TEXT NOT NULL CHECK (role IN ('writer', 'reader')),
+			started_at TEXT NOT NULL CHECK (json_valid(started_at)),
+			PRIMARY KEY (peer_device_id, stream, role)
+		) STRICT, WITHOUT ROWID;
+	`);
+}
+
 /** Adds the two tables and the triggers. Running it again changes nothing. */
 export function addExchangeSchema(db: Database): void {
 	db.exec(`

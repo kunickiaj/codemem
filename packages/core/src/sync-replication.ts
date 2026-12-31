@@ -319,6 +319,18 @@ export interface LoadMemorySnapshotPageForPeerOptions {
 	baselineCursor?: string | null;
 	/** Where this device's signing key is, for statements about the versions it wrote. */
 	keysDir?: string;
+	/** Only the rows that this device (`localDeviceId`) created, or only those of other devices. */
+	authors?: "local" | "others";
+	/**
+	 * Ends a page once this many rows of a Space were looked at, also if it holds nothing then. A
+	 * reader goes on while there is a next page token.
+	 */
+	maxScanRows?: number;
+	/**
+	 * Called for a row that is left out because the confirmed records don't put its Project in the
+	 * Space. A caller whose reader goes on past the row's change notes the name first.
+	 */
+	onProjectPassed?: (project: string) => void;
 }
 
 export interface LoadMemorySnapshotPageForPeerResult {
@@ -1917,6 +1929,29 @@ function snapshotDeletionPayload(
 	};
 }
 
+/**
+ * Whether a snapshot leaves this copy out for the peer. A row left out for its Project's record is
+ * reported to the caller.
+ */
+function isSnapshotCopyRefused(
+	db: Database,
+	copy: StoredMemoryCopy,
+	{ peerDeviceId, onProjectPassed }: LoadMemorySnapshotPageForPeerOptions,
+	{
+		duplicated,
+		projectSpaces,
+	}: { duplicated: ReadonlySet<string>; projectSpaces: ProjectSpaceRules | null },
+): boolean {
+	const refusal = storedCopyRefusal(db, copy, peerDeviceId ?? null, duplicated, projectSpaces);
+	if (!refusal) return false;
+	// One that only waits for its first record is passed here too: no later page brings it.
+	if (refusal.projectMoveHeld || refusal.passedProject !== undefined) {
+		const project = projectOutsideSpace(db, projectSpaces, copy);
+		if (project !== null) onProjectPassed?.(project);
+	}
+	return true;
+}
+
 /** The snapshot item for one memory row, or null when the peer may not receive it. */
 function snapshotItemForPeer(
 	db: Database,
@@ -1940,8 +1975,7 @@ function snapshotItemForPeer(
 		scopeId: cleanText(row.memory.scope_id),
 		deleted,
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectSpaces))
-		return null;
+	if (isSnapshotCopyRefused(db, copy, options, { duplicated, projectSpaces })) return null;
 	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
 	const clock = [
 		Number(row.memory.rev ?? 0),
@@ -2187,7 +2221,9 @@ function readMemorySnapshotPage(
 	const rowsAfter = scopedSnapshotRowsReader(db, effectiveScopeId);
 	// Scan at least a page's worth of rows to limit keyset round trips.
 	const scanBatchSize = Math.max(limit, Math.min(limit * 3, 10000));
-	for (;;) {
+	for (let scanned = 0; ; scanned += scanBatchSize) {
+		if (isScanSpent(scanned, page, options))
+			return finishScopedSnapshotPage(boundary, page, rowsAfter(page.after, 1).length > 0);
 		const rows = rowsAfter(page.after, scanBatchSize);
 		const filled = fillScopedSnapshotBatch(db, rows, options, page);
 		if (filled === "more") return finishScopedSnapshotPage(boundary, page, true);
@@ -2195,6 +2231,15 @@ function readMemorySnapshotPage(
 			return finishScopedSnapshotPage(boundary, page, rowsAfter(page.after, 1).length > 0);
 		if (rows.length < scanBatchSize) return finishScopedSnapshotPage(boundary, page, false);
 	}
+}
+
+/** Without a token to go on from, the page isn't ended: it would read as the last one. */
+function isScanSpent(
+	scanned: number,
+	page: ScopedSnapshotFill,
+	{ maxScanRows }: LoadMemorySnapshotPageForPeerOptions,
+): boolean {
+	return maxScanRows !== undefined && scanned >= maxScanRows && page.token !== null;
 }
 
 /** Reads a scope's snapshot rows in (import_key, id) order. Exported for its query-plan test. */
@@ -2280,7 +2325,7 @@ function scopedSnapshotCandidate(
 	page: ScopedSnapshotFill,
 	withheld: ScopedSnapshotWithheld,
 ) {
-	if (withheld.movedOut.has(row.memory.id)) return null;
+	if (withheld.movedOut.has(row.memory.id) || !isFromWantedAuthor(row, options)) return null;
 	const raw = snapshotItemForPeer(
 		db,
 		row,
@@ -2291,6 +2336,14 @@ function scopedSnapshotCandidate(
 	);
 	if (!raw) return null;
 	return page.receipts ? page.receipts.prepare(raw) : { item: raw, pin: undefined };
+}
+
+function isFromWantedAuthor(
+	row: SnapshotRow,
+	{ authors, localDeviceId }: LoadMemorySnapshotPageForPeerOptions,
+): boolean {
+	if (!authors) return true;
+	return (row.memory.origin_device_id === localDeviceId) === (authors === "local");
 }
 
 function fillScopedSnapshotBatch(
@@ -2351,19 +2404,29 @@ function canReadSnapshotBoundary(
 	effectiveScopeId: string,
 	boundary: SyncResetBoundary,
 ): boolean {
-	if (options.scopeId !== undefined) {
-		const scope = db
-			.prepare<[string], { authority_type: string | null }>(
-				"SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1",
-			)
-			.get(effectiveScopeId);
-		if (scope?.authority_type === "local") return false;
-	}
+	if (options.scopeId !== undefined && isLocalScope(db, effectiveScopeId)) return false;
 	assertSnapshotPageBoundary(options, boundary);
 	return (
 		options.scopeId === undefined ||
 		!snapshotScopeBlocked(db, effectiveScopeId, cleanText(options.peerDeviceId))
 	);
+}
+
+function isLocalScope(db: Database, scopeId: string): boolean {
+	const scope = db
+		.prepare<[string], { authority_type: string | null }>(
+			"SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1",
+		)
+		.get(scopeId);
+	return scope?.authority_type === "local";
+}
+
+/**
+ * Whether a snapshot of this Space gives the peer nothing at all for now. A caller that would read
+ * an empty page as the end of the snapshot asks this first.
+ */
+export function isSnapshotWithheld(db: Database, scopeId: string, peerDeviceId: string): boolean {
+	return isLocalScope(db, scopeId) || snapshotScopeBlocked(db, scopeId, peerDeviceId);
 }
 
 function assertSnapshotPageBoundary(
@@ -4046,6 +4109,12 @@ export function prepareReply(
 			}
 		},
 	};
+}
+
+/** Tells whether anything a sending decision reads may have changed since this call. */
+export function watchSending(db: Database, peerDeviceId: string): () => boolean {
+	const before = sendingState(db, peerDeviceId);
+	return () => sendingState(db, peerDeviceId) !== before;
 }
 
 /** Differs once anything a sending decision reads may have changed, in this process or another. */

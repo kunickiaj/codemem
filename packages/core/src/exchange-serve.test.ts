@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
 import { exchangeFilterHash } from "./exchange-page.js";
+import { writePassedProjectsAgain } from "./exchange-passed.js";
 import { checkSpacePosition } from "./exchange-sealed-position.js";
 import {
 	createExchangeServer,
@@ -610,5 +611,322 @@ describe("right before a page goes out", () => {
 		const answer = read(fromStart());
 		db.prepare("DELETE FROM sync_peers").run();
 		expect(answer.recheck?.()?.status).toBe(401);
+	});
+});
+
+/** A memory of a third device in the Space. */
+function othersMemory(title: string): void {
+	const { id } = memory(title);
+	db.prepare("UPDATE memory_items SET origin_device_id = 'dev-third' WHERE id = ?").run(id);
+}
+
+const direct = { ...peer, direct: true };
+const startBody = (space = SPACE) => encode(readBody({ space, start_over: true }));
+
+interface Start {
+	answer: string;
+	mark: string;
+	removals_from: string;
+	page: string;
+	others_page: string | null;
+}
+
+const startOver = (space = SPACE, server = serve(), from = peer) =>
+	server(from, "read", startBody(space));
+const started = (answer: ExchangeAnswer) => answer.body as unknown as Start;
+
+interface Rows {
+	answer: string;
+	items: { entity_id: string }[];
+	next: string | null;
+}
+
+interface RowsAsked {
+	mark: string;
+	page: string | null;
+	others?: boolean;
+}
+
+const rows = (snapshot: RowsAsked, extra: Record<string, unknown> = {}, from = peer) =>
+	serve()(from, "read", encode(readBody({ snapshot, ...extra })));
+const rowsBody = (answer: ExchangeAnswer) => answer.body as unknown as Rows;
+const keys = (answer: ExchangeAnswer) =>
+	rowsBody(answer).items.map((item) => item.entity_id.replace("key:", ""));
+
+/** Every page from the first one on. */
+function allRows(asked: RowsAsked, from = peer): string[] {
+	const seen: string[] = [];
+	for (let page = asked.page; page; ) {
+		const answer = rows({ ...asked, page }, {}, from);
+		seen.push(...keys(answer));
+		page = rowsBody(answer).next;
+	}
+	return seen;
+}
+
+describe("starting over: what is read", () => {
+	it("gives every row in pages, then what changed since the start", () => {
+		const made = memories(250);
+		const start = started(startOver());
+		expect(start).toMatchObject({ answer: "start", others_page: null });
+
+		const first = rows(start);
+		expect(rowsBody(first).next).not.toBeNull();
+		const later = memory("later");
+		// A row that may have been read already is forgotten while the pages are read.
+		db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, rev = 2 WHERE id = ?").run(
+			STAMP,
+			made[0]?.id,
+		);
+		const removal = inOrder(
+			recordReplicationOp(db, {
+				memoryId: made[0]?.id ?? 0,
+				opType: "delete",
+				deviceId: LOCAL,
+				scopeId: SPACE,
+			}),
+		);
+
+		const seen = allRows(start);
+		expect(new Set(seen).size).toBe(seen.length);
+		expect(seen).toEqual(
+			expect.arrayContaining(made.slice(1).map((_, i) => `m-${String(i + 1).padStart(3, "0")}`)),
+		);
+		const after = page(read({ position: start.mark })).ops;
+		expect(after.map((op) => op.op_id)).toEqual([later.op, removal]);
+	});
+
+	it("reads the removals that are still in the log ahead of the rows", () => {
+		memory("kept");
+		const removal = forgotten("gone");
+		const start = started(startOver());
+		const ahead = read({ look_ahead: start.removals_from, removals_only: true });
+		expect(page(ahead).ops.map((op) => op.op_id)).toEqual([removal]);
+	});
+
+	it("gives rows of other devices only over a direct connection", () => {
+		memory("own");
+		othersMemory("passed-on");
+		const relay = started(startOver());
+		expect(allRows(relay)).toEqual(["own"]);
+		expect(rows({ ...relay, others: true }).body).toMatchObject({ answer: "no" });
+
+		const start = started(startOver(SPACE, serve(), direct));
+		expect(allRows(start, direct)).toEqual(["own"]);
+		const passedOn = { mark: start.mark, page: start.others_page, others: true };
+		expect(allRows(passedOn, direct)).toEqual(["passed-on"]);
+	});
+});
+
+describe("starting over: a page token", () => {
+	const startedWithPages = () => {
+		memories(150);
+		const start = started(startOver());
+		return { mark: start.mark, page: rowsBody(rows(start)).next };
+	};
+
+	it("opens only for the Space, reader, mark and rows that it was made for", () => {
+		const asked = startedWithPages();
+		addSpace("space-c", [LOCAL, PEER]);
+		const other = started(startOver());
+		const bad = { answer: "bad_position" };
+		expect(rows(asked, { pairing_instance_id: "another" }).body).toMatchObject(bad);
+		expect(rows({ ...asked, mark: other.mark }).body).toMatchObject(bad);
+		expect(rows({ ...asked, others: true }, {}, direct).body).toMatchObject(bad);
+		expect(rows(asked, { space: "space-c" }).body).not.toMatchObject({ answer: "snapshot_page" });
+		expect(rowsBody(rows(asked)).answer).toBe("snapshot_page");
+	});
+
+	it("fits into a request whatever the length of the key that it goes on after", () => {
+		const made = memories(2);
+		const long = `key:x${"x".repeat(800_000)}`;
+		db.prepare("UPDATE memory_items SET import_key = ? WHERE id = ?").run(long, made[1]?.id);
+		memory("y");
+		const start = started(startOver());
+		const first = rows(start);
+		const second = rows({ mark: start.mark, page: rowsBody(first).next });
+		const next = rowsBody(second).next;
+		expect(next?.length).toBeLessThan(3_000);
+		expect(keys(rows({ mark: start.mark, page: next }))).toEqual(["y"]);
+
+		db.prepare("UPDATE memory_items SET import_key = 'key:renamed' WHERE id = ?").run(made[1]?.id);
+		expect(rows({ mark: start.mark, page: next }).body).toMatchObject({
+			answer: "start_over",
+			reason: "restored",
+		});
+	});
+
+	it("ends with the filter and with a log that was pruned past the start", () => {
+		const asked = startedWithPages();
+		db.prepare("UPDATE sync_peers SET projects_exclude_json = ?").run(toJson(["other"]));
+		expect(rows(asked).body).toMatchObject({ answer: "start_over", reason: "filter_changed" });
+		db.prepare("UPDATE sync_peers SET projects_exclude_json = NULL").run();
+		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
+		expect(rows(asked).body).toMatchObject({ answer: "start_over", reason: "pruned" });
+	});
+
+	it("gives nothing once the peer may not read the Space, and waits while the content waits", async () => {
+		const asked = startedWithPages();
+		const answer = rows(asked);
+		await loseCoordinator();
+		expect(rows(asked).body).toMatchObject({ answer: "wait" });
+		expect(answer.recheck?.()?.body).toMatchObject({ answer: "wait" });
+		db.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?").run(PEER);
+		expect(rows(asked).body).toMatchObject({ answer: "no" });
+		expect(answer.recheck?.()?.body).toMatchObject({ answer: "no" });
+	});
+
+	it("is checked again right before the page goes out", () => {
+		const sent = memories(3);
+		const answer = rows(started(startOver()));
+		expect(answer.recheck?.()).toBeNull();
+		db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(sent[1]?.id);
+		const revised = answer.recheck?.();
+		expect(revised && keys(revised)).toEqual(["m-000", "m-002"]);
+		db.prepare("DELETE FROM sync_peers").run();
+		expect(answer.recheck?.()?.status).toBe(401);
+	});
+
+	it("waits for a source that the server holds back", () => {
+		memory("held");
+		const start = started(startOver());
+		const held = serve({ legacySourceScopes: new Set([SPACE]) });
+		const answer = held(peer, "read", encode(readBody({ snapshot: start })));
+		expect(answer.body).toMatchObject({ answer: "wait" });
+		expect(rowsBody(rows(start)).answer).toBe("snapshot_page");
+	});
+
+	it("looks at no more than a set number of rows for one page, and still reaches the end", () => {
+		const { id } = memory("template");
+		db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
+			INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				import_key, rev, active, visibility, scope_id, origin_device_id, metadata_json)
+			SELECT session_id, kind, title, body_text, created_at, updated_at,
+				printf('a:%05d', n.i), 1, 1, 'private', scope_id, origin_device_id, metadata_json
+			FROM memory_items, n WHERE id = ?`).run(id);
+		const start = started(startOver());
+		const first = rows(start);
+		expect(keys(first)).toEqual([]);
+		expect(rowsBody(first).next).not.toBeNull();
+		expect(allRows(start)).toEqual(["template"]);
+	});
+
+	it("refuses a request that asks for a start and for something else", () => {
+		for (const body of [
+			{ start_over: "yes" },
+			{ start_over: true, position: "a" },
+			{ start_over: true, snapshot: { mark: "a", page: "b" } },
+			{ snapshot: { mark: "a" } },
+			{ snapshot: { mark: "a", page: "b", others: 1 } },
+		])
+			expect(read(body).status).toBe(400);
+	});
+});
+
+describe("starting over: how often", () => {
+	const answers = (times: number, today: string) =>
+		Array.from(
+			{ length: times },
+			() => started(startOver(SPACE, serve({ today: () => new Date(today) }))).answer,
+		);
+
+	it("allows four starts a day in each Space, also all at once, and keeps count past unpairing", async () => {
+		const spaces = ["space-c", "space-d", "space-e", "space-f", "space-g"];
+		for (const space of spaces) addSpace(space, [LOCAL, PEER]);
+		await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
+		for (const space of [SPACE, ...spaces]) expect(started(startOver(space)).answer).toBe("start");
+		expect(answers(4, new Date().toISOString())).toEqual(["start", "start", "start", "later"]);
+		db.prepare("DELETE FROM sync_peers").run();
+		insertTestPeer(db, PEER);
+		expect(started(startOver()).answer).toBe("later");
+		expect(started(startOver("space-c")).answer).toBe("start");
+	});
+
+	it("never keeps a device out for longer than a day, whatever the clock did", () => {
+		expect(answers(5, "2027-01-01T00:00:00.000Z").at(-1)).toBe("later");
+		expect(answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["later"]);
+		expect(answers(1, "2027-01-02T00:00:00.000Z")).toEqual(["start"]);
+		// Far back, then far ahead.
+		expect(answers(1, "2020-01-01T00:00:00.000Z")).toEqual(["start"]);
+		expect(answers(1, "2040-01-01T00:00:00.000Z")).toEqual(["start"]);
+	});
+
+	it("counts the starts after a small correction of the clock, and writes nothing to refuse", () => {
+		expect(answers(4, "2027-01-01T00:00:00.000Z").at(-1)).toBe("start");
+		const written = changes();
+		expect(answers(3, "2026-12-31T23:59:00.000Z")).toEqual(["later", "later", "later"]);
+		expect(answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["later"]);
+		expect(changes()).toBe(written);
+	});
+});
+
+/** A memory of its own whose Project is `orchard`, which no record names yet. */
+function orchardMemory(title: string): number {
+	const { id } = memory(title);
+	db.prepare("UPDATE memory_items SET project = 'orchard' WHERE id = ?").run(id);
+	db.prepare(`UPDATE sessions SET project = 'orchard'
+		WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`).run(id);
+	return id;
+}
+
+const recordOrchard = (space: string) =>
+	confirmTestProjectSpaces(db, {
+		coordinatorUrl: COORDINATOR,
+		groupId: GROUP,
+		records: { garden: SPACE, orchard: space },
+	});
+
+const listed = () => db.prepare("SELECT project FROM passed_projects").pluck().all();
+const since = (mark: string) => titles(read({ position: mark }));
+
+describe("starting over: a Project that the records don't put in the Space", () => {
+	it("leaves its rows out, lists it, and brings them once a record names the Space", async () => {
+		memory("garden");
+		orchardMemory("orchard");
+		const start = started(startOver());
+		expect(allRows(start)).toEqual(["garden"]);
+		expect(listed()).toEqual(["orchard"]);
+
+		await recordOrchard(SPACE);
+		expect(writePassedProjectsAgain(db)).toMatchObject({ written: 1 });
+		expect(since(start.mark)).toEqual(["orchard"]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("brings also the row that was passed before a record came between two pages", async () => {
+		orchardMemory("m-000");
+		memories(100, "n");
+		orchardMemory("z");
+		const start = started(startOver());
+		const first = rows(start);
+		expect(keys(first)).not.toContain("m-000");
+
+		await recordOrchard(SPACE);
+		expect(allRows({ mark: start.mark, page: rowsBody(first).next })).toContain("z");
+		writePassedProjectsAgain(db);
+		expect(since(start.mark)).toEqual(expect.arrayContaining(["m-000"]));
+	});
+
+	it("lists a Project whose record names another Space", async () => {
+		orchardMemory("elsewhere");
+		await recordOrchard(CLOSED);
+		expect(allRows(started(startOver()))).toEqual([]);
+		expect(listed()).toEqual(["orchard"]);
+	});
+
+	it("waits, and lists nothing, while the records can't be confirmed", async () => {
+		orchardMemory("orchard");
+		const start = started(startOver());
+		await loseCoordinator();
+		expect(rows(start).body).toMatchObject({ answer: "wait" });
+		expect(listed()).toEqual([]);
+	});
+
+	it("gives no page and no token when the name can't be stored", () => {
+		orchardMemory("orchard");
+		const start = started(startOver());
+		db.exec(`CREATE TRIGGER no_list BEFORE INSERT ON passed_projects
+			BEGIN SELECT RAISE(ABORT, 'no list'); END`);
+		expect(() => rows(start)).toThrow("no list");
 	});
 });
