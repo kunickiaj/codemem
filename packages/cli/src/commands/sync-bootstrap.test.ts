@@ -4,10 +4,14 @@ import { dirname, join } from "node:path";
 import {
 	connect,
 	fingerprintPublicKey,
+	getSyncResetState,
 	MemoryStore,
 	readPeerTransportPolicy,
+	recordAccessCleanupOp,
 	resolveDbPath,
-	type SyncMemorySnapshotItem,
+	setReplicationCursor,
+	setSyncResetState,
+	syncOnce,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,43 +19,40 @@ import {
 	legacySourceTransportScopes,
 	pinLegacySourceTransport,
 } from "../../../core/src/legacy-source-history-store.js";
+import { refreshTestScopeRows } from "../../../core/src/scope-membership-cache-test-fixtures.js";
 import { promotePeerToNoiseRequired } from "../../../core/src/sync-transport-policy.js";
 import { createSyncApp } from "../../../viewer-server/src/sync-app.js";
-import { channelStore } from "../../../viewer-server/src/sync-channel-dispatch-test-fixtures.js";
+import {
+	channelStore,
+	SCOPE,
+} from "../../../viewer-server/src/sync-channel-dispatch-test-fixtures.js";
 import { createGuardedSyncServer } from "../../../viewer-server/src/sync-listener-guard.js";
 import { runSyncBootstrap } from "./sync-bootstrap.js";
 
-/** Requests served inside the encrypted channel, and a change to what its status says. */
+/** Requests served inside the encrypted channel, and what happens around them. */
 const channel = vi.hoisted(() => ({
 	paths: [] as string[],
 	status: {} as Record<string, unknown>,
-	/** A Space that the seed's status names in its reset boundary. */
-	resetScope: undefined as string | undefined,
-	/** Memories a seed puts in its snapshot although the request names no Space. */
-	items: [] as SyncMemorySnapshotItem[],
-	/** Runs on this device once the snapshot has arrived, before it is stored. */
-	afterDownload: undefined as (() => void) | undefined,
+	/** Runs on this device once the seed has built a snapshot page, before it is stored. */
+	onSnapshot: undefined as (() => void) | undefined,
 	/** Runs after the command read the peer and before it reads the pairing. */
 	betweenAdmissionReads: undefined as (() => void) | undefined,
-	/** What the command handed to the apply step for the author check. */
-	authorCheck: undefined as unknown,
+	/** Devices this device treats as removed from sharing. */
+	removed: new Set<string>(),
 }));
+vi.mock("../../../core/src/removed-device-peers.js", async (original) => ({
+	...(await original<typeof import("../../../core/src/removed-device-peers.js")>()),
+	coordinatorPeersWhileRemoved: () => channel.removed,
+}));
+// These devices share through a coordinator and set up only what they check of it.
+vi.mock("../../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 vi.mock("@codemem/core", async (original) => {
 	const actual = await original<typeof import("@codemem/core")>();
-	const fetchAllSnapshotPages: typeof actual.fetchAllSnapshotPages = async (...args) => {
-		const snapshot = await actual.fetchAllSnapshotPages(...args);
-		channel.afterDownload?.();
-		return { ...snapshot, items: [...snapshot.items, ...channel.items] };
-	};
 	const readPairingInstanceId: typeof actual.readPairingInstanceId = (...args) => {
 		channel.betweenAdmissionReads?.();
 		return actual.readPairingInstanceId(...args);
 	};
-	const applyBootstrapSnapshot: typeof actual.applyBootstrapSnapshot = (...args) => {
-		channel.authorCheck = args[5]?.authorCheck;
-		return actual.applyBootstrapSnapshot(...args);
-	};
-	return { ...actual, applyBootstrapSnapshot, fetchAllSnapshotPages, readPairingInstanceId };
+	return { ...actual, readPairingInstanceId };
 });
 vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) => {
 	const actual =
@@ -62,10 +63,9 @@ vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) 
 			const response = await dispatch(request);
 			const path = new URL(request.url).pathname;
 			channel.paths.push(path);
-			const unchanged = Object.keys(channel.status).length === 0 && !channel.resetScope;
-			if (path !== "/v1/status" || unchanged) return response;
+			if (path === "/v1/snapshot") channel.onSnapshot?.();
+			if (path !== "/v1/status" || Object.keys(channel.status).length === 0) return response;
 			const status = JSON.parse(Buffer.from(response.bodyBytes).toString());
-			if (channel.resetScope) status.sync_reset.scope_id = channel.resetScope;
 			const bodyBytes = Buffer.from(JSON.stringify({ ...status, ...channel.status }));
 			return { ...response, bodyBytes };
 		};
@@ -77,11 +77,9 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	channel.paths.length = 0;
 	channel.status = {};
-	channel.resetScope = undefined;
-	channel.items = [];
-	channel.afterDownload = undefined;
+	channel.onSnapshot = undefined;
 	channel.betweenAdmissionReads = undefined;
-	channel.authorCheck = undefined;
+	channel.removed.clear();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
@@ -175,22 +173,6 @@ it("bootstraps over Noise with no plaintext sync request, and promotes the seed"
 	expect(s.policy()).toBe("noise_required");
 });
 
-it("hands over this device and the key and pairing that the copy started with", async () => {
-	const s = await seedAndWorker({ gate: true });
-
-	await s.bootstrap();
-
-	expect(s.result()).toMatchObject({ ok: true });
-	expect(channel.authorCheck).toEqual({
-		localDeviceId: s.peerDeviceId,
-		sender: {
-			deviceId: s.localDeviceId,
-			fingerprint: fingerprintPublicKey(s.localPublicKey),
-			pairingInstanceId: expect.any(String),
-		},
-	});
-});
-
 it("sends no plaintext to a noise_required seed whose Upgrade is refused", async () => {
 	const s = await seedAndWorker({ gate: false });
 	promotePeerToNoiseRequired(s.worker.db, s.localDeviceId, "pairing_payload");
@@ -243,11 +225,14 @@ it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
 		worker_enrollment: enrollment(s.peerDeviceId, s.peerPublicKey),
 	};
 	const realFetch = globalThis.fetch;
-	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
-		String(input).includes("/v1/admin/bootstrap-grants/grant-1")
-			? new Response(JSON.stringify(receipt), { status: 200 })
-			: realFetch(input, init),
-	);
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		if (String(input).includes("/v1/admin/bootstrap-grants/grant-1"))
+			return new Response(JSON.stringify(receipt), { status: 200 });
+		// The command also asks the coordinator for Project records. This one has none to give.
+		if (String(input).startsWith("https://coord.invalid"))
+			return new Response("{}", { status: 503 });
+		return realFetch(input, init);
+	});
 	promotePeerToNoiseRequired(s.worker.db, s.localDeviceId, "transport_statement");
 
 	await s.bootstrap({ bootstrapGrant: "grant-1" });
@@ -283,122 +268,6 @@ it("bootstraps over Noise with this build's defaults", async () => {
 	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
 	expect(s.plainPaths).toEqual([]);
 	expect(s.policy()).toBe("noise_required");
-});
-
-const syncProgress = (store: MemoryStore) =>
-	["replication_cursors", "replication_cursors_v2", "sync_reset_state", "sync_reset_state_v2"].map(
-		(table) => store.db.prepare(`SELECT * FROM ${table}`).all(),
-	);
-
-const PAIR_AGAIN = `INSERT INTO sync_peers(peer_device_id, name, pinned_fingerprint, public_key,
-	addresses_json, created_at)
-	SELECT peer_device_id, name, pinned_fingerprint, public_key, addresses_json, created_at
-	FROM paired`;
-
-it.each([
-	{ change: "the pairing was deleted", sql: ["DELETE FROM sync_peers"] },
-	{
-		change: "the seed was paired again under the same key",
-		sql: [
-			"CREATE TEMP TABLE paired AS SELECT * FROM sync_peers",
-			"DELETE FROM sync_peers",
-			PAIR_AGAIN,
-		],
-	},
-	{
-		change: "the seed was paired with another key",
-		sql: ["UPDATE sync_peers SET pinned_fingerprint = 'other'"],
-	},
-])("changes nothing here when $change while the snapshot arrives", async ({ sql }) => {
-	const s = await seedAndWorker({ gate: true });
-	const before = syncProgress(s.worker);
-	channel.afterDownload = () => {
-		for (const statement of sql) s.worker.db.exec(statement);
-	};
-
-	await s.bootstrap();
-
-	expect(channel.paths).toContain("/v1/snapshot");
-	expect(s.result()).toEqual({
-		ok: false,
-		applied: 0,
-		deleted: 0,
-		error:
-			"The pairing with this device changed during the copy, so nothing was copied. Run the command again.",
-	});
-	expect(syncProgress(s.worker)).toEqual(before);
-	expect(process.exitCode).toBe(1);
-});
-
-it("changes nothing here when another process pairs the seed again while the command starts", async () => {
-	const s = await seedAndWorker({ gate: true });
-	const before = syncProgress(s.worker);
-	channel.betweenAdmissionReads = () => {
-		channel.betweenAdmissionReads = undefined;
-		const other = connect(s.worker.dbPath);
-		other.exec(`CREATE TEMP TABLE paired AS SELECT * FROM sync_peers; DELETE FROM sync_peers;`);
-		other.exec(PAIR_AGAIN);
-		other.close();
-	};
-
-	await s.bootstrap();
-
-	expect(s.result()).toMatchObject({ ok: false, applied: 0 });
-	expect(syncProgress(s.worker)).toEqual(before);
-});
-
-it.each([
-	{ seed: "names no Space", resetScope: undefined },
-	{ seed: "names a Space", resetScope: "space-a" },
-])("keeps every memory stored here when the seed's status $seed", async ({ resetScope }) => {
-	const s = await seedAndWorker({ gate: true });
-	// The command must not copy the Space into the snapshot it applies, which deletes that Space.
-	channel.resetScope = resetScope;
-	const session = s.worker.startSession({ cwd: "/fixture/project", project: "project" });
-	const kept = s.worker.rememberForUser(session, "discovery", "Kept", "Only on this device");
-	s.worker.db
-		.prepare("UPDATE memory_items SET scope_id = 'space-a', visibility = 'shared' WHERE id = ?")
-		.run(kept);
-	const memories = () => s.worker.db.prepare("SELECT * FROM memory_items ORDER BY id").all();
-	const before = memories();
-
-	await s.bootstrap();
-
-	expect(s.result()).toMatchObject({ ok: true, applied: 0, deleted: 0 });
-	expect(before).toHaveLength(1);
-	expect(memories()).toEqual(before);
-});
-
-it("stores no memory of a Space, so an unfinished 0.51 move there stays paused", async () => {
-	const s = await seedAndWorker({ gate: true });
-	pinLegacySourceTransport(s.worker.db, "https://coord.invalid", "g1", new Set(["space-a"]));
-	const before = syncProgress(s.worker);
-	const now = "2026-01-01T00:00:00Z";
-	channel.items = [
-		{
-			entity_id: "memory-1",
-			op_type: "upsert",
-			payload_json: JSON.stringify({
-				title: "From the seed",
-				body_text: "text",
-				kind: "discovery",
-				visibility: "shared",
-				scope_id: "space-a",
-			}),
-			clock_rev: 1,
-			clock_updated_at: now,
-			clock_device_id: s.localDeviceId,
-		},
-	];
-
-	await s.bootstrap();
-
-	expect(channel.paths).toContain("/v1/snapshot");
-	expect(s.result()).toEqual({ error: "bootstrap_failed", message: "scope_mismatch" });
-	expect(s.worker.db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(0);
-	expect(syncProgress(s.worker)).toEqual(before);
-	expect(legacySourceTransportScopes(s.worker.db)).toEqual(new Set(["space-a"]));
-	expect(process.exitCode).toBe(1);
 });
 
 it("asks for no snapshot when the seed's status names another sync protocol", async () => {
@@ -457,4 +326,300 @@ it("stops before any request when the seed has no saved public key, and says how
 	expect(process.exitCode).toBe(1);
 	expect(s.plainPaths).toEqual([]);
 	expect(fetch).not.toHaveBeenCalled();
+});
+
+const NOW = "2026-01-01T00:00:00Z";
+const PROJECT = "/fixture/project";
+
+type Seeded = Awaited<ReturnType<typeof seedAndWorker>>;
+
+/** A shared memory of the channel Space, stored by the device that `store` belongs to. */
+function remember(store: MemoryStore, title: string, cwd = PROJECT): number {
+	const session = store.startSession({ cwd, project: "project" });
+	const id = store.rememberForUser(session, "discovery", title, `${title} body`);
+	store.db
+		.prepare("UPDATE memory_items SET scope_id = ?, visibility = 'shared' WHERE id = ?")
+		.run(SCOPE, id);
+	return id;
+}
+
+/** A seed and a worker that both belong to one Space, and a seed memory in it. */
+async function sharing() {
+	const s = await seedAndWorker({ gate: true });
+	// The fixture gives the seed the Space. The worker has the same cached rows.
+	for (const table of ["replication_scopes", "scope_memberships"])
+		for (const row of s.store.db.prepare(`SELECT * FROM ${table}`).all() as object[]) {
+			const columns = Object.keys(row);
+			s.worker.db
+				.prepare(
+					`INSERT OR REPLACE INTO ${table}(${columns.join(",")}) VALUES (${columns.map(() => "?")})`,
+				)
+				.run(...Object.values(row));
+		}
+	await refreshTestScopeRows(s.worker.db, {
+		[s.localDeviceId]: s.localPublicKey,
+		[s.peerDeviceId]: s.peerPublicKey,
+	});
+	for (const store of [s.store, s.worker])
+		store.db
+			.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+				priority, source, created_at, updated_at) VALUES (?, ?, ?, 100, 'user', ?, ?)`)
+			.run(PROJECT, PROJECT, SCOPE, NOW, NOW);
+	const seeded = remember(s.store, "From the seed");
+	return { ...s, seeded };
+}
+
+const titles = (store: MemoryStore) =>
+	store.db
+		.prepare("SELECT title FROM memory_items WHERE active = 1 ORDER BY title")
+		.pluck()
+		.all() as string[];
+
+const syncProgress = (store: MemoryStore) =>
+	["replication_cursors", "replication_cursors_v2", "sync_reset_state", "sync_reset_state_v2"].map(
+		(table) => store.db.prepare(`SELECT * FROM ${table}`).all(),
+	);
+
+it("copies the Space, keeps what the seed lacks, and moves no position", async () => {
+	const s = await sharing();
+	// Written outside the mapped Project, so the fixture needs no signing key, then filed.
+	remember(s.worker, "Only here", "/fixture/elsewhere");
+	setSyncResetState(s.store.db, { baseline_cursor: "2027-01-01T00:00:00Z|later" });
+	setReplicationCursor(s.worker.db, s.localDeviceId, { lastApplied: `${NOW}|read` });
+	getSyncResetState(s.worker.db);
+	const before = syncProgress(s.worker);
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: true, applied: 1, deleted: 0 });
+	expect(titles(s.worker)).toEqual(["From the seed", "Only here"]);
+	expect(syncProgress(s.worker)).toEqual(before);
+});
+
+it("leaves a cleanup notice that sync hasn't read to arrive afterwards", async () => {
+	const s = await sharing();
+	await s.bootstrap();
+	const key = s.store.db
+		.prepare("SELECT import_key FROM memory_items WHERE id = ?")
+		.pluck()
+		.get(s.seeded) as string;
+	s.store.db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(s.seeded);
+	recordAccessCleanupOp(s.store.db, {
+		importKey: key,
+		deviceId: s.localDeviceId,
+		cleanupScopeId: SCOPE,
+		clockRev: 2,
+		clockUpdatedAt: new Date().toISOString(),
+		targetPeerDeviceId: s.peerDeviceId,
+	});
+	// Read up to before the notice, while the seed's baseline is after it.
+	setReplicationCursor(s.worker.db, s.localDeviceId, { lastApplied: `${NOW}|read` });
+	setSyncResetState(s.store.db, { baseline_cursor: "2025-01-01T00:00:00Z|old" });
+
+	await s.bootstrap();
+	expect(titles(s.worker)).toEqual(["From the seed"]);
+	await syncOnce(s.worker.db, s.localDeviceId, addressesOf(s), { keysDir: s.peerKeysDir });
+
+	expect(titles(s.worker)).toEqual([]);
+});
+
+const addressesOf = (s: Seeded) =>
+	JSON.parse(
+		s.worker.db
+			.prepare("SELECT addresses_json FROM sync_peers WHERE peer_device_id = ?")
+			.pluck()
+			.get(s.localDeviceId) as string,
+	) as string[];
+
+it("applies a newer version and a newer deletion, and leaves a copy hidden here hidden", async () => {
+	const s = await sharing();
+	const changed = remember(s.store, "To change");
+	const removed = remember(s.store, "To delete");
+	await s.bootstrap();
+	const hidden = s.worker.db
+		.prepare("SELECT id FROM memory_items WHERE title = 'From the seed'")
+		.pluck()
+		.get() as number;
+	s.worker.forget(hidden);
+	const newer = "2027-01-01T00:00:00Z";
+	s.store.db
+		.prepare("UPDATE memory_items SET title = 'Changed', rev = 9, updated_at = ? WHERE id = ?")
+		.run(newer, changed);
+	s.store.db
+		.prepare(
+			"UPDATE memory_items SET active = 0, deleted_at = ?, rev = 9, updated_at = ? WHERE id = ?",
+		)
+		.run(newer, newer, removed);
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: true, applied: 1, deleted: 1 });
+	expect(titles(s.worker)).toEqual(["Changed"]);
+});
+
+it("stores nothing of a Space when sync read something from the seed during the copy", async () => {
+	const s = await sharing();
+	channel.onSnapshot = () =>
+		setReplicationCursor(s.worker.db, s.localDeviceId, { lastApplied: `${NOW}|meanwhile` });
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: false, spaces: [{ skipped: "sync_ran" }] });
+	expect(titles(s.worker)).toEqual([]);
+	expect(process.exitCode).toBe(1);
+});
+
+it("says what failed when the seed can't serve a page", async () => {
+	const s = await sharing();
+	channel.onSnapshot = () => {
+		throw new Error("boom");
+	};
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({
+		ok: false,
+		spaces: [{ skipped: "failed", detail: expect.any(String) }],
+	});
+	expect(process.exitCode).toBe(1);
+});
+
+it("changes no pin or pairing", async () => {
+	const s = await sharing();
+	const peers = () => s.worker.db.prepare("SELECT * FROM sync_peers").all();
+	const pinned = () =>
+		peers().map((peer) => {
+			const { pinned_fingerprint, public_key, pending_bootstrap_grant_id } = peer as Record<
+				string,
+				unknown
+			>;
+			return [pinned_fingerprint, public_key, pending_bootstrap_grant_id];
+		});
+	const before = pinned();
+
+	await s.bootstrap();
+
+	expect(pinned()).toEqual(before);
+});
+
+it("pins no device that wasn't pinned, and asks it nothing", async () => {
+	const s = await sharing();
+	s.worker.db.prepare("UPDATE sync_peers SET pinned_fingerprint = NULL").run();
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ error: "peer_not_pinned" });
+	expect(channel.paths).toEqual([]);
+	const pin = s.worker.db.prepare("SELECT pinned_fingerprint FROM sync_peers").pluck().get();
+	expect(pin).toBeNull();
+});
+
+it("says no more than that it can't copy a Space this device may not receive", async () => {
+	const s = await sharing();
+	s.worker.db
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?")
+		.run(s.peerDeviceId);
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({
+		ok: true,
+		applied: 0,
+		spaces: [{ skipped: "not_available" }],
+	});
+	expect(channel.paths).not.toContain("/v1/snapshot");
+});
+
+it("copies nothing from a device that is removed from sharing", async () => {
+	const s = await sharing();
+	channel.removed.add(s.localDeviceId);
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ error: "peer_refused" });
+	expect(channel.paths).not.toContain("/v1/snapshot");
+	expect(titles(s.worker)).toEqual([]);
+});
+
+it("leaves a Space with an unfinished 0.51 move paused", async () => {
+	const s = await sharing();
+	pinLegacySourceTransport(s.worker.db, "https://coord.invalid", "g1", new Set([SCOPE]));
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ spaces: [{ skipped: "not_available" }] });
+	expect(channel.paths).not.toContain("/v1/snapshot");
+	expect(legacySourceTransportScopes(s.worker.db)).toEqual(new Set([SCOPE]));
+});
+
+it("names the command that syncs when the seed offers no Space", async () => {
+	const s = await sharing();
+	channel.status = { authorized_scopes: [] };
+	const lines: string[] = [];
+	vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+		lines.push(String(chunk));
+		return true;
+	});
+
+	await runSyncBootstrap(s.localDeviceId, {
+		pageSize: "100",
+		dbPath: s.worker.dbPath,
+		keysDir: s.peerKeysDir,
+	});
+
+	const text = lines.join("").replace(/\s*│?\s*\n│?\s*/g, " ");
+	expect(text).toContain("Seed has no Space to copy from here.");
+	expect(text).toContain("codemem sync once --peer");
+});
+
+const PAIR_AGAIN = `INSERT INTO sync_peers(peer_device_id, name, pinned_fingerprint, public_key,
+	addresses_json, created_at)
+	SELECT peer_device_id, name, pinned_fingerprint, public_key, addresses_json, created_at
+	FROM paired`;
+
+it.each([
+	{ change: "the pairing was deleted", sql: ["DELETE FROM sync_peers"] },
+	{
+		change: "the seed was paired again under the same key",
+		sql: [
+			"CREATE TEMP TABLE paired AS SELECT * FROM sync_peers",
+			"DELETE FROM sync_peers",
+			PAIR_AGAIN,
+		],
+	},
+	{
+		change: "the seed was paired with another key",
+		sql: ["UPDATE sync_peers SET pinned_fingerprint = 'other'"],
+	},
+])("stores nothing when $change while the snapshot arrives", async ({ sql }) => {
+	const s = await sharing();
+	channel.onSnapshot = () => {
+		for (const statement of sql) s.worker.db.exec(statement);
+	};
+
+	await s.bootstrap();
+
+	expect(channel.paths).toContain("/v1/snapshot");
+	expect(s.result()).toMatchObject({
+		error: "bootstrap_failed",
+		message:
+			"The pairing with this device changed during the copy, so the copy stopped. Run the command again.",
+	});
+	expect(titles(s.worker)).toEqual([]);
+	expect(process.exitCode).toBe(1);
+});
+
+it("stores nothing when another process pairs the seed again while the command starts", async () => {
+	const s = await sharing();
+	channel.betweenAdmissionReads = () => {
+		channel.betweenAdmissionReads = undefined;
+		const other = connect(s.worker.dbPath);
+		other.exec(`CREATE TEMP TABLE paired AS SELECT * FROM sync_peers; DELETE FROM sync_peers;`);
+		other.exec(PAIR_AGAIN);
+		other.close();
+	};
+
+	await s.bootstrap();
+
+	expect(titles(s.worker)).toEqual([]);
 });

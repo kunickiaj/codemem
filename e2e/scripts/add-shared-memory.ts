@@ -5,7 +5,7 @@ import { connect } from "../../packages/core/src/db.ts";
 const E2E_DB_PATH = "/data/mem.sqlite";
 
 function parseArgs(argv: string[]): { title: string; body: string } {
-	let title = "bootstrap refusal marker";
+	let title = "bootstrap local marker";
 	let body = "local unsynced shared memory";
 	for (let index = 2; index < argv.length; index += 1) {
 		const arg = argv[index];
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
 			.run(
 				now,
 				"/workspace/e2e-local-dirty",
-				"e2e-bootstrap-refusal",
+				"e2e-bootstrap-local",
 				"e2e",
 				"e2e-local-dirty",
 				JSON.stringify({ local_dirty_marker: true }),

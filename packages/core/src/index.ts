@@ -2117,16 +2117,20 @@ export {
 	syncStaleAfterMs,
 } from "./sync-outdated-peers.js";
 export type {
+	MergeFromPeerOptions,
+	PeerSpaceMerge,
 	SyncAttemptFailureCategory,
 	SyncFailureCategory,
 	SyncPassOptions,
 	SyncResult,
 } from "./sync-pass.js";
 export {
+	capabilityHeader as syncStatusHeaders,
 	changesHeldBack,
 	consecutiveConnectivityFailures,
 	cursorAdvances,
 	isConnectivityError,
+	mergeSpacesFromPeer,
 	peerBackoffSeconds,
 	peerPairingChanged,
 	shouldSkipOfflinePeer,
