@@ -213,7 +213,7 @@ const block = (context: Context) =>
  * A removal cancels a claimed invitation once the claiming account is the removed person's, so
  * connect it to a Team member and record the removal the way an admin does.
  */
-async function removePerson(context: Context) {
+export async function removePerson(context: Context) {
 	await context.sql(`INSERT INTO coordinator_auth_account_links (coordinator_id, link_id, issuer,
 	 subject, identity_id, attempt_id, auth_config_revision, created_at_ms, authority_kind,
 	 device_claim_id) VALUES ('coordinator', 'other', '${GOOGLE}', 'subject-new',

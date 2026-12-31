@@ -1997,9 +1997,9 @@ Sync between devices that you paired without a coordinator is not affected.
 - `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
   which stored copy it's for, for example because it has two copies of the same memory, or
   because its copy is in a Space that a move doesn't name. Such a move goes through once the same
-  device sends a newer version of the memory. The other changes will not arrive by themselves, and
-  this version cannot fix that yet. If a change stays on the list, you can mark it as seen. To see the
-  copies, run `codemem sync duplicates --all-spaces`.
+  device sends a newer version of the memory. If this device has two copies, you can
+  [choose the one to use](#choose-between-copies-of-a-memory), and sync then tries the change again.
+  Other changes don't arrive by themselves. If a change stays on the list, you can mark it as seen.
   - A deletion that wasn't applied is counted apart from other changes. The memory can still be on
     this device.
   - A change also isn't applied when this device can't check
@@ -2029,8 +2029,9 @@ Sync between devices that you paired without a coordinator is not affected.
   all but one copy, and sync uses the one that is left again.
 - `codemem sync duplicates --all-spaces` lists the memories you can read here that are stored more
   than once in any Spaces. For each copy it shows the row ID, the title, the Space, whether the copy
-  is in use, forgotten, Only me or left behind by a move, and whether this device wrote it. Compare
-  copies with `codemem memory show <id>`. The command only lists copies.
+  is in use, forgotten, Only me, left behind by a move or not shown on this device, and whether this
+  device wrote it. To use only one of them, see
+  [Choose between copies of a memory](#choose-between-copies-of-a-memory).
 - `codemem sync bootstrap <peer-device-id>` copies that device's memories again and merges them with
   yours, one Space at a time. It covers the Spaces that the device offers and this device may
   receive. A newer version or deletion from that device applies. Nothing is removed only because the
@@ -2056,6 +2057,34 @@ Sync between devices that you paired without a coordinator is not affected.
   advertisement also needs to be re-established.
 - See [Anchor-peer deployment](anchor-peer-deployment.md#storage-and-backups) for
   the complete backup and restore contract.
+
+### Choose between copies of a memory
+
+A device can end up with more than one copy of the same memory, for example in two Spaces. When the
+person who wrote it changes or deletes it, codemem may not be able to tell which copy is meant. You can
+choose the copy that this device uses:
+
+1. Run `codemem sync duplicates --all-spaces` to see the copies and their IDs.
+2. Run `codemem sync duplicates use <id>` with the copy you want to use. The command shows every copy
+   and asks you to confirm. If the copies differ, it shows them in full and asks again. It needs a
+   terminal, so a script can't choose for you.
+
+This device then shows only that copy. The others don't appear in lists, search or the context that
+your agent gets. They stay stored and keep syncing, and other devices aren't affected. When the author
+changes the memory, the new text goes to the copy in the same Space. If several are there, it goes to
+the one you use. When the author deletes the memory, every shared copy in that Space is removed, also
+one you don't use. The next sync tries the changes again that `codemem sync unapplied` listed because
+of the two copies. If one of them is a deletion, it can remove the memory from this device. Some changes
+can stay on that list, for example one that names a Space without a copy, or a deletion for a memory
+whose Project moved.
+
+You can't stop using a copy that was written on this device.
+
+- `codemem sync duplicates --set-aside` lists the copies you don't use, also when no other copy of the
+  memory is left. `codemem sync doctor` says how many there are, and whether one has a newer text than
+  the copy in use.
+- `codemem sync duplicates show <id>` shows such a copy again, as it is stored now. If the author
+  deleted it in the meantime, it stays deleted.
 
 ### Service commands
 

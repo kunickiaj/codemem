@@ -12,6 +12,7 @@ import {
 	checkFirstTimeInvitation,
 	readRecordedKeyIds,
 } from "./coordinator-first-time-invitation-checks.js";
+import { isInvitationTeamName } from "./coordinator-invitation-team-name.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
 	explainEndedInvitation,
@@ -45,6 +46,12 @@ const PREVIOUSLY_REMOVED =
 
 /** Guidance for the admin. A recipient only learns that an admin has to help. */
 const MESSAGES: Record<string, string> = {
+	team_name_missing:
+		"This device has no name for the Team, so the invitation can't say which Team it is. Approve on a device that shows the Team's name.",
+	team_name_invalid:
+		"The Team's name can't be shown on the invitation. Rename the Team, then approve again.",
+	review_storage_unavailable:
+		"The coordinator can't save this approval yet. Ask the coordinator operator to update the coordinator, then approve again.",
 	space_approval_unsupported: "Space invitations can't be approved yet.",
 	account_already_linked:
 		"This account is already connected to a person. Add that person to the Team instead.",
@@ -63,6 +70,11 @@ const MESSAGES: Record<string, string> = {
 	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
 };
 
+export interface FirstTimeTeamRequest extends PersonTeamApprovalRequest {
+	/** The Team's name as this admin's device shows it, or null when it has none. */
+	readonly teamName: string | null;
+}
+
 /** For the admin only. It names no Space, person or account. */
 export interface FirstTimeTeamRefusal {
 	readonly kind: "refused";
@@ -78,6 +90,8 @@ export interface FirstTimeTeamPlan {
 	/** Names the claim, this Identity, every effect and everything that they came from. */
 	readonly digest: string;
 	readonly device: PersonInvitationDevice;
+	/** What the admin reviewed and the person will read. Nobody else gets it. */
+	readonly teamName: string;
 	readonly plan: TeamRosterPlan;
 	readonly reviewedProjects: readonly SpaceFiledProjects[];
 	/**
@@ -95,7 +109,7 @@ interface Context {
 	readonly options: StorageLayoutOptions;
 }
 
-const refuse = (reason: string): FirstTimeTeamRefusal => ({
+export const refuse = (reason: string): FirstTimeTeamRefusal => ({
 	kind: "refused",
 	reason,
 	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
@@ -225,8 +239,11 @@ async function checkedClaim(context: Context, request: PersonTeamApprovalRequest
 
 async function planTeamInvitation(
 	context: Context,
-	request: PersonTeamApprovalRequest,
+	request: FirstTimeTeamRequest,
 ): Promise<FirstTimeTeamPlan | FirstTimeTeamRefusal> {
+	const { groupId, teamName } = request;
+	if (teamName === null) return refuse("team_name_missing");
+	if (!isInvitationTeamName(teamName)) return refuse("team_name_invalid");
 	const checked = await checkedClaim(context, request);
 	if (checked.kind === "refused") return checked;
 	const { owner, device } = checked;
@@ -245,7 +262,6 @@ async function planTeamInvitation(
 	const effect = effectRefusal(planned, identityId);
 	if (effect) return refuse(effect);
 	if (!seen) throw new Error("first_time_invitation_unavailable");
-	const { groupId } = request;
 	const { plan } = planned;
 	const reviewedProjects = await filedProjectsOf(context.backend, groupId, plan);
 	const access = await readSnapshot<{ current: FirstTimeTeamPlan["currentSpaces"][number][] }>(
@@ -256,7 +272,7 @@ async function planTeamInvitation(
 	const parts = [
 		"first-time-team-invitation-v1",
 		...[plan.digest, plan.needsUpgradeConfirmation, identityId, claim, spaceFacts(seen, plan)],
-		...[reviewedProjects, currentSpaces],
+		...[reviewedProjects, currentSpaces, teamName],
 	];
 	return {
 		kind: "planned",
@@ -264,6 +280,7 @@ async function planTeamInvitation(
 		identityId,
 		digest: await sha256(parts),
 		device,
+		teamName,
 		plan,
 		reviewedProjects,
 		currentSpaces,
@@ -287,7 +304,7 @@ export function firstTimeInvitationPlanner(
 	const atomic = { ...backend, readBatch: requireReadBatch(backend).readBatch };
 	const context = { backend: atomic, invitations, options };
 	return {
-		plan: async (request: PersonTeamApprovalRequest) => {
+		plan: async (request: FirstTimeTeamRequest) => {
 			// A Space destination gets its own planner.
 			if (request.destinationKind !== "team") return refuse("space_approval_unsupported");
 			const planned = await planTeamInvitation(context, request);

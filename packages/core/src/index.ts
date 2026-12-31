@@ -630,6 +630,7 @@ export {
 	chooseCopy,
 	listSetAsideCopies,
 	previewCopyChoice,
+	type RefusedCopyChoice,
 	type SetAsideCopy,
 	type ShowCopyResult,
 	showCopyAgain,

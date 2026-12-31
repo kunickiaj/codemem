@@ -10,6 +10,10 @@ import type { Context, Hono } from "hono";
 import type { DeviceAuthLinkDeps } from "./coordinator-device-auth-link.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
+	deleteEndedTeamNames,
+	invitationTeamNamesPresent,
+} from "./coordinator-invitation-team-name.js";
+import {
 	base64UrlEncode,
 	type InviteTokenKeyInput,
 	InviteTokenKeyring,
@@ -185,6 +189,7 @@ export class PersonInvitationOperations {
 			backend: this.backend,
 			ready: () => this.ready(),
 			clock: this.options.clock ?? Date.now,
+			endedNames: (now: string) => this.endedNames(now),
 		};
 	}
 
@@ -193,6 +198,23 @@ export class PersonInvitationOperations {
 		const sql = `SELECT ${teamMembershipHistoryInstalled(this.options.checkTemp === true)} AS present`;
 		const [row] = rowsOf<{ present: number }>(await this.backend.all({ sql, values: [] }));
 		return row?.present === 1;
+	}
+
+	/** The rest of a write that ends invitations. Nothing on a coordinator without 0073. */
+	private async endedNames(now: string) {
+		const sql = `SELECT ${invitationTeamNamesPresent(this.options.checkTemp)} AS present`;
+		const [row] = rowsOf<{ present: number }>(await this.backend.all({ sql, values: [] }));
+		return row?.present === 1 ? [deleteEndedTeamNames(now)] : [];
+	}
+
+	/**
+	 * For scheduled work. An expired invitation can wait a long time for the request that ends it,
+	 * and an older Worker ends one without deleting its name.
+	 */
+	async purgeEndedNames(): Promise<void> {
+		if (!(await this.ready())) return;
+		const statements = await this.endedNames(this.now());
+		if (statements.length > 0) await this.backend.batch(statements);
 	}
 
 	private expire(groupId: string, now: string) {
@@ -212,7 +234,10 @@ export class PersonInvitationOperations {
 		if (!(await this.ready())) return refuse("person_invitations_unavailable");
 		// Its own write, because what has expired ends even when nothing can be issued. It needs only
 		// 0068, so a missing or changing history can't roll it back.
-		await this.backend.batch([this.expire(input.groupId, createdAt)]);
+		await this.backend.batch([
+			this.expire(input.groupId, createdAt),
+			...(await this.endedNames(createdAt)),
+		]);
 		const invitationId = randomText();
 		const token = randomText();
 		const keyring = await InviteTokenKeyring.from(this.keys());
@@ -255,13 +280,15 @@ export class PersonInvitationOperations {
 
 	async list(groupId: string) {
 		if (!(await this.ready())) return refuse("person_invitations_unavailable");
+		const now = this.now();
 		const results = await this.backend.batch([
-			this.expire(groupId, this.now()),
+			this.expire(groupId, now),
 			{
 				sql: `${SELECT_SQL} ORDER BY created_at DESC, invitation_id`,
 				values: [groupId],
 				read: true,
 			},
+			...(await this.endedNames(now)),
 		]);
 		return { kind: "listed" as const, items: rowsOf<PersonInvitation>(results[1]) };
 	}
@@ -294,6 +321,7 @@ export class PersonInvitationOperations {
 			this.expire(groupId, now),
 			{ sql: CANCEL_SQL, values: [now, groupId, invitationId] },
 			{ sql: `${SELECT_SQL} AND invitation_id = ?`, values: [groupId, invitationId], read: true },
+			...(await this.endedNames(now)),
 		]);
 		const [invitation] = rowsOf<PersonInvitation>(results[2]);
 		if (!invitation) return refuse("invitation_not_found");
