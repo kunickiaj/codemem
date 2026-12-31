@@ -15,6 +15,7 @@ import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import {
 	addExchangePassedSchema,
 	addExchangeSchema,
+	addExchangeStartsSchema,
 	addExchangeWaitingSchema,
 } from "./exchange-schema.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
@@ -1362,6 +1363,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "passed_projects",
 		// Earlier releases ignore the table.
 		up: (db) => addExchangePassedSchema(db),
+	},
+	{
+		id: 54,
+		name: "exchange_starts",
+		// Earlier releases ignore the table.
+		up: (db) => addExchangeStartsSchema(db),
 	},
 ];
 
