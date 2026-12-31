@@ -1,6 +1,7 @@
 import { type Database, fromJson } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { recordForeignCopyChange } from "./memory-copy-provenance.js";
+import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { isMemoryScopeRetired } from "./memory-scope-retirement.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { hiddenByUser, olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
@@ -23,6 +24,7 @@ import {
 	type PinnedKeyBinding,
 } from "./scope-membership-cache-read.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
+import { deletedBeforeVersion } from "./snapshot-recorded-deletion.js";
 import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
 
 interface Copy {
@@ -134,24 +136,80 @@ function planStoredMove(
 	if (!related.length) return null;
 	const verified =
 		tableExists(db, "memory_source_bindings") && getVerifiedMemorySource(db, item.key);
-	const verifiedOrigin = verified ? verified.sourceDeviceId : null;
-	const held = readMoveCopies(db, item, related).map(
+	const boundOrigin = verified ? verified.sourceDeviceId : null;
+	const stored = readMoveCopies(db, item, related).map(
 		(row): HeldMoveVersion => ({
 			...storedMoveVersion(db, item.key, row),
-			deleteAuthorized: deletion && canDeleteMoveCopy(db, deletion.sender, row, verifiedOrigin),
+			deleteAuthorized: deletion && canDeleteMoveCopy(db, deletion.sender, row, boundOrigin),
 		}),
 	);
+	const creator = verifiedMemoryCreator(db, item.key);
+	const { incoming, held, verifiedOrigin } = underCreator(item, stored, { creator, boundOrigin });
 	const authorized = authorizedMovePairs(db, item, related);
+	// Another device's deletion says nothing about a memory whose creator is known.
+	const isCreators = creator === null || creator === incoming.origin;
+	const durableDeletion = isCreators
+		? retainedMoveDeletion(db, incoming, held, authorized, verifiedOrigin)
+		: null;
 	const outcome = planProjectMove({
-		incoming: item,
+		incoming,
 		held,
 		verifiedOrigin,
-		durableDeletion: retainedMoveDeletion(db, item, held, authorized, verifiedOrigin),
+		durableDeletion,
 		authorizeDelete: !!deletion,
 		pairs: authorized,
 		olderThanOwnCopy: item.state === "live" && olderThanPrivateOrMovedCopy(db, item),
 	});
-	return storedOutcome(item, outcome);
+	return storedOutcome(item, unlessDeleted(db, incoming, outcome, durableDeletion));
+}
+
+/**
+ * The arriving text and the copies here as versions of the proven creator's memory. The origin that
+ * a version names is only what a device said, so it doesn't choose whose deletions or which copies
+ * count. A copy that names the creator comes before one that doesn't. A removal keeps the origin it
+ * names, because any member can send one in a snapshot.
+ */
+function underCreator(
+	item: MoveArrival,
+	held: HeldMoveVersion[],
+	{ creator, boundOrigin }: { creator: string | null; boundOrigin: string | null },
+): { incoming: MoveArrival; held: HeldMoveVersion[]; verifiedOrigin: string | null } {
+	if (!creator || item.state !== "live" || !item.shared || hasUnattributedOrigin(item.origin))
+		return { incoming: item, held, verifiedOrigin: boundOrigin };
+	const incoming = { ...item, origin: creator };
+	if (held.some((copy) => copy.origin === creator || hasUnattributedOrigin(copy.origin)))
+		return { incoming, held, verifiedOrigin: creator };
+	const named = held.map((copy) => ({ ...copy, origin: creator, namesOther: true }));
+	return { incoming, held: named, verifiedOrigin: creator };
+}
+
+/**
+ * The last check, of the version that the plan would write into a Space: the arriving one, or a
+ * stored copy that would move along. A deletion that is as new or newer leaves everything as it is.
+ */
+function unlessDeleted(
+	db: Database,
+	incoming: MoveArrival,
+	outcome: MoveOutcome,
+	durableDeletion: MoveFacts["durableDeletion"],
+): MoveOutcome {
+	const { key } = incoming;
+	if (outcome.action === "move" && outcome.copy) {
+		const { copy, scopeId } = outcome;
+		const { origin, clock } = copy;
+		const isDeleted =
+			copy.state === "live" &&
+			((durableDeletion && compareMoveClock(durableDeletion.clock, clock) >= 0) ||
+				deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2] }));
+		return copy.namesOther || isDeleted ? { action: "none", scopeId: copy.scopeId, copy } : outcome;
+	}
+	if (outcome.action !== "apply" && outcome.action !== "both") return outcome;
+	if (incoming.state !== "live" || !incoming.shared) return outcome;
+	const { origin, clock } = incoming;
+	const { scopeId } = outcome;
+	return deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2] })
+		? { action: "none", scopeId: incoming.scopeId }
+		: outcome;
 }
 
 function storedOutcome(item: MoveArrival, outcome: MoveOutcome): MoveArrivalPlan {

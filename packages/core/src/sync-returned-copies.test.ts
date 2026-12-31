@@ -1106,8 +1106,8 @@ function followEarlierMove({ db }: Peer) {
 	writeFileSync(join(dir, "config.json"), "{}");
 }
 
-it("does not share a copy's placement with one stored beside it", async () => {
-	// Arrange: after an earlier move, a version that names another origin is kept apart.
+it("keeps one copy with its placement when the same version names another origin", async () => {
+	// Arrange: the key names the creator, so an earlier move doesn't make it another memory.
 	await refile(NEW);
 	await refile(OLD);
 	for (const peer of [member, oldOnly]) deliver(peer, OLD);
@@ -1118,7 +1118,8 @@ it("does not share a copy's placement with one stored beside it", async () => {
 	const items = [withPayload(item, { origin_device_id: MEMBER })];
 	snapshot(oldOnly, OLD, { from: member, items });
 
-	expect(placements(oldOnly.db)).toEqual([placement, null]);
+	expect(placement).toBeTruthy();
+	expect(placements(oldOnly.db)).toEqual([placement]);
 });
 
 describe("a device that files the old Space's copies in the new one", () => {

@@ -17,6 +17,8 @@ export interface HeldMoveVersion extends MoveVersion {
 	deleteAuthorized?: boolean;
 	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
 	hiddenByUser?: boolean;
+	/** The key proves the creator, and the copy names another device. It is never moved. */
+	namesOther?: boolean;
 }
 
 type Incoming = MoveFacts["incoming"];
@@ -230,12 +232,23 @@ function planContentArrival(facts: MoveFacts): MoveOutcome {
 	}
 	const inScope = copies.filter((row) => row.scopeId === scopeId && row.shared);
 	const [copy, second] = inScope;
+	if (!copy && fitsSeveralMoves(facts, copies))
+		return noCopyOutcome(scopeId, newerThanAll(incoming, liveCopies(copies)));
 	if (second)
 		return incoming.state === "live"
 			? { action: "ordinary", reason: "ambiguous" }
 			: noCopyOutcome(scopeId, newerThanAll(incoming, inScope));
 	if (copy) return outcomeForCopy(facts, copy, scopeId);
 	return undoesOwnChange(facts) ? leaveOut(facts) : independentOutcome(facts);
+}
+
+/** Whether live copies in the new Spaces of several moves could each be the one that is meant. */
+function fitsSeveralMoves({ incoming, pairs }: MoveFacts, copies: readonly HeldMoveVersion[]) {
+	const movedTo = new Set(
+		pairs.filter(({ canUseBoundary }) => canUseBoundary).map(({ boundary }) => boundary),
+	);
+	const holding = new Set(liveCopies(copies).map((copy) => copy.scopeId));
+	return incoming.state === "live" && [...movedTo].filter((id) => holding.has(id)).length > 1;
 }
 
 /** Whether storing the arrival would undo what the user did to a copy: made it private, moved or hid it. */
