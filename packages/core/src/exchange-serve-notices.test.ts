@@ -8,7 +8,7 @@ import { createExchangeServer, type ExchangeAnswer } from "./exchange-serve.js";
 import type { NoticesResult } from "./exchange-serve-notices.js";
 import { storePlacementId } from "./memory-placement.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
-import { recordAccessCleanupOp } from "./sync-replication.js";
+import { recordAccessCleanupOp, recordScopeReassignment } from "./sync-replication.js";
 import { initTestSchemaWithPeers } from "./test-utils.js";
 
 const LOCAL = "dev-local";
@@ -214,6 +214,39 @@ describe("this device's own list", () => {
 		const later = result(send({ position: list.position })).list;
 		expect(later).toMatchObject({ answer: "page" });
 		expect((later as typeof list).ops.map((op) => op.op_id)).toContain(first?.op_id);
+	});
+
+	it("keeps a held-back move out of Local only, which goes out as a cleanup", () => {
+		copy();
+		db.prepare("UPDATE memory_items SET scope_id = 'local-default', origin_device_id = ?").run(
+			LOCAL,
+		);
+		recordScopeReassignment(db, {
+			operationId: "share",
+			memoryId: 1,
+			oldScopeId: "local-default",
+			newScopeId: SPACE,
+			deviceId: LOCAL,
+			claimLocalOrigin: true,
+		});
+		// As an earlier release recorded it.
+		db.prepare(
+			"UPDATE replication_ops SET payload_json = json_remove(payload_json, '$.placement_id')",
+		).run();
+		const answer = send();
+		const [notice] = (result(answer).list as Extract<NoticePage, { answer: "page" }>).ops;
+		expect(notice).toMatchObject({ op_type: "access_cleanup" });
+		expect(notice?.op_id).toContain(`:cleanup:${PEER}`);
+
+		// It is shared in Local only again before the answer is written, and then no longer.
+		db.prepare("UPDATE memory_items SET scope_id = 'local-default', visibility = 'shared'").run();
+		const rechecked = answer.recheck?.()?.body as unknown as NoticesResult;
+		const list = rechecked.list as Extract<NoticePage, { answer: "page" }>;
+		expect(list.ops).toEqual([]);
+		db.prepare("UPDATE memory_items SET active = 0").run();
+
+		const later = result(send({ position: list.position })).list as typeof list;
+		expect(later.ops.map((op) => op.op_id)).toEqual([notice?.op_id]);
 	});
 
 	it("is sent after the caller's position, without a shared Space", () => {
