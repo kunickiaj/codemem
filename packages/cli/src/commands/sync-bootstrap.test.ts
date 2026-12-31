@@ -254,8 +254,7 @@ it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
 		if (String(input).includes("/v1/admin/bootstrap-grants/grant-1"))
 			return new Response(JSON.stringify(receipt), { status: 200 });
 		// The command also asks the coordinator for Project records. This one has none to give.
-		if (String(input).startsWith("https://coord.invalid"))
-			return new Response("{}", { status: 503 });
+		if (new URL(String(input)).host === "coord.invalid") return new Response("{}", { status: 503 });
 		return realFetch(input, init);
 	});
 	promotePeerToNoiseRequired(s.worker.db, s.localDeviceId, "transport_statement");
