@@ -1,0 +1,331 @@
+/**
+ * An admin's reviewed approval of a person invitation to a Team, for a person whose account is
+ * already linked and whose device is already enrolled. It only adds that person to the Team's
+ * roster. It links no account, enrolls no device, changes no ownership and readmits nobody: a
+ * write that readmits has to check `teamReadmissionGateOpen` itself. Nothing routes here yet, and
+ * the caller authenticates the admin.
+ */
+import type { AuthLinkBackend } from "./coordinator-auth-link.js";
+import {
+	changedRows,
+	requireReadBatch,
+	snapshotGuard,
+	writeGuarded,
+} from "./coordinator-auth-read-set.js";
+import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import {
+	filedProjectsGuard,
+	filedProjectsProblem,
+	readFiledProjects,
+	type SpaceFiledProjects,
+} from "./coordinator-filed-projects.js";
+import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import {
+	type PersonApprovalClaim,
+	readPersonApprovalEvidence,
+} from "./coordinator-person-invitation-approval.js";
+import type { PersonInvitationDevice } from "./coordinator-person-invitation-device.js";
+import {
+	ACCESS_REMOVED_MESSAGE,
+	REMOVAL_KEY_UNVERIFIED_MESSAGE,
+	readRemovalKeyIds,
+} from "./coordinator-person-invitation-removal-checks.js";
+import { PERSON_INVITATION_ENDED_COLUMNS } from "./coordinator-person-invitation-schema.js";
+import type { PersonSignInConfig } from "./coordinator-person-invitation-sign-in.js";
+import {
+	type TeamApprovalConditionRefusal,
+	teamApprovalAuthorization,
+} from "./coordinator-person-invitation-team-approval-checks.js";
+import { editor, signerIsCurrent } from "./coordinator-space-audience-commit.js";
+import { membershipStatements } from "./coordinator-space-membership-write.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
+import { teamMembershipHistoryInstalled } from "./coordinator-team-membership-history-read.js";
+import { rosterStatements } from "./coordinator-team-roster-commit.js";
+import {
+	type PinnedTeamRosterPlan,
+	planTeamRoster,
+	readTeamRoster,
+	type TeamRosterPlan,
+	type TeamRosterRefusal,
+} from "./coordinator-team-roster-plan.js";
+
+export interface PersonTeamApprovalRequest {
+	readonly groupId: string;
+	readonly invitationId: string;
+	readonly destinationKind: "team" | "space";
+	readonly destinationId: string;
+	/** The admin device that signed the request. */
+	readonly signedBy: { readonly deviceId: string; readonly publicKey: string };
+	/** The sign-in settings in force now. */
+	readonly config: Pick<PersonSignInConfig, "coordinatorId" | "issuer" | "revision">;
+}
+
+export interface PersonTeamApprovalCommit extends PersonTeamApprovalRequest {
+	readonly digest: string;
+	/** The Project records naming each Space of the plan, as the admin reviewed them. */
+	readonly reviewedProjects: readonly SpaceFiledProjects[];
+	readonly adminDevicesUpgraded?: boolean;
+}
+
+export interface PersonTeamApprovalRefusal {
+	readonly kind: "refused";
+	readonly reason:
+		| TeamApprovalConditionRefusal
+		| TeamRosterRefusal["reason"]
+		| "space_approval_unsupported"
+		/** Saving the roster now would also change another person's access, or end some. */
+		| "approval_would_change_others"
+		| "approval_plan_changed"
+		| "audience_projects_changed"
+		| "upgrade_confirmation_required";
+	/** Text for the admin, where the reason alone doesn't say what to do. */
+	readonly message?: string;
+}
+
+export interface PersonTeamApprovalPreview {
+	readonly kind: "preview";
+	readonly digest: string;
+	/** The name and short key that the recipient confirmed. */
+	readonly device: PersonInvitationDevice;
+	readonly identityId: string;
+	/** `plan.spaces` lists every active Space that the person would get through the Team. */
+	readonly plan: TeamRosterPlan;
+	readonly reviewedProjects: readonly SpaceFiledProjects[];
+}
+
+export interface PersonTeamApproved {
+	readonly kind: "approved";
+	readonly commitId: string;
+	readonly identityId: string;
+}
+
+export interface PersonTeamApprovalOperations {
+	/** Writes nothing. */
+	preview(
+		request: PersonTeamApprovalRequest,
+	): Promise<PersonTeamApprovalPreview | PersonTeamApprovalRefusal>;
+	/** Writes the roster, its effects and the approval in one transaction or batch, or nothing. */
+	commit(
+		request: PersonTeamApprovalCommit,
+	): Promise<PersonTeamApproved | PersonTeamApprovalRefusal>;
+}
+
+const MESSAGES: Partial<Record<PersonTeamApprovalRefusal["reason"], string>> = {
+	access_removed_after_invitation: ACCESS_REMOVED_MESSAGE,
+	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
+	space_approval_unsupported: "Space invitations can't be approved yet.",
+};
+
+const refuse = (reason: PersonTeamApprovalRefusal["reason"]): PersonTeamApprovalRefusal => ({
+	kind: "refused",
+	reason,
+	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
+});
+
+type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
+
+interface Context {
+	readonly backend: Backend;
+	readonly invitations: PersonInvitationOperations;
+	readonly options: StorageLayoutOptions;
+}
+
+/** The authorization of one reviewed claim, at the current time. */
+function authorizationFor({ invitations, options }: Context, bound: object) {
+	const now = new Date(invitations.storage().clock()).toISOString();
+	const json = JSON.stringify({ ...bound, now });
+	return { now, ...teamApprovalAuthorization(json, options.checkTemp === true) };
+}
+
+type Authorization = ReturnType<typeof authorizationFor>;
+
+async function failedCondition({ backend }: Context, authorization: Authorization) {
+	const [rows] = await backend.readBatch<{ held: string; proven: number }>([authorization.read]);
+	const [row] = rows ?? [];
+	if (!row) throw new Error("person_team_approval_unavailable");
+	return authorization.reason(row);
+}
+
+/**
+ * The values that the authorization reads, with the key IDs of older removals looked up now. A
+ * removal made after this lookup refuses. Null when a key has no key ID.
+ */
+async function boundValues(
+	{ invitations }: Context,
+	claim: PersonApprovalClaim,
+	{ signedBy, config }: PersonTeamApprovalRequest,
+) {
+	const keyId = await ed25519KeyId(claim.claim_public_key);
+	const adminKeyId = await ed25519KeyId(signedBy.publicKey);
+	if (keyId === null || adminKeyId === null) return null;
+	return {
+		...claim,
+		key_id: keyId,
+		removal_key_ids: await readRemovalKeyIds(invitations.storage().backend, claim),
+		admin_device_id: signedBy.deviceId,
+		admin_public_key: signedBy.publicKey,
+		admin_key_id: adminKeyId,
+		config_coordinator_id: config.coordinatorId,
+		config_issuer: config.issuer,
+		config_revision: config.revision,
+	};
+}
+
+/** The stored roster with this person added. Device mode and choices stay as they are. */
+async function rosterWith(
+	{ backend, options }: Context,
+	{ groupId, destinationId }: PersonTeamApprovalRequest,
+	identityId: string,
+) {
+	const target = { groupId, teamId: destinationId };
+	const stored = await readTeamRoster(backend, target, options);
+	if (stored.kind === "refused") return stored;
+	const { contents, revision } = stored;
+	if (!contents) return refuse("team_not_found");
+	const memberIdentityIds = [...new Set([...contents.memberIdentityIds, identityId])];
+	const edit = { ...target, revision, contents: { ...contents, memberIdentityIds } };
+	return planTeamRoster(backend, edit, options);
+}
+
+/** Whether the roster write would do anything besides give this person the Team's access. */
+function changesOthers({ plan, enrollments }: PinnedTeamRosterPlan, identityId: string) {
+	const own = new Set(
+		enrollments.filter((row) => row.identityId === identityId).map((row) => row.deviceId),
+	);
+	return plan.spaces.some(
+		({ loses, gains }) => loses.length > 0 || gains.some((deviceId) => !own.has(deviceId)),
+	);
+}
+
+/** Names this claim and this exact roster plan. */
+async function approvalDigest(claim: PersonApprovalClaim, plan: TeamRosterPlan) {
+	const text = JSON.stringify(["person-team-approval-v1", plan.digest, claim]);
+	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Everything a preview shows and a write needs, or why this invitation can't be approved. */
+async function planApproval(context: Context, request: PersonTeamApprovalRequest) {
+	if (request.destinationKind !== "team") return refuse("space_approval_unsupported");
+	const evidence = await readPersonApprovalEvidence(context.invitations, request);
+	if (!evidence) return refuse("claim_not_approvable");
+	const { claim, device } = evidence;
+	const identityId = claim.claim_identity_id;
+	if (identityId === null) return refuse("account_not_linked");
+	// The history condition names tables, so it can't even be prepared without them.
+	const installed = await context.backend.first<{ present: number }>({
+		sql: `SELECT ${teamMembershipHistoryInstalled(context.options.checkTemp === true)} AS present`,
+		values: [],
+	});
+	if (installed?.present !== 1) return refuse("membership_history_untrusted");
+	const bound = await boundValues(context, claim, request);
+	if (!bound) return refuse("device_not_eligible");
+	const failed = await failedCondition(context, authorizationFor(context, bound));
+	if (failed) return refuse(failed);
+	const planned = await rosterWith(context, request, identityId);
+	if ("kind" in planned) return planned;
+	if (changesOthers(planned, identityId)) return refuse("approval_would_change_others");
+	const digest = await approvalDigest(claim, planned.plan);
+	return { kind: "planned" as const, bound, claim, digest, device, identityId, planned };
+}
+
+interface Approval {
+	readonly invitationId: string;
+	readonly commitId: string;
+	readonly identityId: string;
+	readonly now: string;
+}
+
+/** Ends the invitation as approved, keeping only the receipt. */
+function approveStatements({ invitationId, commitId, identityId, now }: Approval) {
+	const cleared = PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`);
+	return [
+		{
+			sql: `UPDATE main.coordinator_person_invitations SET state = 'approved', approved_at = ?,
+			 approval_commit_id = ?, approved_identity_id = ?, ${cleared.join(", ")}
+			 WHERE invitation_id = ? AND state = 'claimed'`,
+			values: [now, commitId, identityId, invitationId],
+		},
+		changedRows(),
+	];
+}
+
+/** Whether there is one valid reviewed list for each Space of the plan, and no other. */
+function reviewedEverySpace(
+	{ spaces }: TeamRosterPlan,
+	reviewed: PersonTeamApprovalCommit["reviewedProjects"],
+) {
+	const listed = new Set(reviewed.map(({ scopeId }) => scopeId));
+	return (
+		listed.size === reviewed.length &&
+		listed.size === spaces.length &&
+		spaces.every(({ scopeId }) => listed.has(scopeId)) &&
+		reviewed.every(({ projects }) => !filedProjectsProblem(projects))
+	);
+}
+
+async function commitApproval(
+	context: Context,
+	request: PersonTeamApprovalCommit,
+): Promise<PersonTeamApproved | PersonTeamApprovalRefusal> {
+	const approval = await planApproval(context, request);
+	if (approval.kind === "refused") return approval;
+	const { planned, identityId, bound, claim } = approval;
+	if (!(await signerIsCurrent(planned, request.signedBy))) return refuse("signer_not_current");
+	if (approval.digest !== request.digest) return refuse("approval_plan_changed");
+	if (planned.plan.needsUpgradeConfirmation && request.adminDevicesUpgraded !== true)
+		return refuse("upgrade_confirmation_required");
+	if (!reviewedEverySpace(planned.plan, request.reviewedProjects))
+		return refuse("audience_projects_changed");
+
+	const { groupId, invitationId, signedBy, reviewedProjects } = request;
+	const authorization = authorizationFor(context, bound);
+	const write = {
+		plan: { ...planned.plan, revision: planned.plan.revision + 1 },
+		commitId: globalThis.crypto.randomUUID(),
+		signedBy: signedBy.deviceId,
+		now: authorization.now,
+	};
+	const filed = reviewedProjects.map(({ scopeId, projects }) =>
+		filedProjectsGuard({ groupId, scopeId }, projects),
+	);
+	const written = await writeGuarded(
+		context.backend,
+		[snapshotGuard(authorization.guard), ...planned.guards, ...filed],
+		[
+			...rosterStatements(write),
+			...membershipStatements({ ...write, actor: editor(write), spaces: write.plan.spaces }),
+			...approveStatements({ ...write, invitationId, identityId }),
+		],
+	);
+	if (written === "committed") return { kind: "approved", commitId: write.commitId, identityId };
+	// Looked up again, so that a removal made since is judged by its own key.
+	const latest = await boundValues(context, claim, request);
+	const failed = latest && (await failedCondition(context, authorizationFor(context, latest)));
+	return refuse(failed || "approval_plan_changed");
+}
+
+export function personTeamApprovalOperations(
+	backend: AuthLinkBackend,
+	invitations: PersonInvitationOperations,
+	options: StorageLayoutOptions = {},
+): PersonTeamApprovalOperations {
+	const atomic: Backend = { ...backend, readBatch: requireReadBatch(backend).readBatch };
+	const context = { backend: atomic, invitations, options };
+	return {
+		preview: async (request) => {
+			const approval = await planApproval(context, request);
+			if (approval.kind === "refused") return approval;
+			const { digest, device, identityId, planned } = approval;
+			const reviewedProjects = await Promise.all(
+				planned.plan.spaces.map(async ({ scopeId }) => ({
+					scopeId,
+					projects: await readFiledProjects(atomic, { groupId: request.groupId, scopeId }),
+				})),
+			);
+			const { plan } = planned;
+			return { kind: "preview", digest, device, identityId, plan, reviewedProjects };
+		},
+		commit: (request) => commitApproval(context, request),
+	};
+}

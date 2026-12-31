@@ -200,7 +200,7 @@ async function reviewedSigner(store: PersonSignInStore) {
 }
 
 /** Links "subject-linked-normal" through the account link ceremony, so it can sign in as usual. */
-async function linkAccountForSignIn({ storeFactory }: Setup) {
+export async function linkAccountForSignIn({ storeFactory }: Setup) {
 	const store = storeFactory();
 	const config = NORMAL_SIGN_IN;
 	const signer = await reviewedSigner(store);

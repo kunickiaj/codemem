@@ -52,14 +52,19 @@ export interface CommittedTeamRoster extends Omit<TeamRosterPlan, "kind"> {
 	readonly commitId: string;
 }
 
-interface Write {
+export interface RosterWrite {
 	readonly plan: TeamRosterPlan;
 	readonly commitId: string;
 	readonly signedBy: string;
 	readonly now: string;
 }
 
-function rosterStatements({ plan, commitId, signedBy, now }: Write): AuthLinkStatement[] {
+export function rosterStatements({
+	plan,
+	commitId,
+	signedBy,
+	now,
+}: RosterWrite): AuthLinkStatement[] {
 	const { groupId, teamId, revision, digest } = plan;
 	const { deviceMode, memberIdentityIds, deviceChoices } = plan.contents;
 	const people = JSON.stringify(memberIdentityIds);
@@ -186,7 +191,7 @@ export async function commitTeamRoster(
 	if (!returns) return { kind: "refused", reason: "coordinator_clock_wrong" };
 
 	const plan = { ...planned.plan, revision: planned.plan.revision + 1 };
-	const write: Write = {
+	const write: RosterWrite = {
 		plan,
 		commitId: globalThis.crypto.randomUUID(),
 		signedBy: input.signedBy.deviceId,

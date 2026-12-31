@@ -43,6 +43,8 @@ export interface RemovalEvidenceValues extends RemovalClaimValues {
 
 export const ACCESS_REMOVED_MESSAGE =
 	"Access was removed after this invitation was sent. Send a new invitation.";
+export const REMOVAL_KEY_UNVERIFIED_MESSAGE =
+	"Approval is unavailable because the coordinator could not verify a key on an active device removal. Contact the coordinator operator. A new invitation will not clear the removal.";
 
 /**
  * The coordinator stamps both times that this margin compares, on instances whose clocks it can't
@@ -177,9 +179,12 @@ const NO_ACCESS_ENDED_SINCE = `NOT EXISTS (
    OR (a.group_id = ${value("group_id")}
     AND (a.device_id = ${value("claim_device_id")} OR NOT ${SOMEBODY_ELSES}))))`;
 
-/** The row's exact key text was looked up, and names a key other than the claimed one. */
-const ANOTHER_KEY = `EXISTS (SELECT 1 FROM json_each(${KEY_IDS}) k
-   WHERE k.key = d.public_key AND ${isKeyId("k.value")} AND k.value <> ${value("key_id")})`;
+/** The ID that was computed from the row's exact key text, if any, as `k.value`. */
+const LOOKED_UP = `SELECT 1 FROM json_each(${KEY_IDS}) k
+   WHERE k.key = d.public_key AND ${isKeyId("k.value")}`;
+
+/** The row's key text names a key other than the claimed one. */
+const ANOTHER_KEY = `EXISTS (${LOOKED_UP} AND k.value <> ${value("key_id")})`;
 
 /**
  * Removals that may be of the claimed device or key. One without a canonical key ID counts,
@@ -189,6 +194,16 @@ const CLAIMED_REMOVAL = `SELECT 1 FROM main.coordinator_device_removals d
  WHERE (d.device_id = ${value("claim_device_id")} OR d.key_id = ${value("key_id")}
   OR d.public_key = ${value("claim_public_key")}
   OR ((${isKeyId("d.key_id")}) IS NOT 1 AND NOT ${ANOTHER_KEY}))`;
+
+/**
+ * An active removal with neither a stored nor a computed key ID may be of any device, so it
+ * refuses every claim. It is reported as the coordinator's problem, unless the row names the
+ * claimed device or key text. Missing from the lookup doesn't show that the text can't be read.
+ */
+const ACTIVE_KEYS_VERIFIED = `NOT EXISTS (SELECT 1 FROM main.coordinator_device_removals d
+ WHERE d.lifted_at IS NULL AND (${isKeyId("d.key_id")}) IS NOT 1
+  AND d.device_id IS NOT ${value("claim_device_id")}
+  AND d.public_key IS NOT ${value("claim_public_key")} AND NOT EXISTS (${LOOKED_UP}))`;
 
 /** Device removals have no number that an invitation records, so only their time can set one aside. */
 const NO_DEVICE_REMOVAL_SINCE = `NOT EXISTS (${CLAIMED_REMOVAL}
@@ -208,11 +223,21 @@ export function removalEvidenceConditions(checkTemp: boolean) {
 		// Before the guard below, so that a removal since the invitation says so.
 		["access_removed_after_invitation", NO_TEAM_REMOVAL_SINCE],
 		["member_removed", NEVER_REMOVED],
+		// Before the conditions on ended access and on the device, which would blame a new
+		// invitation or the claimed device for such a row.
+		["coordinator_removal_key_unverified", ACTIVE_KEYS_VERIFIED],
+		// Before the conditions on dates: an active removal or block stands whenever it was made,
+		// and a new invitation wouldn't clear it.
+		["device_removed_or_blocked", NOT_REMOVED_OR_BLOCKED],
 		["access_removed_after_invitation", NO_ACCESS_ENDED_SINCE],
 		["access_removed_after_invitation", NO_DEVICE_REMOVAL_SINCE],
-		["device_removed_or_blocked", NOT_REMOVED_OR_BLOCKED],
 	] as const;
 }
+
+const REMOVAL_MESSAGES: Record<string, string> = {
+	access_removed_after_invitation: ACCESS_REMOVED_MESSAGE,
+	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
+};
 
 /** The refusal for one result per condition, 1 where it held. Null when all did. */
 export function removalRefusal(held: readonly number[]) {
@@ -221,7 +246,6 @@ export function removalRefusal(held: readonly number[]) {
 	const failed = held.findIndex((result) => result !== 1);
 	const reason = conditions[failed]?.[0];
 	if (!reason) return null;
-	return reason === "access_removed_after_invitation"
-		? { reason, message: ACCESS_REMOVED_MESSAGE }
-		: { reason };
+	const message = REMOVAL_MESSAGES[reason];
+	return message ? { reason, message } : { reason };
 }
