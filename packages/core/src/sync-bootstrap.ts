@@ -119,6 +119,7 @@ import {
 	type MemoryPayload,
 	moveDiscards,
 	parseMemoryPayload,
+	placeArrivingDeletion,
 	placeArrivingText,
 	privatePayloadOutsidePersonalScope,
 	releaseCollidingDedupKey,
@@ -711,19 +712,20 @@ function shouldReplaceExistingSnapshotRows(
 	// tie-break, an exact rev+timestamp tie that the snapshot should win would
 	// be skipped here while the scoped cursor/baseline still advances, leaving
 	// the stale local row with no later pull to correct it.
-	const candidate: [number, string, string] = [
-		item.clock_rev,
-		item.clock_updated_at,
-		item.clock_device_id,
-	];
-	return existingRows.every((row) =>
-		isNewerClock(candidate, [
-			typeof row.rev === "number" ? row.rev : 0,
-			row.updated_at,
-			clockDeviceIdFromMetadataJson(row.metadata_json),
-		]),
-	);
+	return existingRows.every((row) => isNewerClock(itemClock(item), storedClock(row)));
 }
+
+const itemClock = (item: SyncMemorySnapshotItem): [number, string, string] => [
+	item.clock_rev,
+	item.clock_updated_at,
+	item.clock_device_id,
+];
+
+const storedClock = (row: ExistingSnapshotRow): [number, string, string] => [
+	typeof row.rev === "number" ? row.rev : 0,
+	row.updated_at,
+	clockDeviceIdFromMetadataJson(row.metadata_json),
+];
 
 interface SnapshotInsertResult {
 	embeddable: boolean;
@@ -1471,7 +1473,10 @@ function mergeOrdinarySnapshotItem(
 ): number {
 	if (item.op_type === "upsert" && !followsOldMove(target, item)) return mergeText(target, item);
 	const stored = ordinarySnapshotCopies(target, item, scope, ordinary);
+	const deleted = item.op_type === "delete" ? mergeDeletionElsewhere(target, item, stored) : null;
+	if (deleted !== null) return deleted;
 	if (!shouldReplaceExistingSnapshotRows(stored, item)) {
+		if (item.op_type === "delete") recordOlderDeletion(target, item, stored);
 		endSkippedEntry(target, item);
 		return 0;
 	}
@@ -1494,6 +1499,54 @@ function mergeOrdinarySnapshotItem(
 	return applyLegacySnapshotItem(target, item, stored.length > 0, ids);
 }
 
+/**
+ * Merges a deletion whose Space holds no shared text of the memory, but at most a private one or
+ * the empty rows that keep earlier deletions. Null when no other copy is meant.
+ */
+function mergeDeletionElsewhere(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	stored: ExistingSnapshotRow[],
+): number | null {
+	const { db, scopeId, authorCheck } = target;
+	if (!scopeId || !authorCheck || hasSnapshotMoves(target) || followsOldMove(target, item))
+		return null;
+	const evidence = snapshotDeletionEvidence(db, item, scopeId, parseSnapshotPayload(item) ?? {});
+	const rowIds = stored.map(({ id }) => id);
+	const placed = placeArrivingDeletion(db, asOp(target, item), changeSource(target), {
+		localDeviceId: authorCheck.localDeviceId,
+		shared: rowIds,
+		namesDeletion:
+			evidence.kind === "deleted" && Boolean(target.vouched.get(item)?.creatorDeviceId),
+	});
+	if (placed.kind === "none") return null;
+	const copy = placed.kind === "only" ? snapshotCopy(target, placed.id) : undefined;
+	if (copy && storedSyncVisibilityAllowed(copy) && deletesCopyInPlace(target, item)) {
+		removeCopies(target, rowIds);
+		deactivateSnapshotCopy(target, item, copy);
+		return 0;
+	}
+	// This device passes a deletion on only as a shared row in its Space, which a private copy isn't.
+	if (copy || shouldReplaceExistingSnapshotRows(stored, item))
+		applyLegacySnapshotItem(target, item, true, copy ? [copy.id, ...rowIds] : rowIds);
+	// Last, because storing the row ends the entry of the deletion.
+	if (!copy) noteUnappliedSnapshotItem(db, snapshotSource(target), item, "copies_not_settled");
+	return 0;
+}
+
+/** Records the author's deletion of an older version than the stored one, as a change does. */
+function recordOlderDeletion(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	stored: ExistingSnapshotRow[],
+): void {
+	if (!stored.some((row) => isNewerClock(storedClock(row), itemClock(item)))) return;
+	const { db, scopeId, peerDeviceId } = target;
+	const payload = parseSnapshotPayload(item) ?? {};
+	const { deletion } = acceptedSnapshotEvidence(db, item, scopeId, payload);
+	if (deletion) retainSnapshotMoveDelete(db, { ...deletion, peer: peerDeviceId });
+}
+
 /** Undoes a merge that would leave out a text without listing it. */
 class TextNotListed extends Error {
 	constructor(readonly key: string) {
@@ -1506,25 +1559,27 @@ function removeCopies(target: SnapshotTarget, ids: readonly number[]): void {
 	target.removed.push(...ids);
 }
 
+/** The item as the change that would bring the same version. */
+const asOp = ({ scopeId }: SnapshotTarget, item: SyncMemorySnapshotItem) => ({
+	...item,
+	op_id: "snapshot",
+	entity_type: "memory_item",
+	device_id: item.clock_device_id,
+	created_at: item.clock_updated_at,
+	scope_id: scopeId,
+});
+
+function changeSource({ peerDeviceId, authorCheck }: SnapshotTarget) {
+	const pinnedFingerprint = authorCheck?.sender.fingerprint ?? undefined;
+	const inboundScopeValidation = authorCheck ? { peerDeviceId, pinnedFingerprint } : null;
+	return { activityPeerDeviceId: peerDeviceId, inboundScopeValidation };
+}
+
 /** Merges a text into the copy that a change with the same text goes to. */
 function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
-	const { db, peerDeviceId, scopeId, authorCheck } = target;
-	const op = {
-		...item,
-		op_id: "snapshot",
-		entity_type: "memory_item",
-		device_id: item.clock_device_id,
-		created_at: item.clock_updated_at,
-		scope_id: scopeId,
-	};
-	const pinnedFingerprint = authorCheck?.sender.fingerprint ?? undefined;
-	const sender = authorCheck ? { peerDeviceId, pinnedFingerprint } : null;
-	const placed = placeArrivingText(
-		db,
-		op,
-		{ activityPeerDeviceId: peerDeviceId, inboundScopeValidation: sender },
-		authorCheck?.localDeviceId ?? "",
-	);
+	const { db, authorCheck } = target;
+	const localDeviceId = authorCheck?.localDeviceId ?? "";
+	const placed = placeArrivingText(db, asOp(target, item), changeSource(target), localDeviceId);
 	if (placed.kind === "refused") return 0;
 	if (placed.kind === "left_out") {
 		// The snapshot moves the read position past the text, so it never goes unlisted.
@@ -1562,7 +1617,10 @@ function deletesCopyInPlace(target: SnapshotTarget, item: SyncMemorySnapshotItem
 	return snapshotDeletionEvidence(target.db, item, target.scopeId, payload).kind !== "retracted";
 }
 
-/** Marks the stored copy deleted at the item's revision. Its row, text and placement stay. */
+/**
+ * Marks the stored copy deleted at the item's revision. Its row, text and placement stay. A copy
+ * from another Space is then in the deletion's Space, so that this device passes the deletion on.
+ */
 function deactivateSnapshotCopy(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -1583,6 +1641,7 @@ function deactivateSnapshotCopy(
 			rev: item.clock_rev,
 			updated_at: item.clock_updated_at,
 			metadata_json: toJson(metadata),
+			...(scopeId ? { scope_id: scopeId } : {}),
 		})
 		.where(eq(schema.memoryItems.id, id))
 		.run();
@@ -1789,10 +1848,18 @@ function unclearReason(
 	return reasonForUnclearCopy(db, unclear, { ...item, scope_id: scopeId }, devices);
 }
 
-function snapshotCopy({ d }: SnapshotTarget, id: number): ExistingSnapshotRow | undefined {
-	const { active, deleted_at, rev, updated_at, metadata_json } = schema.memoryItems;
+function snapshotCopy({ d }: SnapshotTarget, id: number) {
+	const { active, deleted_at, rev, updated_at, metadata_json, visibility } = schema.memoryItems;
 	return d
-		.select({ id: schema.memoryItems.id, active, deleted_at, rev, updated_at, metadata_json })
+		.select({
+			id: schema.memoryItems.id,
+			active,
+			deleted_at,
+			rev,
+			updated_at,
+			metadata_json,
+			visibility,
+		})
 		.from(schema.memoryItems)
 		.where(eq(schema.memoryItems.id, id))
 		.get();

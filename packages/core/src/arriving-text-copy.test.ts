@@ -355,9 +355,66 @@ describe.each([
 	});
 });
 
-/** The one exception: a change stays as strict here as it was (codemem-xgr2r). */
-const mayBeLeftBehind = ({ scopeId, rev, state }: Held) =>
-	scopeId !== SPACE && rev === 5 && state !== "live";
+/** The memory left `from` for `to` with a move that this device recorded. */
+const movedTo = (to: string, { from = BOUNDARY, rev = 5, key = HERS } = {}) => {
+	const move = { operation_id: "move", memory_id: key, revision: rev, side: "old" };
+	return { last_scope_reassignment: { ...move, old_scope_id: from, new_scope_id: to } };
+};
+const left = (metadata: object, rev = 5): Held => ({
+	scopeId: BOUNDARY,
+	rev,
+	state: "deleted",
+	metadata,
+});
+
+describe("a change with the version that a move took out of another Space", () => {
+	it.each<[string, Held[]]>([
+		["into its Space", [left(movedTo(SPACE))]],
+		[
+			"into its Space, after an earlier move",
+			[left(movedTo(SPACE)), left(movedTo(SPACE, { rev: 3 }), 3)],
+		],
+	])("is stored when a move %s is recorded", (_, rows) => {
+		for (const row of rows) store(HERS, row);
+		const before = stored();
+		for (let time = 0; time < 2; time++) asChange(HERS);
+		expect(stored()).toEqual([...before, `${SPACE} 5`]);
+		expect(reasons()).toEqual([]);
+	});
+
+	it.each<[string, Held[]]>([
+		["the move went to a different Space", [left(movedTo(LOCAL_ONLY))]],
+		["the move left a different Space", [left(movedTo(SPACE, { from: LOCAL_ONLY }))]],
+		["the move had another version", [left(movedTo(SPACE, { rev: 4 }))]],
+		["no move is recorded", [left({})]],
+		["the author deleted it", [left(deletedAt(5))]],
+		[
+			"it moved on with a newer version",
+			[left(movedTo(SPACE)), left(movedTo(LOCAL_ONLY, { rev: 6 }), 6)],
+		],
+	])("isn't stored when %s", (_, rows) => {
+		for (const row of rows) store(HERS, row);
+		const before = stored();
+		for (let time = 0; time < 2; time++) asChange(HERS);
+		expect(stored()).toEqual(before);
+	});
+
+	it("isn't stored when a deletion is recorded or the copy was removed here", () => {
+		const id = store(HERS, left(movedTo(SPACE)));
+		db.exec("SAVEPOINT recorded");
+		recordDeletion(HERS, 5, { person: true });
+		asChange(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 5 off`]);
+		db.exec("ROLLBACK TO recorded; RELEASE recorded");
+		db.transaction(() => recordCopyRemovedHere(db, id))();
+		asChange(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 5 off`]);
+	});
+});
+
+/** The one exception: a change stays strict when no move into its Space is recorded. */
+const mayBeLeftBehind = ({ scopeId, rev, state, metadata }: Held) =>
+	scopeId !== SPACE && rev === 5 && state !== "live" && !metadata;
 
 it.each<[string, Held[], string[], string[]]>([
 	["an inactive copy", [{ scopeId: BOUNDARY, rev: 5, state: "deleted" }], [], []],
@@ -473,7 +530,7 @@ interface Situation {
 	person?: boolean;
 }
 
-function situations(): Record<string, Situation[]> {
+function situations(key: string): Record<string, Situation[]> {
 	const one = [SPACE, BOUNDARY, LOCAL_ONLY].flatMap((scopeId) =>
 		(["live", "deleted", "blank"] as const).flatMap((state) =>
 			[3, 5, 6].flatMap((rev) =>
@@ -496,11 +553,14 @@ function situations(): Record<string, Situation[]> {
 		"at most one row": [[], ...one.map((row) => [row])].map((rows) => ({ rows })),
 		"two rows": two.map((rows) => ({ rows })),
 		"a recorded deletion": deletions,
+		"a recorded move": [[], ...simple.map((row) => [row])].map((rows) => ({
+			rows: [left(movedTo(SPACE, { key })), ...rows],
+		})),
 	};
 }
 
-const comparisons = Object.entries(situations()).flatMap(([name, compared]) =>
-	[HERS, OLD_KEY].flatMap((key) =>
+const comparisons = [HERS, OLD_KEY].flatMap((key) =>
+	Object.entries(situations(key)).flatMap(([name, compared]) =>
 		[[SPACE, BOUNDARY], [SPACE]].map((miaIsIn) => ({ name, compared, key, miaIsIn })),
 	),
 );

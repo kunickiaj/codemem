@@ -1,9 +1,12 @@
 /*
- * What a deletion removes on a device that stores two copies of the memory. The table has the result
+ * What a deletion removes on a device that stores two copies of the memory, or one that isn't a
+ * shared copy in the deletion's Space. The table has the result
  * of each case as a change and in a merged snapshot, and says why they differ where they do.
  */
+import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { storePlacementId } from "./memory-placement.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
@@ -15,7 +18,11 @@ import {
 	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
-import { applyReplicationOps, getSyncResetState } from "./sync-replication.js";
+import {
+	applyReplicationOps,
+	getSyncResetState,
+	loadMemorySnapshotPageForPeer,
+} from "./sync-replication.js";
 import {
 	initTestSchemaWithPeers,
 	insertTestSession,
@@ -23,6 +30,7 @@ import {
 	pairedSnapshotSender,
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
 // These tests share through a coordinator and set up only what they check of it.
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
@@ -215,7 +223,7 @@ interface Case {
 	copies: Copy[];
 	change: string;
 	snapshot: string;
-	/** Set when a replacing snapshot does something else. It removes newer copies too, until 0.57. */
+	/** Set when a replacing snapshot does something else. It only replaces shared copies in its Space, newer ones too, until 0.57. */
 	replacing?: string;
 	/** Why a change and a snapshot differ. */
 	why?: string;
@@ -234,6 +242,69 @@ const PLACEMENT = "a snapshot also has to know which copy keeps the placement ID
 
 const RECORDED =
 	"a snapshot stores the deletion as a row beside the private copy, which keeps older text out";
+
+const NOT_FOR_IT =
+	"a snapshot removes a copy elsewhere only in a Space that the sender may write to";
+
+/** The memory has no shared copy in the deletion's Space. Each of the person's devices does the same. */
+const NONE_THERE: Record<string, Case> = {
+	"nothing stored": { copies: [], change: "nothing", snapshot: "nothing" },
+	"one private copy, there": {
+		copies: [{ ...there, ...isPrivate }],
+		change: "nothing",
+		snapshot: "nothing",
+		replacing: "there",
+	},
+	"one private copy there, edited on this device": {
+		copies: [{ ...there, ...isPrivate, ...isEditedHere }],
+		change: "nothing",
+		snapshot: "nothing",
+		replacing: "there",
+	},
+	"one newer private copy, there": {
+		copies: [{ ...there, ...isPrivate, ...isNewer }],
+		change: "there",
+		snapshot: "there",
+	},
+	"one copy, elsewhere": {
+		copies: [elsewhere],
+		change: "nothing",
+		snapshot: "nothing",
+		replacing: "elsewhere",
+	},
+	"one private copy, elsewhere": {
+		copies: [{ ...elsewhere, ...isPrivate }],
+		change: "nothing",
+		snapshot: "nothing",
+		replacing: "elsewhere",
+	},
+	"one newer copy, elsewhere": {
+		copies: [{ ...elsewhere, ...isNewer }],
+		change: "elsewhere",
+		snapshot: "elsewhere",
+	},
+	"one copy, in a Space that the sender isn't in": {
+		copies: [{ title: "unshared", space: "space-unshared" }],
+		change: "nothing",
+		snapshot: "unshared",
+		why: NOT_FOR_IT,
+	},
+	"copies in two other Spaces": {
+		copies: [elsewhere, { title: "third", space: THIRD }],
+		change: "elsewhere + third, copies_not_settled",
+		snapshot: "elsewhere + third, copies_not_settled",
+		replacing: "elsewhere + third",
+	},
+	"two private copies there": {
+		copies: [
+			{ ...there, ...isPrivate },
+			{ ...second, ...isPrivate },
+		],
+		change: "second + there, copies_not_settled",
+		snapshot: "second + there",
+		why: RECORDED,
+	},
+};
 
 const BY_AUTHOR: Record<string, Case> = {
 	"one copy there": { copies: [there, elsewhere], change: "elsewhere", snapshot: "elsewhere" },
@@ -365,9 +436,13 @@ const BY_ANOTHER_PERSON: Record<string, Case> = {
 };
 
 const FROM: Array<[who: string, deletion: Deletion, table: Record<string, Case>]> = [
-	["the author", { writer: AUTHOR }, BY_AUTHOR],
-	["another device of the same person", { writer: OWN }, BY_OWN_DEVICE],
-	["the author, passed on by that device", { writer: AUTHOR, sender: OWN }, PASSED_ON],
+	["the author", { writer: AUTHOR }, { ...BY_AUTHOR, ...NONE_THERE }],
+	["another device of the same person", { writer: OWN }, { ...BY_OWN_DEVICE, ...NONE_THERE }],
+	[
+		"the author, passed on by that device",
+		{ writer: AUTHOR, sender: OWN },
+		{ ...PASSED_ON, ...NONE_THERE },
+	],
 	["another person's device", { writer: OTHER_PERSON }, BY_ANOTHER_PERSON],
 ];
 
@@ -434,6 +509,125 @@ it("stores a newer text after a deletion removed both copies", () => {
 	mergedSnapshot({}, [textItem(8)]);
 	expect(left()).toBe("sent text");
 });
+
+interface Row {
+	title: string;
+	space: string;
+	active: number;
+}
+const rows = () =>
+	db
+		.prepare("SELECT title, scope_id AS space, active FROM memory_items ORDER BY id")
+		.all() as Row[];
+
+/** The deletions that this device sends to others in a snapshot of the deletion's Space. */
+function passedOn() {
+	const { generation, snapshot_id: snapshotId, baseline_cursor } = getSyncResetState(db, NAMED);
+	const boundary = { scopeId: NAMED, generation, snapshotId, baselineCursor: baseline_cursor };
+	const { items } = loadMemorySnapshotPageForPeer(db, { ...boundary, peerDeviceId: OWN });
+	return items.map(({ op_type, clock_rev }) => `${op_type} ${clock_rev}`);
+}
+
+describe("a merged snapshot's deletion of at most one copy", () => {
+	const removed = { space: NAMED, active: 0 };
+
+	it.each<[what: string, copies: Copy[], after: Row[]]>([
+		["nothing is stored", [], [{ title: "", ...removed }]],
+		["the copy is shared", [there], [{ title: "there", ...removed }]],
+		["the copy is private", [{ ...there, ...isPrivate }], [{ title: "", ...removed }]],
+		["the copy is elsewhere", [elsewhere], [{ title: "elsewhere", ...removed }]],
+		[
+			"the copy elsewhere is private",
+			[{ ...elsewhere, ...isPrivate }],
+			[{ title: "", ...removed }],
+		],
+	])("leaves one deleted row in that Space, which is passed on, when %s", (_, copies, after) => {
+		for (const copy of copies) hold(copy);
+		mergedSnapshot({});
+		expect(rows()).toEqual(after);
+		expect(passedOn()).toEqual([`delete ${DELETED_REV}`]);
+	});
+
+	it("queues the search vectors of the removed copy for deletion", () => {
+		hold({ ...there, ...isPrivate });
+		const id = db.prepare("SELECT id FROM memory_items").pluck().get();
+		mergedSnapshot({});
+		const queued = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.metadata;
+		expect(queued).toMatchObject({ pending_delete_memory_ids: [id] });
+	});
+
+	it("removes the last copy once the others are gone, and ends the entry", () => {
+		for (const copy of [elsewhere, { title: "third", space: THIRD }]) hold(copy);
+		mergedSnapshot({});
+		mergedSnapshot({});
+		expect(left()).toBe("elsewhere + third, copies_not_settled");
+		expect(passedOn()).toEqual([`delete ${DELETED_REV}`]);
+		db.prepare("DELETE FROM memory_items WHERE title = 'third'").run();
+		mergedSnapshot({});
+		expect(left()).toBe("nothing");
+		expect(rows()).toEqual([{ title: "elsewhere", ...removed }]);
+	});
+
+	it("removes a private copy that an earlier version left beside a deleted row", () => {
+		mergedSnapshot({});
+		hold({ ...there, ...isPrivate });
+		mergedSnapshot({});
+		expect(rows()).toEqual([{ title: "", ...removed }]);
+	});
+
+	it("leaves the copy elsewhere when a newer deletion is stored", () => {
+		mergedSnapshot({}, [deletedItem(AUTHOR, 6)]);
+		hold(elsewhere);
+		mergedSnapshot({});
+		expect(left()).toBe("elsewhere");
+	});
+
+	it("leaves a copy that is only in Local only, which a change removes", () => {
+		hold({ title: "kept", space: "local-default" });
+		mergedSnapshot({});
+		expect(left()).toBe("kept");
+	});
+
+	it("leaves the copy elsewhere when the memory doesn't prove who wrote it", () => {
+		const key = "memory-without-a-creator";
+		hold(elsewhere, key);
+		mergedSnapshot({}, [{ ...deletedItem(), entity_id: key }]);
+		expect(left()).toBe("elsewhere");
+	});
+});
+
+/*
+ * What a device on 0.51.0 sends for the old Space after it received the author's change there. The
+ * published package made these items.
+ */
+const FROM_0_51 = JSON.parse(
+	readFileSync(new URL("./fixtures/snapshot-deletions-v0.51.json", import.meta.url), "utf8"),
+) as Record<string, ReturnType<typeof deletedItem>>;
+
+it.each([
+	["forgotten", "nothing"],
+	["moved with a deletion and a text", "elsewhere"],
+	["moved with a move record", "elsewhere"],
+])("0.51.0 passes on a memory that was %s", (what, result) => {
+	hold(elsewhere);
+	mergedSnapshot({ writer: AUTHOR, sender: OWN }, [FROM_0_51[what] as never]);
+	expect(left()).toBe(result);
+});
+
+it.each([
+	["change", change],
+	["merged snapshot", mergedSnapshot],
+] as const)(
+	"a deletion older than the stored copy, in a %s, still keeps out older text later",
+	(_how, arrives) => {
+		hold({ ...there, ...isNewer });
+		arrives({});
+		expect(left()).toBe("there");
+		db.exec("DELETE FROM memory_items");
+		mergedSnapshot({}, [textItem(3)]);
+		expect(left()).toBe("nothing");
+	},
+);
 
 /** The Project of the memory moved from the deletion's Space, so the move planner decides. */
 const recordMove = (boundaryScopeId: string) =>
