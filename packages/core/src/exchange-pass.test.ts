@@ -10,7 +10,7 @@ import { NOTICE_LARGEST_BYTES } from "./exchange-notices.js";
 import { newExchangeMemory, REFUSED_SPACE_WAIT_MS, runExchangePass } from "./exchange-pass.js";
 import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
 import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
-import { createExchangeServer } from "./exchange-serve.js";
+import { AUTHORIZE_SPACE_LIMIT, createExchangeServer } from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
@@ -21,6 +21,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { CHANNEL_MAX_ENTRY_BYTES } from "./sync-entry-size.js";
 import {
 	recordAccessCleanupOp,
 	recordReplicationOp,
@@ -566,6 +567,29 @@ describe("whose turn it is", () => {
 		expect(result.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
 	});
 
+	it("gets to the Spaces behind a full request of ones that the peer denies", async () => {
+		// Spaces that only this device's records have. Their names sort before the shared ones.
+		const insertSpace = caller.prepare(`INSERT INTO replication_scopes(scope_id, label, kind,
+				authority_type, coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`);
+		const insertMember = caller.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role,
+				status, membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`);
+		caller.transaction(() => {
+			for (let index = 0; index < AUTHORIZE_SPACE_LIMIT; index++) {
+				const space = `denied-${String(index).padStart(3, "0")}`;
+				insertSpace.run(space, space, GROUP, NOW, NOW);
+				for (const device of [CALLER, PEER]) insertMember.run(space, device, NOW);
+			}
+		})();
+		await refreshTestScopeRows(caller, {}, { keysDir: join(dir, CALLER) });
+		written(peer, "behind the denied ones");
+
+		expect((await pass()).spaces).toHaveLength(0);
+
+		expect(spaceResult(await pass())?.in).toBe("done");
+		expect(titles(caller)).toContain("behind the denied ones");
+	}, 30_000);
+
 	it("asks again in the next pass when the peer's content starts to wait mid-write", async () => {
 		const setAuthority = (authority: string) =>
 			peer
@@ -848,6 +872,16 @@ describe("a change that no request can carry", () => {
 		expect(titles(peer)).not.toContain("doomed");
 		expect(spaceResult(await pass())?.out).toBe("too_large");
 	});
+
+	it("doesn't hold up the removals behind it when no connection could carry it", async () => {
+		const doomed = written(caller, "doomed");
+		await pass();
+		written(caller, "enormous", { body: "x".repeat(CHANNEL_MAX_ENTRY_BYTES) });
+		remove(caller, doomed);
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "too_large" });
+		expect(titles(peer)).not.toContain("doomed");
+	}, 30_000);
 
 	it("is left for the peer to read", async () => {
 		written(caller, "huge", { body: "x".repeat(1_100_000) });

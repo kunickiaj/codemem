@@ -18,6 +18,7 @@ import {
 } from "./exchange-serve-write.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
+import { SyncEntryTooLargeError } from "./sync-entry-size.js";
 import type { ApplyReplicationOpsOptions } from "./sync-replication.js";
 
 /*
@@ -236,14 +237,23 @@ interface Write {
 function buildWrite({ run, space, place, ahead }: Write) {
 	const { db, localDeviceId, keysDir, logId, link } = run;
 	const fields = fromFields(place, ahead);
-	const page = nextSpacePage(db, {
-		scopeId: space.space,
-		writer: { deviceId: localDeviceId, pairingInstanceId: link.pairingInstanceId },
-		reader: { deviceId: link.peer.deviceId, pairingInstanceId: run.peerPairingInstanceId },
-		from: fromOf(fields),
-		removalsOnly: ahead,
-		keysDir,
-	});
+	const next = () =>
+		nextSpacePage(db, {
+			scopeId: space.space,
+			writer: { deviceId: localDeviceId, pairingInstanceId: link.pairingInstanceId },
+			reader: { deviceId: link.peer.deviceId, pairingInstanceId: run.peerPairingInstanceId },
+			from: fromOf(fields),
+			removalsOnly: ahead,
+			keysDir,
+		});
+	let page: ReturnType<typeof next>;
+	try {
+		page = next();
+	} catch (error) {
+		// A change that is larger than any connection carries.
+		if (error instanceof SyncEntryTooLargeError) return { outcome: "too_large" as const };
+		throw error;
+	}
 	if (page.answer !== "page") return { outcome: page.answer };
 	const { ops, positions, more } = page;
 	const body = encodeRequest({
@@ -284,19 +294,21 @@ function afterStored(write: Write, page: Built, next: PlaceForWriter): StreamOut
 	return null;
 }
 
+/** Goes on with the removals behind a change that can't be sent, or ends the Space. */
+function passTooLarge(write: Write): StreamOutcome | null {
+	if (write.ahead) return "too_large";
+	write.tooLarge = true;
+	write.ahead = true;
+	return null;
+}
+
 /** Sends one page. Returns how the Space ended, or null to go on. */
 async function writePage(write: Write): Promise<StreamOutcome | null> {
 	const { run } = write;
 	const built = buildWrite(write);
-	if (!built.page) return built.outcome;
+	if (!built.page) return built.outcome === "too_large" ? passTooLarge(write) : built.outcome;
 	const { page, body } = built;
-	if (body.byteLength > REQUEST_BODY_LIMIT) {
-		if (write.ahead) return "too_large";
-		// The removals behind it still go.
-		write.tooLarge = true;
-		write.ahead = true;
-		return null;
-	}
+	if (body.byteLength > REQUEST_BODY_LIMIT) return passTooLarge(write);
 	const reply = await ask(run.link, "write", body);
 	if (reply.answer === "no") return "refused";
 	if (reply.answer === "removals_only") {

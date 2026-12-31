@@ -108,6 +108,17 @@ function spacesToName(shared: Iterable<string>, { peer, memory }: ExchangePassOp
 	return spaces;
 }
 
+/** A Space that the peer denied had its turn too. Without it, it is named again before others. */
+function takeDeniedTurns(
+	{ memory, peer }: ExchangePassOptions,
+	named: string[],
+	authorized: AuthorizedSpace[],
+): void {
+	const shared = new Set(authorized.map(({ space }) => space));
+	for (const space of named)
+		if (!shared.has(space)) memory.turns.set(keyOf(peer, space), ++memory.turn);
+}
+
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 function readSpaceAnswer(value: unknown): [string, AuthorizedSpace | null] {
@@ -211,6 +222,7 @@ async function exchange(pass: Pass, shared: Iterable<string>): Promise<void> {
 	await cleanUpReceivedCopies(db, cleanup);
 	try {
 		const answered = readAuthorization(reply, spaces);
+		takeDeniedTurns(options, spaces, answered.authorized);
 		const run = passRun(pass, answered);
 		result.notices = await exchangeNoticeLists(run).catch((error) => {
 			if (error instanceof ExchangeRequestError) return "failed" as const;
