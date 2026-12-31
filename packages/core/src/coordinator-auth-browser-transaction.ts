@@ -47,6 +47,7 @@ import {
 	captureAuthLinkSource,
 } from "./coordinator-auth-link-source.js";
 import { authPersistenceError } from "./coordinator-auth-schema.js";
+import { isOrdinaryAttemptId } from "./coordinator-invitation-link-attempt-id.js";
 
 export * from "./coordinator-auth-browser-transaction-contract.js";
 
@@ -114,7 +115,10 @@ function isSigninAttempt(value: object, attempt: PropertyDescriptor | undefined)
 	if (attempt) return Object.hasOwn(attempt, "value") && attempt.value === undefined;
 	return !("attemptId" in value);
 }
-function captureStart(value: unknown): CoordinatorAuthBrowserTransactionStartInput | null {
+function captureStart(
+	value: unknown,
+	admits: (attemptId: unknown) => attemptId is string,
+): CoordinatorAuthBrowserTransactionStartInput | null {
 	const i = capture(value, ["purpose", "stateHash", "binderHash", "nonce", "pkceVerifier"]);
 	if (
 		!i ||
@@ -146,7 +150,7 @@ function captureStart(value: unknown): CoordinatorAuthBrowserTransactionStartInp
 			i.purpose !== "link" ||
 			!attempt ||
 			!Object.hasOwn(attempt, "value") ||
-			!isAuthControllerId(attempt.value)
+			!admits(attempt.value)
 		)
 			return null;
 		const browserStartHash = captureAuthLinkBrowserStartHash(value);
@@ -215,14 +219,17 @@ function maintenanceLimit(
 		return null;
 	}
 }
-function captureRetirementOptions(value: unknown): { limit: number; attemptId?: string } | null {
+function captureRetirementOptions(
+	value: unknown,
+	admits: (attemptId: unknown) => attemptId is string,
+): { limit: number; attemptId?: string } | null {
 	const limit = maintenanceLimit(value);
 	if (limit === null) return null;
 	if (value === undefined) return { limit };
 	try {
 		const descriptor = Object.getOwnPropertyDescriptor(value, "attemptId");
 		if (!descriptor) return "attemptId" in (value as object) ? null : { limit };
-		if (!Object.hasOwn(descriptor, "value") || !isAuthControllerId(descriptor.value)) return null;
+		if (!Object.hasOwn(descriptor, "value") || !admits(descriptor.value)) return null;
 		return { limit, attemptId: descriptor.value };
 	} catch {
 		return null;
@@ -264,6 +271,7 @@ interface AttemptDiagnosis {
 }
 function isConsumableRow(
 	row: TransactionRow,
+	admits: (attemptId: unknown) => attemptId is string,
 ): row is TransactionRow & { nonce: string; pkce_verifier: string } {
 	if (
 		!isHash(row.browser_transaction_hash) ||
@@ -272,7 +280,7 @@ function isConsumableRow(
 	)
 		return false;
 	if (row.purpose === "signin") return row.attempt_id === null;
-	return row.purpose === "link" && isAuthControllerId(row.attempt_id);
+	return row.purpose === "link" && admits(row.attempt_id);
 }
 const TABLE = "coordinator_auth_browser_transactions";
 const PURGE_FLOORS = "coordinator_auth_signin_purge_floors";
@@ -338,6 +346,8 @@ export class CoordinatorAuthBrowserTransactions implements CoordinatorAuthBrowse
 	constructor(
 		private readonly backend: AuthLinkBackend,
 		private readonly clock: () => number = Date.now,
+		/** Which link attempts a browser can start, consume and resolve. */
+		private readonly admits: (value: unknown) => value is string = isOrdinaryAttemptId,
 	) {}
 	private async first<T>(statement: AuthLinkStatement): Promise<T | null> {
 		try {
@@ -390,7 +400,7 @@ export class CoordinatorAuthBrowserTransactions implements CoordinatorAuthBrowse
 		config: CoordinatorAuthBrowserConfig,
 	): Promise<CoordinatorAuthBrowserTransactionStartResult> {
 		const c = captureConfig(config);
-		const i = captureStart(input);
+		const i = captureStart(input, this.admits);
 		if (!c || !i) return rejected("invalid_input");
 		if (!c.enabled) return rejected("auth_config_changed");
 		const now = authLinkNow(this.clock);
@@ -521,7 +531,8 @@ export class CoordinatorAuthBrowserTransactions implements CoordinatorAuthBrowse
  AND loopback_redirect = ${AUTH_LINK_HEADLESS_MARKER_SQL} AND state = 'pending' AND expires_at_ms > ?`,
 			values: [c.coordinatorId, i.userCodeHash, now],
 		});
-		if (!attempt || !isAuthControllerId(attempt.attempt_id)) return rejected("attempt_unavailable");
+		if (!attempt || !isOrdinaryAttemptId(attempt.attempt_id))
+			return rejected("attempt_unavailable");
 		const { userCodeHash, ...materials } = i;
 		const link = {
 			...materials,
@@ -709,7 +720,7 @@ export class CoordinatorAuthBrowserTransactions implements CoordinatorAuthBrowse
 			values: [...configValues(c), i.stateHash, i.binderHash, now, now, ...source.values, now],
 		});
 		if (!row) return this.diagnoseTransactionConfig(i.stateHash, i.binderHash, c);
-		if (!isConsumableRow(row)) return rejected("transaction_unavailable");
+		if (!isConsumableRow(row, this.admits)) return rejected("transaction_unavailable");
 		const token = claimToken();
 		try {
 			await this.backend.run({
@@ -802,8 +813,7 @@ export class CoordinatorAuthBrowserTransactions implements CoordinatorAuthBrowse
 	): Promise<{ browserTransactionHash: string } | null> {
 		const c = captureConfig(config);
 		const i = capture(input, ["attemptId", "binderHash"]);
-		if (!c || !i || !c.enabled || !isAuthControllerId(i.attemptId) || !isHash(i.binderHash))
-			return null;
+		if (!c || !i || !c.enabled || !this.admits(i.attemptId) || !isHash(i.binderHash)) return null;
 		const now = authLinkNow(this.clock);
 		const source = await this.browserSource(
 			{ attemptId: i.attemptId, binderHash: i.binderHash },
@@ -850,7 +860,7 @@ export class CoordinatorAuthBrowserTransactions implements CoordinatorAuthBrowse
 		options?: CoordinatorAuthBrowserTransactionRetirementOptions,
 	): Promise<CoordinatorAuthBrowserTransactionRetirementResult> {
 		const c = captureConfig(config);
-		const o = captureRetirementOptions(options);
+		const o = captureRetirementOptions(options, this.admits);
 		if (!c || !o) return { kind: "rejected", error: "invalid_input" };
 		const now = authLinkNow(this.clock);
 		const attemptFilter = o.attemptId === undefined ? "" : "AND b.attempt_id = ?";

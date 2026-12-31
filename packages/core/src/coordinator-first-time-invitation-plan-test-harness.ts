@@ -67,7 +67,11 @@ const bind = async (setup: Setup, { id, publicKey }: ReturnType<typeof newDevice
 	 'owner_enrollment', 'source', '${AT}')`);
 
 /** Somebody who is already on the Team, and a claim by an account that nobody has connected. */
-export async function prepare(setup: Setup, before?: (setup: Setup) => Promise<unknown>) {
+export async function prepare(
+	setup: Setup,
+	before?: (setup: Setup) => Promise<unknown>,
+	lifetimeMs?: number,
+) {
 	for (const sql of PERSON_INVITATION_SEED) await setup.query(sql);
 	await linkAccountForSignIn(setup);
 	const admin = newDevice("device-admin");
@@ -84,7 +88,7 @@ export async function prepare(setup: Setup, before?: (setup: Setup) => Promise<u
 	 VALUES ('${SPACE}', 'device-other', 'active', 1, 'coordinator', 'adopted', '${AT}')`);
 	await before?.(setup);
 	const t = await personSignInApp(setup.storeFactory);
-	const { id, token } = await invite(t);
+	const { id, token } = await invite(t, lifetimeMs);
 	const pending = await toProvider(t, token, claimant);
 	expect(await finish(t, pending, { sub: "subject-new" })).toMatchObject(WAITING);
 	const request: PersonTeamApprovalRequest = {

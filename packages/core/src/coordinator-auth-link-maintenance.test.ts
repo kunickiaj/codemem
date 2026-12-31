@@ -772,7 +772,8 @@ it("maintenance reports the native update count without reading authority metada
 	expect(run.mock.calls[1][0]).toMatchObject({
 		sql: expect.stringMatching(/^DELETE FROM coordinator_auth_link_profiles/u),
 	});
-	expect(first).not.toHaveBeenCalled();
+	// Without the invitation storage, one read skips the invitation cleanup.
+	expect(first).toHaveBeenCalledTimes(1);
 	expect(batch).not.toHaveBeenCalled();
 });
 

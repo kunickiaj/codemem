@@ -125,7 +125,7 @@ const STALE = { kind: "stale" };
 const rows = (context: Context) => context.sql(`SELECT * FROM ${TABLE}`);
 
 /** Every row of every other table. */
-async function everythingElse(context: Context) {
+export async function everythingElse(context: Context) {
 	const tables = await context.sql(`SELECT name FROM sqlite_schema WHERE type = 'table'
 	 AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%' AND name <> '${TABLE}' ORDER BY name`);
 	const found: Record<string, unknown> = {};
@@ -143,7 +143,7 @@ async function listed(context: Context) {
 }
 
 /** The admin's existing cancel route, which knows nothing about reviews. */
-async function cancel(context: Context) {
+export async function cancel(context: Context) {
 	const response = await context.t.app.request("/v1/admin/person-invitations/cancel", {
 		method: "POST",
 		headers: {
@@ -156,7 +156,8 @@ async function cancel(context: Context) {
 }
 
 const select = (context: Context) => context.sql(`UPDATE ${TABLE} SET attempt_id = '${ATTEMPT}'`);
-const shrink = (context: Context) => context.sql("DELETE FROM coordinator_space_audience_entries");
+export const shrink = (context: Context) =>
+	context.sql("DELETE FROM coordinator_space_audience_entries");
 const disableAdmin = (context: Context) =>
 	context.sql("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'device-admin'");
 

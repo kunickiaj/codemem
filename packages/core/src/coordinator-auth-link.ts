@@ -85,7 +85,10 @@ import {
 } from "./coordinator-device-claim-binding.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
+import { isOrdinaryAttemptId } from "./coordinator-invitation-link-attempt-id.js";
+import { purgeEndedInvitationAttempts } from "./coordinator-invitation-link-cleanup.js";
 import { readNegativeOwnerConsistency } from "./coordinator-owner-negative-read-set.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
 export * from "./coordinator-auth-link-contract.js";
 export interface AuthLinkStatement {
@@ -202,7 +205,7 @@ function captureCreateInput(value: unknown):
 			authority.identityId !== expectedIdentityId) ||
 		browserStartHash === false ||
 		(authority.kind === "device_claim" && browserStartHash === null) ||
-		!isAuthControllerId(i.attemptId) ||
+		!isOrdinaryAttemptId(i.attemptId) ||
 		!isHash(i.runtimeVerifierHash) ||
 		!parseCoordinatorAuthLoopback(i.loopbackRedirect).ok
 	)
@@ -233,7 +236,7 @@ function captureHeadlessCreateInput(value: unknown): CreateInput | null {
 		!i ||
 		!authority ||
 		expectedIdentityId === false ||
-		!isAuthControllerId(i.attemptId) ||
+		!isOrdinaryAttemptId(i.attemptId) ||
 		!isHash(i.runtimeVerifierHash) ||
 		!isHash(i.userCodeHash)
 	)
@@ -443,7 +446,7 @@ const CREATE_SQL = `INSERT INTO coordinator_auth_link_attempts (
  a.attestation_id, a.review_receipt_id, a.revision, 'controller_attestation', ?, ?, ?, ?, ?, 'pending', ?, ?
   ${CREATE_SOURCE_SQL} ${AUTHORITY_GUARD}
  ${creationAdmissionSql("a")}`;
-function creationAdmissionSql(source: "a" | "p"): string {
+export function creationAdmissionSql(source: "a" | "p"): string {
 	return `
  AND NOT EXISTS (SELECT 1 FROM coordinator_owner_enrollment_attempts t
   WHERE t.coordinator_id = ${source}.coordinator_id AND t.attempt_id = ?)
@@ -464,7 +467,7 @@ function creationAdmissionSql(source: "a" | "p"): string {
  AND (SELECT count(*) FROM (SELECT 1 FROM coordinator_auth_link_attempts t
   WHERE t.coordinator_id = ${source}.coordinator_id AND t.state NOT IN ('finalized','session_redeemed') LIMIT ?)) < ?`;
 }
-function creationAdmissionValues(attemptId: string, now: number): (string | number)[] {
+export function creationAdmissionValues(attemptId: string, now: number): (string | number)[] {
 	return [
 		attemptId,
 		attemptId,
@@ -483,7 +486,7 @@ function creationAdmissionValues(attemptId: string, now: number): (string | numb
 function deviceCreationEligibilitySql(options: { relink: boolean }): string {
 	return options.relink ? CONNECTION_RELINK_ELIGIBLE_SQL : AUTH_DEVICE_CLAIM_ELIGIBLE_SQL;
 }
-function isSharedAdmissionLimit(error: unknown): boolean {
+export function isSharedAdmissionLimit(error: unknown): boolean {
 	return (
 		error instanceof Error &&
 		/^(?:D1_ERROR: )?connection_attempt_limited(?:: SQLITE_CONSTRAINT(?: \(extended: SQLITE_CONSTRAINT_TRIGGER\))?)?$/.test(
@@ -564,6 +567,9 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 	constructor(
 		private readonly backend: AuthLinkBackend,
 		private readonly clock: () => number = Date.now,
+		/** Which attempts the browser, status and failure operations act on. */
+		private readonly admits: (value: unknown) => value is string = isOrdinaryAttemptId,
+		private readonly storage: StorageLayoutOptions = {},
 	) {}
 	private async read(
 		attemptId: string,
@@ -668,11 +674,25 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 		if (typeof result !== "number") return result;
 		const cleaned = await this.execute(cleanAuthLinkProfiles(c, now, limit), "attempt_conflict");
 		if (typeof cleaned !== "number") return cleaned;
+		const purged = await this.purgeInvitationAttempts(c.coordinatorId, now, limit);
 		return {
 			kind: "maintained",
 			processedCount: result,
-			more: result === limit || cleaned === limit,
+			more: [result, cleaned, purged].includes(limit),
 		};
+	}
+	private async purgeInvitationAttempts(coordinatorId: string, now: number, limit: number) {
+		try {
+			return await purgeEndedInvitationAttempts(this.backend, {
+				coordinatorId,
+				now,
+				limit,
+				retentionMs: AUTH_LINK_RETENTION_WINDOW_MS,
+				checkTemp: this.storage.checkTemp,
+			});
+		} catch (error) {
+			throw authPersistenceError(error, "auth_link_persistence_error");
+		}
 	}
 	async createAuthLinkAttempt(
 		input: CoordinatorAuthLinkCreateInput,
@@ -1024,7 +1044,7 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 		extra: string[] = [],
 	): (CoordinatorAuthLinkClaimInput & Captured) | null {
 		const i = capture(input, ["attemptId", "browserTransactionHash", ...extra]);
-		if (!i || !isAuthControllerId(i.attemptId) || !isHash(i.browserTransactionHash)) return null;
+		if (!i || !this.admits(i.attemptId) || !isHash(i.browserTransactionHash)) return null;
 		return i as CoordinatorAuthLinkClaimInput & Captured;
 	}
 	async claimAuthLinkAttempt(
@@ -1232,7 +1252,7 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 	): Promise<{ row: Attempt; now: number } | null> {
 		const c = captureConfig(config);
 		const r = captureRequester(requester);
-		if (!c || !r || !isAuthControllerId(attemptId) || !c.enabled) return null;
+		if (!c || !r || !this.admits(attemptId) || !c.enabled) return null;
 		const now = authLinkNow(this.clock);
 		const source = await this.source(attemptId, c, now, { currentDevice: r.kind === "device" });
 		const proof = requesterGuard(r);
@@ -1268,7 +1288,7 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 		const c = captureConfig(config);
 		const i = capture(input, ["attemptId", "signer"]);
 		const s = captureSigner(i?.signer);
-		if (!c?.enabled || !i || !s || !isAuthControllerId(i.attemptId)) return null;
+		if (!c?.enabled || !i || !s || !isOrdinaryAttemptId(i.attemptId)) return null;
 		const now = authLinkNow(this.clock);
 		const source = await this.source(i.attemptId, c, now, { currentDevice: true });
 		const proof = requesterGuard({ kind: "device", signer: s });
@@ -1338,7 +1358,7 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 			!c ||
 			!i ||
 			!r ||
-			!isAuthControllerId(i.attemptId) ||
+			!this.admits(i.attemptId) ||
 			!["cancelled", "provider_failure", "config_failure"].includes(i.reason as string) ||
 			(r.kind === "device" && i.reason !== "cancelled")
 		)
@@ -1729,7 +1749,8 @@ function captureFinalize(
 	if (!c || !i || !s || i.purpose !== AUTH_LINK_PURPOSE || i.coordinatorId !== c.coordinatorId)
 		return null;
 	if (
-		![i.attemptId, i.groupId, i.identityId, i.deviceId].every(isAuthControllerId) ||
+		!isOrdinaryAttemptId(i.attemptId) ||
+		![i.groupId, i.identityId, i.deviceId].every(isAuthControllerId) ||
 		![i.fingerprint, i.runtimeVerifierHash, i.completionSecretHash].every(isHash)
 	)
 		return null;
