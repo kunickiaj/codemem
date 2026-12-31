@@ -1142,6 +1142,48 @@ it("refuses a boundary op for a memory that this device keeps in a local-only sc
 	).toEqual([]);
 });
 
+it("refuses a move of a local-only copy, also when another device has used the change's ID", async () => {
+	await announce();
+	const id = memory({ id: "received-copy", scope: source, origin: peer });
+	db()
+		.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+			VALUES ('received-copy', ?, 'local_creation', ?)`)
+		.run(peer, now);
+	db()
+		.prepare("UPDATE replication_scopes SET authority_type = 'local' WHERE scope_id = ?")
+		.run(source);
+	const change: ReplicationOp = {
+		op_id: "arrived",
+		entity_type: "memory_item",
+		entity_id: "received-copy",
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			scope_id: boundary,
+			kind: "discovery",
+			body_text: "incoming",
+			visibility: "shared",
+			origin_device_id: peer,
+		}),
+		clock_rev: 3,
+		clock_updated_at: now,
+		clock_device_id: peer,
+		device_id: peer,
+		created_at: now,
+		scope_id: boundary,
+	};
+	const arrive = () => applyReplicationOps(db(), [change], self, undefined, asPeer());
+	const refused = arrive();
+	expect(refused).toMatchObject({ applied: 0, rejected: 1 });
+	db()
+		.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, clock_rev,
+			clock_updated_at, clock_device_id, device_id, created_at)
+			VALUES (?, 'memory_item', 'memory:other', 'upsert', 1, ?, ?, ?, ?)`)
+		.run(change.op_id, now, "device-other", "device-other", now);
+
+	expect(arrive()).toEqual(refused);
+	expect(scopeOf(id)).toBe(source);
+});
+
 it("applies the creator's boundary op beside a same-key row in a local-only scope", async () => {
 	await announce();
 	const id = memory({ id: identifiedMoveKey, scope: "local-default", origin: self });

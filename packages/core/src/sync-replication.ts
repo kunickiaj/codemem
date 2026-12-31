@@ -39,6 +39,7 @@ import {
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
+import { loggedOpId } from "./logged-op-id.js";
 import { keyReceivedMemory } from "./maintenance/dedup-keys.js";
 import {
 	type ArrivingBatch,
@@ -5935,7 +5936,7 @@ function buildPayloadFromMemoryRow(row: MemoryItemRow): MemoryPayload {
  *
  * Runs all ops in a single transaction. For each op:
  * - Skips if device_id matches localDeviceId (don't re-apply own ops)
- * - Skips if op_id already exists (idempotent)
+ * - Skips if the same device's op with this op_id is recorded (idempotent)
  * - For upsert: finds existing memory by import_key; if existing has a newer
  *   clock, counts as conflict and skips; otherwise INSERT or UPDATE
  * - For delete: soft-deletes (active=0, deleted_at) by import_key
@@ -6521,8 +6522,7 @@ function inboundSender(options: ApplyReplicationOpsOptions): string | null {
 	return cleanText(options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId);
 }
 
-const opWasRecorded = (db: Database, op: ReplicationOp): boolean =>
-	db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id) !== undefined;
+const opWasRecorded = (db: Database, op: ReplicationOp): boolean => loggedOpId(db, op).logged;
 
 function skipOwnRetiredOrAppliedOp(
 	db: Database,
@@ -8432,12 +8432,11 @@ function localOnlyRowRejections(
 	localDeviceId: string,
 	sender: string,
 ): InboundScopeRejection[] {
-	const applied = db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?");
 	const rejections: InboundScopeRejection[] = [];
 	for (const op of ops) {
 		if (!MEMORY_WRITE_OP_TYPES.has(op.op_type) || op.op_type === ACCESS_CLEANUP_OP_TYPE) continue;
 		// The apply skips these without a write.
-		if (op.device_id === localDeviceId || applied.get(op.op_id)) continue;
+		if (op.device_id === localDeviceId || opWasRecorded(db, op)) continue;
 		if (retirementBlocksMemoryOp(db, op) || opInWithdrawnScope(db, op)) continue;
 		const move = projectMoveOpPlan(db, op, sender);
 		if (move?.copyId == null) continue;
@@ -8639,11 +8638,13 @@ export function applyPeerReplicationOps(
 	});
 }
 
-/** Insert a replication op row into the replication_ops table (ignore on conflict). */
+/** Logs a received op, unless it is logged already. */
 function insertReplicationOpRow(d: ReturnType<typeof drizzle>, op: ReplicationOp): void {
+	const { id, logged } = loggedOpId(d.$client, op);
+	if (logged) return;
 	d.insert(schema.replicationOps)
 		.values({
-			op_id: op.op_id,
+			op_id: id,
 			entity_type: op.entity_type,
 			entity_id: op.entity_id,
 			op_type: op.op_type,

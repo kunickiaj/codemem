@@ -763,6 +763,20 @@ describe("a page of notices", () => {
 		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
 	});
 
+	it("is applied when another device has used the ID of its notice", () => {
+		const at = reading();
+		const next = page(at.from);
+		reader
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, clock_rev,
+				clock_updated_at, clock_device_id, device_id, created_at)
+				VALUES (?, 'memory_item', 'memory:other', 'upsert', 1, ?, 'another', 'another', ?)`)
+			.run(next.ops[0]?.op_id, NOW, NOW);
+
+		apply(at, next.ops, next.position);
+
+		expect(copies()).toEqual([]);
+	});
+
 	it("is refused as a whole when one entry isn't a removal", () => {
 		share(addMemory(owner, { scope: LOCAL_ONLY, key: "memory:new" }), SPACE);
 		const newSide = owner
