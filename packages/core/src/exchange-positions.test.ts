@@ -520,7 +520,7 @@ it("adds its tables to an existing store once, and gives the log one lasting ide
 	expect(mustStartOverWithEveryPeer(db)).toBe(false);
 });
 
-/** Sync still uses only its earlier positions. */
+/** Sync still uses only its earlier positions, and no route serves the exchange. */
 it("is used by nothing but its schema step, unpairing and tests", () => {
 	const packages = join(import.meta.dirname, "../..");
 	const users = readdirSync(packages)
@@ -534,7 +534,7 @@ it("is used by nothing but its schema step, unpairing and tests", () => {
 		.filter((file) => /\.tsx?$/.test(file) && !/\.test\.|test-fixtures/.test(file))
 		.filter((file) => !file.startsWith("core/src/exchange-"))
 		.filter((file) =>
-			/\/exchange-(log|notices|positions|schema|sealed-position|waiting)\.js"|exchange_(log|positions|waiting)|withheld_notices/.test(
+			/\/exchange-(log|notices|page|positions|schema|sealed-position|serve|waiting)\.js"|\/v3\/exchange|exchange_(log|positions|waiting)|withheld_notices/.test(
 				readFileSync(join(packages, file), "utf8"),
 			),
 		);

@@ -704,6 +704,23 @@ describe("loadReplicationOpsSince", () => {
 		expect(cursor).toBe("2026-01-01T00:00:02Z|op-3");
 	});
 
+	it("goes on by time and then by op ID among entries with equal times", () => {
+		const early = "2026-01-01T00:00:00Z";
+		const late = "2026-01-01T00:00:01Z";
+		insertOp("op-d", late);
+		insertOp("op-b", early);
+		insertOp("op-a", late);
+		insertOp("op-c", early);
+
+		const after = (cursor: string | null) =>
+			loadReplicationOpsSince(db, cursor)[0].map((op) => op.op_id);
+		expect(after(null)).toEqual(["op-b", "op-c", "op-a", "op-d"]);
+		expect(after(`${early}|op-b`)).toEqual(["op-c", "op-a", "op-d"]);
+		expect(after(`${early}|op-c`)).toEqual(["op-a", "op-d"]);
+		expect(after(`${late}|op-a`)).toEqual(["op-d"]);
+		expect(after(`${late}|op-d`)).toEqual([]);
+	});
+
 	it("respects limit", () => {
 		insertOp("op-1", "2026-01-01T00:00:00Z");
 		insertOp("op-2", "2026-01-01T00:00:01Z");
