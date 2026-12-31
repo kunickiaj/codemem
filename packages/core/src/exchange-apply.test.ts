@@ -305,6 +305,17 @@ describe("applying a page", () => {
 		expect(saved().lookAhead).toBeNull();
 	});
 
+	it("shrinks a batch that takes longer than a Viewer request may be kept waiting for", async () => {
+		writtenMany(45);
+		const pace = newApplyPace();
+		const times = [0, 100];
+		let calls = 0;
+
+		await apply(page(), pace, () => times[calls++ % 2] as number);
+
+		expect(pace.batch).toBe(10);
+	});
+
 	it("takes more changes at a time while a batch is quick", async () => {
 		writtenMany(45);
 		const pace = newApplyPace();

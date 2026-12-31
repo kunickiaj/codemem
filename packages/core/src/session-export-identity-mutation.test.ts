@@ -489,6 +489,8 @@ describe("legacy session bootstrap predicates", () => {
 			// Arrange: private, other-scope and keyless rows belong to separate historical sessions.
 			const affected = session();
 			const id = memory(affected, "target");
+			// A merge deletes copies only when several in one Space become one.
+			memory(affected, "target");
 			const privateSession = session();
 			const otherScope = session();
 			const keyless = session();
@@ -524,7 +526,7 @@ describe("legacy session bootstrap predicates", () => {
 		(hook) => {
 			// Arrange
 			const sid = session();
-			memory(sid, "target");
+			for (let copies = 0; copies < 2; copies++) memory(sid, "target");
 			db.exec(
 				"CREATE TRIGGER fail_delete BEFORE DELETE ON memory_items BEGIN SELECT RAISE(ABORT, 'delete_failed'); END",
 			);

@@ -37,6 +37,11 @@ const HASH_BYTES = 32;
 const PLACE_BYTES = 256;
 /** Marks, in the length field, a place that holds the hash of the ID. */
 const HASHED = 0x8000;
+/**
+ * Behind such a place: the number of its row, or 0. Finding an ID by its hash takes long when many
+ * entries share a time. The number is a hint only, because a VACUUM or a pruned log reuses it.
+ */
+const ROW_BYTES = 8;
 const PLAIN_BYTES = HASH_BYTES + 2 + PLACE_BYTES;
 /** A multiple of three, so base64url has exactly one form for it. */
 const SEALED_BYTES = NONCE_BYTES + PLAIN_BYTES + TAG_BYTES;
@@ -63,13 +68,22 @@ function halves(place: string): [time: string, opId: string] {
 	return separator < 0 ? [place, ""] : [place.slice(0, separator), place.slice(separator + 1)];
 }
 
+function rowOf(db: Database, place: string): bigint {
+	const row = db
+		.prepare("SELECT rowid FROM replication_ops WHERE op_id = ?")
+		.pluck()
+		.safeIntegers()
+		.get(halves(place)[1]) as bigint | undefined;
+	return row ?? 0n;
+}
+
 /** What is sealed for a place: itself, or its time and the hash of an ID that doesn't fit. */
 function sealedForm(place: string): { bytes: Buffer; flag: number } {
 	const whole = Buffer.from(place);
 	if (whole.length <= PLACE_BYTES) return { bytes: whole, flag: 0 };
 	const [time, opId] = halves(place);
 	const short = Buffer.from(`${time}|${idHash(opId)}`);
-	if (!opId || short.length > PLACE_BYTES) throw new Error("exchange_place_too_long");
+	if (!opId || short.length > PLACE_BYTES - ROW_BYTES) throw new Error("exchange_place_too_long");
 	return { bytes: short, flag: HASHED };
 }
 
@@ -85,6 +99,7 @@ export function sealPosition(
 	hash.copy(plain);
 	plain.writeUInt16BE(flag | placeBytes.length, HASH_BYTES);
 	placeBytes.copy(plain, HASH_BYTES + 2);
+	if (flag) plain.writeBigInt64BE(rowOf(db, place), HASH_BYTES + 2 + placeBytes.length);
 	const nonce = randomBytes(NONCE_BYTES);
 	const cipher = createCipheriv(CIPHER, readExchangeLog(db).sealingKey, nonce);
 	cipher.setAAD(boundTo(binding));
@@ -97,7 +112,7 @@ function openPosition(
 	db: Database,
 	binding: PositionBinding,
 	sealed: unknown,
-): (SealedPlace & { hashed: boolean }) | null {
+): (SealedPlace & { hashed: boolean; row: bigint }) | null {
 	if (typeof sealed !== "string" || !SEALED_PATTERN.test(sealed)) return null;
 	const log = storedExchangeLog(db);
 	if (!log) return null;
@@ -115,10 +130,12 @@ function openPosition(
 		const placeStart = HASH_BYTES + 2;
 		const length = plain.readUInt16BE(HASH_BYTES);
 		const placeEnd = placeStart + (length & ~HASHED);
+		const hashed = (length & HASHED) !== 0;
 		return {
 			filterHash: plain.toString("hex", 0, HASH_BYTES),
 			place: plain.toString("utf8", placeStart, placeEnd),
-			hashed: (length & HASHED) !== 0,
+			hashed,
+			row: hashed ? plain.readBigInt64BE(placeEnd) : 0n,
 		};
 	} catch {
 		return null;
@@ -215,7 +232,8 @@ export function openSnapshotCursor(
 }
 
 export type PositionAnswer =
-	| { answer: "good"; place: string }
+	/** `fresh` replaces a position whose row number no longer led to its entry. */
+	| { answer: "good"; place: string; fresh?: string }
 	/** Nothing changes on either side. It must not start a snapshot. */
 	| { answer: "bad_position" }
 	| { answer: "start_over"; reason: "pruned" | "restored" | "filter_changed" };
@@ -260,16 +278,20 @@ function checkLogPosition(
 	const opened = openPosition(db, binding, sealed);
 	if (!opened) return { answer: "bad_position" };
 	const prunedThrough = readPrunedThrough(db, scopeId);
-	const place = opened.hashed ? wholePlace(db, scopeId, opened.place, prunedThrough) : opened.place;
-	if (place === null) {
+	const found = opened.hashed
+		? wholePlace(db, scopeId, { ...opened, prunedThrough })
+		: { place: opened.place, scanned: false };
+	if (found === null) {
 		const pruned = halves(opened.place)[0] <= halves(prunedThrough)[0];
 		return { answer: "start_over", reason: pruned ? "pruned" : "restored" };
 	}
+	const { place, scanned } = found;
 	if (place < prunedThrough) return { answer: "start_over", reason: "pruned" };
 	if (place !== prunedThrough && !logHasEntry(db, scopeId, place))
 		return { answer: "start_over", reason: "restored" };
 	if (opened.filterHash !== filterHash) return { answer: "start_over", reason: "filter_changed" };
-	return { answer: "good", place };
+	if (!scanned) return { answer: "good", place };
+	return { answer: "good", place, fresh: sealPosition(db, binding, { place, filterHash }) };
 }
 
 /**
@@ -295,22 +317,32 @@ const filedIn = (scopeId: string) =>
 
 /**
  * The place that was sealed as a time and the hash of an ID, while the log or its pruned end still
- * has it. It looks through the entries of that time.
+ * has it. It reads the row with the sealed number, and looks through the entries of that time only
+ * when that row is another one.
  */
 function wholePlace(
 	db: Database,
 	scopeId: string,
-	sealed: string,
-	prunedThrough: string,
-): string | null {
-	const [time, hash] = halves(sealed);
+	{ place, row, prunedThrough }: { place: string; row: bigint; prunedThrough: string },
+): { place: string; scanned: boolean } | null {
+	const [time, hash] = halves(place);
 	const [prunedTime, prunedId] = halves(prunedThrough);
-	if (prunedTime === time && idHash(prunedId) === hash) return prunedThrough;
+	if (prunedTime === time && idHash(prunedId) === hash)
+		return { place: prunedThrough, scanned: false };
+	// Everything of an earlier time is pruned.
+	if (time < prunedTime) return null;
+	const of = `FROM replication_ops WHERE created_at = ? AND ${filedIn(scopeId)}`;
+	const hinted = db.prepare(`SELECT op_id ${of} AND rowid = ?`).pluck().get(time, scopeId, row) as
+		| string
+		| undefined;
+	if (hinted !== undefined && idHash(hinted) === hash)
+		return { place: `${time}|${hinted}`, scanned: false };
 	const ids = db
-		.prepare(`SELECT op_id FROM replication_ops WHERE created_at = ? AND ${filedIn(scopeId)}`)
+		.prepare(`SELECT op_id ${of}`)
 		.pluck()
 		.iterate(time, scopeId) as IterableIterator<string>;
-	for (const opId of ids) if (idHash(opId) === hash) return `${time}|${opId}`;
+	for (const opId of ids)
+		if (idHash(opId) === hash) return { place: `${time}|${opId}`, scanned: true };
 	return null;
 }
 

@@ -4,8 +4,10 @@
  */
 import { expect, it } from "vitest";
 import { CONNECTION_BIRTH_COLUMNS } from "./coordinator-account-connection-storage.js";
+import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { firstTimeInvitationPlanner } from "./coordinator-first-time-invitation-plan.js";
+import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import { personSignInApp } from "./coordinator-person-invitation-app-test-harness.js";
 import {
 	finish,
@@ -65,7 +67,7 @@ const bind = async (setup: Setup, { id, publicKey }: ReturnType<typeof newDevice
 	 'owner_enrollment', 'source', '${AT}')`);
 
 /** Somebody who is already on the Team, and a claim by an account that nobody has connected. */
-async function prepare(setup: Setup, before?: (setup: Setup) => Promise<unknown>) {
+export async function prepare(setup: Setup, before?: (setup: Setup) => Promise<unknown>) {
 	for (const sql of PERSON_INVITATION_SEED) await setup.query(sql);
 	await linkAccountForSignIn(setup);
 	const admin = newDevice("device-admin");
@@ -107,14 +109,15 @@ async function prepare(setup: Setup, before?: (setup: Setup) => Promise<unknown>
 	};
 }
 
-type Context = Awaited<ReturnType<typeof prepare>>;
+export type Context = Awaited<ReturnType<typeof prepare>>;
 
-/** Runs `use` with the planner and a way to run a write batch that holds only its guards. */
-function planning<T>(
+/** Runs `use` with the store's private backend and invitation operations. */
+export function withPrivateStorage<T>(
 	{ setup }: Context,
 	use: (
-		planner: ReturnType<typeof firstTimeInvitationPlanner>,
-		write: (guards: readonly { sql: string; values: unknown[] }[]) => Promise<unknown>,
+		backend: AuthLinkBackend,
+		invitations: PersonInvitationOperations,
+		options: { checkTemp?: true },
 	) => Promise<T>,
 ) {
 	return withStore(setup, (store) => {
@@ -133,13 +136,24 @@ function planning<T>(
 			batch: ledger.batch.bind(ledger),
 		};
 		const checkTemp = store.constructor.name.startsWith("BetterSqlite") ? (true as const) : null;
-		const planner = firstTimeInvitationPlanner(
-			backend as never,
-			invitations,
-			checkTemp ? { checkTemp } : {},
-		);
-		return use(planner, (guards) => ledger.batch(guards as never));
+		return use(backend as never, invitations, checkTemp ? { checkTemp } : {});
 	});
+}
+
+/** Runs `use` with the planner and a way to run a write batch that holds only its guards. */
+function planning<T>(
+	context: Context,
+	use: (
+		planner: ReturnType<typeof firstTimeInvitationPlanner>,
+		write: (guards: readonly { sql: string; values: unknown[] }[]) => Promise<unknown>,
+	) => Promise<T>,
+) {
+	return withPrivateStorage(context, (backend, invitations, options) =>
+		use(
+			firstTimeInvitationPlanner(backend, invitations, options),
+			(guards) => backend.batch?.(guards as never) as Promise<unknown>,
+		),
+	);
 }
 
 const plan = (context: Context, changes: Partial<PersonTeamApprovalRequest> = {}) =>

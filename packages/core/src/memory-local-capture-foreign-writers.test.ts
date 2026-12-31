@@ -205,7 +205,7 @@ it.each(["replication", "replace", "merge", "import"])(
 		if (path === "import")
 			fixture.store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
 		const content = rawRows(op.entity_id);
-		const event = path === "replication" ? "UPDATE" : "INSERT";
+		const event = path === "replication" || path === "merge" ? "UPDATE" : "INSERT";
 		fixture.store.db.exec(`CREATE TRIGGER fail_foreign BEFORE ${event} ON memory_items
 			BEGIN SELECT RAISE(ABORT, 'foreign_write_failed'); END`);
 		const apply = () => {

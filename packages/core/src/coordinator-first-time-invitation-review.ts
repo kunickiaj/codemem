@@ -1,0 +1,392 @@
+/**
+ * An admin's staged review of a first-time Team invitation. The row names who approved which plan
+ * for which claim, until the invitation expires. It gives no access: it enrolls no device, links no
+ * account and changes no ownership, Team or Space. Off unless a caller turns it on, and nothing
+ * routes here yet. The caller authenticates the admin and verifies the claimant.
+ *
+ * A review that reads as current is not permission to finish: the write that completes it has to
+ * run its guards.
+ */
+import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
+import {
+	changedRows,
+	guardsHold,
+	readSnapshot,
+	requireReadBatch,
+	snapshotGuard,
+	writeGuarded,
+} from "./coordinator-auth-read-set.js";
+import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import {
+	type FirstTimeTeamPlan,
+	type FirstTimeTeamRefusal,
+	firstTimeInvitationPlanner,
+} from "./coordinator-first-time-invitation-plan.js";
+import {
+	INVITATION_LINK_REVIEW_PRESENT_SQL,
+	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
+} from "./coordinator-invitation-link-review-schema.js";
+import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import { readPersonApprovalEvidence } from "./coordinator-person-invitation-approval.js";
+import type { PersonTeamApprovalRequest } from "./coordinator-person-invitation-team-approval.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
+
+export interface FirstTimeReviewRequest extends PersonTeamApprovalRequest {
+	/** The plan that the admin reviewed. */
+	readonly digest: string;
+	/** The staged review that the admin saw and replaces, or null when there was none. */
+	readonly replaces: string | null;
+}
+
+/** Who signed in, on which device, as the caller has verified it. */
+export interface FirstTimeReviewClaimant {
+	readonly groupId: string;
+	readonly invitationId: string;
+	readonly config: PersonTeamApprovalRequest["config"];
+	readonly claimant: {
+		readonly issuer: string;
+		readonly subject: string;
+		readonly deviceId: string;
+		readonly publicKey: string;
+	};
+}
+
+export interface FirstTimeStagedReview {
+	readonly approvalId: string;
+	readonly identityId: string;
+	readonly digest: string;
+	readonly approvedByDeviceId: string;
+	readonly expiresAt: string;
+}
+
+export interface FirstTimeCurrentReview extends FirstTimeStagedReview {
+	readonly kind: "current";
+	readonly plan: FirstTimeTeamPlan;
+	/** Abort a write batch unless this review and everything that lets it count still hold. */
+	readonly guards: readonly AuthLinkStatement[];
+}
+
+/** The claim still waits, but its review has to be approved again. It never says why. */
+export interface FirstTimeStaleReview {
+	readonly kind: "stale";
+}
+
+export interface FirstTimeReviewPreview extends FirstTimeTeamPlan {
+	/** The staged review that staging this plan would replace. */
+	readonly replaces: string | null;
+	/** For the admin: that review no longer matches, so it can't be finished. */
+	readonly needsApprovalAgain: boolean;
+}
+
+export interface FirstTimeInvitationReviewOperations {
+	/** Writes nothing. */
+	preview(
+		request: PersonTeamApprovalRequest,
+	): Promise<FirstTimeReviewPreview | FirstTimeTeamRefusal>;
+	/**
+	 * Saves the reviewed approval, or nothing. An error from the write means that its outcome is
+	 * unknown.
+	 */
+	stage(
+		request: FirstTimeReviewRequest,
+	): Promise<(FirstTimeStagedReview & { readonly kind: "staged" }) | FirstTimeTeamRefusal>;
+	/**
+	 * The review of this exact claimant's waiting claim. Null doesn't tell a missing, expired,
+	 * cancelled or concurrently replaced review from another claimant's.
+	 */
+	read(
+		claim: FirstTimeReviewClaimant,
+	): Promise<FirstTimeCurrentReview | FirstTimeStaleReview | null>;
+	/**
+	 * Deletes unstarted reviews whose claim has ended or expired. A review with a selected attempt
+	 * is kept. False when the cleanup didn't run.
+	 */
+	clearDead(): Promise<boolean>;
+}
+
+export interface FirstTimeReviewOptions extends StorageLayoutOptions {
+	/** Only the exact value `true` turns staging on. */
+	readonly enabled?: boolean;
+}
+
+interface Context {
+	readonly backend: Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
+	readonly invitations: PersonInvitationOperations;
+	readonly planner: ReturnType<typeof firstTimeInvitationPlanner>;
+	/** Aborts a batch unless the review table is exactly as shipped. */
+	readonly storageGuard: AuthLinkStatement;
+}
+
+const TABLE = "main.coordinator_invitation_link_reviews";
+
+const refuse = (reason: string): FirstTimeTeamRefusal => ({ kind: "refused", reason });
+
+const storageReady = ({ backend, storageGuard }: Context) => guardsHold(backend, [storageGuard]);
+
+const now = ({ invitations }: Context) => new Date(invitations.storage().clock()).toISOString();
+
+const storedReview = ({ backend }: Context, invitationId: string) =>
+	backend.first<{
+		approvalId: string;
+		attemptId: string | null;
+		identityId: string;
+		digest: string;
+		approvedByDeviceId: string;
+	}>({
+		sql: `SELECT approval_id AS approvalId, attempt_id AS attemptId, identity_id AS identityId,
+		 review_digest AS digest, approved_by_device_id AS approvedByDeviceId
+		 FROM ${TABLE} WHERE invitation_id = ?`,
+		values: [invitationId],
+	});
+
+/** The approving device's key, while its enrollment still has the key that it approved with. */
+const approverRead = (invitationId: string) => ({
+	sql: `SELECT json_object('publicKey', e.public_key) AS row FROM ${TABLE} r
+	 JOIN main.coordinator_person_invitations p ON p.invitation_id = r.invitation_id
+	 JOIN main.enrolled_devices e ON e.group_id = p.group_id
+	  AND e.device_id = r.approved_by_device_id AND e.key_id = r.approved_by_key_id
+	 WHERE r.invitation_id = ? ORDER BY r.invitation_id`,
+	values: [invitationId],
+});
+
+interface Reviewed {
+	readonly identityId: string;
+	readonly digest: string;
+	readonly approvedByDeviceId: string;
+}
+
+/** The fresh plan, while the stored approver still qualifies and it is what that admin reviewed. */
+async function matchingPlan(
+	context: Context,
+	target: Omit<PersonTeamApprovalRequest, "signedBy">,
+	review: Reviewed,
+	approver: { publicKey: string } | undefined,
+) {
+	if (!approver) return null;
+	const signedBy = { deviceId: review.approvedByDeviceId, publicKey: approver.publicKey };
+	const plan = await context.planner.plan({ ...target, signedBy });
+	if (plan.kind === "refused") return null;
+	const same = plan.digest === review.digest && plan.identityId === review.identityId;
+	return same ? plan : null;
+}
+
+async function previewReview(context: Context, request: PersonTeamApprovalRequest) {
+	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
+	const plan = await context.planner.plan(request);
+	if (plan.kind === "refused") return plan;
+	const stored = await storedReview(context, request.invitationId);
+	if (!stored) return { ...plan, replaces: null, needsApprovalAgain: false };
+	if (stored.attemptId) return refuse("review_in_use");
+	const seen = await readSnapshot<{ approver: { publicKey: string }[] }>(context.backend, {
+		approver: approverRead(request.invitationId),
+	});
+	const matching = await matchingPlan(context, request, stored, seen.rows.approver[0]);
+	return { ...plan, replaces: stored.approvalId, needsApprovalAgain: !matching };
+}
+
+/** Only the review that the admin saw may be replaced, and only before an attempt selects it. */
+function replaceable({ invitationId, replaces }: FirstTimeReviewRequest) {
+	if (replaces === null)
+		return snapshotGuard({
+			sql: `NOT EXISTS (SELECT 1 FROM ${TABLE} WHERE invitation_id = ?)`,
+			values: [invitationId],
+		});
+	return snapshotGuard({
+		sql: `EXISTS (SELECT 1 FROM ${TABLE}
+		 WHERE invitation_id = ? AND approval_id = ? AND attempt_id IS NULL)`,
+		values: [invitationId, replaces],
+	});
+}
+
+interface NewReview extends FirstTimeStagedReview {
+	readonly approvedByKeyId: string;
+	readonly claimedAt: string;
+	readonly approvedAt: string;
+}
+
+function reviewStatements({ invitationId, replaces }: FirstTimeReviewRequest, review: NewReview) {
+	return [
+		{
+			sql: `DELETE FROM ${TABLE} WHERE invitation_id = ? AND approval_id IS ?`,
+			values: [invitationId, replaces],
+		},
+		changedRows(replaces === null ? 0 : 1),
+		{
+			sql: `INSERT INTO ${TABLE} (invitation_id, approval_id, identity_id, approved_by_device_id,
+			 approved_by_key_id, review_digest, claimed_at, approved_at, expires_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			values: [
+				invitationId,
+				review.approvalId,
+				review.identityId,
+				review.approvedByDeviceId,
+				review.approvedByKeyId,
+				review.digest,
+				review.claimedAt,
+				review.approvedAt,
+				review.expiresAt,
+			],
+		},
+		changedRows(),
+	];
+}
+
+/** Why a write whose checks failed was refused, judged again from what is stored now. */
+async function lostWrite(context: Context, request: FirstTimeReviewRequest) {
+	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
+	const plan = await context.planner.plan(request);
+	if (plan.kind === "refused") return plan;
+	const stored = await storedReview(context, request.invitationId);
+	if (stored?.attemptId) return refuse("review_in_use");
+	if ((stored?.approvalId ?? null) !== request.replaces) return refuse("review_changed");
+	return refuse("approval_plan_changed");
+}
+
+async function stageReview(
+	context: Context,
+	request: FirstTimeReviewRequest,
+): ReturnType<FirstTimeInvitationReviewOperations["stage"]> {
+	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
+	const plan = await context.planner.plan(request);
+	if (plan.kind === "refused") return plan;
+	// A smaller plan is stale too: the admin approves exactly what completion will write.
+	if (plan.digest !== request.digest) return refuse("approval_plan_changed");
+	// The plan's guards pin this claim and the admin's key, so a change after this read aborts.
+	const evidence = await readPersonApprovalEvidence(context.invitations, request);
+	const approvedByKeyId = await ed25519KeyId(request.signedBy.publicKey);
+	const approvedAt = now(context);
+	if (!evidence || approvedByKeyId === null || evidence.claim.expires_at <= approvedAt)
+		return refuse("claim_not_approvable");
+	const staged = {
+		approvalId: globalThis.crypto.randomUUID(),
+		identityId: plan.identityId,
+		digest: plan.digest,
+		approvedByDeviceId: request.signedBy.deviceId,
+		expiresAt: evidence.claim.expires_at,
+	};
+	const review = { ...staged, approvedByKeyId, approvedAt, claimedAt: evidence.claim.claimed_at };
+	const written = await writeGuarded(
+		context.backend,
+		[context.storageGuard, replaceable(request), ...plan.guards],
+		reviewStatements(request, review),
+	);
+	return written === "committed" ? { kind: "staged", ...staged } : lostWrite(context, request);
+}
+
+interface ReviewRow extends FirstTimeStagedReview {
+	readonly destinationId: string;
+}
+
+/**
+ * The review of this exact claimant's waiting claim, whether or not its approver still qualifies.
+ * A row alone never counts.
+ */
+const REVIEW_SQL = `SELECT json_object('approvalId', r.approval_id, 'identityId', r.identity_id,
+ 'digest', r.review_digest, 'approvedByDeviceId', r.approved_by_device_id,
+ 'expiresAt', r.expires_at, 'destinationId', p.destination_id) AS row
+ FROM ${TABLE} r
+ JOIN main.coordinator_person_invitations p
+  ON p.invitation_id = r.invitation_id AND p.claimed_at = r.claimed_at
+ WHERE r.invitation_id = ? AND p.group_id = ? AND p.destination_kind = 'team'
+  AND p.state = 'claimed' AND p.claim_issuer = ? AND p.claim_subject = ?
+  AND p.claim_device_id = ? AND p.claim_public_key = ?
+  AND r.expires_at <= p.expires_at AND r.expires_at > ?
+ ORDER BY r.invitation_id`;
+
+/** Read at the current time, each time. */
+function claimantReviewRead(
+	context: Context,
+	{ groupId, invitationId, claimant }: FirstTimeReviewClaimant,
+) {
+	const { issuer, subject, deviceId, publicKey } = claimant;
+	const values = [invitationId, groupId, issuer, subject, deviceId, publicKey, now(context)];
+	return { sql: REVIEW_SQL, values };
+}
+
+/** Stale only while that same review still waits for this claimant. */
+async function staleUnlessGone(
+	context: Context,
+	wanted: FirstTimeReviewClaimant,
+	approvalId: string,
+): Promise<FirstTimeStaleReview | null> {
+	const latest = await readSnapshot<{ review: ReviewRow[] }>(context.backend, {
+		review: claimantReviewRead(context, wanted),
+	});
+	return latest.rows.review[0]?.approvalId === approvalId ? { kind: "stale" } : null;
+}
+
+async function readReview(
+	context: Context,
+	wanted: FirstTimeReviewClaimant,
+): ReturnType<FirstTimeInvitationReviewOperations["read"]> {
+	if (!(await storageReady(context))) return null;
+	const { groupId, invitationId, config } = wanted;
+	const seen = await readSnapshot<{ review: ReviewRow[]; approver: { publicKey: string }[] }>(
+		context.backend,
+		{ review: claimantReviewRead(context, wanted), approver: approverRead(invitationId) },
+	);
+	const [row] = seen.rows.review;
+	if (!row) return null;
+	const { destinationId, ...review } = row;
+	const target = { groupId, invitationId, config, destinationKind: "team" as const, destinationId };
+	const plan = await matchingPlan(context, target, review, seen.rows.approver[0]);
+	if (!plan) return staleUnlessGone(context, wanted, review.approvalId);
+	const guards = [context.storageGuard, seen.guards.review, seen.guards.approver, ...plan.guards];
+	// The same rows and the same plan conditions, checked together in one batch.
+	if (!(await guardsHold(context.backend, guards)))
+		return staleUnlessGone(context, wanted, review.approvalId);
+	// The guards hold the times that they were planned at, so the clock is read again.
+	if (review.expiresAt <= now(context)) return null;
+	return { kind: "current", ...review, plan, guards };
+}
+
+/** An ended claim never becomes pending again, so its review can never count. */
+const CLEAR_DEAD_SQL = `DELETE FROM ${TABLE} AS r
+ WHERE r.attempt_id IS NULL AND (r.expires_at <= ? OR NOT EXISTS (
+  SELECT 1 FROM main.coordinator_person_invitations p
+  WHERE p.invitation_id = r.invitation_id AND p.state = 'claimed' AND p.claimed_at = r.claimed_at))`;
+
+async function clearDead(context: Context) {
+	if (!(await storageReady(context)) || !(await context.invitations.storage().ready()))
+		return false;
+	const written = await writeGuarded(
+		context.backend,
+		[context.storageGuard],
+		[{ sql: CLEAR_DEAD_SQL, values: [now(context)] }],
+	);
+	return written === "committed";
+}
+
+const DISABLED: FirstTimeInvitationReviewOperations = {
+	preview: async () => refuse("invitation_review_disabled"),
+	stage: async () => refuse("invitation_review_disabled"),
+	read: async () => null,
+	clearDead: async () => false,
+};
+
+export function firstTimeInvitationReviewOperations(
+	backend: AuthLinkBackend,
+	invitations: PersonInvitationOperations,
+	options: FirstTimeReviewOptions = {},
+): FirstTimeInvitationReviewOperations {
+	if (options.enabled !== true) return DISABLED;
+	const present =
+		options.checkTemp === true
+			? SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL
+			: INVITATION_LINK_REVIEW_PRESENT_SQL;
+	const context = {
+		backend: { ...backend, readBatch: requireReadBatch(backend).readBatch },
+		invitations,
+		planner: firstTimeInvitationPlanner(backend, invitations, options),
+		storageGuard: snapshotGuard({
+			sql: `(SELECT present FROM (${present})) IS 1`,
+			values: [],
+		}),
+	};
+	return {
+		preview: (request) => previewReview(context, request),
+		stage: (request) => stageReview(context, request),
+		read: (claim) => readReview(context, claim),
+		clearDead: () => clearDead(context),
+	};
+}

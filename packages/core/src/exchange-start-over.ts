@@ -132,11 +132,21 @@ export function startSpaceOver(
 		.immediate();
 }
 
+/** The mark sealed again, and the page that was asked for under it. The reader saves both. */
+export interface RenewedPage {
+	mark?: string;
+	page?: string;
+}
+
 export type SnapshotAnswer =
 	| Exclude<PositionAnswer, { answer: "good" }>
 	/** The content of the Space waits. The reader keeps its page and asks again. */
-	| { answer: "wait" }
-	| { answer: "snapshot_page"; items: SyncMemorySnapshotItem[]; next: string | null };
+	| ({ answer: "wait" } & RenewedPage)
+	| ({
+			answer: "snapshot_page";
+			items: SyncMemorySnapshotItem[];
+			next: string | null;
+	  } & RenewedPage);
 
 /** What today's snapshot would give the peer, one page at a time. */
 export function nextSnapshotPage(
@@ -152,8 +162,13 @@ export function nextSnapshotPage(
 	if (opened === "foreign") return { answer: "bad_position" };
 	if (opened === "lost") return { answer: "start_over", reason: "restored" };
 	const { cursor } = opened;
+	// From here on, every token goes under the mark as this device would seal it now.
+	const current = checked.fresh ?? mark;
+	const under = (place: string) =>
+		sealSnapshotCursor(db, binding, { mark: current, others, cursor: place });
+	const renewed: RenewedPage = checked.fresh ? { mark: current, page: under(cursor) } : {};
 	// An empty page would tell the reader that it has everything.
-	if (isSnapshotWithheld(db, scopeId, reader.deviceId)) return { answer: "wait" };
+	if (isSnapshotWithheld(db, scopeId, reader.deviceId)) return { answer: "wait", ...renewed };
 	const boundary = getSyncResetState(db, scopeId);
 	const passed = new Set<string>();
 	try {
@@ -182,12 +197,11 @@ export function nextSnapshotPage(
 		return {
 			answer: "snapshot_page",
 			items: replyStatementsThatFit(items, CHANNEL_MAX_ENTRY_BYTES),
-			next: nextPageToken
-				? sealSnapshotCursor(db, binding, { mark, others, cursor: nextPageToken })
-				: null,
+			next: nextPageToken ? under(nextPageToken) : null,
+			...renewed,
 		};
 	} catch (error) {
-		if (error instanceof TransferPausedError) return { answer: "wait" };
+		if (error instanceof TransferPausedError) return { answer: "wait", ...renewed };
 		throw error;
 	}
 }

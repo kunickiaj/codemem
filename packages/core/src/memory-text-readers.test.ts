@@ -108,6 +108,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/memory-duplicate-copies.ts",
 		"core/src/project-change-unavailable.ts",
 		"core/src/project.ts",
+		"core/src/unapplied-outcome.ts",
 		"viewer-server/src/routes/diagnostics.ts",
 	],
 	"records which memories were used": [

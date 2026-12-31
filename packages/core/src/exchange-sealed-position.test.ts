@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spaceStream } from "./exchange-positions.js";
 import {
 	acceptsOlderPosition,
@@ -186,4 +186,106 @@ it("accepts a position of an earlier release only while exactly its entry is in 
 		`UPDATE replication_ops SET created_at = '${at(1)}', op_id = 'op-1' WHERE op_id = 'op-4'`,
 	);
 	expect(accepts(place(1))).toBe(false);
+});
+
+describe("the row number beside a long ID", () => {
+	const longId = (name: string) => `op-${name}-${"x".repeat(5000)}`;
+	const longPlace = (name: string) => `${at(6)}|${longId(name)}`;
+	const names = ["a", "b", "c"];
+	const rowOf = (name: string) =>
+		db.prepare("SELECT rowid FROM replication_ops WHERE op_id = ?").pluck().get(longId(name));
+	// VACUUM may renumber rows. Setting the number does what it could do.
+	const renumber = (name: string, row: number | bigint) =>
+		db.prepare("UPDATE replication_ops SET rowid = ? WHERE op_id = ?").run(row, longId(name));
+	const sealLong = (name: string) =>
+		sealPosition(db, BINDING, { place: longPlace(name), filterHash: FILTER });
+	const good = (name: string) => ({ answer: "good", place: longPlace(name) });
+
+	beforeEach(() => {
+		const write = db.prepare(`INSERT INTO replication_ops (op_id, entity_type, entity_id, op_type,
+			clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (?, 'memory_item', 'key', 'upsert', 1, ?, 'device-writer', 'device-writer', ?, ?)`);
+		for (const name of names) write.run(longId(name), at(6), at(6), SPACE);
+		write.run(longId("elsewhere"), at(6), at(6), "space-b");
+	});
+
+	/** The answer, and how often the check had to look through the entries of a time. */
+	function checked(sealed: string) {
+		const prepare = vi.spyOn(db, "prepare");
+		const answer = check(sealed);
+		const scans = prepare.mock.calls.filter(
+			([sql]) => sql.startsWith("SELECT op_id FROM replication_ops") && !sql.includes("rowid"),
+		).length;
+		prepare.mockRestore();
+		return { answer, scans };
+	}
+
+	it("reads only the row with that number", () => {
+		for (const name of names)
+			expect(checked(sealLong(name))).toEqual({ answer: good(name), scans: 0 });
+	});
+
+	it("looks through the entries once after the numbers changed, and gives the new one", () => {
+		const sealed = sealLong("c");
+		renumber("c", 1000);
+
+		const first = check(sealed);
+		expect(first).toEqual({ ...good("c"), fresh: expect.any(String) });
+		const fresh = first.answer === "good" ? (first.fresh ?? "") : "";
+		expect(fresh.length).toBe(sealed.length);
+		expect(checked(fresh)).toEqual({ answer: good("c"), scans: 0 });
+	});
+
+	it("never takes another entry that got the number", () => {
+		const sealed = sealLong("b");
+		const number = rowOf("b") as number;
+		const found = { ...good("b"), fresh: expect.any(String) };
+		for (const other of ["a", "elsewhere"]) {
+			renumber("b", 1000);
+			renumber(other, number);
+			expect(check(sealed)).toEqual(found);
+			renumber(other, 2000 + other.length);
+		}
+
+		db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(longId("b"));
+		renumber("a", number);
+		expect(check(sealed)).toEqual(startOver("restored"));
+	});
+
+	// The same bytes as a position sealed before the number was added: zeros behind the place.
+	it("looks once for a position that holds no number", () => {
+		const remove = db.prepare("DELETE FROM replication_ops WHERE op_id = ?");
+		remove.run(longId("c"));
+		const sealed = sealLong("c");
+		db.prepare(`INSERT INTO replication_ops (op_id, entity_type, entity_id, op_type, clock_rev,
+			clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (?, 'memory_item', 'key', 'upsert', 1, ?, 'device-writer', 'device-writer', ?, ?)`).run(
+			longId("c"),
+			at(6),
+			at(6),
+			SPACE,
+		);
+
+		const first = checked(sealed);
+		expect(first).toEqual({ answer: { ...good("c"), fresh: expect.any(String) }, scans: 1 });
+		const fresh = first.answer.answer === "good" ? first.answer.fresh : "";
+		expect(checked(fresh)).toEqual({ answer: good("c"), scans: 0 });
+	});
+
+	it("starts over for a pruned entry after at most one look", () => {
+		const sealed = sealLong("b");
+		db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(longId("b"));
+		setSyncResetState(db, { retained_floor_cursor: `${at(6)}|op` }, SPACE);
+		expect(checked(sealed)).toEqual({ answer: startOver("pruned"), scans: 1 });
+		setSyncResetState(db, { retained_floor_cursor: `${at(9)}|op` }, SPACE);
+		expect(checked(sealed)).toEqual({ answer: startOver("pruned"), scans: 0 });
+	});
+
+	it("holds the largest number a row can have", () => {
+		const short = seal(2);
+		renumber("a", 9_223_372_036_854_775_807n);
+		const sealed = sealLong("a");
+		expect(sealed.length).toBe(short.length);
+		expect(checked(sealed)).toEqual({ answer: good("a"), scans: 0 });
+	});
 });

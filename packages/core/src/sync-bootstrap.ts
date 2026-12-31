@@ -32,16 +32,12 @@ import {
 	type LegacySourceReceiptPair,
 	requireLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
-import { keyReceivedMemory } from "./maintenance/dedup-keys.js";
+import { keepImportMarker } from "./local-origin-claim.js";
 import { authorDecisions } from "./memory-author-check.js";
 import type { AuthorDecision, AuthorEvidence } from "./memory-author-decision.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
-import {
-	copyRemovedHere,
-	endCopyRemovedHere,
-	recordForeignCopyChange,
-} from "./memory-copy-provenance.js";
+import { recordForeignCopyChange } from "./memory-copy-provenance.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import {
 	allAreCreator,
@@ -77,6 +73,13 @@ import {
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
+import {
+	deletionFields,
+	indexReceivedCopy,
+	newCopyColumns,
+	updatedCopyColumns,
+	updateOfCopy,
+} from "./received-copy.js";
 import { recordReceivedEvidence } from "./received-memory-evidence.js";
 import { decideReceive } from "./receiving-decision.js";
 import { type RefusalReason, recordRefusedChanges } from "./refused-memory-text.js";
@@ -112,12 +115,16 @@ import {
 	isNewerClock,
 	keepWriterStatement,
 	type LegacySourceInboundWindow,
+	type MemoryPayload,
+	parseMemoryPayload,
 	privatePayloadOutsidePersonalScope,
+	releaseCollidingDedupKey,
 	repeatsHeldMemory,
 	requireLegacyReceiptScopeAuthorization,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 	setSyncResetState,
+	takeActivityLeftByAuthor,
 } from "./sync-replication.js";
 import { isTransferPausedReply } from "./sync-scope-protocol.js";
 import {
@@ -234,6 +241,8 @@ function snapshotRefusal(
 
 interface ExistingSnapshotRow {
 	id: number;
+	active: number | null;
+	deleted_at: string | null;
 	rev: number | null;
 	updated_at: string;
 	metadata_json: string | null;
@@ -704,27 +713,27 @@ function shouldReplaceExistingSnapshotRows(
 }
 
 interface SnapshotInsertResult {
-	applied: boolean;
 	embeddable: boolean;
-	memoryId?: number;
+	memoryId: number;
 	/** The person IDs that the item names. */
-	named?: Parameters<typeof recordSentPerson>[2];
+	named: Parameters<typeof recordSentPerson>[2];
 	deletion?: Omit<Parameters<typeof retainSnapshotMoveDelete>[1], "peer">;
 }
 
-function snapshotRevisionFields(
-	item: SyncMemorySnapshotItem,
-	payload: Record<string, unknown>,
-	isDeleted: boolean,
-) {
-	return {
-		active: isDeleted ? 0 : 1,
-		created_at: typeof payload.created_at === "string" ? payload.created_at : item.clock_updated_at,
-		updated_at: item.clock_updated_at,
-		deleted_at: isDeleted ? item.clock_updated_at : null,
-		rev: item.clock_rev,
-	};
+/** What the item sends, without secrets. */
+function sentPayload({ scanner }: SnapshotTarget, item: SyncMemorySnapshotItem) {
+	return redactMemoryFields(parseSnapshotPayload(item) ?? {}, scanner).target;
 }
+
+/** The fields as a change with the same payload has them. */
+function asChangePayload(sent: Record<string, unknown>): MemoryPayload {
+	const parsed = parseMemoryPayload({ op_id: "snapshot", payload_json: toJson(sent) }, []);
+	if (!parsed) throw new Error("snapshot_item_invalid");
+	return parsed;
+}
+
+const newProjectSession = (d: ReturnType<typeof drizzle>, project: string | null | undefined) =>
+	ensureSessionForBootstrap(d, new Date().toISOString(), project?.trim() || null);
 
 function insertSnapshotItem(
 	target: SnapshotTarget,
@@ -732,63 +741,37 @@ function insertSnapshotItem(
 	bootstrapScopeId: string | null,
 	evidence: AuthorEvidence | undefined,
 ): SnapshotInsertResult {
-	const payload = parseSnapshotPayload(item);
-	if (!payload) return { applied: false, embeddable: false };
-	const { db, d, scanner } = target;
-	redactMemoryFields(payload, scanner);
-	const scopeId = snapshotPayloadScopeId(payload, bootstrapScopeId);
-	const project =
-		typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
-
+	const sent = sentPayload(target, item);
+	const { db, d } = target;
+	const scopeId = snapshotPayloadScopeId(sent, bootstrapScopeId);
 	const isDeleted = item.op_type === "delete";
-	const { metadata, deletion, named } = acceptedSnapshotEvidence(db, item, scopeId, payload);
+	const { metadata, deletion, named } = acceptedSnapshotEvidence(db, item, scopeId, sent);
+	const payload = asChangePayload(isDeleted ? deletionFields(sent) : sent);
 
 	const { lastInsertRowid } = d
 		.insert(schema.memoryItems)
 		.values({
-			session_id: ensureSessionForBootstrap(d, new Date().toISOString(), project),
-			kind: typeof payload.kind === "string" ? payload.kind : "discovery",
-			title: typeof payload.title === "string" ? payload.title : "",
-			subtitle: typeof payload.subtitle === "string" ? payload.subtitle : null,
-			body_text: typeof payload.body_text === "string" ? payload.body_text : "",
-			confidence: typeof payload.confidence === "number" ? payload.confidence : 0.5,
-			tags_text: typeof payload.tags_text === "string" ? payload.tags_text : "",
-			...snapshotRevisionFields(item, payload, isDeleted),
-			import_key: item.entity_id,
-			actor_id: typeof payload.actor_id === "string" ? payload.actor_id : null,
-			actor_display_name:
-				typeof payload.actor_display_name === "string" ? payload.actor_display_name : null,
-			visibility: typeof payload.visibility === "string" ? payload.visibility : "shared",
-			workspace_id:
-				typeof payload.workspace_id === "string" ? payload.workspace_id : "shared:default",
-			workspace_kind:
-				typeof payload.workspace_kind === "string" ? payload.workspace_kind : "shared",
-			origin_device_id:
-				typeof payload.origin_device_id === "string"
-					? payload.origin_device_id
-					: item.clock_device_id,
-			origin_source: typeof payload.origin_source === "string" ? payload.origin_source : null,
-			trust_state: typeof payload.trust_state === "string" ? payload.trust_state : "trusted",
-			narrative: typeof payload.narrative === "string" ? payload.narrative : null,
-			facts: Array.isArray(payload.facts) ? JSON.stringify(payload.facts) : null,
-			concepts: Array.isArray(payload.concepts) ? JSON.stringify(payload.concepts) : null,
-			files_read: Array.isArray(payload.files_read) ? JSON.stringify(payload.files_read) : null,
-			files_modified: Array.isArray(payload.files_modified)
-				? JSON.stringify(payload.files_modified)
-				: null,
-			user_prompt_id: typeof payload.user_prompt_id === "number" ? payload.user_prompt_id : null,
-			prompt_number: typeof payload.prompt_number === "number" ? payload.prompt_number : null,
-			scope_id: scopeId,
-			// Persist the originating project name from the snapshot so the
-			// Projects read model can surface this memory under its real
-			// project identity on this receiver.
-			project,
+			session_id: newProjectSession(d, payload.project),
+			...newCopyColumns(
+				{
+					...payload,
+					visibility: payload.visibility ?? "shared",
+					workspace_id: payload.workspace_id ?? "shared:default",
+					workspace_kind: payload.workspace_kind ?? "shared",
+					origin_device_id: payload.origin_device_id ?? item.clock_device_id,
+					trust_state: payload.trust_state ?? "trusted",
+				},
+				item,
+				{ active: isDeleted ? 0 : 1, deletedAt: isDeleted ? item.clock_updated_at : null, scopeId },
+			),
 			...storedAuthor(db, item, evidence, metadata),
 		})
 		.run();
 
-	const embeddable = !isDeleted && isEmbeddableSnapshotPayload(payload);
-	return { applied: true, embeddable, memoryId: Number(lastInsertRowid), deletion, named };
+	const memoryId = Number(lastInsertRowid);
+	indexReceivedCopy(db, memoryId, payload);
+	const embeddable = !isDeleted && isEmbeddableSnapshotPayload(sent);
+	return { embeddable, memoryId, deletion, named: { ...named, actorId: payload.actor_id } };
 }
 
 interface SnapshotTarget {
@@ -819,6 +802,8 @@ interface SnapshotTarget {
 	refused: Set<SyncMemorySnapshotItem>;
 	/** Copies that a merge marked deleted where they are, with the time each now has. */
 	deactivated: Array<{ id: number; updatedAt: string }>;
+	/** Copies that a merge updated where they are. */
+	updated: number[];
 }
 
 function snapshotTarget(
@@ -850,6 +835,7 @@ function snapshotTarget(
 		placements: new Map(),
 		refused: new Set(),
 		deactivated: [],
+		updated: [],
 	};
 }
 
@@ -1207,7 +1193,8 @@ interface CheckedSnapshotItems {
 /**
  * The memories to leave out. A snapshot that replaces the stored copies can't tell two items of one
  * memory apart either. A merge puts items in one at a time, so there the later one takes over from
- * the one before it, as long as only one copy is stored.
+ * the one before it, as long as only one copy is stored. The author's own deletion removes every
+ * copy, so it doesn't matter which one keeps the placement.
  */
 function keysWithUnclearPlacement(
 	target: SnapshotTarget,
@@ -1217,11 +1204,28 @@ function keysWithUnclearPlacement(
 	const repeatedItems = replaces ? repeatedKeys(items) : new Set<string>();
 	const unclear = items.filter((item) => {
 		const stored = target.placements.get(item.entity_id);
-		if ((stored?.copies ?? 0) < 2 && !repeatedItems.has(item.entity_id)) return false;
+		const repeated = repeatedItems.has(item.entity_id);
+		if ((stored?.copies ?? 0) < 2 && !repeated) return false;
+		if (!repeated && deletesEveryCopy(target, item)) return false;
 		if (stored?.placementId) return true;
 		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
 	});
 	return new Set(unclear.map(({ entity_id }) => entity_id));
+}
+
+/**
+ * Whether the item is a deletion that the memory's author wrote and sent, newer than every copy in
+ * the Space. A device leaves out of its snapshots a memory that it stores twice in the Space, so
+ * the author has no other copy there.
+ */
+function deletesEveryCopy(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	const { db, d, scopeId, peerDeviceId } = target;
+	if (item.op_type !== "delete" || !scopeId) return false;
+	if (!allAreCreator(db, item.entity_id, [peerDeviceId, item.clock_device_id])) return false;
+	const payload = parseSnapshotPayload(item) ?? {};
+	if (snapshotDeletionEvidence(db, item, scopeId, payload).kind !== "deleted") return false;
+	const inSpace = eq(schema.memoryItems.scope_id, scopeId);
+	return shouldReplaceExistingSnapshotRows(copiesInSyncScope(d, item.entity_id, inSpace), item);
 }
 
 /** The memories that a snapshot names more than once. */
@@ -1242,10 +1246,11 @@ function settleSnapshotPlacement(
 	const replaced = placements.get(item.entity_id);
 	const named = itemPlacementId(item);
 	if (!replaced && !named) return;
+	const updated = replaced?.memoryId === memoryId;
 	const removed = replaced && storedPlacementId(db, replaced.memoryId) === null;
-	const inherited = removed ? replaced.placementId : null;
+	const inherited = updated || removed ? replaced.placementId : null;
 	const placementId = isCreatorsVersion(target, item) ? named : inherited;
-	if (placementId) storePlacementId(db, memoryId, placementId);
+	if (placementId || updated) storePlacementId(db, memoryId, placementId);
 	// A merge can replace this row in turn with a later item.
 	placements.set(item.entity_id, { copies: 1, memoryId, placementId });
 }
@@ -1307,6 +1312,8 @@ function applyLegacySnapshotItem(
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
 	target.result.deleted += deleteReplacedRows(target.db, deletions);
+	// A deletion is stored as an empty deleted row, also when the Space holds only a private copy that
+	// stays. Without the row, an older text in a later snapshot would be added to the Space again.
 	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
 }
 
@@ -1323,6 +1330,33 @@ function withReplacedOrigin(
 	};
 }
 
+/** What a written copy records about where it came from. */
+function settleSnapshotCopy(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	written: {
+		memoryId: number;
+		scopeId: string | null;
+		named: SnapshotInsertResult["named"];
+		coversCopy: boolean;
+	},
+): void {
+	const { db, peerDeviceId } = target;
+	const { memoryId, scopeId, named, coversCopy } = written;
+	const evidence = target.vouched.get(item);
+	if (evidence) recordSentPerson(db, memoryId, named);
+	// A placement is a stay in the snapshot's Space, and a boundary move can file the row in another.
+	if (scopeId === target.scopeId) settleSnapshotPlacement(target, item, memoryId);
+	recordForeignMemoryRevision(db, item.entity_id, "bootstrap");
+	target.result.applied++;
+	recordSnapshotReceipt(db, peerDeviceId, item, target.scopeId);
+	endAddedEntry(target, item, scopeId);
+	// Last, because a later write to the copy ends the evidence.
+	const deletion = item.op_type !== "upsert";
+	if (evidence) recordReceivedEvidence(db, memoryId, evidence, { coversCopy, deletion });
+	if (!deletion) keepWriterStatement(db, memoryId, item, { senderDeviceId: peerDeviceId, scopeId });
+}
+
 /** Inserts one item and records its receipt. Returns 1 when the new row can be embedded. */
 function addSnapshotItem(
 	target: SnapshotTarget,
@@ -1337,10 +1371,6 @@ function addSnapshotItem(
 		scopeId,
 		evidence,
 	);
-	if (!inserted.applied) return 0;
-	if (inserted.memoryId) keyReceivedMemory(target.db, inserted.memoryId);
-	if (evidence && inserted.memoryId && inserted.named)
-		recordSentPerson(target.db, inserted.memoryId, inserted.named);
 	if (scopeId && inserted.deletion) {
 		const origin = replacedOriginDeviceId
 			? parseSnapshotPayload(item)?.origin_device_id
@@ -1351,23 +1381,7 @@ function addSnapshotItem(
 			peer: target.peerDeviceId,
 		});
 	}
-	// A placement is a stay in the snapshot's Space, and a boundary move can file the row in another.
-	if (inserted.memoryId && scopeId === target.scopeId)
-		settleSnapshotPlacement(target, item, inserted.memoryId);
-	recordForeignMemoryRevision(target.db, item.entity_id, "bootstrap");
-	target.result.applied++;
-	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
-	endAddedEntry(target, item, scopeId);
-	// Last, because a later write to the copy ends the evidence.
-	if (evidence && inserted.memoryId)
-		recordReceivedEvidence(target.db, inserted.memoryId, evidence, {
-			deletion: item.op_type !== "upsert",
-		});
-	if (item.op_type === "upsert" && inserted.memoryId)
-		keepWriterStatement(target.db, inserted.memoryId, item, {
-			senderDeviceId: target.peerDeviceId,
-			scopeId,
-		});
+	settleSnapshotCopy(target, item, { ...inserted, scopeId, coversCopy: true });
 	return inserted.embeddable ? 1 : 0;
 }
 
@@ -1416,6 +1430,11 @@ function mergeOrdinarySnapshotItem(
 		noteUnappliedSnapshotItem(target.db, snapshotSource(target), item, "without_text");
 		return 0;
 	}
+	const updates = item.op_type === "upsert" && !moves && only && others.length === 0;
+	if (updates && !deletedBeforeSnapshotItem(target.db, item, target.scopeId)) {
+		requireSnapshotCopyWrites(target, [only.id]);
+		return updateSnapshotCopy(target, item, only);
+	}
 	const ids = stored.map((row) => row.id);
 	return applyLegacySnapshotItem(target, item, stored.length > 0, ids);
 }
@@ -1437,19 +1456,20 @@ function deletesCopyInPlace(target: SnapshotTarget, item: SyncMemorySnapshotItem
 function deactivateSnapshotCopy(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
-	{ id, metadata_json }: ExistingSnapshotRow,
+	copy: ExistingSnapshotRow,
 ): void {
 	const { db, d, scopeId, peerDeviceId } = target;
+	const { id, metadata_json } = copy;
 	requireSnapshotCopyWrites(target, [id]);
 	// From here on the other device's deletion is why the copy is inactive.
-	if (copyRemovedHere(db, id)) endCopyRemovedHere(db, id);
+	const { deleted_at } = takeActivityLeftByAuthor(db, copy);
 	const accepted = acceptedSnapshotEvidence(db, item, scopeId, parseSnapshotPayload(item) ?? {});
 	const metadata = { ...fromJson(metadata_json), clock_device_id: item.clock_device_id };
 	if (accepted.deletion) markProjectMoveDeletion(metadata, accepted.deletion.clock);
 	d.update(schema.memoryItems)
 		.set({
 			active: 0,
-			deleted_at: item.clock_updated_at,
+			deleted_at: deleted_at ?? item.clock_updated_at,
 			rev: item.clock_rev,
 			updated_at: item.clock_updated_at,
 			metadata_json: toJson(metadata),
@@ -1467,13 +1487,77 @@ function deactivateSnapshotCopy(
 	recordSnapshotReceipt(db, peerDeviceId, item, scopeId);
 }
 
-/** Has the vectors of copies deleted in place removed, and a missing op of theirs prepared. */
-function followUpDeactivatedCopies({ db, deactivated }: SnapshotTarget): void {
-	if (deactivated.length === 0) return;
-	const deleteMemoryIds = deactivated.map(({ id }) => id);
-	queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: [], deleteMemoryIds });
-	const [earliest = ""] = deactivated.map(({ updatedAt }) => updatedAt).sort();
-	requestReplicationBackfillFrom(db, earliest);
+/**
+ * The session a stored copy goes to when a version names another Project than its session. Sync sends
+ * a copy on under its session's Project, and to nobody when the two names differ (docs/adr/0011).
+ */
+function sessionOfNewProject({ db, d }: SnapshotTarget, id: number, project: string | undefined) {
+	const current = db
+		.prepare(`SELECT NULLIF(TRIM(s.project), '') FROM memory_items m
+			JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`)
+		.pluck()
+		.get(id);
+	if (!project || project === current) return {};
+	// An export names a session by its first memory, which can be this one.
+	snapshotSessionExportKeysForMemoryIds(db, [id]);
+	// The key is unique in a session, and is set again once the copy is written.
+	return { session_id: newProjectSession(d, project), dedup_key: null };
+}
+
+/** Writes a newer text to the stored copy, as a change does. */
+function updateSnapshotCopy(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	copy: ExistingSnapshotRow,
+	scopeId = target.scopeId,
+): number {
+	const { db, d } = target;
+	const { id, metadata_json } = copy;
+	takeActivityLeftByAuthor(db, copy);
+	const sent = sentPayload(target, item);
+	const payload = asChangePayload(sent);
+	const { metadata, named } = acceptedSnapshotEvidence(db, item, scopeId, sent);
+	const evidence = target.vouched.get(item);
+	const update = updateOfCopy(db, id, payload, evidence);
+	releaseCollidingDedupKey(db, id, payload, 1);
+	d.update(schema.memoryItems)
+		.set({
+			...sessionOfNewProject(target, id, payload.project?.trim()),
+			rev: item.clock_rev,
+			...updatedCopyColumns(payload, item.clock_updated_at, {
+				active: 1,
+				deletedAt: null,
+				scopeId,
+			}),
+			...storedAuthor(db, item, evidence, keepImportMarker(metadata, metadata_json)),
+		})
+		.where(eq(schema.memoryItems.id, id))
+		.run();
+	indexReceivedCopy(db, id, payload);
+	recordForeignCopyChange(db, id);
+	settleSnapshotCopy(target, item, {
+		memoryId: id,
+		scopeId,
+		named: { ...named, actorId: update.sentActorId },
+		coversCopy: update.coversCopy,
+	});
+	target.updated.push(id);
+	return 0;
+}
+
+/** Has the vectors of changed copies updated, and their missing ops prepared. */
+function followUpChangedCopies({ db, deactivated, updated }: SnapshotTarget): void {
+	// A later item of the same snapshot can delete a copy that an earlier one updated.
+	const live = db
+		.prepare<[string], { id: number; updatedAt: string }>(`SELECT id, updated_at AS updatedAt
+			FROM memory_items WHERE id IN (SELECT value FROM json_each(?)) AND active = 1`)
+		.all(JSON.stringify(updated));
+	queueVectorBackfillForIncrementalSync(db, {
+		upsertMemoryIds: live.map(({ id }) => id),
+		deleteMemoryIds: deactivated.map(({ id }) => id),
+	});
+	const [earliest] = [...live, ...deactivated].map(({ updatedAt }) => updatedAt).sort();
+	if (earliest !== undefined) requestReplicationBackfillFrom(db, earliest);
 }
 
 function snapshotDeletionEvidence(
@@ -1499,12 +1583,16 @@ function acceptedSnapshotEvidence(
 	scopeId: string | null,
 	payload: Record<string, unknown>,
 ) {
-	const metadata = snapshotMoveMetadata(payload.metadata_json);
+	const sent = snapshotMoveMetadata(payload.metadata_json);
+	const metadata =
+		item.op_type === "delete"
+			? snapshotMoveMetadata(deletionFields(payload).metadata_json)
+			: { ...sent };
 	// Keep the classification from this item, never the peer's copy of a stored clock.
 	delete metadata.project_move_delete_clock;
 	delete metadata.project_move_retraction_clock;
 	metadata.clock_device_id = item.clock_device_id;
-	const named = { actorId: payload.actor_id, metadata };
+	const named = { actorId: payload.actor_id, metadata: sent };
 	if (item.op_type !== "delete") return { metadata, named };
 	const evidence = snapshotDeletionEvidence(db, item, scopeId, payload);
 	if (evidence.kind === "retracted")
@@ -1582,12 +1670,22 @@ function movePlanRefused(
 
 /** The reason to list for an item whose stored copy is unclear, or undefined when it isn't. */
 function unclearReason(
-	{ db, peerDeviceId }: SnapshotTarget,
+	{ db, peerDeviceId, scopeId }: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	{ unclear }: MoveArrivalPlan,
 ) {
 	if (!unclear) return undefined;
-	return reasonForUnclearCopy(db, unclear, item, [peerDeviceId, item.clock_device_id]);
+	const devices = [peerDeviceId, item.clock_device_id];
+	return reasonForUnclearCopy(db, unclear, { ...item, scope_id: scopeId }, devices);
+}
+
+function snapshotCopy({ d }: SnapshotTarget, id: number): ExistingSnapshotRow | undefined {
+	const { active, deleted_at, rev, updated_at, metadata_json } = schema.memoryItems;
+	return d
+		.select({ id: schema.memoryItems.id, active, deleted_at, rev, updated_at, metadata_json })
+		.from(schema.memoryItems)
+		.where(eq(schema.memoryItems.id, id))
+		.get();
 }
 
 function applyPlannedSnapshotMove(
@@ -1611,10 +1709,6 @@ function applyPlannedSnapshotMove(
 		keepMoveCopy(target.db, plan);
 		return 0;
 	}
-	if (plan.copyId !== null) {
-		deleteMoveCopy(target.db, plan.copyId);
-		target.result.deleted++;
-	}
 	const metadata = snapshotMoveMetadata(payload.metadata_json);
 	stampMoveMetadata(metadata, target.scopeId, plan.scopeId);
 	payload.metadata_json = metadata;
@@ -1623,6 +1717,13 @@ function applyPlannedSnapshotMove(
 	const moved = { ...item, payload_json: toJson(payload) };
 	const evidence = target.vouched.get(item);
 	if (evidence) target.vouched.set(moved, evidence);
+	const copy = plan.copyId !== null ? snapshotCopy(target, plan.copyId) : undefined;
+	if (copy && item.op_type === "upsert")
+		return updateSnapshotCopy(target, moved, copy, plan.scopeId);
+	if (copy) {
+		deleteMoveCopy(target.db, copy.id);
+		target.result.deleted++;
+	}
 	return addSnapshotItem(target, moved, null, plan.scopeId);
 }
 
@@ -1890,9 +1991,7 @@ export function applyBootstrapSnapshot(
 			resetInfo.scope_id,
 		);
 
-		queueVectorBackfillForSyncBootstrap(db, { embeddableTotal: embeddableApplied });
-
-		finishSnapshotActivity(db, peerDeviceId, result, options);
+		finishSnapshot(target, embeddableApplied, options);
 	});
 	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
 	return runReplacement(db, () => recorded.immediate(), result);
@@ -2040,9 +2139,7 @@ export function mergeBootstrapSnapshot(
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);
 
-		followUpDeactivatedCopies(target);
-		queueMergedSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
-		finishSnapshotActivity(db, peerDeviceId, result, options);
+		finishSnapshot(target, embeddableApplied, options);
 	});
 	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
 	recordingUnapplied(db, () => recorded.immediate());
@@ -2051,7 +2148,7 @@ export function mergeBootstrapSnapshot(
 }
 
 /** Queuing restarts the vector scan, so a page-by-page merge does it only once. */
-function queueMergedSnapshotVectors(
+function queueSnapshotVectors(
 	db: Database,
 	embeddableApplied: number,
 	mode: BootstrapApplicationOptions["vectorCatchUp"],
@@ -2079,12 +2176,18 @@ function recordSnapshotReceipt(
 	recordSyncTransferReceipts(db, peerDeviceId, "receive", [id], { kind: "snapshot" });
 }
 
-function finishSnapshotActivity(
-	db: Database,
-	peerDeviceId: string,
-	result: BootstrapResult,
+/**
+ * Ends a snapshot, in the transaction that applied it. Only this sets `ok`, so no kind of snapshot
+ * can skip the follow-up of the copies that it changed where they are.
+ */
+function finishSnapshot(
+	target: SnapshotTarget,
+	embeddableApplied: number,
 	options?: BootstrapApplicationOptions,
 ): void {
+	const { db, peerDeviceId, result } = target;
+	followUpChangedCopies(target);
+	queueSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
 	recordSyncTransferObservation(db, peerDeviceId, "receive", options?.activityOptions);
 	options?.onApplied?.();
 	result.ok = true;

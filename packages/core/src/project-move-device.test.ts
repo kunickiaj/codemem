@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
+import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { verifyAuthenticatedMemorySource } from "./memory-source-identity.js";
 import { ensureMemoryTombstoneSchema } from "./memory-tombstones.js";
@@ -21,6 +22,8 @@ import {
 } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { runReplicationBackfillSlice } from "./replication-backfill.js";
+import { readBackfillState } from "./replication-backfill-state.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -38,11 +41,13 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
 	getSyncResetState,
+	hasUnsyncedSharedMemoryChanges,
 	loadMemorySnapshotPageForPeer,
 	recordScopeReassignment,
 } from "./sync-replication.js";
 import { failUnappliedRecording, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 import { compareVersions } from "./version-clock.js";
 
 // These tests share through a coordinator and set up only what they check of it.
@@ -286,6 +291,47 @@ it.each(["merge", "replace"] as const)(
 		expect(store.get(id)).toMatchObject({ scope_id: boundary, active: 1, body_text: "Test body" });
 	},
 );
+
+describe.each([
+	["a merged snapshot", mergeBootstrapSnapshot],
+	["a replacing snapshot", applyBootstrapSnapshot],
+])("a moved copy that %s changes with a version older than the last check", (_, apply) => {
+	const catchUp = () => runReplicationBackfillSlice(db(), { maxRuntimeMs: 60_000 });
+
+	it.each([
+		["upsert", 1],
+		["delete", 0],
+	] as const)("gets its %s logged in the new Space", async (op_type, active) => {
+		await announce();
+		const id = memory({ id: "received-copy", origin: peer });
+		const items = active
+			? [arrivingItem("received-copy", boundary, 4, now)]
+			: producerInactiveCopy("deleted");
+		expect(catchUp().complete).toBe(true);
+		expect(readBackfillState(db())?.updatedAt > now).toBe(true);
+
+		const reset = { ...matrixReset(boundary), generation: 7, snapshot_id: "theirs" };
+		expect(apply(db(), peer, items, reset).ok).toBe(true);
+
+		const vectors = getMaintenanceJob(db(), VECTOR_MODEL_MIGRATION_JOB)?.metadata;
+		expect(vectors).toMatchObject({ trigger: "sync_bootstrap", last_cursor_id: 0 });
+		expect(vectors?.pending_upsert_memory_ids ?? []).toEqual(active ? [id] : []);
+		if (apply === applyBootstrapSnapshot)
+			expect(getSyncResetState(db(), boundary)).toMatchObject({
+				generation: 7,
+				snapshot_id: "theirs",
+			});
+		catchUp();
+		const copy = db().prepare(
+			"SELECT scope_id, rev, active FROM memory_items WHERE import_key = ?",
+		);
+		expect(copy.all("received-copy")).toEqual([{ scope_id: boundary, rev: 4, active }]);
+		const logged = db().prepare(`SELECT op_type, scope_id FROM replication_ops
+			WHERE clock_rev = 4 AND op_id LIKE 'backfill:%'`);
+		expect(logged.all()).toEqual([{ op_type, scope_id: boundary }]);
+		expect(hasUnsyncedSharedMemoryChanges(db()).dirty).toBe(false);
+	});
+});
 
 it("remembers a proven snapshot deletion applied before a move", async () => {
 	await announce({ listMoves: async () => ({ moves: [] }) });
@@ -563,6 +609,31 @@ function arrivals() {
 
 type ArrivalPath = ReturnType<typeof arrivals>[number]["path"];
 
+function arrivingItem(
+	key: string,
+	scope: string,
+	rev: number,
+	time: string,
+	{ clock = peer, origin = peer, metadataPrivate = false } = {},
+) {
+	return {
+		entity_id: key,
+		op_type: "upsert" as const,
+		clock_rev: rev,
+		clock_updated_at: time,
+		clock_device_id: clock,
+		payload_json: JSON.stringify({
+			scope_id: scope,
+			kind: "discovery",
+			title: "Moved",
+			body_text: "incoming",
+			visibility: metadataPrivate ? null : "shared",
+			origin_device_id: origin,
+			metadata_json: { scope_id: scope, ...(metadataPrivate ? { visibility: "private" } : {}) },
+		}),
+	};
+}
+
 function applyTestArrival(
 	path: ArrivalPath,
 	scope: string,
@@ -587,22 +658,7 @@ function applyTestArrival(
 		key?: string;
 	} = {},
 ) {
-	const item = {
-		entity_id: key,
-		op_type: "upsert" as const,
-		clock_rev: rev,
-		clock_updated_at: time,
-		clock_device_id: clock,
-		payload_json: JSON.stringify({
-			scope_id: scope,
-			kind: "discovery",
-			title: "Moved",
-			body_text: "incoming",
-			visibility: metadataPrivate ? null : "shared",
-			origin_device_id: origin,
-			metadata_json: { scope_id: scope, ...(metadataPrivate ? { visibility: "private" } : {}) },
-		}),
-	};
+	const item = arrivingItem(key, scope, rev, time, { clock, origin, metadataPrivate });
 	if (path !== "ops") {
 		const apply = path === "snapshot" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
 		const result = apply(db(), peer, [item], {

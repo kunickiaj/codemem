@@ -293,8 +293,8 @@ describe("releases before the exchange that delete received copies", () => {
 			"sync-replication.ts: d.delete(schema.memoryItems)": "valid removal",
 			// `deleteMoveCopy`. Its callers are below.
 			"project-move-arrival.ts: DELETE FROM memory_items": "see callers",
-			// The extra copies of a move, and the one that the arriving version replaces.
-			"sync-bootstrap.ts: deleteMoveCopy(target.db, plan.copyId)": "replaces",
+			// The extra copies of a move, and the one that an arriving deletion replaces.
+			"sync-bootstrap.ts: deleteMoveCopy(target.db, copy.id)": "replaces",
 			"sync-bootstrap.ts: deleteMoveCopy(db, id)": "valid removal",
 			"sync-replication.ts: deleteMoveCopy(db, id)": "valid removal",
 			// A Project's record left the Space. Each author sends its memories in the new one.

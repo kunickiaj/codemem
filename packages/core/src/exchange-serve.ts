@@ -275,7 +275,10 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 		recheck: () => {
 			const refused = stillRefused();
 			if (refused || page.answer !== "snapshot_page") return refused;
-			if (server.access(space, peer) !== "ready") return wait();
+			if (server.access(space, peer) !== "ready") {
+				const { mark, page: asked } = page;
+				return ok({ answer: "wait", mark, page: asked, ...echo });
+			}
 			// The reader goes on after a page, so a page that may have changed is made again.
 			return changed() ? ok({ ...nextSnapshotPage(db, { ...of, ...starting }), ...echo }) : null;
 		},

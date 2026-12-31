@@ -51,8 +51,11 @@ import { unappliedOutcome } from "./unapplied-outcome.js";
 /** The page has places to go on from after every so many changes. A batch is a whole number of them. */
 const FIRST_BATCH = 20;
 const BATCH_STEP = 10;
-/** A batch grows while it takes less than this, and shrinks when it takes longer. */
-export const APPLY_BATCH_MS = 150;
+/**
+ * A batch grows while it takes less than this, and shrinks when it takes longer. On slow cores, this
+ * keeps the longest wait of a Viewer request under 500 ms, and catching up takes the same time.
+ */
+export const APPLY_BATCH_MS = 50;
 /** Reading ahead returns to the position when an entry wasn't tried for this long. */
 export const GO_BACK_AFTER_MS = 24 * 60 * 60_000;
 
