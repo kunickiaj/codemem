@@ -8,6 +8,7 @@ import {
 	MemoryStore,
 	readPeerTransportPolicy,
 	recordAccessCleanupOp,
+	recordReplicationOp,
 	resolveDbPath,
 	setReplicationCursor,
 	setSyncResetState,
@@ -19,6 +20,7 @@ import {
 	legacySourceTransportScopes,
 	pinLegacySourceTransport,
 } from "../../../core/src/legacy-source-history-store.js";
+import { recordOwnMemoryScopeMove } from "../../../core/src/project-scope-settings.js";
 import { refreshTestScopeRows } from "../../../core/src/scope-membership-cache-test-fixtures.js";
 import { promotePeerToNoiseRequired } from "../../../core/src/sync-transport-policy.js";
 import { createSyncApp } from "../../../viewer-server/src/sync-app.js";
@@ -34,7 +36,7 @@ const channel = vi.hoisted(() => ({
 	paths: [] as string[],
 	status: {} as Record<string, unknown>,
 	/** Runs on this device once the seed has built a snapshot page, before it is stored. */
-	onSnapshot: undefined as (() => void) | undefined,
+	onSnapshot: undefined as (() => unknown) | undefined,
 	/** Runs after the command read the peer and before it reads the pairing. */
 	betweenAdmissionReads: undefined as (() => void) | undefined,
 	/** Devices this device treats as removed from sharing. */
@@ -63,7 +65,7 @@ vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) 
 			const response = await dispatch(request);
 			const path = new URL(request.url).pathname;
 			channel.paths.push(path);
-			if (path === "/v1/snapshot") channel.onSnapshot?.();
+			if (path === "/v1/snapshot") await channel.onSnapshot?.();
 			if (path !== "/v1/status" || Object.keys(channel.status).length === 0) return response;
 			const status = JSON.parse(Buffer.from(response.bodyBytes).toString());
 			const bodyBytes = Buffer.from(JSON.stringify({ ...status, ...channel.status }));
@@ -457,13 +459,22 @@ it("applies a newer version and a newer deletion, and leaves a copy hidden here 
 	expect(titles(s.worker)).toEqual(["Changed"]);
 });
 
-it("stores nothing of a Space when sync read something from the seed during the copy", async () => {
+it("fetches a Space again when a cleanup notice arrives during the copy, then gives up", async () => {
 	const s = await sharing();
-	channel.onSnapshot = () =>
-		setReplicationCursor(s.worker.db, s.localDeviceId, { lastApplied: `${NOW}|meanwhile` });
+	let fetches = 0;
+	channel.onSnapshot = () => {
+		recordAccessCleanupOp(s.worker.db, {
+			importKey: `unrelated-${++fetches}`,
+			deviceId: s.localDeviceId,
+			cleanupScopeId: SCOPE,
+			clockRev: 1,
+			clockUpdatedAt: NOW,
+		});
+	};
 
 	await s.bootstrap();
 
+	expect(fetches).toBe(4);
 	expect(s.result()).toMatchObject({ ok: false, spaces: [{ skipped: "sync_ran" }] });
 	expect(titles(s.worker)).toEqual([]);
 	expect(process.exitCode).toBe(1);
@@ -622,4 +633,108 @@ it("stores nothing when another process pairs the seed again while the command s
 	await s.bootstrap();
 
 	expect(titles(s.worker)).toEqual([]);
+});
+
+const LATER = () => new Date(Date.now() + 1000).toISOString();
+
+const importKey = (s: Seeded, id: number) =>
+	s.store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id) as string;
+
+const CHANGES: Record<string, (s: Seeded, id: number) => void> = {
+	"a newer version arrives": (s, id) => {
+		s.store.db
+			.prepare("UPDATE memory_items SET title = 'Newer', rev = 9, updated_at = ? WHERE id = ?")
+			.run(LATER(), id);
+		recordReplicationOp(s.store.db, { memoryId: id, opType: "upsert", deviceId: s.localDeviceId });
+	},
+	"a deletion arrives": (s, id) => {
+		s.store.forget(id);
+	},
+	"a cleanup notice removes the copy": (s, id) => {
+		const key = importKey(s, id);
+		s.store.db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(id);
+		recordAccessCleanupOp(s.store.db, {
+			importKey: key,
+			deviceId: s.localDeviceId,
+			cleanupScopeId: SCOPE,
+			clockRev: 9,
+			clockUpdatedAt: LATER(),
+			targetPeerDeviceId: s.peerDeviceId,
+		});
+	},
+	"the memory moves to another Space": (s, id) => {
+		const row = s.store.db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id);
+		s.store.db.transaction(() =>
+			recordOwnMemoryScopeMove(s.store.db, row as never, {
+				deviceId: s.localDeviceId,
+				oldScopeId: SCOPE,
+				newScopeId: "other-space",
+				now: LATER(),
+				reason: { key: "moved", value: {} },
+			}),
+		)();
+	},
+	"access to the Space ends": (s) => {
+		for (const store of [s.store, s.worker])
+			store.db
+				.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?")
+				.run(s.peerDeviceId);
+	},
+};
+
+const readable = (store: MemoryStore) =>
+	store.db
+		.prepare(
+			`SELECT title, scope_id, visibility FROM memory_items
+			 WHERE active = 1 ORDER BY title, scope_id`,
+		)
+		.all();
+
+/** What the worker can read when a sync brings the change during the copy, or after it. */
+async function readableAfter(change: string, held: boolean, when: "during" | "after") {
+	const s = await sharing();
+	const sync = () =>
+		syncOnce(s.worker.db, s.localDeviceId, addressesOf(s), { keysDir: s.peerKeysDir });
+	await sync();
+	const target = held ? s.seeded : remember(s.store, "Unseen");
+	const changeAndSync = async () => {
+		CHANGES[change]?.(s, target);
+		await sync();
+	};
+	if (when === "during")
+		channel.onSnapshot = async () => {
+			channel.onSnapshot = undefined;
+			await changeAndSync();
+		};
+	await s.bootstrap();
+	if (when === "after") await changeAndSync();
+	await sync();
+	const result = readable(s.worker);
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+	return result;
+}
+
+it.each(Object.keys(CHANGES).flatMap((change) => [true, false].map((held) => ({ change, held }))))(
+	"ends the same when $change during the copy or after it (held before: $held)",
+	async (row) => {
+		const during = await readableAfter(row.change, row.held, "during");
+
+		expect(during).toEqual(await readableAfter(row.change, row.held, "after"));
+	},
+);
+
+it("says no more when access to a Space ends while it is being copied", async () => {
+	const s = await sharing();
+	const sync = () =>
+		syncOnce(s.worker.db, s.localDeviceId, addressesOf(s), { keysDir: s.peerKeysDir });
+	await sync();
+	channel.onSnapshot = async () => {
+		channel.onSnapshot = undefined;
+		CHANGES["access to the Space ends"]?.(s, s.seeded);
+		await sync();
+	};
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: true, spaces: [{ skipped: "not_available" }] });
 });

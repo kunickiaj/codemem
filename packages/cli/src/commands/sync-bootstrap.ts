@@ -156,7 +156,7 @@ function reportUnreachable(opts: SyncBootstrapOptions, addressResults: AddressRe
 
 const SKIPPED_TEXT = {
 	not_available: (peer: string) => `skipped. This device can't copy it from ${peer} now.`,
-	sync_ran: () => "not copied completely. A sync ran while copying.",
+	sync_ran: () => "not copied completely. A sync kept removing memories while copying.",
 	failed: (peer: string) => `not copied completely. The copy from ${peer} failed.`,
 } as const;
 
