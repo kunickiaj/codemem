@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { clearExchangeFailures } from "./exchange-failures.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeProgress,
@@ -146,9 +147,17 @@ export function saveStart(
 	return db.transaction(() => saveExchangeProgress(db, reading, to)).immediate();
 }
 
+/** A removal that can still be applied by asking again. */
+const removalWaits = (db: Database, { peerDeviceId, stream }: ExchangeReading) =>
+	db
+		.prepare(`SELECT 1 FROM exchange_waiting
+			WHERE peer_device_id = ? AND stream = ? AND reason <> 'two_copies'`)
+		.get(peerDeviceId, stream) !== undefined;
+
 /**
  * Call after applying a removals page. The removals count as read only when the page says that
- * there is no more and applying it did not stop. Otherwise the same step comes again.
+ * there is no more, applying it did not stop and none of them waits. Otherwise the same step comes
+ * again.
  */
 export function saveRemovalsRead(
 	db: Database,
@@ -156,7 +165,14 @@ export function saveRemovalsRead(
 	{ more, stopped }: { more: boolean; stopped: string | null },
 ): ExchangeReading {
 	if (more || stopped !== null) return reading;
-	return db.transaction(() => saveExchangeProgress(db, reading, { lookAhead: null })).immediate();
+	return db
+		.transaction(() => {
+			if (removalWaits(db, reading)) return reading;
+			// The position goes past them with the rows, so nothing else ends their counts.
+			clearExchangeFailures(db, reading);
+			return saveExchangeProgress(db, reading, { lookAhead: null });
+		})
+		.immediate();
 }
 
 const readingAhead = (db: Database, { peerDeviceId, stream }: ExchangeReading) =>
@@ -167,7 +183,8 @@ const readingAhead = (db: Database, { peerDeviceId, stream }: ExchangeReading) =
 
 /**
  * Stores a page of rows and where the next one starts, in one transaction. When storing the rows
- * fails, the page is asked for again. `apply` must not start a transaction of its own that commits.
+ * fails, the page is asked for again, also when `apply` returns false and keeps what it noted.
+ * `apply` must not start a transaction of its own that commits.
  * `mark` is the answer's, when it has one. A `wait` with a mark is saved the same way, with its
  * page as `next` and nothing to apply.
  */
@@ -179,7 +196,7 @@ export function saveRowsPage(
 		next,
 		mark = step.mark,
 	}: { step: { others: boolean; mark: string }; next: string | null; mark?: string },
-	apply: () => void,
+	apply: () => boolean | undefined,
 ): ExchangeReading {
 	const { others } = step;
 	const column = others ? "snapshotOthersPage" : "snapshotPage";
@@ -191,8 +208,9 @@ export function saveRowsPage(
 			// The position must not pass removals that are still to be read.
 			if (to.position !== undefined && readingAhead(db, reading))
 				throw new ExchangePositionRefusedError();
-			apply();
-			return saveExchangeProgress(db, reading, to);
+			const stored = apply() !== false;
+			// Saving nothing still checks that this device may store what the peer sent.
+			return saveExchangeProgress(db, reading, stored ? to : {});
 		})
 		.immediate();
 }

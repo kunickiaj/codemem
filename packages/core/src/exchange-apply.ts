@@ -91,6 +91,12 @@ export interface SpacePageToApply {
 	options: ApplyReplicationOpsOptions;
 	scanner?: SecretScanner;
 	pace: ApplyPace;
+	/**
+	 * The removals that a start over reads before the rows. The reading then stays in front of one
+	 * that waits, because the position goes past it once the rows are in. One that waits for a
+	 * person doesn't hold it: it is listed, and its row is left out.
+	 */
+	startingOver?: boolean;
 	/** A clock in milliseconds, for the batch size. */
 	now?: () => number;
 }
@@ -308,6 +314,10 @@ function stop(result: BatchResult, why: PageStop, at: number): void {
 	result.unsettled = Math.min(result.unsettled, at);
 }
 
+/** Whether the reading has to stay in front of a change that waits for this reason. */
+const holds = ({ startingOver }: SpacePageToApply, reason: string | undefined): boolean =>
+	!(startingOver && reason === "two_copies");
+
 /** Records what happened to one change. False when the page has to stop at it. */
 function settle(
 	db: Database,
@@ -318,7 +328,8 @@ function settle(
 	const recorded = decision === "device_failed" ? decision : record(db, input, op, decision);
 	if (recorded === "settled") return true;
 	if (recorded === "waits") {
-		result.unsettled = Math.min(result.unsettled, indexOf(op));
+		if (holds(input, (decision as Decision).waits ?? undefined))
+			result.unsettled = Math.min(result.unsettled, indexOf(op));
 		return true;
 	}
 	stop(result, recorded === "full" ? "list_full" : recorded, indexOf(op));
@@ -387,7 +398,10 @@ function applyOpen(db: Database, applying: Applying, open: ReplicationOp[]): voi
 function applyPart(db: Database, applying: Applying, ops: ReplicationOp[]): void {
 	const { input, result, indexOf } = applying;
 	const held = new Set(ops.filter((op) => isHeld(db, input.reading, op)));
-	for (const op of held) result.unsettled = Math.min(result.unsettled, indexOf(op));
+	for (const op of held) {
+		const reason = readExchangeWaiting(db, waitingKey(input.reading, op))?.reason;
+		if (holds(input, reason)) result.unsettled = Math.min(result.unsettled, indexOf(op));
+	}
 	applyOpen(
 		db,
 		applying,
@@ -398,7 +412,7 @@ function applyPart(db: Database, applying: Applying, ops: ReplicationOp[]): void
 /** What the batch's places change. A `position` place counts only in front of an unsettled change. */
 function progressOf(
 	db: Database,
-	{ reading }: PageRun,
+	{ reading, input }: PageRun,
 	{ places }: Batch,
 	{ unsettled, stoppedAt }: BatchResult,
 ): Partial<ExchangeProgress> {
@@ -406,7 +420,9 @@ function progressOf(
 	const position = reached.findLast(
 		(place) => place.kind === "position" && place.after <= unsettled,
 	)?.value;
-	const lookAhead = reached.findLast((place) => place.kind === "look_ahead")?.value;
+	const lookAhead = reached.findLast(
+		(place) => place.kind === "look_ahead" && (!input.startingOver || place.after <= unsettled),
+	)?.value;
 	const to: Partial<ExchangeProgress> = {};
 	if (position !== undefined) to.position = position;
 	if (lookAhead !== undefined) to.lookAhead = lookAhead;
@@ -439,12 +455,13 @@ function saveBatch(db: Database, run: PageRun, batch: Batch, result: BatchResult
 
 /**
  * One transaction for a batch: its changes, what waits, what is listed as left out and the
- * position. Nothing of it is stored when the list can't be written.
+ * position. Nothing of it is stored when the list can't be written. A removal of a start over that
+ * waits for a person is listed too, because the position goes past it.
  */
-const inBatch = <T>(db: Database, work: () => T): T =>
-	db
-		.transaction(() => recordingUnappliedWithin(db, work, { isWaiting: waitsForACopy }))
-		.immediate();
+const inBatch = <T>(db: Database, { startingOver }: SpacePageToApply, work: () => T): T => {
+	const isWaiting = startingOver ? () => false : waitsForACopy;
+	return db.transaction(() => recordingUnappliedWithin(db, work, { isWaiting })).immediate();
+};
 
 /** Applies one batch and saves how far it got. */
 function applyBatch(db: Database, run: PageRun, batch: Batch): BatchResult {
@@ -452,7 +469,7 @@ function applyBatch(db: Database, run: PageRun, batch: Batch): BatchResult {
 	const { ops } = input.page;
 	const changes = ops.slice(batch.from, batch.to);
 	const indexOf = (op: ReplicationOp) => batch.from + changes.indexOf(op);
-	return inBatch(db, () => {
+	return inBatch(db, input, () => {
 		const result = emptyResult(run);
 		// Withdrawn since the page was asked for. Its changes are neither applied nor passed.
 		if (isProjectScopeWithdrawn(db, spaceOf(run.reading))) {
@@ -473,7 +490,7 @@ function noteThrown(db: Database, run: PageRun, batch: Batch, error: unknown): B
 	const op = run.input.page.ops[batch.from] as ReplicationOp;
 	const decision = failureDecision(messageOf(error)) as Decision;
 	const input = { ...run.input, reading: run.reading };
-	return inBatch(db, () => {
+	return inBatch(db, input, () => {
 		const result = emptyResult(run);
 		const recorded = record(db, input, op, decision);
 		// A change that was given up doesn't hold the position any more.
@@ -602,6 +619,5 @@ export function goBackIfDue(
 				WHERE peer_device_id = @peerDeviceId AND stream = @stream AND tried_at <= @dayAgo`)
 		.get({ peerDeviceId, stream, dayAgo: new Date(now - GO_BACK_AFTER_MS).toISOString() });
 	if (!due) return false;
-	goBackToPosition(db, { peerDeviceId, stream });
-	return true;
+	return goBackToPosition(db, { peerDeviceId, stream });
 }

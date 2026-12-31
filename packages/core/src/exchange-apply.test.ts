@@ -19,6 +19,9 @@ import {
 	readPositionForPeer,
 	spaceStream,
 } from "./exchange-positions.js";
+import { applyRowsPage } from "./exchange-start-apply.js";
+import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
+import { nextStartOverStep, saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
 import {
 	countExchangeWaiting,
 	EXCHANGE_WAITING_LIMIT,
@@ -39,7 +42,12 @@ import {
 	recordReplicationOp,
 	recordScopeReassignment,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestPeer, pairedSender } from "./test-utils.js";
+import {
+	initTestSchema,
+	insertTestPeer,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 
 /** A change with this title makes the whole apply throw, which no single savepoint catches. */
 const EXPLODES = "explodes";
@@ -1017,5 +1025,210 @@ describe("returning from reading ahead", () => {
 		expect(goBackIfDue(reader, key, Date.now() + GO_BACK_AFTER_MS + 1)).toBe(true);
 		expect(saved().lookAhead).toBeNull();
 		expect(countExchangeWaiting(reader, key)).toBe(0);
+	});
+});
+
+const devices = () => ({
+	scopeId: SPACE,
+	writer: { deviceId: OWNER, pairingInstanceId: "writer-pairing" },
+	reader: { deviceId: READER, pairingInstanceId: "reader-pairing" },
+});
+
+/** The reader has no position, asks for a start and saves what the owner gave. */
+function begin() {
+	startOver();
+	const answer = startSpaceOver(owner, devices(), { now: new Date() });
+	if (answer.answer !== "start") throw new Error(`no start: ${answer.answer}`);
+	saveStart(reader, reading(), answer);
+	return answer;
+}
+
+function nextStep() {
+	const asked = reading();
+	const opened = openExchangeStream(reader, asked, {
+		writerLogId: "log",
+		acceptFilterHash: "a".repeat(64),
+	});
+	return nextStartOverStep(reader, asked, opened, { direct: false, now: new Date() });
+}
+
+/** The next page of removals, applied. Says where the page ends and how to save that it is read. */
+async function applyRemovals() {
+	const next = page({ removalsOnly: true });
+	const applied = await applySpacePage(reader, {
+		reading: reading(),
+		page: next,
+		localDeviceId: READER,
+		options: inbound(),
+		pace: newApplyPace(),
+		startingOver: true,
+	});
+	const save = () =>
+		saveRemovalsRead(reader, applied.reading, { more: next.more, stopped: applied.stopped });
+	return { end: next.positions.at(-1)?.value, save };
+}
+
+const removals = async () => void (await applyRemovals()).save();
+
+/** The owner's page of rows for a step, by default the one that the reader is at. */
+function rowsPage(step: { others: boolean; mark: string; page: string } | null = rowsStep()) {
+	if (!step) throw new Error("no rows step");
+	const answer = nextSnapshotPage(owner, { ...devices(), ...step });
+	if (answer.answer !== "snapshot_page") throw new Error(`no rows: ${answer.answer}`);
+	return { step, answer };
+}
+
+function rowsStep() {
+	const step = nextStep();
+	if (step?.step !== "rows") throw new Error(`no rows step: ${step?.step}`);
+	return step;
+}
+
+/** The first rows as the owner has them now, before the reader has read the removals. */
+const rowsNow = ({ mark, page }: { mark: string; page: string }) =>
+	rowsPage({ others: false, mark, page });
+
+function rows({ step, answer } = rowsPage()) {
+	const options = pairedSnapshotSender(reader, READER, OWNER);
+	return applyRowsPage(reader, { reading: reading(), step, answer, options });
+}
+
+/** Makes removing the memory with this title here fail, as when information is missing. */
+function holdRemoval(title: string): () => void {
+	reader.exec(`CREATE TRIGGER held BEFORE UPDATE ON memory_items
+		WHEN NEW.title = '${title}' AND NEW.active = 0
+		BEGIN SELECT RAISE(ABORT, 'transfer_paused'); END`);
+	return () => reader.exec("DROP TRIGGER held");
+}
+
+describe("starting a Space over", () => {
+	it("removes what was removed, stores the rows and goes on from the mark", async () => {
+		const gone = written("removed");
+		written("kept");
+		await apply();
+		remove(gone.id);
+		written("new");
+		addMemory(reader, "key:mine", "only here");
+
+		begin();
+		await removals();
+		expect(titles()).not.toContain("removed");
+		expect(titles()).not.toContain("new");
+		expect(rows().stopped).toBeNull();
+		written("written since");
+		await apply();
+
+		expect(titles()).toEqual(new Set(["seed", "kept", "new", "only here", "written since"]));
+		expect(nextStep()).toBeNull();
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("reads no rows while a removal waits, and applies the removals behind it", async () => {
+		const first = written("removed first");
+		const second = written("removed second");
+		await apply();
+		remove(first.id);
+		remove(second.id);
+		const release = holdRemoval("removed first");
+
+		begin();
+		await removals();
+
+		expect(titles()).not.toContain("removed second");
+		expect(titles()).toContain("removed first");
+		expect(nextStep()?.step).toBe("removals");
+		expect(goBackIfDue(reader, { peerDeviceId: OWNER, stream }, Date.now())).toBe(false);
+		release();
+		await removals();
+
+		expect(titles()).not.toContain("removed first");
+		expect(nextStep()?.step).toBe("rows");
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+	});
+
+	it("keeps the removals of a start over when a waiting change would be tried again", async () => {
+		const gone = written("removed");
+		await apply();
+		remove(gone.id);
+		holdRemoval("removed");
+		begin();
+		await removals();
+		const held = saved().lookAhead;
+		const later = Date.now() + GO_BACK_AFTER_MS + 1;
+
+		expect(goBackIfDue(reader, { peerDeviceId: OWNER, stream }, later)).toBe(false);
+
+		expect(saved().lookAhead).toBe(held);
+		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(1);
+	});
+});
+
+describe("what a start over doesn't bring back", () => {
+	it("goes on past a removal that waits for a person, and leaves that memory's row out", async () => {
+		written("peer text", TWO);
+		const early = rowsNow(begin());
+		const id = owner.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck().get(TWO);
+		remove(id as number);
+		remove(id as number);
+		twoCopies(TWO, SPACE);
+		const before = storedFor(TWO);
+
+		const read = await applyRemovals();
+		// Neither removal holds the reading, so the pages behind this one can be read.
+		expect(saved().lookAhead).toBe(read.end);
+		read.save();
+
+		expect(nextStep()?.step).toBe("rows");
+		expect(waiting(TWO)?.reason).toBe("two_copies");
+		expect(listed()).toEqual([{ reason: "two_copies", kind: "deletion" }]);
+		expect(rows(early).stopped).toBeNull();
+		expect(storedFor(TWO)).toBe(before);
+	});
+
+	it.each([
+		["a memory", () => written("peer text", "key:gone").id],
+		[
+			"a memory that was moved into the Space",
+			() => {
+				const id = addMemory(owner, "key:gone", "peer text", OTHER_SPACE);
+				recordScopeReassignment(owner, {
+					operationId: "move",
+					memoryId: id,
+					oldScopeId: OTHER_SPACE,
+					newScopeId: SPACE,
+					deviceId: OWNER,
+				});
+				return id;
+			},
+		],
+	])("doesn't store a row of %s whose removal it already read", async (_, make) => {
+		const id = make();
+		const early = rowsNow(begin());
+		expect(early.answer.items.map((item) => item.entity_id)).toContain("key:gone");
+		remove(id);
+
+		await removals();
+		rows(early);
+
+		expect(titles()).not.toContain("peer text");
+	});
+
+	it("asks for a page of rows again when it may not be stored", async () => {
+		written("peer text");
+		begin();
+		await removals();
+		const asked = rowsPage();
+		recordProjectScopeWithdrawal(reader, {
+			scopeId: SPACE,
+			canonicalProjectIdentity: "garden",
+			groupId: GROUP,
+			now: NOW,
+		});
+
+		const result = rows(asked);
+
+		expect(result.stopped).toBe("project_withdrawn");
+		expect(titles()).not.toContain("peer text");
+		expect(rowsPage().step).toEqual(asked.step);
 	});
 });
