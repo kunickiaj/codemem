@@ -15,6 +15,8 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import {
 	type ArrivingVersion,
 	decidedAgainst,
+	deletionRecorded,
+	maybeDeletedBesideOlder,
 	newestOfOlderCopies,
 	rowsNotMeant,
 } from "./arriving-text-copy.js";
@@ -6710,9 +6712,13 @@ function reasonToLeaveOut(
 	const { move, editedCopyId, kept } = target;
 	if (opCreatesContent(op) && !readVersionClock(op)) return "unreadable";
 	const unclear = !move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId);
-	if (!unclear || olderCopiesToReplace(db, op, kept)) return null;
+	const isText = !move && op.op_type === "upsert";
+	const unsure =
+		isText &&
+		maybeDeletedBesideOlder(db, arrivingVersion(op), copyIdsExcept(db, op.entity_id, kept));
+	if (!unsure && (!unclear || olderCopiesToReplace(db, op, kept))) return null;
 	// No choice between the copies would store a text that a recorded deletion stops.
-	if (op.op_type === "upsert" && decidedAgainstOp(db, op, target, options)) return null;
+	if (isText && deletionRecorded(db, arrivingVersion(op))) return null;
 	return unclearCopyReason(db, op, options, "two_copies");
 }
 
@@ -6742,7 +6748,7 @@ function skipOwnRetiredOrAppliedOp(
 	}
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
-	if (!move && opCreatesContent(op) && decidedAgainstOp(db, op, target, options)) return true;
+	if (!move && opCreatesContent(op) && decidedAgainstOp(db, op, target)) return true;
 	const applied = opWasRecorded(db, op);
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
 	if (!applied && op.op_type === "delete")
@@ -6795,7 +6801,7 @@ export function placeArrivingText(
 	const target = targetWithoutMove(db, options, op, options, localDeviceId);
 	const reason = reasonToLeaveOut(db, op, localDeviceId, options, target);
 	if (reason) return { kind: "left_out", reason };
-	if (decidedAgainstOp(db, op, target, options)) return { kind: "decided" };
+	if (decidedAgainstOp(db, op, target)) return { kind: "decided" };
 	const older = olderCopiesToReplace(db, op, target.kept);
 	const [found] = copyIdsExcept(db, op.entity_id, target.kept);
 	const copyId = target.editedCopyId ?? older?.newest ?? found;
@@ -6808,11 +6814,10 @@ function decidedAgainstOp(
 	db: Database,
 	op: ReplicationOp,
 	{ editedCopyId, kept }: InboundTarget,
-	{ skipsLeftBehind = false }: CheckedApplyOptions,
 ): boolean {
 	if (op.op_type !== "upsert") return newerTombstoneSuppresses(db, op);
 	const hasCopy = editedCopyId !== null || copyIdsExcept(db, op.entity_id, kept).size > 0;
-	return decidedAgainst(db, arrivingVersion(op), { hasCopy, skipsLeftBehind });
+	return decidedAgainst(db, arrivingVersion(op), { hasCopy });
 }
 
 /**

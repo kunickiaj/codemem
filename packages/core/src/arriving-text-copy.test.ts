@@ -187,6 +187,7 @@ describe.each([
 		store(HERS, { scopeId: BOUNDARY, rev: 6, state: "blank" });
 		arrive(HERS);
 		expect(stored()).toEqual([`${BOUNDARY} 6 off`, `${SPACE} 3`]);
+		expect(reasons()).toEqual(["two_copies"]);
 	});
 
 	it("is stored when it comes again after one of two copies is gone, and isn't listed any more", () => {
@@ -355,15 +356,40 @@ describe.each([
 const mayBeLeftBehind = ({ scopeId, rev, state }: Held) =>
 	scopeId !== SPACE && rev === 5 && state !== "live";
 
-it.each<[string, Held[], string[]]>([
-	["an inactive copy", [{ scopeId: BOUNDARY, rev: 5, state: "deleted" }], []],
-	["a row without text", [{}, { scopeId: BOUNDARY, rev: 5, state: "blank" }], [`${SPACE} 3`]],
-])("goes past %s with its own version in another Space only in a snapshot", (_, rows, kept) => {
+it.each<[string, Held[], string[], string[]]>([
+	["an inactive copy", [{ scopeId: BOUNDARY, rev: 5, state: "deleted" }], [], []],
+	[
+		"a row without text",
+		[{}, { scopeId: BOUNDARY, rev: 5, state: "blank" }],
+		[`${SPACE} 3`],
+		["two_copies"],
+	],
+])(
+	"goes past %s with its own version in another Space only in a snapshot",
+	(_, rows, kept, listed) => {
+		for (const row of rows) store(HERS, row);
+		asChange(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 5 off`, ...kept]);
+		expect(reasons()).toEqual(listed);
+		asSnapshot(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 5 off`, `${SPACE} 5`]);
+	},
+);
+
+it.each<[string, Held[]]>([
+	["passed by its own version in", [{ scopeId: BOUNDARY, rev: 5, state: "blank" }]],
+	[
+		"listed beside an older copy for a newer version in",
+		[{}, { scopeId: BOUNDARY, rev: 6, state: "blank" }],
+	],
+])("is %s a Space that the sender isn't in, if the row there has no text", async (_, rows) => {
+	db.close();
+	db = await openCheckedStore({ miaIsIn: [SPACE] });
 	for (const row of rows) store(HERS, row);
 	asChange(HERS);
-	expect(stored()).toEqual([`${BOUNDARY} 5 off`, ...kept]);
-	asSnapshot(HERS);
-	expect(stored()).toEqual([`${BOUNDARY} 5 off`, `${SPACE} 5`]);
+	const passes = rows.length === 1;
+	expect(stored()).toContain(passes ? `${SPACE} 5` : `${SPACE} 3`);
+	expect(reasons()).toEqual(passes ? [] : ["two_copies"]);
 });
 
 it("waits as a change when one of two copies in its Space has a placement", () => {
