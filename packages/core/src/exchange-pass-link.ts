@@ -40,7 +40,7 @@ export class PassEndedError extends Error {
 
 /** The peer answered one request with an error. The pass goes on with the next Space. */
 export class ExchangeRequestError extends Error {
-	constructor(status: number) {
+	constructor(readonly status: number) {
 		super(`exchange_request_failed_${status}`);
 		this.name = "ExchangeRequestError";
 	}

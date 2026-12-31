@@ -883,6 +883,17 @@ describe("a change that no request can carry", () => {
 		expect(titles(peer)).not.toContain("doomed");
 	}, 30_000);
 
+	it("doesn't hold up the peer's removals behind it either", async () => {
+		const doomed = written(peer, "doomed");
+		await pass();
+		written(peer, "enormous", { body: "x".repeat(CHANNEL_MAX_ENTRY_BYTES) });
+		remove(peer, doomed);
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "too_large" });
+		expect(titles(caller)).not.toContain("doomed");
+		expect(spaceResult(await pass())).toMatchObject({ in: "too_large" });
+	}, 30_000);
+
 	it("is left for the peer to read", async () => {
 		written(caller, "huge", { body: "x".repeat(1_100_000) });
 
