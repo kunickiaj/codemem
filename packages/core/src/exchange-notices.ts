@@ -47,6 +47,8 @@ export const NOTICE_PAGE_LIMIT = 500;
 export const NOTICE_SCAN_LIMIT = 20_000;
 /** The most bytes of notices on a page, so that a request with one fits the channel. */
 export const NOTICE_PAGE_BYTES = 768 * 1024;
+/** The largest notice that a request can carry, with room for what is sent along with it. */
+export const NOTICE_LARGEST_BYTES = 1024 * 1024 - 16 * 1024;
 
 const TWO_COPIES = "two_copies";
 const APPLY_FAILED = "apply_failed";
@@ -65,6 +67,11 @@ export interface NoticeRequest {
 	 * in front of one that may no longer go, so that the reader can still get it later.
 	 */
 	unsent?: readonly ReplicationOp[];
+	/**
+	 * Set for a page that goes in a request, which is limited in size. A notice that is too large for
+	 * one is passed and recorded, and goes when this device answers instead.
+	 */
+	inRequest?: boolean;
 }
 
 export type NoticePage =
@@ -104,12 +111,17 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 					heldAfter ??= cursorBefore ?? after;
 				},
 			});
-			const goes = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
-			const ops = goes.slice(0, fitting(goes));
+			const { goes, carried } = noticesToCarry(db, request, allowed);
+			const ops = carried.slice(0, fitting(carried));
+			takeTurns(
+				db,
+				reader.deviceId,
+				ops.filter((op) => !goes.includes(op)),
+			);
 			const dropped = placeBeforeDropped(scanned.ops, after, request.unsent ?? [], goes);
 			const held = earlierPlace(heldAfter, dropped);
 			// The next page starts in front of the first notice that had no room on this one.
-			const cut = placeBeforeDropped(scanned.ops, after, goes.slice(ops.length), ops);
+			const cut = placeBeforeDropped(scanned.ops, after, carried.slice(ops.length), ops);
 			const binding = { ...pair, purpose: "position", stream: "notices" } as const;
 			return {
 				answer: "page",
@@ -123,6 +135,41 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 			};
 		})
 		.immediate();
+}
+
+/**
+ * Of the notices that may go: those that are next in the list, and with them those that an earlier
+ * request couldn't carry.
+ */
+function noticesToCarry(db: Database, request: NoticeRequest, allowed: readonly ReplicationOp[]) {
+	const { reader } = request;
+	const sendable = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
+	// Behind the others, so that one of them only goes when the page has room for it.
+	if (!request.inRequest)
+		return {
+			goes: sendable,
+			carried: [...sendable, ...passedOver(db, request, sendable)],
+		};
+	const goes = sendable.filter((op) => !tooLargeForRequest(op));
+	for (const op of sendable) if (tooLargeForRequest(op)) recordWithheld(db, reader.deviceId, op);
+	return { goes, carried: goes };
+}
+
+/**
+ * Only one notice that large fits a page. Puts those that went behind the others that wait for an
+ * answer, by moving the time that they are kept under.
+ */
+function takeTurns(db: Database, peerDeviceId: string, went: readonly ReplicationOp[]): void {
+	if (!went.length) return;
+	const latest = db
+		.prepare("SELECT MAX(withheld_at) FROM withheld_notices")
+		.pluck()
+		.get() as string;
+	const turn = new Date(Math.max(Date.now(), Date.parse(latest) + 1)).toISOString();
+	const move = db.prepare(
+		"UPDATE withheld_notices SET withheld_at = ? WHERE peer_device_id = ? AND op_id = ?",
+	);
+	for (const op of went) move.run(turn, peerDeviceId, op.op_id);
 }
 
 /** How many of the notices fit a page. At least one goes, so that the list moves on. */
@@ -272,16 +319,73 @@ function holdBack(db: Database, op: ReplicationOp, peerDeviceId: string): boolea
 				AND (visibility = 'shared' OR scope_id LIKE 'personal:%')`)
 		.get(op.entity_id, scopeId);
 	if (!sharedAgain) return false;
+	recordWithheld(db, peerDeviceId, op);
+	return true;
+}
+
+/** Keeps a notice that the peer didn't get, for status. */
+function recordWithheld(db: Database, peerDeviceId: string, op: ReplicationOp): void {
+	const scopeId =
+		op.op_type === ACCESS_CLEANUP_OP_TYPE
+			? parseAccessCleanupPayload(op).cleanup_scope_id
+			: DEFAULT_SYNC_SCOPE_ID;
 	db.prepare(`INSERT OR IGNORE INTO withheld_notices
 			(peer_device_id, op_id, memory_key, scope_id, withheld_at)
 		VALUES (?, ?, ?, ?, ?)`).run(
 		peerDeviceId,
 		op.op_id,
 		op.entity_id,
-		scopeId,
+		scopeId ?? DEFAULT_SYNC_SCOPE_ID,
 		new Date().toISOString(),
 	);
-	return true;
+}
+
+const tooLargeForRequest = (op: ReplicationOp) =>
+	Buffer.byteLength(JSON.stringify(op)) > NOTICE_LARGEST_BYTES;
+
+/**
+ * The notices that a request of this device's couldn't carry, decided again, the one that waited
+ * longest first. The reader is past them in the list, so an answer adds them.
+ */
+function passedOver(
+	db: Database,
+	{ writer, reader, unsent }: NoticeRequest,
+	listed: readonly ReplicationOp[],
+): ReplicationOp[] {
+	const recorded = db
+		.prepare(`SELECT op_id, memory_key FROM withheld_notices WHERE peer_device_id = ?
+			ORDER BY withheld_at, op_id`)
+		.all(reader.deviceId) as { op_id: string; memory_key: string }[];
+	if (!recorded.length) return [];
+	const entries = db
+		.prepare(`SELECT op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
+				clock_updated_at, clock_device_id, device_id, created_at, scope_id
+			FROM replication_ops
+			WHERE entity_id IN (SELECT value FROM json_each(@keys))
+				AND (scope_id = @scope OR scope_id IS NULL) AND op_type IN (@cleanup, @move)
+				AND ((device_id = @device AND clock_device_id = @device) OR device_id = 'local')
+			ORDER BY created_at, op_id`)
+		.all({
+			keys: JSON.stringify(recorded.map((row) => row.memory_key)),
+			scope: DEFAULT_SYNC_SCOPE_ID,
+			cleanup: ACCESS_CLEANUP_OP_TYPE,
+			move: REASSIGN_SCOPE_OP_TYPE,
+			device: writer.deviceId,
+		}) as ReplicationOp[];
+	const [allowed] = filterReplicationOpsForSyncWithStatus(db, entries, reader.deviceId, {
+		localDeviceId: writer.deviceId,
+		supportsReassignScope: true,
+	});
+	const turns = new Map(recorded.map((row, turn) => [row.op_id, turn]));
+	for (const op of listed) turns.delete(op.op_id);
+	// Those on a page that is being decided again stay first.
+	const onPage = new Set(unsent?.map((op) => op.op_id));
+	const rank = (op: ReplicationOp) => (onPage.has(op.op_id) ? -1 : (turns.get(op.op_id) as number));
+	return allowed
+		.filter(
+			(op) => turns.has(op.op_id) && tooLargeForRequest(op) && !holdBack(db, op, reader.deviceId),
+		)
+		.sort((a, b) => rank(a) - rank(b));
 }
 
 export interface NoticePageToApply {

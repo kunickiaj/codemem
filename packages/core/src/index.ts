@@ -815,7 +815,9 @@ export {
 } from "./eval-scenarios.js";
 export {
 	isWaiting,
+	readUndeliveredRemovals,
 	readWaitingChanges,
+	undeliveredRemovalLines,
 	type WaitingDevice,
 	type WaitingReport,
 	waitingLines,

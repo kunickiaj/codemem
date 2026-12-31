@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
+import { goBackIfDue } from "./exchange-apply.js";
 import { applyNoticePage, type NoticePage, nextNoticePage } from "./exchange-notices.js";
 import { exchangeFilterHash } from "./exchange-page.js";
 import {
@@ -84,7 +85,7 @@ function applyCallerPage(
 		});
 		// A page that was built from anywhere else could pass over a notice.
 		if (attempt !== page.attempt || (lookAhead ?? position) !== page.from) return [];
-		return applyNoticePage(db, {
+		const { deletedMemoryIds } = applyNoticePage(db, {
 			reading: { ...stream, deviceAnswers, attempt, savedPages },
 			ops: page.ops,
 			position: page.position,
@@ -99,7 +100,10 @@ function applyCallerPage(
 				admittedPairing: pairingInstanceId,
 				admittedFingerprint: fingerprint,
 			},
-		}).deletedMemoryIds;
+		});
+		// An empty page is the end of the caller's list, so notices that wait here are tried again.
+		if (page.ops.length === 0) goBackIfDue(db, stream);
+		return deletedMemoryIds;
 	} catch (error) {
 		if (error instanceof ExchangePositionRefusedError || error instanceof TransferPausedError)
 			return [];

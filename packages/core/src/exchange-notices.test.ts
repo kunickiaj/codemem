@@ -4,6 +4,7 @@ import { readDeviceAnswers } from "./device-answers.js";
 import { asExchangeWrite, startExchange } from "./exchange-log.js";
 import {
 	applyNoticePage,
+	NOTICE_LARGEST_BYTES,
 	NOTICE_PAGE_BYTES,
 	NOTICE_PAGE_LIMIT,
 	NOTICE_SCAN_LIMIT,
@@ -27,6 +28,7 @@ import {
 	EXCHANGE_WAITING_LIMIT,
 	noteExchangeWaiting,
 } from "./exchange-waiting.js";
+import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
 import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
 import { storePlacementId } from "./memory-placement.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
@@ -1097,5 +1099,49 @@ describe("a notice and two copies", () => {
 
 		expect(copies()).toHaveLength(2);
 		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
+	});
+});
+
+describe("a notice that is too large for a request", () => {
+	const HUGE = `memory:${"h".repeat(NOTICE_LARGEST_BYTES)}`;
+
+	/** The keys on a page, shortened, for a request or for an answer. */
+	function carried(position: string | null, inRequest = false) {
+		const next = nextNoticePage(owner, { ...request(position), inRequest });
+		if (next.answer !== "page") throw new Error(next.answer);
+		const keys = next.ops.map((op) => op.entity_id.replace(HUGE, "huge"));
+		return { keys, position: next.position };
+	}
+	const undelivered = () => readUndeliveredRemovals(owner, { visibleScopeIds: () => [SPACE] });
+
+	it("is passed and recorded in a request, and the ones behind it go", () => {
+		cleanup(SPACE, { key: HUGE });
+		cleanup();
+
+		const sent = carried(null, true);
+
+		expect(sent.keys).toEqual([KEY]);
+		expect(carried(sent.position, true).keys).toEqual([]);
+		expect(undelivered()).toMatchObject([{ peer_device_id: READER, count: 1 }]);
+	});
+
+	it("goes when this device answers, and two of them take turns", () => {
+		cleanup(SPACE, { key: `${HUGE}-1` });
+		cleanup(SPACE, { key: `${HUGE}-2` });
+		const { position } = carried(null, true);
+
+		const [first = [], second = [], third] = [1, 2, 3].map(() => carried(position).keys);
+
+		// Either may go first, when both were recorded within one millisecond.
+		expect([...first, ...second].sort()).toEqual(["huge-1", "huge-2"]);
+		expect(third).toEqual(first);
+	});
+
+	it("isn't sent by an answer once the memory is shared there again", () => {
+		cleanup(SPACE, { key: HUGE });
+		const { position } = carried(null, true);
+		addMemory(owner, { key: HUGE });
+
+		expect(carried(position).keys).toEqual([]);
 	});
 });
