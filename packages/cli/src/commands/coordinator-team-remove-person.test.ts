@@ -495,11 +495,9 @@ it("says how many email invitations the removal cancels, before and after", asyn
 	const text = await removePerson();
 
 	expect(text).toContain(
-		"1 email invitation for Ada will be cancelled, including any to other Teams.\n1 email invitation to a Space stays open.\nAn invitation to an address that isn't connected to Ada's account stays open.",
+		"2 email invitations for Ada will be cancelled, including any to Spaces and other Teams.\nAn invitation to an address that isn't connected to Ada's account stays open.",
 	);
-	expect(text).toContain(
-		"Email invitations cancelled: 2\n1 email invitation to a Space is still open.",
-	);
+	expect(text).toContain("Email invitations cancelled: 3");
 	expect(text).toContain("Ada is removed.");
 });
 
@@ -518,7 +516,7 @@ it("says when the coordinator couldn't check email invitations", async () => {
 
 	const unchecked = "The coordinator couldn't check email invitations for Ada. Pending ones may";
 	expect(text).toContain(`${unchecked} stay open.`);
-	expect(text).toContain(`${unchecked} still be open.`);
+	expect(text).toContain(`${unchecked} still be open. Run this command again to check them.`);
 	expect(text).not.toContain("Email invitations cancelled");
 	expect(text).toContain("Ada is removed.");
 });

@@ -92,6 +92,7 @@ type Step =
 	  }
 	| {
 			kind: "done";
+			teamId: string;
 			name: string;
 			result: api.TeamMemberRemovalCommit;
 			/** The review, to name what the result lists. */
@@ -231,7 +232,8 @@ async function commitReviewed(
 		},
 		follow,
 	);
-	return { kind: "done", name: preview.displayName, result, reviewed: preview, choices };
+	const name = preview.displayName;
+	return { kind: "done", teamId, name, result, reviewed: preview, choices };
 }
 
 async function retryFailedRevokes(
@@ -608,7 +610,12 @@ function InvitationsOutcome({ step }: { step: DoneState }) {
 	return (
 		<>
 			{emailInvitations ? (
-				<EmailInvitationsOutcome invitations={emailInvitations} personName={step.name} />
+				<EmailInvitationsOutcome
+					invitations={emailInvitations}
+					personName={step.name}
+					personId={step.reviewed.identityId}
+					teamId={step.teamId}
+				/>
 			) : null}
 			<AcceptedInvitations step={step} />
 		</>

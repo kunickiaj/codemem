@@ -540,6 +540,7 @@ describe("a removed person's email invitations", () => {
 		expect(reviewed).toContain(`${unchecked} stay open.`);
 		expect(reviewed).toContain(BY_HAND);
 		expect(done).toContain(`${unchecked} still be open.`);
+		expect(done).toMatch(/run codemem coordinator team remove-person \S+ \S+ on this device\./);
 	});
 
 	it("says nothing about them when the coordinator didn't", async () => {
