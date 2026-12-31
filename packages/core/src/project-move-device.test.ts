@@ -45,6 +45,9 @@ import {
 import { failUnappliedRecording, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /** Each snapshot names the paired peer that sends it, as a sync pass does. */
 const fromPairedPeer =
 	(apply: typeof applySnapshot): typeof applySnapshot =>

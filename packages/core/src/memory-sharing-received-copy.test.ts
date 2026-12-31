@@ -16,6 +16,9 @@ import {
 import type { MemoryStore } from "./store.js";
 import { recordReplicationOp } from "./sync-replication.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 vi.mock("./project.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./project.js")>()),
 	resolveGitRepositoryIdentity: () => null,

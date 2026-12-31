@@ -36,6 +36,9 @@ import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test
 import { initTestSchema } from "../../core/src/test-utils.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // These tests cover the plaintext sync protocol, so they run with direct Noise off.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
 	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
@@ -251,9 +254,11 @@ const ROUTE_ANSWERS: Record<GateStateName, RouteAnswers> = {
 	"a member of a Space no coordinator manages (manual)": REFUSED,
 	"a member of a Space no coordinator manages (invite)": REFUSED,
 	"a member of a Space kept on this device only": REFUSED,
-	// Reads do not look at the authority of an active Space, and pushes do.
+	// The Space is listed, and its content waits.
 	"a member of a Space with an authority this version does not know": {
 		...ALLOWED,
+		snapshot: "503 transfer_paused",
+		changes: "empty",
 		push: "409 reset_required",
 		defaultPush: "409 reset_required",
 	},

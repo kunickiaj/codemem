@@ -38,6 +38,9 @@ import {
 	type SyncScopeRefusalReason,
 } from "./sync-scope-protocol.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const MONTH = 30 * 24 * HOUR;
@@ -223,6 +226,9 @@ const EXCHANGE_ANSWERS: Record<GateStateName, ExchangeAnswers> = {
 	"a member of a Space with an authority this version does not know": {
 		...ALLOWED,
 		relayed: "refused",
+		// The request and the list only name the Space. Its content waits on both sides.
+		pulled: "transfer_paused",
+		pushed: "left out",
 	},
 	// Relay picks a path between two devices. The gates behind it still refuse the Space.
 	"a member of a Space this device left locally": {

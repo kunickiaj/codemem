@@ -22,6 +22,9 @@ import {
 } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // These requests use the plaintext sync protocol, so direct Noise is off.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
 	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),

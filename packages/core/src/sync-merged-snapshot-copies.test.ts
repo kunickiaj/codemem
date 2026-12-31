@@ -34,6 +34,9 @@ import { pairedSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 vi.mock("./project.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./project.js")>()),
 	resolveGitRepositoryIdentity: () => null,

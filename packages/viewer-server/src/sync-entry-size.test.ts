@@ -13,6 +13,9 @@ import {
 } from "./sync-channel-dispatch-test-fixtures.js";
 import { applyFromAuthor, passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // A small limit stands in for the channel's real ceiling, so no test builds a 16 MiB memory.
 const LIMIT = 4096;
 const INITIAL = "2025-01-01T00:00:00Z|initial";

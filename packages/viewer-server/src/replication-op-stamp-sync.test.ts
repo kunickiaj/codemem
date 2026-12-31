@@ -15,6 +15,9 @@ import {
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * A device edits a memory a peer already has, and the op for the edit looks like a late commit:
  * it lands in the millisecond of the device's newest op with an op ID that sorts lower, its

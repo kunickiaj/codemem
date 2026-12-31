@@ -27,6 +27,9 @@ import {
 import { ORIGIN, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const coordinatorUrl = "https://coordinator.example.test";
 const groupId = "fixture-group";
 const FIRST_RECORD = {

@@ -33,6 +33,9 @@ import {
 import { ORIGIN, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const cleanups = relaySyncCleanups;
 afterEach(async () => {
 	await runRelaySyncCleanups();

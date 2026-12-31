@@ -88,6 +88,31 @@ it("releases a 0.51 pin before a one-shot sync, so it needs no membership refres
 	db.close();
 });
 
+it("says why it sends no Space content without the service's coordinator settings", async () => {
+	vi.stubEnv("CODEMEM_CONFIG", join(dir, "missing.json"));
+	const db = connect(dbPath);
+	db.exec(`INSERT INTO sync_device(device_id, public_key, fingerprint, created_at)
+			VALUES ('here', 'key', 'pin', 'now');
+		INSERT INTO replication_scopes(scope_id, label, kind, authority_type, membership_epoch,
+			status, created_at, updated_at)
+			VALUES ('space-a', 'Garden', 'team', 'coordinator', 1, 'active', 'now', 'now');
+		INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
+			VALUES ('space-a', 'here', 'member', 'active', 1, 'now')`);
+	db.close();
+	const printed = () => String(vi.mocked(console.log).mock.calls.at(-1)?.[0]);
+
+	await once();
+	expect(JSON.parse(printed())).toMatchObject({
+		ok: true,
+		waiting_spaces: [{ reason: "no_coordinator", spaces: 1 }],
+	});
+
+	await syncCommand.parseAsync(["once", "--db-path", dbPath], { from: "user" });
+	expect(printed()).toContain("1 Space are waiting to sync because no coordinator is configured");
+	expect(printed()).toContain("CODEMEM_SYNC_COORDINATOR_URL");
+	expect(printed()).not.toContain("Garden");
+});
+
 it("checks a stored removal from sharing for the chosen peers before the first pass", async () => {
 	const recheck = mocks.recheck.mockImplementationOnce(async () => {
 		mocks.calls.push("recheck");

@@ -15,6 +15,9 @@ import { getReplicationCursor, setReplicationCursor } from "./sync-replication.j
 import { initTestSchema } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /* Where a pull leaves the saved read position when it cannot apply everything it received. */
 
 const LOCAL = "position-local";

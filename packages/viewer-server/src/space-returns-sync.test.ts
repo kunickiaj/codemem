@@ -11,6 +11,9 @@ import { confirmOwnDevice } from "../../core/src/own-device-grants.js";
 import { createSyncApp } from "./index.js";
 import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const GROUP = "group-a";
 const SPACE = "space-a";
 const TEAM = "team-a";

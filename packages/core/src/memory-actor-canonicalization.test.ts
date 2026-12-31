@@ -10,6 +10,9 @@ import {
 import { insertTestPeer } from "./test-utils.js";
 import type { MemoryItem } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const SCOPE = "capture-revoked";
 
 const { fixture, remember, row, enroll } = useLocalCaptureFixture();

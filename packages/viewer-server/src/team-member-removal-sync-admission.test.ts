@@ -10,6 +10,9 @@ import {
 	signedRequest,
 } from "./sync-channel-dispatch-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const NOW = "2026-07-26T00:00:00.000Z";
 const COORDINATOR = "https://coord.example.test";
 const PROJECT = "https://git.example.invalid/team/project.git";

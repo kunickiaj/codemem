@@ -20,6 +20,9 @@ import { getReplicationCursor, setReplicationCursor } from "./sync-replication.j
 import { initTestSchema, insertTestMemoryForOp } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // The direct legacy push carries scoped ops with one interleaved cursor, while the
 // relay channel acknowledges per scope. These tests cover a switch from relay back
 // to direct: ops the peer already holds must not be sent again.

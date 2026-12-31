@@ -12,7 +12,9 @@ import {
 	listMaintenanceJobs,
 	type MemoryStore,
 	readCoordinatorSyncConfig,
+	readWaitingSpaces,
 	schema,
+	waitingSpacesLines,
 } from "@codemem/core";
 import { count, eq, max } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
@@ -695,6 +697,18 @@ function readSharingReview(input: SyncStatusInput) {
 	return traceSync("sharingReview", () => input.store.sharingReviewSummary(project));
 }
 
+/** Says what is missing here, or waits here to be sent. Either one makes sync incomplete. */
+function addIncompleteNotes(
+	response: Record<string, unknown>,
+	unapplied: ReturnType<typeof addUnappliedChanges>,
+	waitingSpaces: ReturnType<typeof readWaitingSpaces>,
+) {
+	if (unapplied.note) response.unapplied_note = unapplied.note;
+	const waiting = waitingSpacesLines(waitingSpaces, "viewer");
+	if (waiting.length > 0) response.waiting_spaces_notes = waiting;
+	if (unapplied.incomplete || waiting.length > 0) response.unapplied_incomplete = true;
+}
+
 export async function buildSyncStatusResponse(
 	input: SyncStatusInput,
 ): Promise<Record<string, unknown>> {
@@ -746,8 +760,7 @@ export async function buildSyncStatusResponse(
 		recipient_policy_reconciliation: recipientPolicyReconciliation,
 		coordinator,
 	};
-	if (unapplied.incomplete) response.unapplied_incomplete = true;
-	if (unapplied.note) response.unapplied_note = unapplied.note;
+	addIncompleteNotes(response, unapplied, readWaitingSpaces(input.store.db, base));
 	if (input.includeJoinRequests && input.showDiagnostics) response.join_requests = joinRequests;
 	return response;
 }

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import { backfillScopeIds } from "./scope-backfill.js";
@@ -19,6 +19,9 @@ import {
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 /*
  * Sync and the upgrade's sorting (backfillScopeIds) can each be first to reach a memory from

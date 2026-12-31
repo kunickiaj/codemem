@@ -25,6 +25,9 @@ import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { addPassPeer, passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const TEAM_B_SCOPE = "team-b-space";
 const config = {
 	sync_coordinator_url: COORDINATOR,

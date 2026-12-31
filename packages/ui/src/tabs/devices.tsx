@@ -2686,6 +2686,7 @@ function CoordinatorServices({ items }: { items: DeviceIdentityInventoryItemV1[]
 function DevicesSyncSummary({ options }: { options: DevicesRendererOptions }) {
 	const unavailable =
 		options.refreshError || options.syncStatusUnavailable || options.loading || options.loadError;
+	const waiting = state.lastSyncStatus?.waiting_spaces_notes ?? [];
 	return (
 		<>
 			<SyncHealthSummary
@@ -2693,6 +2694,13 @@ function DevicesSyncSummary({ options }: { options: DevicesRendererOptions }) {
 				unavailable={unavailable}
 				incomplete={state.lastSyncStatus?.unapplied_incomplete}
 			/>
+			{unavailable
+				? null
+				: waiting.map((note) => (
+						<p key={note} className="small">
+							{note}
+						</p>
+					))}
 			{!unavailable && state.lastSyncStatus?.unapplied_note ? (
 				<p className="small">{state.lastSyncStatus.unapplied_note}</p>
 			) : null}

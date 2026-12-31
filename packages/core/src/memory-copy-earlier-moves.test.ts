@@ -28,6 +28,9 @@ import {
 import { pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const { fixture, remember, row, enroll } = useLocalCaptureFixture();
 const HOME = "home-space";
 /** The Space a Project moved out of, and the one it moved into. */

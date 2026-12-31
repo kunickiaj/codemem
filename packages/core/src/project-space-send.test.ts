@@ -68,6 +68,15 @@ import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
+/** How many reads of the settings still find a damaged file. It is whole on disk already. */
+const damagedReads = vi.hoisted(() => ({ left: 0 }));
+vi.mock("./observer-config.js", async (original) => {
+	const actual = await original<typeof import("./observer-config.js")>();
+	const readCodememConfigFile = () =>
+		damagedReads.left-- > 0 ? {} : actual.readCodememConfigFile();
+	return { ...actual, readCodememConfigFile };
+});
+
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";
 const AUTHORITY = { coordinatorId: authorityId(COORDINATOR), groupId: GROUP };
@@ -219,6 +228,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	damagedReads.left = 0;
 	vi.unstubAllEnvs();
 	db.close();
 	rmSync(dir, { recursive: true, force: true });
@@ -328,10 +338,12 @@ describe("the send rule in a coordinator Space", () => {
 		expect(sendable(ops)).toEqual([]);
 	});
 
-	it("leaves sending unchanged without a coordinator", () => {
+	it("holds every copy once no coordinator is configured", () => {
 		const ops = Object.values(seedCopies());
 		useConfig({});
-		expect(sendable(ops)).toEqual(ops.map((op) => op.entity_id));
+		const held: string[] = [];
+		expect(sendable(ops, held)).toEqual([]);
+		expect(held).toEqual(ops.map((op) => op.op_id));
 	});
 });
 
@@ -498,11 +510,13 @@ describe("a copy whose memory and session name different Projects", () => {
 		expect(snapshotKeys()).toEqual([]);
 	});
 
-	it("stays here on a device without a coordinator", () => {
+	it("is passed over on a device without a coordinator, where other copies wait", () => {
 		const ops = [conflicting("key:b"), undisputed("key:c")];
 		useConfig({});
-		expect(sendable(ops)).toEqual(["key:c"]);
-		expect(snapshotKeys()).toEqual(["key:c"]);
+		const held: string[] = [];
+		expect(sendable(ops, held)).toEqual([]);
+		expect(held).toEqual(["op-key:c"]);
+		expect(() => snapshotKeys()).toThrow(TransferPausedError);
 	});
 
 	it("is left out of a batch that was ready before the names came apart", async () => {
@@ -736,6 +750,26 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 		const stored = db.prepare("SELECT import_key FROM memory_items WHERE active = 1").pluck();
 		expect(stored.all()).toEqual(["key:in-a"]);
 	});
+});
+
+it("pauses a snapshot of a Space whose kind of manager it doesn't know, keeping its copies", async () => {
+	await recordProjects(RECORDS);
+	applyFromPeer([upsertOp("key:in-a", "garden", PEER)]);
+	db.prepare("UPDATE replication_scopes SET authority_type = 'future'").run();
+	const reset = {
+		reset_required: true as const,
+		reason: "initial_bootstrap" as const,
+		generation: 1,
+		snapshot_id: "snap-1",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+		scope_id: SPACE_A,
+	};
+	expect(() => applyBootstrapSnapshot(db, PEER, [], reset, undefined, snapshotSender())).toThrow(
+		TransferPausedError,
+	);
+	const stored = db.prepare("SELECT import_key FROM memory_items WHERE active = 1").pluck();
+	expect(stored.all()).toEqual(["key:in-a"]);
 });
 
 describe("removal notices for a Project that left a Space", () => {
@@ -978,6 +1012,76 @@ describe.each(RESERVED_IDS)(
 		});
 	},
 );
+
+describe("settings that change while something is decided", () => {
+	/** Runs once for each number of reads that still find the damaged file. */
+	function whileRepaired(run: () => void) {
+		for (let reads = 1; reads <= 12; reads++) {
+			damagedReads.left = reads;
+			run();
+		}
+		damagedReads.left = 0;
+	}
+
+	it("never lets a copy out that its Project's record keeps in another Space", async () => {
+		const { moved } = seedCopies();
+		await recordProjects(RECORDS);
+		whileRepaired(() => {
+			expect(sendable([moved])).toEqual([]);
+			let keys: string[] = [];
+			try {
+				keys = snapshotKeys();
+			} catch (error) {
+				expect(error).toBeInstanceOf(TransferPausedError);
+			}
+			expect(keys).not.toContain("key:moved");
+		});
+	});
+
+	it("never stores a snapshot's copy that its Project's record keeps in another Space", async () => {
+		await recordProjects(RECORDS);
+		const items = [snapshotItem("key:elsewhere", "meadow")];
+		whileRepaired(() => {
+			try {
+				applyBootstrapSnapshot(db, PEER, items, secondSnapshot, undefined, {
+					recordsReadSinceArrival: () => true,
+					...snapshotSender(),
+				});
+			} catch (error) {
+				expect(error).toBeInstanceOf(TransferPausedError);
+			}
+			expect(db.prepare("SELECT import_key FROM memory_items").all()).toEqual([]);
+		});
+	});
+
+	it("holds a reply that was ready when the settings name another group", async () => {
+		const op = memory("key:elsewhere", { project: "garden", origin: AUTHOR });
+		await recordProjects(RECORDS);
+		const other = await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: "group-2",
+			records: { garden: SPACE_B },
+		});
+		expect(other).toMatchObject({ status: "refreshed" });
+		const reply = prepareReply(db, { peerDeviceId: PEER, localDeviceId: LOCAL });
+		reply.carries({ ops: [op], options: {} });
+		expect(reply.revision()).toBeNull();
+		useConfig({ sync_coordinator_url: COORDINATOR, sync_coordinator_group: "group-2" });
+		expect(reply.revision()).toBe("hold");
+	});
+
+	it("holds a reply that was ready when the settings file became unreadable", async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUP", GROUP);
+		const op = memory("key:waiting", { project: "garden", origin: AUTHOR });
+		await recordProjects(RECORDS);
+		const reply = prepareReply(db, { peerDeviceId: PEER, localDeviceId: LOCAL });
+		reply.carries({ ops: [op], options: {} });
+		expect(reply.revision()).toBeNull();
+		writeFileSync(process.env.CODEMEM_CONFIG ?? "", "{");
+		expect(reply.revision()).toBe("hold");
+	});
+});
 
 describe("how long a records confirmation decides sends", () => {
 	/** Moves the last successful refresh back in time, as if no refresh ran since. */

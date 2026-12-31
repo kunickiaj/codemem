@@ -17,6 +17,9 @@ import {
 } from "./relay-sync-test-fixtures.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /**
  * Relay fault recovery and sync-state isolation (relay protocol contract). Each case
  * injects one fault through the keyless proxy, checks that the failed pass changed no

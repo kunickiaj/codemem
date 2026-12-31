@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { isMemoryScopeRetired, recordMemoryScopeRetirement } from "./memory-scope-retirement.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
@@ -18,6 +18,9 @@ import {
 	pairedSender,
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 let db: InstanceType<typeof Database>;
 let memoryId: number;

@@ -9,6 +9,9 @@ import {
 import { refuseDevice } from "../../core/src/space-denial-test-fixtures.js";
 import { forgetMemoryForMcp } from "./memory-access.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const GROUP = { coordinatorId: "server-a", groupId: "group-a" };
 let devices: SamePersonDevices;
 

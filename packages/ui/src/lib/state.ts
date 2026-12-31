@@ -228,10 +228,12 @@ export function healthResourceIsStale(
 }
 
 export interface CachedSyncStatus {
-	/** Some change from a paired device is missing and not marked as seen. */
+	/** Some change is missing here and not marked as seen, or waits here to be sent. */
 	unapplied_incomplete?: boolean;
 	/** Unapplied changes that belong to no listed device. */
 	unapplied_note?: string;
+	/** Why the content of some Spaces waits on this device, with the next step. */
+	waiting_spaces_notes?: string[];
 	sync_health?: import("./sync-health").OverallSyncHealth | null;
 	device_id?: string | null;
 	daemon_state?: TeamSyncDaemonState;

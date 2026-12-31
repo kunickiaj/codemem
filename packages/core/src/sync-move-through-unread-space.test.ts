@@ -36,6 +36,9 @@ import type { ReplicationOp } from "./types.js";
 import { endArrivedMove, recordingUnapplied } from "./unapplied-changes.js";
 import { readUnappliedChanges } from "./unapplied-changes-status.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * This device is in FIRST and LAST. The author moves a memory from FIRST to MIDDLE and then on to
  * LAST, so this device is sent the old side of the first move and the new side of the second. The

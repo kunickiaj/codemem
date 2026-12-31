@@ -418,6 +418,23 @@ function peerEvidence() {
 	};
 }
 
+describe("Spaces whose content waits on this device", () => {
+	afterEach(() => {
+		state.lastSyncStatus = null;
+	});
+
+	it("says why above the devices, unless the status is out of date", () => {
+		const note = "New memories and changes in 1 Space are waiting to sync because of a reason.";
+		state.lastSyncStatus = { unapplied_incomplete: true, waiting_spaces_notes: [note] };
+		mount(intent(), reconciliation());
+		const shown = () => document.getElementById("mount")?.textContent;
+		expect(shown()).toContain(note);
+
+		mount(intent(), reconciliation(), { syncStatusUnavailable: true });
+		expect(shown()).not.toContain(note);
+	});
+});
+
 describe("devices with changes that were not applied", () => {
 	it.each([
 		["incomplete", "Incomplete", "exchange_succeeded", "Sync: Incomplete", "stale"],

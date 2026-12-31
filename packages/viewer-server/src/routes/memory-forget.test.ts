@@ -29,6 +29,9 @@ import {
 import { pairedSender } from "../../../core/src/test-utils.js";
 import { memoryRoutes } from "./memory.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /** One device's store and the memory's id in it. */
 interface Held {
 	store: MemoryStore;

@@ -48,6 +48,9 @@ import { linkTeamToCoordinatorGroup } from "./team-member-removal-test-fixtures.
 import { initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 type Db = InstanceType<typeof Database>;
 type Fields = Record<string, string | number | null>;
 

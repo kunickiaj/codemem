@@ -33,6 +33,9 @@ import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 import { observePageReplies, withdrawBeforeWrite } from "./sync-withdrawal-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 const GROUP = "team-a";
 const config = {
 	sync_coordinator_url: COORDINATOR,

@@ -18,6 +18,9 @@ import {
 	TARGET,
 } from "./sync-channel-dispatch-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 // The v2 auth test needs an ordinary listener that serves plaintext, so direct Noise is off.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
 	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),

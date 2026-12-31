@@ -12,6 +12,9 @@ import { deviceQuestionRoutes } from "./routes/device-questions.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
+// These tests share through a coordinator and set up only what they check of it.
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+
 /*
  * This device refused memories of the other one, because its key had changed. After a person approves
  * the key, it reads the Space again over the relay's channel, from the other device's real server.
