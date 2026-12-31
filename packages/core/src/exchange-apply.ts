@@ -28,6 +28,7 @@ import {
 } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import {
+	ACCESS_CLEANUP_OP_TYPE,
 	type ApplyReplicationOpsOptions,
 	type ApplyResult,
 	applyReplicationOps,
@@ -159,7 +160,9 @@ const waitingKey = ({ peerDeviceId, stream }: ExchangeReading, op: ReplicationOp
 /** Refuses a page that no writer of this Space's log builds, before any of it is applied. */
 function checkPage({ reading, page: { ops, positions } }: SpacePageToApply): void {
 	const { peerDeviceId } = reading;
+	// A cleanup notice removes from the Space that its payload names. It has its own request.
 	const own = (op: ReplicationOp) =>
+		op.op_type !== ACCESS_CLEANUP_OP_TYPE &&
 		op.device_id === peerDeviceId &&
 		op.clock_device_id === peerDeviceId &&
 		op.scope_id === spaceOf(reading);

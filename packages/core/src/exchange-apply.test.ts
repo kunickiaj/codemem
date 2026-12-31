@@ -349,6 +349,24 @@ describe("applying a page", () => {
 		expect(titles().size).toBe(0);
 	});
 
+	it("refuses a page with a cleanup notice, which names a Space of its own", async () => {
+		written("note");
+		addMemory(reader, "key:note", "elsewhere", OTHER_SPACE);
+		const next = page();
+		const notice = {
+			op_type: "access_cleanup",
+			payload_json: toJson({ cleanup_scope_id: OTHER_SPACE }),
+			clock_rev: 2,
+		};
+		const ops = next.ops.map((op) => ({ ...op, ...notice }));
+
+		await expect(apply({ ...next, ops: ops as typeof next.ops })).rejects.toThrow(
+			"exchange_space_page_invalid",
+		);
+		const kept = reader.prepare("SELECT active FROM memory_items WHERE title = 'elsewhere'");
+		expect(kept.pluck().get()).toBe(1);
+	});
+
 	it("stores nothing once the positions were forgotten", async () => {
 		writtenMany(2);
 		const asked = reading();
