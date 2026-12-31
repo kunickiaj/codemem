@@ -86,6 +86,34 @@ mismatches rising are reported as `WORSE` and fail the run.
 - Validate script changes with `pnpm run eval:pack:typecheck`; root `tsc` and
   `lint` primarily cover `packages/`.
 
+## Hotspot comparison between two commits
+
+`bench:hotspots` answers "did codemem get slower since commit X, and where?" It builds both commits
+under `.tmp/hotspots`, fills a synthetic store of 50,000 memories with each, and alternates between
+them on this machine.
+
+```fish
+pnpm run bench:hotspots --base <older commit>
+pnpm run bench:hotspots --base <older commit> --head <commit> --rounds 5 --json
+```
+
+It times opening the store, search, recent, pack building, remember, applying a sync page, raw event
+ingest, and the Viewer reads behind the Feed, Projects and Sync pages. "slower" and "faster" need at
+least 20% and 1 ms, and rounds that do not overlap at all. The report also counts SQL calls, which do
+not depend on the machine, and lists the slowest statements of each operation. The command exits
+with an error if an operation failed, but not because one got slower.
+
+- Compare the verdicts of one run. Do not compare milliseconds from different machines or days.
+- The store is synthetic and warm, embeddings are off, and one request runs at a time. It cannot show
+  the cost of a cold disk cache, a store of several gigabytes, vector search, or background sync
+  competing with requests.
+- To find the commit that caused a change, run it again with `--head` set to commits in between.
+- Checkouts stay for the next run. Remove them with `git worktree remove --force <path>`.
+
+```fish
+node --test scripts/eval/hotspots-compare.test.mjs
+```
+
 ## Prompt-path performance benchmark
 
 The development-only prompt-path harness compares the real source CLI with the

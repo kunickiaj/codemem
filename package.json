@@ -46,6 +46,7 @@
     "check": "pnpm run tsc && pnpm run lint && pnpm run test:release && pnpm run test:adapter-normalizers && pnpm run test:ci-workflow && pnpm run test",
     "codemem": "tsx --conditions source packages/cli/src/index.ts",
     "eval:pack": "tsx --conditions source scripts/eval/pack-eval.ts",
+    "bench:hotspots": "node scripts/eval/hotspots.mjs",
     "eval:pack:typecheck": "pnpm exec tsc --build packages/core && pnpm exec tsc --noEmit --project scripts/eval/tsconfig.json",
     "dev": "bash scripts/dev.sh",
     "prepare": "husky",
