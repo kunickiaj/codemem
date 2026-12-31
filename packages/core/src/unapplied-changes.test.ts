@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
+import { idFrom } from "./memory-author-check-test-fixtures.js";
 import { storePlacementId } from "./memory-placement.js";
 import { type MoveFacts, planProjectMove } from "./project-move-arrival-plan.js";
 import { applyBootstrapSnapshot as applySnapshot } from "./sync-bootstrap.js";
@@ -160,7 +161,7 @@ describe("an incremental change to a memory this device stores twice", () => {
 				pairing_instance: "pairing-1",
 				stream: "",
 				kind: "content",
-				reason: "two_copies",
+				reason: "copies_not_settled",
 				path: "pull",
 				version: 3,
 				changed_at: "2026-11-27T12:03:00.000Z",
@@ -170,6 +171,22 @@ describe("an incremental change to a memory this device stores twice", () => {
 		const stored = JSON.stringify(rows());
 		for (const text of [KEY, "content-op", "Secret", "secret-project"])
 			expect(stored).not.toContain(text);
+	});
+
+	it.each([
+		["sent and written by its author", {}, "two_copies"],
+		["written by another device", { clock_device_id: "peer-b" }, "copies_not_settled"],
+		["passed on for another device", { device_id: "peer-b" }, "copies_not_settled"],
+		[
+			"that only another device wrote",
+			{ entity_id: idFrom("peer-b"), device_id: "peer-b", clock_device_id: "peer-b" },
+			"author_not_checked",
+		],
+	])("says whether picking a copy settles a change %s", (_what, overrides, reason) => {
+		const op = change("edit", { entity_id: idFrom(PEER), ...overrides });
+		twoCopies(db, op.entity_id);
+		pull([op]);
+		expect(rows()).toMatchObject([{ reason }]);
 	});
 
 	it("records a deletion, the way it arrived and the Space of the request", () => {

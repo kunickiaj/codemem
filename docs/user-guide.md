@@ -1996,10 +1996,12 @@ Sync between devices that you paired without a coordinator is not affected.
   [Changes waiting in a Space](#changes-waiting-in-a-space).
 - `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
   which stored copy it's for, for example because it has two copies of the same memory, or
-  because its copy is in a Space that a move doesn't name. These changes will not arrive by
-  themselves, and this version cannot fix that yet. A skipped move usually leaves the list when the
-  memory arrives in that Space with a later change. If it stays, you can mark it as seen. To see the
+  because its copy is in a Space that a move doesn't name. Such a move goes through once the same
+  device sends a newer version of the memory. The other changes will not arrive by themselves, and
+  this version cannot fix that yet. If a change stays on the list, you can mark it as seen. To see the
   copies, run `codemem sync duplicates --all-spaces`.
+  - A deletion that wasn't applied is counted apart from other changes. The memory can still be on
+    this device.
   - A change also isn't applied when this device can't check
     [who wrote the memory](#who-wrote-a-received-memory). The device that wrote it can usually still
     send it.
@@ -2013,8 +2015,9 @@ Sync between devices that you paired without a coordinator is not affected.
     still report sync as incomplete.
   - The list starts when you upgrade. A skipped move, a change that couldn't be read, one that
     arrived without a title or text and one that failed the check leave the list once the same
-    device brings the memory into that Space, at that version or a later one. Other changes stay
-    listed even if a later one succeeds.
+    device brings the memory into that Space, at that version or a later one. A change to a memory
+    also leaves the list once a deletion by the memory's author was applied, unless the change
+    couldn't be read or failed the check. Other changes stay listed even if a later one succeeds.
   - A memory that failed the check has one open entry in a Space for each device that sent it and
     each device that wrote a version of it, at the latest version. An entry also ends when another
     device brings that version, or a later one by the same writer, into that Space. There can be more

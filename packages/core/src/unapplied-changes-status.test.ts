@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
 import {
 	dismissUnappliedChange,
@@ -51,15 +51,17 @@ function record({
 	pairing = "now",
 	peer = PEER,
 	since = FIRST,
+	kind = "content",
 } = {}): string {
 	changes += 1;
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
 				change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at)
-				VALUES (?, ?, ?, ?, 'deletion', ?, 'pull', ?, ?, ?)`).run(
+				VALUES (?, ?, ?, ?, ?, ?, 'pull', ?, ?, ?)`).run(
 		peer,
 		pairing,
 		stream,
 		`change-${changes}`,
+		kind,
 		reason,
 		JSON.stringify(copies),
 		since,
@@ -107,7 +109,9 @@ it("says per device and Space what will not arrive, and since when", () => {
 it.each([
 	["two_copies", "because this device has two copies of the same memory"],
 	["several_copies", "because this device has two copies of the same memory"],
-	["unclear_move", "because this device can't tell which stored copy it was for"],
+	["copies_not_settled", "because this device has two copies of the same memory"],
+	["unclear_move", "because this device has two copies of the same memory"],
+	["unclear_placement", "because this device can't tell which stored copy it was for"],
 	["unreadable", "because this device could not read it"],
 ])("words one change that was %s", (reason, why) => {
 	record({ reason });
@@ -115,6 +119,67 @@ it.each([
 	expect(everything().devices[0]?.message).toBe(
 		`1 change from Work laptop was not applied, ${why}. It will not arrive by itself, and this version cannot fix that yet.`,
 	);
+});
+
+it("says when a move that this device can't place goes through", () => {
+	const oneCopy = () => record({ reason: "unclear_move", copies: [copy("team")] });
+	oneCopy();
+	expect(everything().devices[0]?.message).toBe(
+		"1 change from Work laptop was not applied, because this device can't tell which stored copy it was for. It goes through once Work laptop sends a newer version.",
+	);
+	oneCopy();
+	expect(everything().devices[0]?.message).toBe(
+		"2 changes from Work laptop were not applied, because this device can't tell which stored copy they were for. They go through once Work laptop sends newer versions.",
+	);
+});
+
+describe("a deletion", () => {
+	const deletion = (reason: string, copies?: number[]) =>
+		record({ kind: "deletion", reason, ...(copies && { copies }) });
+	const message = () => everything().devices[0]?.message;
+
+	it.each([
+		["two_copies", "because this device has two copies of the same memory"],
+		["several_copies", "because this device has two copies of the same memory"],
+		["copies_not_settled", "because this device has two copies of the same memory"],
+		["unclear_placement", "because this device can't tell which stored copy it was for"],
+		["author_not_checked", "because this device could not check who wrote it"],
+		["unreadable", "because this device could not read it"],
+	])("has a sentence of its own when it was %s", (reason, why) => {
+		deletion(reason);
+		expect(message()).toBe(
+			`1 deletion from Work laptop was not applied, ${why}. The memory is still on this device.`,
+		);
+		expect(everything().entries[0]?.kind).toBe("deletion");
+	});
+
+	it("doesn't say that a memory is here when no copy of it is in use", () => {
+		const ids = [copy("team"), copy("team")];
+		db.exec("UPDATE memory_items SET active = 0");
+		deletion("two_copies", ids);
+		expect(message()).toBe(
+			"1 deletion from Work laptop was not applied, because this device has two copies of the same memory.",
+		);
+	});
+
+	it("is told apart from other changes of the same device", () => {
+		deletion("two_copies");
+		deletion("copies_not_settled");
+		record({ reason: "unreadable" });
+		expect(message()).toBe(
+			"1 change from Work laptop was not applied, because this device could not read it. It will not arrive by itself, and this version cannot fix that yet. 2 deletions from Work laptop were not applied, because this device has two copies of the same memory. The memories are still on this device.",
+		);
+		mark(PEER);
+		expect(message()).toMatch(/^At least 1 change from .* 2 deletions from/);
+	});
+
+	it("says that there are more when only deletions are listed", () => {
+		deletion("two_copies");
+		mark(PEER);
+		expect(message()).toBe(
+			"At least 1 deletion from Work laptop was not applied, because this device has two copies of the same memory. The memories are still on this device.",
+		);
+	});
 });
 
 it("names the two copies once, however a change ran into them", () => {
@@ -152,7 +217,7 @@ it.each(["author_not_checked", "without_text"])(
 
 it("names a change by the title of a copy that the caller can read", () => {
 	const ids = [copy("team", "Unreadable"), copy("team", "Release \u001b[2Jchecklist")];
-	record({ copies: ids });
+	record({ copies: ids, kind: "deletion" });
 
 	const report = readUnappliedChanges(db, {
 		...visible("team"),

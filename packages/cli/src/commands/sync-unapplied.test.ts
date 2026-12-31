@@ -84,7 +84,7 @@ const listedId = async () =>
 		?.id ?? "";
 
 const SENTENCE =
-	"1 change from Work laptop was not applied, because this device has two copies of the same memory. It will not arrive by itself, and this version cannot fix that yet.";
+	"1 deletion from Work laptop was not applied, because this device has two copies of the same memory. The memory is still on this device.";
 
 it("shows a change that was not applied in every output", async () => {
 	const list = await cli("unapplied");

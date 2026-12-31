@@ -132,10 +132,12 @@ import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
 	endAlreadyHere,
 	endArrivedMove,
+	endDeleted,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
 } from "./unapplied-changes.js";
+import { reasonForUnclearCopy } from "./unapplied-outcome.js";
 import {
 	queueVectorBackfillForIncrementalSync,
 	queueVectorBackfillForSyncBootstrap,
@@ -1316,8 +1318,14 @@ function endAddedEntry(
 	item: SyncMemorySnapshotItem,
 	scopeId: string | null,
 ): void {
-	if (item.op_type === "delete") endSkippedEntry(target, item);
+	if (item.op_type === "delete") endDeletedEntries(target, item);
 	else endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
+}
+
+/** Ends the entries of a deletion that was just applied, and of the versions that it deleted. */
+function endDeletedEntries(target: SnapshotTarget, item: SyncMemorySnapshotItem): void {
+	endSkippedEntry(target, item);
+	endDeleted(target.db, { peerDeviceId: target.peerDeviceId, scopeId: target.scopeId }, item);
 }
 
 /** Ends the entries of an item that the author check let through and that is here already. */
@@ -1390,7 +1398,7 @@ function deactivateSnapshotCopy(
 	recordForeignCopyChange(db, id);
 	recordForeignMemoryRevision(db, item.entity_id, "bootstrap");
 	if (accepted.deletion) retainSnapshotMoveDelete(db, { ...accepted.deletion, peer: peerDeviceId });
-	endSkippedEntry(target, item);
+	endDeletedEntries(target, item);
 	target.deactivated.push({ id, updatedAt: item.clock_updated_at });
 	target.result.applied++;
 	recordSnapshotReceipt(db, peerDeviceId, item, scopeId);
@@ -1509,6 +1517,16 @@ function movePlanRefused(
 	});
 }
 
+/** The reason to list for an item whose stored copy is unclear, or undefined when it isn't. */
+function unclearReason(
+	{ db, peerDeviceId }: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	{ unclear }: MoveArrivalPlan,
+) {
+	if (!unclear) return undefined;
+	return reasonForUnclearCopy(db, unclear, item, [peerDeviceId, item.clock_device_id]);
+}
+
 function applyPlannedSnapshotMove(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -1521,9 +1539,8 @@ function applyPlannedSnapshotMove(
 ): number {
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
 	if (plan.action === "none") {
-		const source = snapshotSource(target);
-		if (plan.withoutText) noteUnappliedSnapshotItem(target.db, source, item, "without_text");
-		else if (plan.unclear) noteUnappliedSnapshotItem(target.db, source, item, plan.unclear);
+		const reason = plan.withoutText ? "without_text" : unclearReason(target, item, plan);
+		if (reason) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item, reason);
 		else endSkippedEntry(target, item);
 		return 0;
 	}
