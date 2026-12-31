@@ -333,6 +333,42 @@ describe("a forgotten memory that is live again", () => {
 	});
 });
 
+describe("a Project that comes back to a Space", () => {
+	const recordIn = (space: string): Action => ({ op: "record", project: "alpha", space });
+	const without: Copies = { ada: copy(), cal: copy() };
+
+	/** Bix dropped its copy after the Project left red. The author's copy was then in this Space. */
+	function returned(authorsSpace: string, ...later: Action[]) {
+		const ledger = after(write, settle);
+		noteSeen(ledger, seen(ledger, EVERYONE));
+		record(ledger, recordIn("blue"));
+		noteSeen(ledger, seen(ledger, { ada: copy({ space: authorsSpace }), cal: copy() }));
+		for (const action of [recordIn("red"), ...later, settle]) record(ledger, action);
+		return ledger;
+	}
+
+	it("ends in codemem-5od6i.4.102 when a device that dropped its copy doesn't get it back", () => {
+		const ledger = returned("red");
+		expect(broken(ledger, seen(ledger, without))).toEqual(["members-hold-the-same-version"]);
+		expect(bug(ledger, without)).toBe("codemem-5od6i.4.102");
+		expect(broken(ledger, seen(ledger, EVERYONE))).toEqual([]);
+	});
+
+	it("doesn't explain a device that never dropped a copy", () => {
+		expect(bug(returned("red"), { ada: copy() })).toBeNull();
+	});
+
+	it("doesn't explain a memory that its author moved and sent again", () => {
+		expect(bug(returned("blue"), without)).toBeNull();
+	});
+
+	it("doesn't explain a later version that is missing", () => {
+		const edit: Action = { op: "edit", device: "ada", title: TITLE, text: "version 2" };
+		const edited = copy({ text: "version 2" });
+		expect(bug(returned("red", edit), { ada: edited, cal: edited })).toBeNull();
+	});
+});
+
 describe("a memory that a device stores twice", () => {
 	const second = { device: "bix", title: TITLE, space: "green" };
 	const plant: Action = { op: "duplicate", ...second };

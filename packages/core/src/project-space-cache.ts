@@ -11,6 +11,8 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
+import { RETURNED_PROJECTS_SQL } from "./project-space-returns.js";
 import { authorityId, signedCoordinatorGet } from "./scope-membership-cache.js";
 import { buildBaseUrl } from "./sync-http-client.js";
 
@@ -181,8 +183,36 @@ function recordAttempt(
 	);
 }
 
-/** Replaces the group's records with the last page's and keeps every removal notice. */
+/** Each Project that came back to a Space, with that Space. */
+const returnedProjects = (db: Database): Map<string, string> =>
+	new Map(
+		db
+			.prepare<[], { scope_id: string }>(RETURNED_PROJECTS_SQL)
+			.all()
+			.map((row) => [JSON.stringify(row), row.scope_id]),
+	);
+
+/**
+ * Replaces the group's records. The exchange starts over in each Space that a Project came back to
+ * by this. That is stored with the records, so neither a restart nor a start that has to wait loses
+ * it, and the next refresh doesn't ask for it again.
+ */
 function persistPages(
+	db: Database,
+	authority: ProjectSpaceAuthority,
+	pages: readonly ParsedPage[],
+	at: string,
+): { records: number; removals: number } {
+	const before = returnedProjects(db);
+	const counts = replaceRecords(db, authority, pages, at);
+	const back = [...returnedProjects(db)].filter(([project]) => !before.has(project));
+	for (const scopeId of new Set(back.map(([, scopeId]) => scopeId)))
+		forgetExchangePositions(db, { stream: spaceStream(scopeId) });
+	return counts;
+}
+
+/** Replaces the group's records with the last page's and keeps every removal notice. */
+function replaceRecords(
 	db: Database,
 	authority: ProjectSpaceAuthority,
 	pages: readonly ParsedPage[],

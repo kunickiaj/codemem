@@ -152,6 +152,24 @@ const coordinator = (reachable: boolean): Action => ({ op: "coordinator", reacha
 const forget: Action = { op: "forget", device: "cal", title: "memory 1" };
 const recordIn = (project: string, space: string): Action => ({ op: "record", project, space });
 
+/**
+ * Bix drops its copy when alpha leaves red. Ada reads that alpha left and came back in one pass, so
+ * its memory never moved and isn't sent again. Cal reads both together too, and keeps its copy.
+ */
+export const projectReturns = sequence(
+	"a Project that comes back while its author is away",
+	[
+		write("ada"),
+		settle,
+		stop("ada"),
+		recordIn("alpha", "blue"),
+		pass("bix"),
+		recordIn("alpha", "red"),
+		settle,
+	],
+	{ reaches: "codemem-5od6i.4.102" },
+);
+
 /** Runs the actions over direct connections, and again with every direct connection failing. */
 const overBoth = (id: string, actions: readonly Action[]) => [
 	sequence(id, actions),
