@@ -25,12 +25,50 @@ describe("a change that could mean several copies", () => {
 	const AUTHOR = "device-author";
 	const MEMBER = "device-member";
 	const KEY = idFrom(AUTHOR);
+	const SPACE = "space-named";
 	let db: InstanceType<typeof Database>;
 	beforeEach(() => {
 		db = new Database(":memory:");
 		initTestSchema(db);
 	});
 	afterEach(() => db.close());
+
+	const addCopy = (scopeId: string, visibility = "shared") => {
+		const session = db
+			.prepare("INSERT INTO sessions(started_at) VALUES ('2026-01-01')")
+			.run().lastInsertRowid;
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			import_key, scope_id, visibility)
+			VALUES (?, 'discovery', 'note', 'text', '2026-01-01', '2026-01-01', ?, ?, ?)`).run(
+			session,
+			KEY,
+			scopeId,
+			visibility,
+		);
+	};
+
+	it.each<[what: string, copies: Array<[scopeId: string, visibility?: string]>, waits: boolean]>([
+		["two shared copies there", [[SPACE], [SPACE]], true],
+		["a private and a shared copy there", [[SPACE, "private"], [SPACE]], true],
+		["one shared copy there", [[SPACE], ["space-other"]], true],
+		[
+			"two private copies there",
+			[
+				[SPACE, "private"],
+				[SPACE, "private"],
+			],
+			false,
+		],
+		["only a private copy there", [[SPACE, "private"], ["space-other"]], false],
+		["no copy there", [["space-other"], ["space-third"]], false],
+	])("lets the author's deletion wait for a choice in its Space: %s", (_what, copies, waits) => {
+		for (const copy of copies) addCopy(...copy);
+		const deletion = { entity_id: KEY, op_type: "delete", scope_id: SPACE };
+
+		expect(reasonForUnclearCopy(db, "two_copies", deletion, [AUTHOR, AUTHOR])).toBe(
+			waits ? "two_copies" : "copies_not_settled",
+		);
+	});
 
 	it.each([
 		["the author's edit", {}, true],
@@ -43,7 +81,10 @@ describe("a change that could mean several copies", () => {
 		["an edit from an unnamed sender", { sender: null }, false],
 		["an edit of an old memory that names no author", { entity_id: "old-memory" }, false],
 	])("waits only when picking a copy settles it: %s", (_what, change, settled) => {
+		addCopy(SPACE);
+		addCopy(SPACE);
 		const { sender, writer, ...item } = {
+			scope_id: SPACE,
 			sender: AUTHOR as string | null,
 			writer: AUTHOR,
 			op_type: "upsert",

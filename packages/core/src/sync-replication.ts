@@ -6411,13 +6411,52 @@ function editedSpaceCopyId(
 const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
 
 /**
- * The live copy an author's edit or deletion changes when the memory's only other copy here is in
- * another Space and was forgotten on this device. The change names the live copy's Space, so it
- * can't mean the forgotten one. Without this, neither copy would get it.
+ * The copy that a deletion removes when several are stored: the only one in the deletion's Space.
+ * Copies elsewhere stay, whatever they are, because the deletion doesn't name their Spaces.
+ *
+ * The memory's author, or a confirmed device of the same person, has to have written and sent it.
+ * Two copies in the Space leave it to the usual rules, because someone who forgets one of two
+ * copies sends the same deletion. So does a private copy, and one that a move retired, which has to
+ * keep showing that the memory left.
+ */
+function onlyCopyInDeletedSpaceId(
+	db: Database,
+	op: ReplicationOp,
+	options: CheckedApplyOptions,
+): number | null {
+	if (op.entity_type !== "memory_item" || op.op_type !== "delete") return null;
+	const scopeId = cleanText(op.scope_id);
+	if (!scopeId || isLocalOnlyScope(db, scopeId)) return null;
+	if (!deletesInPlace(op, parsePayload(op.payload_json), scopeId)) return null;
+	const [copy, second] = db
+		.prepare(
+			`SELECT id, scope_id, visibility, metadata_json, active, deleted_at, rev
+			FROM memory_items WHERE import_key = ? AND scope_id = ? LIMIT 2`,
+		)
+		.all(op.entity_id, scopeId) as Array<StoredCopy & { visibility: string | null }>;
+	if (!copy || second || !storedSyncVisibilityAllowed(copy)) return null;
+	if (retiredByOldSideMove(copy, op.entity_id)) return null;
+	const writer = provenWriter(op, options);
+	return writer && senderMayWriteNow(db, writer, scopeId, options) ? copy.id : null;
+}
+
+/** The device that wrote and sent the op, if the author check proved whose memory it is. */
+function provenWriter(op: ReplicationOp, options: CheckedApplyOptions): string | null {
+	const evidence = options.authorCheck?.evidenceOf(op);
+	// Provisional evidence names no creator.
+	if (!evidence?.creatorDeviceId) return null;
+	const sender = evidence.voucherDeviceId;
+	return op.device_id === sender && op.clock_device_id === sender ? sender : null;
+}
+
+/**
+ * The live copy an author's edit changes when the memory's only other copy here is in another
+ * Space and was forgotten on this device. The edit names the live copy's Space, so it can't mean
+ * the forgotten one. Without this, neither copy would get it.
  *
  * Every condition has to hold: these are the memory's only two copies, both shared and written by
  * the paired sender, who may write to the Space now. A deletion recorded here names the other copy.
- * One hidden in any other way, such as by a received deletion, doesn't count. An edit keeps the
+ * One hidden in any other way, such as by a received deletion, doesn't count. The edit keeps the
  * live copy live, shared, and in its Space and Project. Null leaves the op to the usual rules.
  */
 function liveCopyBesideForgottenId(
@@ -6426,21 +6465,16 @@ function liveCopyBesideForgottenId(
 	options: ApplyReplicationOpsOptions,
 	localDeviceId: string,
 ): number | null {
-	if (op.entity_type !== "memory_item") return null;
+	if (op.entity_type !== "memory_item" || op.op_type !== "upsert") return null;
 	const scopeId = cleanText(op.scope_id);
 	if (!scopeId || isLocalOnlyScope(db, scopeId)) return null;
 	const pair = liveAndOtherCopy(db, op.entity_id, scopeId);
 	if (!pair) return null;
 	const { live, other } = pair;
 	const payload = parsePayload(op.payload_json);
-	const keepsPlace =
-		op.op_type === "upsert"
-			? payload !== null && editsInPlace(db, op, payload, live)
-			: deletesInPlace(op, payload, scopeId);
-	if (!keepsPlace) return null;
-	const versions = op.op_type === "upsert" && payload ? [payload, live, other] : [live, other];
+	if (!payload || !editsInPlace(db, op, payload, live)) return null;
 	const author = provenInboundAuthor(db, op, options);
-	if (!author || !agreeOnWriter(author, versions)) return null;
+	if (!author || !agreeOnWriter(author, [payload, live, other])) return null;
 	if (!wasForgottenHere(db, other, live.id, localDeviceId)) return null;
 	return senderMayWriteNow(db, author, scopeId, options) ? live.id : null;
 }
@@ -8007,8 +8041,9 @@ interface InboundTarget {
 	 */
 	kept: readonly number[];
 	/**
-	 * The one copy the op changes beside a copy kept in the legacy review (editedSpaceCopyId) or a
-	 * forgotten one (liveCopyBesideForgottenId).
+	 * The one copy the op changes beside others: next to a copy kept in the legacy review
+	 * (editedSpaceCopyId) or a forgotten one (liveCopyBesideForgottenId), or the only one in the Space
+	 * of the author's deletion (onlyCopyInDeletedSpaceId).
 	 */
 	editedCopyId: number | null;
 }
@@ -8017,7 +8052,7 @@ function inboundApplyTarget(
 	db: Database,
 	batch: object,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	localDeviceId: string,
 	receiptPlan?: MoveArrivalPlan,
 ): InboundTarget {
@@ -8029,7 +8064,8 @@ function inboundApplyTarget(
 		editedCopyId: move
 			? null
 			: (editedSpaceCopyId(db, op, options, reviewAccess) ??
-				liveCopyBesideForgottenId(db, op, options, localDeviceId)),
+				liveCopyBesideForgottenId(db, op, options, localDeviceId) ??
+				onlyCopyInDeletedSpaceId(db, op, options)),
 	};
 	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;

@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { allAreCreator } from "./memory-placement.js";
+import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
 import type { UnappliedItem, UnappliedReason } from "./unapplied-changes.js";
 
 /**
@@ -33,16 +34,31 @@ const KEEPS_IN_PLACE: readonly string[] = ["upsert", "delete"];
 /**
  * The reason to list for a change without a clear copy. When several could be meant, picking one
  * settles an edit or a deletion by the memory's proven author. `devices` are the ones that wrote and
- * sent the change.
+ * sent the change. A deletion removes only a shared copy in its own Space, so there has to be one.
+ * An item without `scope_id` comes from a snapshot, for which nothing looks at the Space.
  */
 export function reasonForUnclearCopy(
 	db: Database,
 	reason: "two_copies" | "several_copies" | "unclear_move",
-	change: Pick<UnappliedItem, "entity_id" | "op_type">,
+	change: Pick<UnappliedItem, "entity_id" | "op_type"> & { scope_id?: string | null },
 	devices: readonly (string | null)[],
 ): UnappliedReason {
 	if (reason === "unclear_move") return reason;
 	const settles =
-		KEEPS_IN_PLACE.includes(change.op_type) && allAreCreator(db, change.entity_id, devices);
+		KEEPS_IN_PLACE.includes(change.op_type) &&
+		allAreCreator(db, change.entity_id, devices) &&
+		(change.op_type !== "delete" || hasSharedCopy(db, change));
 	return settles ? reason : "copies_not_settled";
+}
+
+function hasSharedCopy(
+	db: Database,
+	{ entity_id: key, scope_id: scopeId }: { entity_id: string; scope_id?: string | null },
+): boolean {
+	if (scopeId === undefined) return true;
+	const copies = db
+		.prepare(`SELECT visibility, metadata_json FROM memory_items
+			WHERE import_key = ? AND scope_id = ?`)
+		.all(key, scopeId) as Array<{ visibility: string | null; metadata_json: string | null }>;
+	return copies.some(storedSyncVisibilityAllowed);
 }
