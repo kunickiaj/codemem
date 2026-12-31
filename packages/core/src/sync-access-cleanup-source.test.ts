@@ -124,7 +124,7 @@ describe("inbound cleanup of a replica", () => {
 		expect(replicaCount()).toBe(0);
 		expect(
 			db.prepare("SELECT author_device_id, scope_id, verified FROM memory_tombstones").all(),
-		).toEqual([{ author_device_id: "removed-row:member", scope_id: SCOPE, verified: 0 }]);
+		).toEqual([{ author_device_id: "dropped-row:member", scope_id: SCOPE, verified: 1 }]);
 	});
 
 	it("applies a cleanup that names this device", () => {

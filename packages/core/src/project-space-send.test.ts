@@ -975,12 +975,12 @@ describe("the deletion of a copy that a removal notice takes off this device", (
 	const recorded = (rev: number) => ({
 		import_key: KEY,
 		scope_id: SPACE_A,
-		author_device_id: `removed-row:${PEER}`,
+		author_device_id: `dropped-row:${PEER}`,
 		clock_rev: rev,
-		verified: 0,
+		verified: 1,
 	});
 
-	it("is recorded where no read by device finds it, so it refuses nothing by itself", async () => {
+	it("is recorded where no read by device finds it, and refuses the text that the row refused", async () => {
 		deletedCopy();
 		await leaveSpace();
 		expect(deletions()).toEqual([recorded(2)]);
@@ -999,11 +999,9 @@ describe("the deletion of a copy that a removal notice takes off this device", (
 			clock_device_id: PEER,
 		};
 
-		expect(deletedBeforeSnapshotItem(db, item, SPACE_A)).toBe(false);
+		expect(deletedBeforeSnapshotItem(db, item, SPACE_A)).toBe(true);
 		applyFromPeer([again]);
-		expect(db.prepare("SELECT rev, active FROM memory_items").all()).toEqual([
-			{ rev: 1, active: 1 },
-		]);
+		expect(db.prepare("SELECT rev, active FROM memory_items").all()).toEqual([]);
 	});
 
 	it.each([
@@ -1015,7 +1013,7 @@ describe("the deletion of a copy that a removal notice takes off this device", (
 			clock_updated_at, clock_device_id) VALUES (?, ?, ?, ?, ?, ?)`).run(
 			KEY,
 			SPACE_A,
-			`removed-row:${PEER}`,
+			`dropped-row:${PEER}`,
 			before,
 			DELETED_AT,
 			PEER,

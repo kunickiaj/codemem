@@ -62,8 +62,8 @@ export interface DeletionLimits {
 }
 
 /**
- * The copy that such a deletion is for. Every copy with a text counts, because a change is unclear about the same ones. Only a live one
- * that is older is removed.
+ * The copy that such a deletion is for. Every copy with a text counts, because a change is unclear
+ * about the same ones. Only a live one that is older is removed.
  */
 export function copyForDeletion(
 	db: Database,

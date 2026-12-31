@@ -374,6 +374,13 @@ export function takeProjectSpaceRefreshRequest(db: Database): boolean {
 	return refreshRequested.delete(db);
 }
 
+/** The same local removal a superseded move copy takes: refs and export keys first. */
+function dropCopies(db: Database, ids: readonly number[]): void {
+	// Whether a deletion is recorded depends on the other copies, so none goes before all are asked.
+	for (const id of ids) recordDeletionBeforeRemoval(db, id);
+	for (const id of ids) deleteMoveCopy(db, id);
+}
+
 /**
  * Applies the removal notices this device has not applied: its copies of other authors' memories
  * of each Project leave the old Space. They are deleted here only, with no replicated delete, and
@@ -408,11 +415,7 @@ export function applyProjectSpaceRemovals(
 					isReservedSpaceId(removal.scopeId) ||
 					rules.recordFor(removal.projectName)?.scopeId === removal.scopeId;
 				const ids = kept ? [] : othersCopies(removal.scopeId, removal.projectName);
-				// The same local removal a superseded move copy takes: refs and export keys first.
-				for (const id of ids) {
-					recordDeletionBeforeRemoval(db, id);
-					deleteMoveCopy(db, id);
-				}
+				dropCopies(db, ids);
 				deleted.push(...ids);
 				markApplied.run(
 					new Date().toISOString(),
