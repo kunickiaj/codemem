@@ -1551,3 +1551,34 @@ describe("a Space move this device committed before the upgrade", () => {
 		});
 	});
 });
+
+describe("a memory's Project records, when it is sent in a snapshot and when it arrives", () => {
+	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
+	afterEach(() => vi.useRealTimers());
+
+	/** Whether the item that the memory makes is taken on arrival, where no copy is stored. */
+	function accepted(op: ReplicationOp): boolean {
+		db.prepare("DELETE FROM memory_items").run();
+		const records = { recordsReadSinceArrival: () => true, ...snapshotSender() };
+		const item = { ...op, op_type: "upsert" as const };
+		mergeBootstrapSnapshot(db, PEER, [item], secondSnapshot, undefined, records);
+		return db.prepare("SELECT 1 FROM memory_items WHERE import_key = ?").get(op.entity_id) != null;
+	}
+
+	it.each([
+		["a Project recorded in this Space", "garden", "garden", true, true],
+		["the same name with spaces around it", " garden ", " garden ", true, true],
+		["a Project recorded in another Space", "meadow", "meadow", false, false],
+		["a Project without a record", "orchard", "orchard", false, false],
+		["no Project name", "", "", false, false],
+		// The item carries only its session's Project, so only the sender sees both names.
+		["two names, one of another Space", "meadow", "garden", false, true],
+	])("agrees about %s", async (_case, project, sessionProject, sent, taken) => {
+		// Written by the peer that sends it back, so that the author check takes it on arrival.
+		const op = memory("key:both-ways", { project, sessionProject, origin: PEER });
+		await recordProjects(RECORDS);
+
+		expect(snapshotKeys()).toEqual(sent ? [op.entity_id] : []);
+		expect(accepted(op)).toBe(taken);
+	});
+});
