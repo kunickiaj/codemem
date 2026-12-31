@@ -7,6 +7,7 @@ import { mustStartOverWithEveryPeer, startExchange } from "./exchange-log.js";
 import {
 	type ExchangeStream,
 	openExchangeStream,
+	readOlderPositionForPeer,
 	saveExchangeProgress,
 	spaceStream,
 } from "./exchange-positions.js";
@@ -297,6 +298,31 @@ describe("where an earlier position is cleared, the exchange's is too", () => {
 
 		expect(positions()).toEqual([null, "sealed", "sealed", null]);
 	});
+
+	it.each([
+		["had already run", true],
+		["had not run yet", false],
+	])(
+		"doesn't go on at an earlier position past replaced copies, when the exchange %s",
+		(_, ran) => {
+			setReplicationCursor(db, GROUP, { lastApplied: CURSOR }, SPACE);
+			setReplicationCursor(db, GROUP, { lastApplied: CURSOR }, OTHER_SPACE);
+			receivedCopy(SPACE);
+			if (ran) startExchange(db);
+
+			replaceSpace(SPACE);
+			startExchange(db);
+
+			const stream = spaceStream(SPACE);
+			const pairingInstanceId = readPairingInstanceId(db, GROUP) ?? "";
+			const asked = { peerDeviceId: GROUP, stream, pairingInstanceId };
+			expect(readOlderPositionForPeer(db, asked)).toBeNull();
+			expect(open(GROUP, stream).opened).toMatchObject({ position: null, olderCursor: null });
+			expect(open(GROUP, spaceStream(OTHER_SPACE)).opened.olderCursor).toBe(CURSOR);
+			// Today's sync goes on as before.
+			expect(getReplicationCursor(db, GROUP, SPACE)[0]).toBe(CURSOR);
+		},
+	);
 
 	it("reads a resumed Project again from a peer that only the exchange has read", () => {
 		db.prepare(`INSERT INTO project_scope_withdrawals(scope_id, canonical_project_identity, group_id,

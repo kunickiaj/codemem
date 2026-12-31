@@ -20,7 +20,7 @@ import type { Database } from "./db.js";
 import { fromJson, toJson } from "./db.js";
 import type { DeviceAnswers } from "./device-answers.js";
 import { asExchangeWrite } from "./exchange-log.js";
-import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
+import { readSpaceFromStart } from "./exchange-positions.js";
 import {
 	type LegacySourceAdmission,
 	requireLegacySourceAdmission,
@@ -2256,7 +2256,7 @@ function deleteSyncedMemoriesInScope(
 		: candidates;
 	snapshotSessionExportKeysForMemoryIds(db, ids);
 	// Any peer can have delivered one of these copies, so the exchange reads the Space from all again.
-	forgetExchangePositions(db, { stream: spaceStream(scopeId) });
+	readSpaceFromStart(db, scopeId);
 	return d.delete(schema.memoryItems).where(deletePredicate).run().changes;
 }
 

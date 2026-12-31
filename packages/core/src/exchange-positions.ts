@@ -229,6 +229,25 @@ export function forgetExchangePositions(
 }
 
 /**
+ * For a Space where this device deleted copies that any peer can have delivered. Every peer is read
+ * from the start there, also one that the exchange has never opened, which would otherwise go on at
+ * its earlier position. That position stays as it is, for today's sync.
+ */
+export function readSpaceFromStart(db: Database, scopeId: string): void {
+	if (!tableExists(db, "exchange_positions")) return;
+	db.transaction(() => {
+		const stream = spaceStream(scopeId);
+		forgetExchangePositions(db, { stream });
+		// Opening forgets a row without a pairing again, and with it the earlier position.
+		db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+				writer_log_id, accept_filter_hash, continues_older)
+			SELECT peer_device_id, ?, '', '', '', 0 FROM replication_cursors_v2
+			WHERE scope_id = ? AND last_applied_cursor IS NOT NULL
+			ON CONFLICT DO NOTHING`).run(stream, scopeId);
+	})();
+}
+
+/**
  * Refuses the Space pages that were asked for before, and keeps what was read. For applied cleanup
  * notices: a page that the peer built earlier must not bring a copy back.
  */
