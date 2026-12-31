@@ -42,6 +42,18 @@ describe("isPortOpen", () => {
 		expect(await reach(["10.0.0.1"])).toBe(false);
 	});
 
+	it("doesn't wait for a slow address once another answered", async () => {
+		const reached = isPortOpen("peer", 7337, {
+			connect: (host) => {
+				if (host === "peer") return Promise.resolve("self");
+				if (host === "10.0.0.2") return Promise.resolve("open");
+				return new Promise<Reach>(() => {});
+			},
+			resolve: async () => ["10.0.0.1", "10.0.0.2"],
+		});
+		expect(await reached).toBe(true);
+	});
+
 	it("gives up in time when the name can't be looked up again", async () => {
 		const stalled = isPortOpen("peer", 7337, {
 			connect: async () => "self",

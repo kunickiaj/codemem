@@ -54,9 +54,14 @@ export async function isPortOpen(
 	const first = await connect(host, port);
 	if (first !== "self") return first === "open";
 	// The connection to itself ended Node's walk through the name's addresses, so try each here.
+	// The first address that answers settles it: a slower one must not use up the time.
+	const open = async (address: string) => {
+		if ((await connect(address, port)) !== "open") throw new Error("not open");
+		return true;
+	};
 	const others = resolve(host)
-		.then((addresses) => Promise.all(addresses.map((address) => connect(address, port))))
-		.then((reached) => reached.includes("open"));
+		.then((addresses) => Promise.any(addresses.map(open)))
+		.catch(() => false);
 	return falseAfter(others, PROBE_MS - (performance.now() - started));
 }
 
