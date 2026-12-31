@@ -198,7 +198,9 @@ function placeBeforeDropped(
 	const entry = (op: ReplicationOp) => `${op.created_at}|${op.entity_id}`;
 	const inLog = new Set(scanned.map((op) => op.op_id));
 	const moved = new Set(dropped.filter((op) => !inLog.has(op.op_id)).map(entry));
-	const first = scanned.findIndex((op) => ids.has(op.op_id) || moved.has(entry(op)));
+	const first = scanned.findIndex(
+		(op) => ids.has(op.op_id) || (!stillGoes.has(op.op_id) && moved.has(entry(op))),
+	);
 	if (first < 0) return null;
 	const before = scanned[first - 1];
 	return before ? cursorOf(before) : after;
