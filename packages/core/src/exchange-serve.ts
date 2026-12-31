@@ -1,0 +1,253 @@
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import type { Database } from "./db.js";
+import { readExchangeLog, startExchange } from "./exchange-log.js";
+import {
+	carriesContent,
+	nextSpacePage,
+	type SpacePageContent,
+	type SpaceReadFrom,
+} from "./exchange-page.js";
+import { readPositionForPeer, spaceStream } from "./exchange-positions.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
+import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
+import { loadSpaceHolds } from "./space-content-hold.js";
+import { SyncEntryTooLargeError } from "./sync-entry-size.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import { prepareReply, type ReplyRevision } from "./sync-replication.js";
+import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
+
+/*
+ * What a device answers on the single exchange. The channel has authenticated the peer before a
+ * request gets here, and the same code answers over direct and relay. Nothing outside tests calls
+ * this yet.
+ */
+
+/** The most that the channel carries in one request. */
+export const REQUEST_BODY_LIMIT = 1024 * 1024;
+export const AUTHORIZE_BODY_LIMIT = 128 * 1024;
+export const AUTHORIZE_SPACE_LIMIT = 500;
+const ID_LENGTH = 256;
+const POSITION_LENGTH = 2048;
+
+/** `removals_only`: both devices are members, but the content of the Space waits. */
+export type SpaceAccess = "no" | "removals_only" | "ready";
+
+/** The device that the channel admitted, and the key it proved. */
+export interface ExchangePeer {
+	deviceId: string;
+	publicKey: string;
+}
+
+export interface ExchangeReply {
+	status: number;
+	body: Record<string, unknown>;
+}
+
+export interface ExchangeAnswer extends ExchangeReply {
+	/** Run it right before the reply is written. It returns what goes out instead, or null. */
+	recheck?: () => ExchangeReply | null;
+}
+
+export interface ExchangeServerOptions {
+	db: Database;
+	localDeviceId: string;
+	localPublicKey: string;
+	keysDir?: string;
+	/** A clock in milliseconds, for the time limit of a page. */
+	now?: () => number;
+}
+
+interface Server extends ExchangeServerOptions {
+	/** Who may exchange a Space with this device, by the coordinator's records. */
+	access: (scopeId: string, peer: ExchangePeer) => SpaceAccess;
+}
+
+interface Asked {
+	peer: ExchangePeer;
+	/** This device's pairing with the peer. */
+	pairingInstanceId: string;
+	body: Uint8Array;
+}
+
+const ok = (body: Record<string, unknown>): ExchangeReply => ({ status: 200, body });
+const failed = (status: number, error: string): ExchangeReply => ({ status, body: { error } });
+const unauthorized = () => failed(401, "unauthorized");
+const invalid = () => failed(400, "invalid_request");
+
+function coordinatorSpaceAccess({ db, localDeviceId, localPublicKey }: ExchangeServerOptions) {
+	return (scopeId: string, peer: ExchangePeer): SpaceAccess => {
+		const allowed = parseSyncScopeRequest(scopeId, true, {
+			db,
+			localDeviceId,
+			localSigningPublicKey: localPublicKey,
+			peerDeviceId: peer.deviceId,
+			authenticatedPeerSigningKey: peer.publicKey,
+		});
+		if (!allowed.ok) return "no";
+		const config = readCoordinatorSyncConfig();
+		if (loadSpaceHolds(db, config)(scopeId) !== null) return "removals_only";
+		const rules = loadProjectSpaceRules(db, config);
+		return followsProjectRecords(rules, scopeId) && !rules.confirmed ? "removals_only" : "ready";
+	};
+}
+
+/** This device's pairing with the peer, while it still pins the key that the channel proved. */
+function pinnedPairing(db: Database, peer: ExchangePeer): string | null {
+	const pin = db
+		.prepare("SELECT public_key, pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
+		.get(peer.deviceId) as
+		| { public_key: string | null; pinned_fingerprint: string | null }
+		| undefined;
+	const publicKey = pin?.public_key?.trim();
+	if (!publicKey || publicKey !== peer.publicKey.trim()) return null;
+	if (fingerprintPublicKey(publicKey) !== pin?.pinned_fingerprint?.trim()) return null;
+	return readPairingInstanceId(db, peer.deviceId);
+}
+
+function parseBody(body: Uint8Array): Record<string, unknown> | null {
+	try {
+		const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		return parsed as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+const isText = (value: unknown, length: number): value is string =>
+	typeof value === "string" && value !== "" && value === value.trim() && value.length <= length;
+
+function spaceList(value: unknown): string[] | null {
+	if (!Array.isArray(value) || value.length > AUTHORIZE_SPACE_LIMIT) return null;
+	if (!value.every((space) => isText(space, ID_LENGTH))) return null;
+	return new Set(value).size === value.length ? (value as string[]) : null;
+}
+
+function authorizedSpace(server: Server, { peer, pairingInstanceId }: Asked, space: string) {
+	const answer = server.access(space, peer);
+	if (answer === "no") return { space, answer };
+	const of = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: spaceStream(space) };
+	return { space, answer, ...readPositionForPeer(server.db, of) };
+}
+
+/** It only reads, so a peer can't make this device work by asking again. */
+function authorize(server: Server, asked: Asked): ExchangeAnswer {
+	if (asked.body.byteLength > AUTHORIZE_BODY_LIMIT) return failed(413, "payload_too_large");
+	const spaces = spaceList(parseBody(asked.body)?.spaces);
+	if (!spaces) return invalid();
+	const answer = () =>
+		ok({
+			log_id: readExchangeLog(server.db).logId,
+			supports: ["authorize", "read"],
+			spaces: spaces.map((space) => authorizedSpace(server, asked, space)),
+		});
+	const prepared = answer();
+	return {
+		...prepared,
+		recheck: () => {
+			if (pinnedPairing(server.db, asked.peer) !== asked.pairingInstanceId) return unauthorized();
+			const current = answer();
+			return JSON.stringify(current) === JSON.stringify(prepared) ? null : current;
+		},
+	};
+}
+
+/** Where the reader goes on from. Undefined when the request names it more than once, or badly. */
+function readFrom(body: Record<string, unknown>): SpaceReadFrom | null | undefined {
+	const named = (
+		[
+			["position", body.position],
+			["look_ahead", body.look_ahead],
+			["older", body.older_cursor],
+		] as const
+	).filter(([, value]) => value !== undefined);
+	const [first] = named;
+	if (!first) return null;
+	const [kind, value] = first;
+	return named.length === 1 && isText(value, POSITION_LENGTH) ? { kind, value } : undefined;
+}
+
+function readRequest(body: Record<string, unknown> | null) {
+	if (!body) return null;
+	const { space, attempt, pairing_instance_id: readerPairing, removals_only = false } = body;
+	const from = readFrom(body);
+	if (!isText(space, ID_LENGTH) || !isText(readerPairing, ID_LENGTH)) return null;
+	if (!Number.isSafeInteger(attempt) || (attempt as number) < 0 || from === undefined) return null;
+	if (typeof removals_only !== "boolean") return null;
+	return { space, attempt: attempt as number, readerPairing, from, removalsOnly: removals_only };
+}
+
+/** The page without the content that may no longer go, and without any place at or after it. */
+function cutPage(page: SpacePageContent, revision: Exclude<ReplyRevision, null>): SpacePageContent {
+	const kept = new Set(revision === "hold" ? [] : revision.ops);
+	const mayGo = (op: SpacePageContent["ops"][number]) => kept.has(op) || !carriesContent(op);
+	const cut = page.ops.findIndex((op) => !mayGo(op));
+	const positions = page.positions.filter((position) => position.after <= cut);
+	return { ...page, ops: page.ops.filter(mayGo), positions, more: true };
+}
+
+const pageBody = (
+	echo: Record<string, unknown>,
+	{ ops, positions, more, heldBack }: SpacePageContent,
+) => ok({ answer: "page", ...echo, ops, positions, more, held_back: heldBack });
+
+function read(server: Server, { peer, pairingInstanceId, body }: Asked): ExchangeAnswer {
+	const request = readRequest(parseBody(body));
+	if (!request) return invalid();
+	const { space, attempt, readerPairing, from, removalsOnly } = request;
+	const { db, localDeviceId, keysDir, now } = server;
+	const echo = { space, attempt };
+	const no = () => ok({ answer: "no", ...echo });
+	if (server.access(space, peer) === "no") return no();
+	const stillRefused = () => {
+		if (pinnedPairing(db, peer) !== pairingInstanceId) return unauthorized();
+		return server.access(space, peer) === "no" ? no() : null;
+	};
+	// Made before the changes are read, so that it sees what changes from then on.
+	const reply = prepareReply(db, { peerDeviceId: peer.deviceId, localDeviceId });
+	const page = nextSpacePage(db, {
+		scopeId: space,
+		writer: { deviceId: localDeviceId, pairingInstanceId },
+		reader: { deviceId: peer.deviceId, pairingInstanceId: readerPairing },
+		from,
+		removalsOnly,
+		keysDir,
+		now,
+	});
+	if (page.answer !== "page") return { ...ok({ ...page, ...echo }), recheck: stillRefused };
+	reply.carries({ ops: page.ops, options: {} });
+	return {
+		...pageBody(echo, page),
+		recheck: () => {
+			const refused = stillRefused();
+			if (refused) return refused;
+			const revision = reply.revision();
+			return revision && pageBody(echo, cutPage(page, revision));
+		},
+	};
+}
+
+const HANDLERS: Record<string, (server: Server, asked: Asked) => ExchangeAnswer> = {
+	authorize,
+	read,
+};
+
+/** Answers one request at a time. Whoever calls it turns an unexpected error into a refusal. */
+export function createExchangeServer(options: ExchangeServerOptions) {
+	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
+	// Both write once per store. No request has to write for them.
+	startExchange(server.db);
+	readExchangeLog(server.db);
+	return (peer: ExchangePeer, kind: string, body: Uint8Array): ExchangeAnswer => {
+		const pairingInstanceId = pinnedPairing(server.db, peer);
+		if (!pairingInstanceId) return unauthorized();
+		if (body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
+		if (!Object.hasOwn(HANDLERS, kind)) return ok({ answer: "unsupported" });
+		try {
+			return HANDLERS[kind]?.(server, { peer, pairingInstanceId, body }) ?? invalid();
+		} catch (error) {
+			if (!(error instanceof SyncEntryTooLargeError)) throw error;
+			return { status: 409, body: error.toResponseBody() };
+		}
+	};
+}

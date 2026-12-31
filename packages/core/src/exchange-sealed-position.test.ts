@@ -60,7 +60,7 @@ it("opens for the writer that sealed it, and tells the reader nothing", () => {
 	expect(Buffer.from(sealed, "base64url").toString("latin1")).not.toContain("op-2");
 	expect(seal(2)).not.toBe(sealed);
 	const long = sealPosition(db, BINDING, {
-		place: `${at(2)}|${"x".repeat(200)}`,
+		place: `${at(2)}|${"x".repeat(900)}`,
 		filterHash: FILTER,
 	});
 	const empty = sealPosition(db, BINDING, { place: "", filterHash: FILTER });
@@ -68,7 +68,7 @@ it("opens for the writer that sealed it, and tells the reader nothing", () => {
 });
 
 it("refuses to seal what would lose a part", () => {
-	expect(() => sealPosition(db, BINDING, { place: "x".repeat(257), filterHash: FILTER })).toThrow(
+	expect(() => sealPosition(db, BINDING, { place: "x".repeat(1025), filterHash: FILTER })).toThrow(
 		"exchange_place_too_long",
 	);
 	expect(() => sealPosition(db, BINDING, { place: place(1), filterHash: "ab" })).toThrow(

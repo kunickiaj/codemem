@@ -110,6 +110,23 @@ export function openExchangeStream(
 }
 
 /**
+ * How far this device has read a stream of the peer's, for the peer to build its next page from.
+ * It only reads. There is no position while this device has to start over.
+ */
+export function readPositionForPeer(
+	db: Database,
+	of: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
+): { position: string | null; attempt: number } {
+	const saved = db
+		.prepare(`SELECT CASE WHEN ${EXCHANGE_POSITIONS_COUNT_SQL} THEN position END AS position,
+				attempt FROM exchange_positions
+			WHERE peer_device_id = @peerDeviceId AND stream = @stream
+				AND pairing_instance_id = @pairingInstanceId`)
+		.get(of) as { position: string | null; attempt: number } | undefined;
+	return saved ?? { position: null, attempt: 0 };
+}
+
+/**
  * Saves how far a page got. `to` is only what the page changes: nothing when its first change waits.
  * Call it in the transaction that stores the page's changes. It throws when they may not be stored,
  * because the pairing or an answer about a device changed, the positions were forgotten, another page

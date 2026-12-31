@@ -1676,9 +1676,9 @@ export function loadReplicationOpsSince(
 		const parsed = parseCursor(cursor);
 		if (parsed) {
 			const [createdAt, opId] = parsed;
-			conditions.push(
-				or(gt(t.created_at, createdAt), and(eq(t.created_at, createdAt), gt(t.op_id, opId))),
-			);
+			// A row comparison lets the index start at the position. Written as two conditions,
+			// SQLite reads the log from its start to get there.
+			conditions.push(sql`(${t.created_at}, ${t.op_id}) > (${createdAt}, ${opId})`);
 		}
 	}
 
@@ -3430,7 +3430,7 @@ function privateCopyRefused(
 }
 
 /** Whether the op carries a memory's content, as against a tombstone, cleanup or move retraction. */
-function opCarriesMemoryContent(
+export function opCarriesMemoryContent(
 	op: ReplicationOp,
 	payload: Record<string, unknown> | null,
 ): boolean {

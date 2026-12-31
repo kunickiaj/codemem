@@ -29,8 +29,11 @@ const CIPHER = "aes-256-gcm";
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const HASH_BYTES = 32;
-/** An entry of this device's own log takes about 100 bytes. */
-const PLACE_BYTES = 256;
+/**
+ * An entry of this device's own log takes about 100 bytes. One made later for an imported memory
+ * holds its import key, which can name a Project and two paths.
+ */
+const PLACE_BYTES = 1024;
 const PLAIN_BYTES = HASH_BYTES + 2 + PLACE_BYTES;
 /** A multiple of three, so base64url has exactly one form for it. */
 const SEALED_BYTES = NONCE_BYTES + PLAIN_BYTES + TAG_BYTES;
@@ -108,15 +111,18 @@ export function checkSpacePosition(
 	{
 		scopeId,
 		filterHash,
+		purpose = "position",
 		...pair
 	}: Omit<PositionBinding, "purpose" | "stream"> & {
 		scopeId: string;
 		/** The filter that decides now what this reader gets. */
 		filterHash: string;
+		/** A place reached by reading ahead for removals can't serve as the reader's position. */
+		purpose?: "position" | "look_ahead";
 	},
 	sealed: unknown,
 ): PositionAnswer {
-	const binding = { ...pair, purpose: "position", stream: spaceStream(scopeId) } as const;
+	const binding = { ...pair, purpose, stream: spaceStream(scopeId) } as const;
 	return checkLogPosition(db, { binding, scopeId, filterHash }, sealed);
 }
 
