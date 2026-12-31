@@ -20,6 +20,7 @@ import {
 } from "./filters.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { ownerOf } from "./memory-owner.js";
+import { projectCandidateClause } from "./project-candidates.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { StoreHandle } from "./search.js";
@@ -360,8 +361,19 @@ function recentMatching(
 	);
 	// Automatic continuity applies inside the query so LIMIT counts eligible rows only.
 	const continuity = summaryContinuityFilter(query.summarySessionId);
-	const allClauses = [...base.clauses, ...filterResult.clauses, ...continuity.clauses];
-	const params = [...base.params, ...filterResult.params, ...continuity.params];
+	const candidates = projectCandidateClause(reader.db, query.filters);
+	const allClauses = [
+		...base.clauses,
+		...(candidates ? [candidates.clause] : []),
+		...filterResult.clauses,
+		...continuity.clauses,
+	];
+	const params = [
+		...base.params,
+		...(candidates?.params ?? []),
+		...filterResult.params,
+		...continuity.params,
+	];
 	const whereSql = buildWhereSql(allClauses, params);
 
 	const fromSql = filterResult.joinSessions

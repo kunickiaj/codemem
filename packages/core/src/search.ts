@@ -1379,7 +1379,7 @@ function searchSnapshot(
 		clauses: [...filterResult.clauses, ...continuityFilter.clauses],
 		params: [...filterResult.params, ...continuityFilter.params],
 		limit: queryLimit,
-		candidates: projectCandidateIds(store.db, filters, scopeContext),
+		candidates: projectCandidateIds(store.db, filters),
 	});
 	const preserveFilteredKind = typeof filters?.kind === "string" && filters.kind.trim().length > 0;
 	const results = rows.map((row) => rowToMemoryResult(row, preserveFilteredKind)).filter(eligible);

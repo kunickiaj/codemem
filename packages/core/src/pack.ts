@@ -27,6 +27,7 @@ import { parsePackCheckout } from "./pack-checkout.js";
 import { fusePackCandidates } from "./pack-fusion.js";
 import type { PackDeliveryGuard } from "./pack-worker/pack-delivery-proof.js";
 import { projectBasename } from "./project.js";
+import { projectCandidateClause } from "./project-candidates.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
 import { memoryLooksRecapLike, queryPrefersRecap } from "./recap-policy.js";
 import { findByFile } from "./ref-queries.js";
@@ -1175,10 +1176,12 @@ function findLatestSummaryLike(
 		filters ?? null,
 		ownershipFilterContext(store),
 	);
+	const candidates = continuity.requested ? null : projectCandidateClause(store.db, filters);
 	const whereParts = [
 		"memory_items.active = 1",
 		summaryLikeSqlPredicate(),
 		...(continuity.requested ? ["memory_items.session_id = ?"] : []),
+		...(candidates ? [candidates.clause] : []),
 		...filterResult.clauses,
 	];
 	const joinClause = filterResult.joinSessions
@@ -1195,6 +1198,7 @@ function findLatestSummaryLike(
 		)
 		.get(
 			...(continuity.requested ? [continuity.sessionId] : []),
+			...(candidates?.params ?? []),
 			...filterResult.params,
 		) as MemoryItemResponse | null;
 	return row ? toMemoryResult(row) : null;
