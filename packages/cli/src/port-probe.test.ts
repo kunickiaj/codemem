@@ -1,6 +1,6 @@
 import net from "node:net";
 import { describe, expect, it } from "vitest";
-import { isPortOpen } from "./port-probe.js";
+import { connectOnce, isPortOpen, type Reach } from "./port-probe.js";
 
 /** A listener on a free port of the loopback address, and that port. */
 async function listener(): Promise<{ server: net.Server; port: number }> {
@@ -25,7 +25,20 @@ describe("isPortOpen", () => {
 		async (host) => {
 			const { server, port } = await listener();
 			await close(server);
-			expect(await isPortOpen(host, port, { localPort: port })).toBe(false);
+			expect(await connectOnce(host, port, { localPort: port })).toBe("self");
+			const forced = () => connectOnce(host, port, { localPort: port });
+			expect(await isPortOpen(host, port, { connect: forced })).toBe(false);
 		},
 	);
+
+	it("still reaches another address of a name after a connection to itself", async () => {
+		const answers: Record<string, Reach> = { peer: "self", "10.0.0.1": "self", "10.0.0.2": "open" };
+		const reach = (addresses: string[]) =>
+			isPortOpen("peer", 7337, {
+				connect: async (host) => answers[host] ?? "closed",
+				resolve: async () => addresses,
+			});
+		expect(await reach(["10.0.0.1", "10.0.0.2"])).toBe(true);
+		expect(await reach(["10.0.0.1"])).toBe(false);
+	});
 });

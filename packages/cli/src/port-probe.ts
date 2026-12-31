@@ -1,29 +1,56 @@
+import { lookup } from "node:dns/promises";
 import net from "node:net";
 
+/** `self` is a connection that reached only its own socket. */
+export type Reach = "open" | "closed" | "self";
+
 /**
- * Whether something accepts connections on the port.
+ * One connection attempt.
  *
  * On Linux, connecting to a local port that nothing listens on can pick that same port as the
- * source, and TCP then connects the socket to itself. Such a connection doesn't count.
+ * source, and TCP then connects the socket to itself.
  */
-export function isPortOpen(
+export function connectOnce(
 	host: string,
 	port: number,
 	/** Only for the test, which forces the connection to itself. */
 	{ localPort }: { localPort?: number } = {},
-): Promise<boolean> {
+): Promise<Reach> {
 	return new Promise((resolve) => {
 		const socket = net.createConnection({ host, port, localPort });
-		const done = (open: boolean) => {
+		const done = (reach: Reach) => {
 			socket.removeAllListeners();
 			socket.destroy();
-			resolve(open);
+			resolve(reach);
 		};
 		socket.setTimeout(300);
-		socket.once("connect", () =>
-			done(socket.localPort !== socket.remotePort || socket.localAddress !== socket.remoteAddress),
-		);
-		socket.once("timeout", () => done(false));
-		socket.once("error", () => done(false));
+		socket.once("connect", () => {
+			const self =
+				socket.localPort === socket.remotePort && socket.localAddress === socket.remoteAddress;
+			done(self ? "self" : "open");
+		});
+		socket.once("timeout", () => done("closed"));
+		socket.once("error", () => done("closed"));
 	});
+}
+
+/** Every address of a name. None for an address, which was already tried. */
+async function addressesOf(host: string): Promise<string[]> {
+	if (net.isIP(host)) return [];
+	const found = await lookup(host, { all: true }).catch(() => []);
+	return found.map(({ address }) => address);
+}
+
+/** Whether something accepts connections on the port. */
+export async function isPortOpen(
+	host: string,
+	port: number,
+	{ connect = connectOnce, resolve = addressesOf } = {},
+): Promise<boolean> {
+	const first = await connect(host, port);
+	if (first !== "self") return first === "open";
+	// The connection to itself ended Node's walk through the name's addresses, so try each here.
+	const addresses = await resolve(host);
+	const reached = await Promise.all(addresses.map((address) => connect(address, port)));
+	return reached.includes("open");
 }
