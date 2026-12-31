@@ -71,7 +71,12 @@ async function checkPage(setup: Setup, t: App) {
 	expect(shown.page.status).toBe(200);
 	expect(shown.body).toContain("<dt>Device name</dt><dd><bdi>Laptop</bdi></dd>");
 	expect(shown.body).toContain(`<dt>Device key</dt><dd><code>${shortKey(device)}</code></dd>`);
-	expect(shown.body).toContain('<button type="submit">Confirm device and continue</button>');
+	const warning =
+		"Only continue if you started this in codemem on <bdi>Laptop</bdi> and the key matches.";
+	const button = '<button type="submit">Confirm device and continue</button>';
+	expect(shown.body).toContain(warning);
+	expect(shown.body).toContain(button);
+	expect(shown.body.indexOf(warning)).toBeLessThan(shown.body.indexOf(button));
 	expect(shown.body).not.toContain("<script");
 	expect(shown.page.headers.get("content-security-policy")).not.toContain("script-src");
 	for (const hidden of [
@@ -114,8 +119,9 @@ async function checkHostileName(t: App) {
 	const { token } = await invite(t);
 	const name = `<img src=x onerror=alert(1)>"'&</bdi>`;
 	const shown = await openPage(t, token, newDevice("device-hostile"), name);
+	const escaped = "<bdi>&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;&lt;/bdi&gt;</bdi>";
 	expect(shown.body).toContain(
-		"<bdi>&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;&lt;/bdi&gt;</bdi>",
+		`Only continue if you started this in codemem on ${escaped} and the key matches.`,
 	);
 	expect(shown.body).not.toContain("<img");
 	const unnamed = await openPage(t, token, newDevice("device-unnamed"), "");
@@ -217,7 +223,11 @@ async function checkAdminView(setup: Setup, t: App) {
 	const { id, token } = await invite(t);
 	const device = newDevice("device-admin");
 	expect(await adminView(setup, id)).toBeNull();
-	expect(await finish(t, await toProvider(t, token, device), {})).toMatchObject(WAITING);
+	const result = await finish(t, await toProvider(t, token, device), {});
+	expect(result).toMatchObject(WAITING);
+	expect(result.body).toContain(
+		"An admin needs to approve you. Until then, this device doesn't get any of the Team's memories.",
+	);
 	expect(await adminView(setup, id)).toEqual({ deviceName: "Laptop", shortKey: shortKey(device) });
 	// The claim is for the name that was confirmed. Another name for the same key isn't waiting.
 	const renamed = await toProvider(t, token, device, cookieJar(), "Another laptop");

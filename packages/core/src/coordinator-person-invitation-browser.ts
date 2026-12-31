@@ -70,7 +70,7 @@ const NOTICES = {
 	waiting: [
 		200,
 		"Waiting for approval",
-		"An admin needs to approve your invitation. You don’t have access yet.",
+		"An admin needs to approve you. Until then, this device doesn't get any of the Team's memories.",
 	],
 	wrong_account: [
 		403,
@@ -109,13 +109,14 @@ async function startedSignIn(ctx: BrowserContext, signInId: string, startCode: U
 }
 
 async function confirmationPage(device: PersonInvitationDevice, fields: Record<string, string>) {
+	const deviceName = `<bdi>${escapeHtml(device.deviceName)}</bdi>`;
 	const hidden = Object.entries(fields)
 		.map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`)
 		.join("");
 	return page(
 		await buildPage(
 			"Accept your invitation",
-			`<h1>Accept your invitation</h1><p>Check that this is the device where you opened the invitation.</p><dl><dt>Device name</dt><dd><bdi>${escapeHtml(device.deviceName)}</bdi></dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl><p>If these details don’t match your device, close this page.</p><p>Next, choose the Google account your invitation was sent to.</p><div class="actions"><form method="post" action="${PERSON_INVITATION_BROWSER_PATH}">${hidden}<button type="submit">Confirm device and continue</button></form></div>`,
+			`<h1>Accept your invitation</h1><dl><dt>Device name</dt><dd>${deviceName}</dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl><p>Only continue if you started this in codemem on ${deviceName} and the key matches.</p><p>Next, choose the Google account your invitation was sent to.</p><div class="actions"><form method="post" action="${PERSON_INVITATION_BROWSER_PATH}">${hidden}<button type="submit">Confirm device and continue</button></form></div>`,
 			undefined,
 			{ referrerPolicy: "same-origin" },
 		),
