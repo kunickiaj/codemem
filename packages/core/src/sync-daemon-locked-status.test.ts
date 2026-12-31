@@ -5,7 +5,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
-import { runTickOnce } from "./sync-daemon.js";
+import { runTickOnce, type SyncDaemonTickCallback } from "./sync-daemon.js";
 import * as orchestration from "./sync-orchestration.js";
 import type { SyncResult } from "./sync-pass.js";
 import { initTestSchema } from "./test-utils.js";
@@ -51,7 +51,7 @@ const result = (ok: boolean, extra: Partial<SyncResult> = {}): SyncResult => ({
 /** One tick in which each peer's pass ends as given. `locked` takes the store as they end. */
 async function tick(
 	results: SyncResult[],
-	{ locked = false, callback }: { locked?: boolean; callback?: () => void } = {},
+	{ locked = false, callback }: { locked?: boolean; callback?: SyncDaemonTickCallback } = {},
 ): Promise<number> {
 	let next = 0;
 	let started = 0;
@@ -122,6 +122,37 @@ describe("the daemon's status after a pass that failed on a locked store", () =>
 		await tick(busy());
 
 		expect(state().last_ok_at).not.toBe("2026-01-01T00:00:00Z");
+	});
+});
+
+describe("trying an unwritten status again", () => {
+	it("doesn't wait in a tick that attempts nobody, and keeps the status", async () => {
+		await tick(failed(), { locked: true });
+
+		expect(await tick(busy(), { locked: true })).toBeLessThan(BUSY_TIMEOUT_MS / 2);
+		await tick(busy());
+
+		expect(state().last_error).toContain("(2)");
+	});
+
+	it("happens at the end of a tick whose callback failed while the store was locked", async () => {
+		other.prepare("UPDATE sync_daemon_state SET phase = 'needs_attention'").run();
+		await tick(failed(), { locked: true });
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		// The writer holds the store through the callback, and is gone before the tick ends.
+		vi.spyOn(orchestration, "runSyncPass").mockImplementation(async () => {
+			if (other.inTransaction) other.exec("ROLLBACK");
+			return result(false);
+		});
+
+		await runTickOnce(path, join(dir, "keys"), undefined, ({ db }) => {
+			db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+			other.exec("BEGIN IMMEDIATE");
+			throw new Error("coordinator refused");
+		});
+
+		expect(state().phase).toBeNull();
+		expect(state().last_error).toContain("coordinator refused");
 	});
 });
 

@@ -215,6 +215,15 @@ function writeDaemonStatus(db: Database, status: DaemonStatus, { wait }: { wait:
 	}
 }
 
+/** For a write that must not pause the process. A locked store keeps the status for later. */
+function writeDaemonStatusUnlessLocked(db: Database, status: DaemonStatus): void {
+	try {
+		writeDaemonStatus(db, status, { wait: false });
+	} catch (error) {
+		if (!isTransientSqliteBusy(error)) throw error;
+	}
+}
+
 function reportSyncDaemonError(
 	db: Database,
 	error: unknown,
@@ -502,18 +511,20 @@ function recordTickOutcome(
 		writeDaemonStatus(db, { phase: "needs_attention", health: undefined }, { wait: true });
 		return;
 	}
-	// A callback failure is already recorded, so it is neither overwritten nor cleared here.
-	if (options.callbackFailed) return;
+	// A callback failure is this tick's health. Only what is still unwritten is tried again.
+	if (options.callbackFailed) {
+		if (unwrittenStatus.has(db.name)) writeDaemonStatusUnlessLocked(db, {});
+		return;
+	}
 	const health = tickHealth(results);
 	// An earlier phase is obsolete whatever this tick says about health, and it blocks writes.
 	const status = health ? { phase: null, health } : { phase: null };
 	// After a failed pass, waiting for a locked store would pause the process a second time.
 	const failedPass = results.some((r) => !r.ok && !r.skipped && !r.busy);
-	try {
-		writeDaemonStatus(db, status, { wait: !failedPass });
-	} catch (error) {
-		if (!failedPass || !isTransientSqliteBusy(error)) throw error;
-	}
+	// Neither does a tick that only tries an unwritten status again.
+	const isRetry = !health && unwrittenStatus.has(db.name);
+	if (failedPass || isRetry) writeDaemonStatusUnlessLocked(db, status);
+	else writeDaemonStatus(db, status, { wait: true });
 }
 
 // ---------------------------------------------------------------------------
