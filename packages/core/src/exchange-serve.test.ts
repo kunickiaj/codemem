@@ -262,6 +262,17 @@ describe("who is answered", () => {
 	});
 });
 
+describe("request size", () => {
+	it("refuses a request over 1 MiB before reading it", () => {
+		for (const kind of ["read", "authorize", "snapshot"])
+			expect(serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toEqual({
+				status: 413,
+				body: { error: "payload_too_large" },
+			});
+		expect(serve()(peer, "read", new Uint8Array(1024 * 1024)).status).toBe(400);
+	});
+});
+
 describe("authorize", () => {
 	const authorize = (spaces: unknown, server = serve()) =>
 		server(peer, "authorize", encode({ spaces }));

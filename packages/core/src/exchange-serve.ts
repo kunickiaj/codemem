@@ -22,6 +22,8 @@ import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
  * this yet.
  */
 
+/** The most that the channel carries in one request. */
+export const REQUEST_BODY_LIMIT = 1024 * 1024;
 export const AUTHORIZE_BODY_LIMIT = 128 * 1024;
 export const AUTHORIZE_SPACE_LIMIT = 500;
 const ID_LENGTH = 256;
@@ -51,14 +53,13 @@ export interface ExchangeServerOptions {
 	localDeviceId: string;
 	localPublicKey: string;
 	keysDir?: string;
-	/** Who may exchange a Space with this device. The coordinator's records unless given. */
-	access?: (scopeId: string, peer: ExchangePeer) => SpaceAccess;
 	/** A clock in milliseconds, for the time limit of a page. */
 	now?: () => number;
 }
 
 interface Server extends ExchangeServerOptions {
-	access: NonNullable<ExchangeServerOptions["access"]>;
+	/** Who may exchange a Space with this device, by the coordinator's records. */
+	access: (scopeId: string, peer: ExchangePeer) => SpaceAccess;
 }
 
 interface Asked {
@@ -233,16 +234,14 @@ const HANDLERS: Record<string, (server: Server, asked: Asked) => ExchangeAnswer>
 
 /** Answers one request at a time. Whoever calls it turns an unexpected error into a refusal. */
 export function createExchangeServer(options: ExchangeServerOptions) {
-	const server: Server = {
-		...options,
-		access: options.access ?? coordinatorSpaceAccess(options),
-	};
+	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
 	// Both write once per store. No request has to write for them.
 	startExchange(server.db);
 	readExchangeLog(server.db);
 	return (peer: ExchangePeer, kind: string, body: Uint8Array): ExchangeAnswer => {
 		const pairingInstanceId = pinnedPairing(server.db, peer);
 		if (!pairingInstanceId) return unauthorized();
+		if (body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
 		if (!Object.hasOwn(HANDLERS, kind)) return ok({ answer: "unsupported" });
 		try {
 			return HANDLERS[kind]?.(server, { peer, pairingInstanceId, body }) ?? invalid();
