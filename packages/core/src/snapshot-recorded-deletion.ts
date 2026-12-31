@@ -17,6 +17,8 @@ export interface StoredVersion {
 	writer: unknown;
 	/** Other devices whose deletions count, although the key or a binding proves the creator. */
 	alsoDeletedBy?: Iterable<string>;
+	/** A copy that is here already and would move. The record of a dropped row doesn't stop that. */
+	isStored?: boolean;
 }
 
 /**
@@ -44,14 +46,15 @@ function deletionAuthors(
  * Whether this device recorded a deletion of the memory in this Space that is at least as new as
  * the version, so that storing the version there would bring the memory back. A record from before
  * releases kept a person's deletions apart counts too, although it can come from a move. So does the
- * record of a deleted row that was removed here, whoever its clock names, as the row itself did.
+ * record of a deleted row that was removed here, whoever its clock names, but only for a version that
+ * arrives.
  */
 export function deletedBeforeVersion(db: Database, version: StoredVersion): boolean {
 	const recorded = retainedMemoryTombstones(db, version.key, version.scopeId);
 	if (recorded.length === 0) return false;
 	const authors = deletionAuthors(db, version, recorded);
 	const counts = ({ author_device_id: author }: TombstoneRecord) =>
-		author.startsWith(REMOVED_ROW_AUTHOR) || authors.has(author);
+		author.startsWith(REMOVED_ROW_AUTHOR) ? !version.isStored : authors.has(author);
 	return recorded.some(
 		(deletion) =>
 			counts(deletion) &&

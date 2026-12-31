@@ -1,6 +1,7 @@
 import { notSetAsideSql } from "./copies-set-aside.js";
 import { type Database, fromJson } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
+import { blankPlaceholderSql } from "./memory-author-schema.js";
 import { copyRemovedHere } from "./memory-copy-provenance.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { storeTombstone } from "./memory-tombstones.js";
@@ -136,6 +137,8 @@ interface RemovedRow {
 	active: number | null;
 	deleted_at: string | null;
 	metadata_json: string | null;
+	/** Whether the row has no text, as after a deletion of a memory that was never here. */
+	blank: number;
 }
 
 /**
@@ -167,8 +170,8 @@ const isShownInSpace = (db: Database, key: string, scopeId: string): boolean =>
 export function recordDeletionBeforeRemoval(db: Database, memoryId: number): void {
 	if (!tableExists(db, "memory_tombstones")) return;
 	const row = db
-		.prepare(`SELECT import_key, scope_id, rev, updated_at, active, deleted_at, metadata_json
-			FROM memory_items WHERE id = ?`)
+		.prepare(`SELECT import_key, scope_id, rev, updated_at, active, deleted_at, metadata_json,
+			${blankPlaceholderSql("memory_items")} AS blank FROM memory_items WHERE id = ?`)
 		.get(memoryId) as RemovedRow | undefined;
 	if (!row?.import_key || !row.scope_id) return;
 	if (row.active !== 0 || !row.deleted_at) return;
@@ -193,8 +196,8 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 			clock_rev: clock[0],
 			clock_updated_at: clock[1],
 			clock_device_id: clock[2],
-			// A stored row stood behind it, so the limit for a sender's deletions never drops it.
-			verified: true,
+			// The limit for unproven deletions counts those that may be of a memory that was never here.
+			verified: row.blank === 0,
 		},
 		{ replaceClock: !held || compareVersions(clock, held.clock) > 0 },
 	);

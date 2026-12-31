@@ -400,6 +400,21 @@ describe("the record of a dropped deletion", () => {
 		expect(withRecord).toMatchObject({ changes: [[], null], rows: [] });
 	});
 
+	it.each([
+		{ of: "a memory that was here", held: true, verified: true },
+		{ of: "a memory that was never here", held: false, verified: false },
+	])(
+		"counts against the limit for deletions only for $of: $verified",
+		async ({ held, verified }) => {
+			if (held) {
+				byChange(change(KEY, { rev: 2 }));
+				forget(newest(), MEMBER);
+			} else bySnapshot(change(KEY, { rev: 3, type: "delete" }), "deleted");
+			await leaveAndReturn();
+			expect(records()).toMatchObject([{ verified }]);
+		},
+	);
+
 	it("isn't written for a copy that was shown until the notice", async () => {
 		byChange(change(KEY, { rev: 2 }));
 		await leaveAndReturn();

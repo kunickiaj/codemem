@@ -358,6 +358,20 @@ describe("a Project that comes back to a Space", () => {
 		expect(bug(returned("red"), { ada: copy() })).toBeNull();
 	});
 
+	it("doesn't explain a copy that was gone while the Project was in the Space", () => {
+		const ledger = after(write, settle);
+		noteSeen(ledger, seen(ledger, EVERYONE));
+		record(ledger, settle);
+		noteSeen(ledger, seen(ledger, without));
+		expect(bug(ledger, without)).toBeNull();
+		for (const space of ["blue", "red"]) {
+			record(ledger, recordIn(space));
+			noteSeen(ledger, seen(ledger, without));
+		}
+		record(ledger, settle);
+		expect(bug(ledger, without)).toBeNull();
+	});
+
 	it("doesn't explain a memory that its author moved and sent again", () => {
 		expect(bug(returned("blue"), without)).toBeNull();
 	});

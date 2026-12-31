@@ -74,9 +74,9 @@ interface Memory {
 	twiceOn: Record<string, string | null>;
 	/** The devices that held two copies when this version was written or forgotten. */
 	changedWhileTwice: string[];
-	/** The Space of the copy that each other device was last seen with, since this version. */
+	/** The Space of the copy that each other device was seen with, until the copy is gone. */
 	heldIn: Record<string, string>;
-	/** The Space each device dropped its copy from, as long as the author's copy stayed there. */
+	/** The Space that the Project left when a device dropped its copy, while the author's stayed. */
 	droppedFrom: Record<string, string>;
 }
 
@@ -396,8 +396,13 @@ function noteFiltered(ledger: Ledger, title: string, seen: Observation): void {
 			memory.keptBy[peer] = liveCopies(seen, peer, title)[0]?.text ?? null;
 }
 
-/** Notes which devices dropped a copy that the author's device kept in the same Space. */
-function noteDropped(memory: Memory, title: string, seen: Observation): void {
+/**
+ * Notes which devices dropped a copy that the author's device kept in the same Space, while the
+ * Project was recorded in another one. A copy that is gone for any other reason isn't noted.
+ */
+function noteDropped(ledger: Ledger, title: string, seen: Observation): void {
+	const memory = ledger.memories[title];
+	if (!memory) return;
 	const kept = liveCopies(seen, memory.author, title)[0]?.space;
 	for (const device of Object.keys(seen.devices)) {
 		if (device === memory.author) continue;
@@ -406,14 +411,14 @@ function noteDropped(memory: Memory, title: string, seen: Observation): void {
 		if (space) {
 			memory.heldIn[device] = space;
 			delete memory.droppedFrom[device];
-		} else if (left) memory.droppedFrom[device] = left;
+		} else if (left) {
+			if (left !== ledger.records[memory.project]) memory.droppedFrom[device] = left;
+			delete memory.heldIn[device];
+		}
 	}
 	// Once the author's device moves its copy, it sends the memory again.
 	for (const [device, space] of Object.entries(memory.droppedFrom))
-		if (kept && kept !== space) {
-			delete memory.droppedFrom[device];
-			delete memory.heldIn[device];
-		}
+		if (kept && kept !== space) delete memory.droppedFrom[device];
 }
 
 /**
@@ -426,7 +431,7 @@ export function noteSeen(ledger: Ledger, seen: Observation): void {
 		memory.key = devices[memory.author]?.memories[title]?.key ?? memory.key;
 		notePlanted(memory, title, seen);
 		noteFiltered(ledger, title, seen);
-		noteDropped(memory, title, seen);
+		noteDropped(ledger, title, seen);
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
