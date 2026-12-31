@@ -1,3 +1,4 @@
+import { isCopyPicked } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import { allAreCreator } from "./memory-placement.js";
 import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
@@ -34,19 +35,22 @@ const KEEPS_IN_PLACE: readonly string[] = ["upsert", "delete"];
 /**
  * The reason to list for a change without a clear copy. When several could be meant, picking one
  * settles an edit or a deletion by the memory's proven author. `devices` are the ones that wrote and
- * sent the change. A deletion removes only a shared copy in its own Space, so there has to be one.
+ * sent the change. It changes only a shared copy in its own Space, so there has to be one. Once a
+ * copy is picked, nothing more can settle the change. `untouched` are copies that it leaves alone.
  */
 export function reasonForUnclearCopy(
 	db: Database,
 	reason: "two_copies" | "several_copies" | "unclear_move",
 	change: Pick<UnappliedItem, "entity_id" | "op_type"> & { scope_id: string | null },
 	devices: readonly (string | null)[],
+	untouched?: readonly number[],
 ): UnappliedReason {
 	if (reason === "unclear_move") return reason;
 	const settles =
 		KEEPS_IN_PLACE.includes(change.op_type) &&
 		allAreCreator(db, change.entity_id, devices) &&
-		(change.op_type !== "delete" || hasSharedCopy(db, change));
+		hasSharedCopy(db, change) &&
+		!isCopyPicked(db, change.entity_id, untouched);
 	return settles ? reason : "copies_not_settled";
 }
 

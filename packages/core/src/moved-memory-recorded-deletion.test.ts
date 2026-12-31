@@ -603,7 +603,8 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 					[SECOND, 2],
 				]);
 				const listed = db.prepare("SELECT reason FROM unapplied_changes").pluck();
-				expect(listed.all()).toEqual(["several_copies"]);
+				// Neither is in the text's Space, so picking one wouldn't settle it.
+				expect(listed.all()).toEqual(["copies_not_settled"]);
 			},
 		);
 	});
@@ -643,7 +644,7 @@ describe("a version without an origin when both moves fit", () => {
 		for (const scopeId of [MOVED_TO, SECOND]) holdCopy(scopeId, 2);
 		arrives(SOURCE, 3);
 		const listed = db.prepare("SELECT reason, stream FROM unapplied_changes").raw();
-		expect(listed.all()).toEqual([["several_copies", SOURCE]]);
+		expect(listed.all()).toEqual([["copies_not_settled", SOURCE]]);
 
 		db.exec("DELETE FROM memory_items");
 		arrives(SOURCE, 4);

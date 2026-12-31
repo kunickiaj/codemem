@@ -218,14 +218,15 @@ export function decidedAgainst(
 }
 
 /**
- * The newest of several older copies in the version's Space, which it replaces together. A live one
- * comes before a deleted one. Null when a copy is in another Space, isn't older, or has a placement:
- * then it isn't clear which one is meant.
+ * The newest of several older copies in the version's Space, which it replaces together. One that the
+ * person uses comes before one that was set aside, and a live one before a deleted one. Null when a
+ * copy is in another Space, isn't older, or has a placement: then it isn't clear which one is meant.
  */
 export function newestOfOlderCopies(
 	db: Database,
 	{ key, scopeId, clock }: ArrivingVersion,
 	copies: ReadonlySet<number>,
+	setAside: readonly number[],
 ): number | null {
 	const rows = copyRows(db, key).filter(({ id }) => copies.has(id));
 	const replaceable = rows.every(
@@ -236,8 +237,10 @@ export function newestOfOlderCopies(
 	);
 	if (!replaceable) return null;
 	// A change that doesn't say whether it is deleted leaves that as it is stored.
-	const live = rows.filter((row) => row.active !== 0);
-	const [newest] = (live.length > 0 ? live : rows).sort((left, right) =>
+	const used = rows.filter(({ id }) => !setAside.includes(id));
+	const usable = used.length > 0 ? used : rows;
+	const live = usable.filter((row) => row.active !== 0);
+	const [newest] = (live.length > 0 ? live : usable).sort((left, right) =>
 		compareVersions(clockOf(right), clockOf(left)),
 	);
 	return newest?.id ?? null;

@@ -4,125 +4,44 @@
  * of each case as a change and in a merged snapshot, and says why they differ where they do.
  */
 import { readFileSync } from "node:fs";
-import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
-import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
-import { storePlacementId } from "./memory-placement.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
-import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
+import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
 import {
-	cacheMember,
-	cacheScope,
-	cacheWireSnapshot,
-	recordTestLocalIdentity,
-} from "./scope-membership-cache-test-fixtures.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
-import {
-	applyReplicationOps,
-	getSyncResetState,
-	loadMemorySnapshotPageForPeer,
-} from "./sync-replication.js";
-import {
-	initTestSchemaWithPeers,
-	insertTestSession,
-	pairedSender,
-	pairedSnapshotSender,
-} from "./test-utils.js";
-import type { ReplicationOp } from "./types.js";
+	AUTHOR,
+	at,
+	type Copy,
+	type Db,
+	ELSEWHERE,
+	hold as holdIn,
+	type Item,
+	KEY,
+	left as leftIn,
+	NAMED,
+	OTHER_PERSON,
+	OWN,
+	openSharingStore,
+	SNAPSHOTS as SNAPSHOT_KINDS,
+	sendChange,
+	THIRD,
+	UUID,
+} from "./two-copies-test-fixtures.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
 // These tests share through a coordinator and set up only what they check of it.
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
-const LOCAL = "device-local";
-/** Another device of this person, which wrote the memory, and a third one of theirs. */
-const AUTHOR = "device-author";
-const OWN = "device-own";
-const OTHER_PERSON = "device-other-person";
-const SENDERS = [AUTHOR, OWN, OTHER_PERSON];
-const GROUP = "group-a";
-const COORDINATOR = "https://coordinator.example.test";
-/** The Space that the deletion is for, and others. */
-const NAMED = "space-named";
-const ELSEWHERE = "space-elsewhere";
-const THIRD = "space-third";
-const UUID = "00000000-0000-4000-8000-000000000001";
-const KEY = `memory-source-v1:${Buffer.from(AUTHOR).toString("base64url")}:${UUID}`;
 const DELETED_REV = 5;
 
-let db: InstanceType<typeof Database>;
-
-const at = (rev: number) => `2026-11-28T12:0${rev}:00.000Z`;
-
+let db: Db;
 beforeEach(async () => {
-	db = new Database(":memory:");
-	initTestSchemaWithPeers(db, SENDERS);
-	recordTestLocalIdentity(db, LOCAL);
-	for (const device of [AUTHOR, OWN]) confirmedOwnSender({ db, actorId: `local:${LOCAL}` }, device);
-	const scopes = [NAMED, ELSEWHERE, THIRD].map((scope_id) =>
-		cacheScope({
-			scope_id,
-			group_id: GROUP,
-			coordinator_id: COORDINATOR,
-			membership_epoch: 1,
-			...(scope_id === NAMED ? {} : { kind: "managed_project" }),
-		}),
-	);
-	const refreshed = await refreshScopeMembershipCache(db, {
-		groupIds: [GROUP],
-		coordinatorId: COORDINATOR,
-		fetchers: {
-			listScopes: async () => ({ version: 1, items: scopes }),
-			getScopeSnapshot: async (_group, id) => {
-				const scope = scopes.find(({ scope_id }) => scope_id === id);
-				if (!scope) throw new Error("no scope");
-				const wire = cacheWireSnapshot(
-					scope,
-					[LOCAL, ...SENDERS].map((device) => cacheMember(scope, device)),
-				);
-				for (const { enrollment } of wire.items)
-					enrollment.identity_id =
-						enrollment.device_id === OTHER_PERSON ? "other-person" : "this-person";
-				return wire;
-			},
-		},
-	});
-	expect(refreshed.status).toBe("refreshed");
+	db = await openSharingStore();
 });
 afterEach(() => db.close());
 
-interface Copy {
-	space?: string;
-	title: string;
-	rev?: number;
-	private?: boolean;
-	/** Edited on this device, which doesn't make it another person's. */
-	editedHere?: boolean;
-	placement?: string;
-	/** The device that the copy names as its origin. */
-	origin?: string;
-}
-
-function hold({ space = NAMED, title, rev = 2, ...copy }: Copy, key = KEY): void {
-	const { lastInsertRowid } = db
-		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
-			import_key, rev, active, visibility, scope_id, origin_device_id, metadata_json)
-			VALUES (?, 'discovery', ?, 'text', ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
-		.run(
-			insertTestSession(db),
-			title,
-			at(1),
-			at(rev),
-			key,
-			rev,
-			copy.private ? "private" : "shared",
-			space,
-			copy.origin ?? AUTHOR,
-			JSON.stringify({ clock_device_id: copy.editedHere ? LOCAL : AUTHOR }),
-		);
-	if (copy.placement) storePlacementId(db, Number(lastInsertRowid), copy.placement);
-}
+const hold = (copy: Copy, key?: string) => holdIn(db, copy, key);
+const left = () => leftIn(db);
 
 interface Deletion {
 	writer?: string;
@@ -133,21 +52,14 @@ function change(
 	{ writer = AUTHOR, sender = writer }: Deletion,
 	{ key = KEY, opId = "deletion" } = {},
 ): void {
-	const op: ReplicationOp = {
+	sendChange(db, sender, {
 		op_id: opId,
-		entity_type: "memory_item",
 		entity_id: key,
 		op_type: "delete",
-		payload_json: null,
 		clock_rev: DELETED_REV,
 		clock_updated_at: at(DELETED_REV),
 		clock_device_id: writer,
-		device_id: writer,
-		created_at: at(DELETED_REV),
-		scope_id: NAMED,
-	};
-	const result = applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, sender));
-	expect(result.errors).toEqual([]);
+	});
 }
 
 const deletedItem = (writer = AUTHOR, rev = DELETED_REV) => ({
@@ -181,35 +93,11 @@ const textItem = (rev: number) => ({
 	clock_device_id: AUTHOR,
 });
 
-const snapshot =
-	(apply: typeof mergeBootstrapSnapshot) =>
-	(
-		{ writer = AUTHOR, sender = writer }: Deletion,
-		items: Array<ReturnType<typeof deletedItem | typeof textItem>> = [deletedItem(writer)],
-	): void => {
-		const reset = {
-			...getSyncResetState(db, NAMED),
-			scope_id: NAMED,
-			reset_required: true,
-			reason: "missing_baseline",
-		};
-		const sentBy = pairedSnapshotSender(db, LOCAL, sender);
-		apply(db, sender, items, reset as never, undefined, sentBy);
-	};
-const SNAPSHOTS = [
-	["merged", snapshot(mergeBootstrapSnapshot)],
-	["replacing", snapshot(applyBootstrapSnapshot)],
-] as const;
-
-/** The titles of the copies that are left, and why the deletion is listed if it is. */
-function left(): string {
-	const titles = db
-		.prepare("SELECT title FROM memory_items WHERE active = 1 ORDER BY title")
-		.pluck()
-		.all();
-	const listed = db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
-	return [titles.join(" + ") || "nothing", ...listed].join(", ");
-}
+type Send = (deletion: Deletion, items?: Item[]) => void;
+const SNAPSHOTS = SNAPSHOT_KINDS.map(([how, send]): [string, Send] => [
+	how,
+	({ writer = AUTHOR, sender = writer }, items = [deletedItem(writer)]) => send(db, sender, items),
+]);
 
 const there: Copy = { title: "there" };
 const second: Copy = { title: "second" };
@@ -474,7 +362,8 @@ it("a change removes neither copy when only the sender says who wrote the memory
 	expect(left()).toBe("elsewhere + there, copies_not_settled");
 });
 
-const mergedSnapshot = snapshot(mergeBootstrapSnapshot);
+const mergedSnapshot = (deletion: Deletion, items?: Item[]) =>
+	SNAPSHOT_KINDS[0][1](db, AUTHOR, items ?? [deletedItem(deletion.writer)]);
 
 describe.each(SNAPSHOTS)("a %s snapshot", (how, arrives) => {
 	it.each([AUTHOR, OWN])("keeps older text out beside a private copy, deleted by %s", (writer) => {
@@ -660,21 +549,16 @@ function olderTextArrives(): void {
 		scope_id: ELSEWHERE,
 		origin_device_id: AUTHOR,
 	};
-	const op: ReplicationOp = {
+	sendChange(db, AUTHOR, {
 		op_id: "older-text",
-		entity_type: "memory_item",
 		entity_id: KEY,
 		op_type: "upsert",
 		payload_json: JSON.stringify(payload),
 		clock_rev: 3,
 		clock_updated_at: at(3),
 		clock_device_id: AUTHOR,
-		device_id: AUTHOR,
-		created_at: at(3),
 		scope_id: ELSEWHERE,
-	};
-	const result = applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, AUTHOR));
-	expect(result.errors).toEqual([]);
+	});
 }
 
 describe("after a move between the Spaces", () => {
@@ -723,7 +607,7 @@ describe("after a move between the Spaces", () => {
 	);
 });
 
-it.each([["change", change], ...SNAPSHOTS] as const)(
+it.each<[string, Send]>([["change", (deletion) => change(deletion)], ...SNAPSHOTS])(
 	"the author's deletion covers older text once a move is known, after a %s",
 	(_how, arrives) => {
 		for (const copy of [there, elsewhere]) hold(copy);
