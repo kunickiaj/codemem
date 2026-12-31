@@ -425,7 +425,9 @@ A preview and a commit return these lists of device IDs:
 - When such a person had no device with access, nothing records that they were taken out. The save
   then also cancels the Space's unclaimed invitations to any address that isn't another account's,
   and these may have been meant for somebody else. An address that the person's own account shows
-  is cancelled too, also when another account shows it. While the coordinator can't check the
+  is cancelled too, also when another account shows it. An address that only another account shows
+  is left open. If the person's account comes to show it later, they can claim that invitation,
+  and it still needs an admin's approval. While the coordinator can't check the
   invitations, this save answers `409 audience_invitations_unchecked` and writes nothing. Every
   other save is written, and cancels nothing it couldn't check.
 - The preview and the answer of such a save have `invitations`: `checked`, `cancelled` when
