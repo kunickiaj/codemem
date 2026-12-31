@@ -6716,7 +6716,7 @@ function reasonToLeaveOut(
 	const unsure =
 		isText &&
 		maybeDeletedBesideOlder(db, arrivingVersion(op), copyIdsExcept(db, op.entity_id, kept));
-	if (!unsure && (!unclear || olderCopiesToReplace(db, op, kept))) return null;
+	if (!unsure && !unclear) return null;
 	// No choice between the copies would store a text that a recorded deletion stops.
 	if (isText && deletionRecorded(db, arrivingVersion(op))) return null;
 	return unclearCopyReason(db, op, options, "two_copies");
@@ -6753,7 +6753,6 @@ function skipOwnRetiredOrAppliedOp(
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
 	if (!applied && op.op_type === "delete")
 		recordAuthorizedTombstone(db, op, { options, move, editedCopyId, localDeviceId });
-	if (!applied) removeReplacedCopies(db, op, target);
 	return applied;
 }
 
@@ -6768,22 +6767,11 @@ function unclearCopyReason(
 	return reasonForUnclearCopy(db, reason, op, devices);
 }
 
-/** Leaves the newest of several older copies, for the op's text to replace. */
-function removeReplacedCopies(
-	db: Database,
-	op: ReplicationOp,
-	{ move, editedCopyId, kept }: InboundTarget,
-): void {
-	if (move || editedCopyId) return;
-	const older = olderCopiesToReplace(db, op, kept);
-	if (older) deleteStoredCopies(db, older.others);
-}
-
 /** What a text does here: it goes to one stored copy or a new one, or it changes nothing. */
 export type TextPlacement =
 	| { kind: "refused" | "decided" | "add" }
 	| { kind: "left_out"; reason: UnappliedReason }
-	| { kind: "update"; copyId: number; replacedIds: number[] };
+	| { kind: "update"; copyId: number; replacedIds: readonly number[] };
 
 /** Finds the copy that a snapshot's text is for, with the rules that a change follows. */
 export function placeArrivingText(
@@ -6802,11 +6790,10 @@ export function placeArrivingText(
 	const reason = reasonToLeaveOut(db, op, localDeviceId, options, target);
 	if (reason) return { kind: "left_out", reason };
 	if (decidedAgainstOp(db, op, target)) return { kind: "decided" };
-	const older = olderCopiesToReplace(db, op, target.kept);
 	const [found] = copyIdsExcept(db, op.entity_id, target.kept);
-	const copyId = target.editedCopyId ?? older?.newest ?? found;
+	const copyId = target.editedCopyId ?? found;
 	if (copyId === undefined) return { kind: "add" };
-	return { kind: "update", copyId, replacedIds: older?.others ?? [] };
+	return { kind: "update", copyId, replacedIds: target.replacedIds };
 }
 
 /** Whether a recorded deletion or the user's own change to the memory goes against the op's text. */
@@ -8164,10 +8151,12 @@ interface InboundTarget {
 	kept: readonly number[];
 	/**
 	 * The one copy the op changes beside others: next to a copy kept in the legacy review
-	 * (editedSpaceCopyId) or a forgotten one (liveCopyBesideForgottenId), or the only one in the Space
-	 * of the author's deletion (onlyCopyInDeletedSpaceId).
+	 * (editedSpaceCopyId) or a forgotten one (liveCopyBesideForgottenId), the only one in the Space
+	 * of the author's deletion (onlyCopyInDeletedSpaceId), or the newest of several older ones.
 	 */
 	editedCopyId: number | null;
+	/** The other older copies. They are deleted only when the text is written. */
+	replacedIds: readonly number[];
 }
 
 function inboundApplyTarget(
@@ -8186,7 +8175,7 @@ function inboundApplyTarget(
 		discardCopyIds: moveDiscards(db, op.entity_id, plan, sender),
 	};
 	const target = move
-		? { move, kept: [], editedCopyId: null }
+		? { move, kept: [], editedCopyId: null, replacedIds: [] }
 		: targetWithoutMove(db, batch, op, options, localDeviceId);
 	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;
@@ -8200,13 +8189,17 @@ function targetWithoutMove(
 	localDeviceId: string,
 ): InboundTarget {
 	const reviewAccess = () => batchReviewAccess(db, batch, localDeviceId);
+	const kept = untouchedCopyIds(db, op, options, localDeviceId);
+	const editedCopyId =
+		editedSpaceCopyId(db, op, options, reviewAccess) ??
+		liveCopyBesideForgottenId(db, op, options, localDeviceId) ??
+		onlyCopyInDeletedSpaceId(db, op, options);
+	const older = editedCopyId === null ? olderCopiesToReplace(db, op, kept) : null;
 	return {
 		move: null,
-		kept: untouchedCopyIds(db, op, options, localDeviceId),
-		editedCopyId:
-			editedSpaceCopyId(db, op, options, reviewAccess) ??
-			liveCopyBesideForgottenId(db, op, options, localDeviceId) ??
-			onlyCopyInDeletedSpaceId(db, op, options),
+		kept,
+		editedCopyId: editedCopyId ?? older?.newest ?? null,
+		replacedIds: older?.others ?? [],
 	};
 }
 
@@ -8234,13 +8227,18 @@ function newCopyPayload(
 function updatePayload(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	{ target, options }: { target: InboundTarget; options: ApplyReplicationOpsOptions },
 	errors: string[],
 ): MemoryPayload | null {
 	const payload = readablePayload(db, op, options, errors);
-	if (!payload || !lacksText(parsePayload(op.payload_json))) return payload;
-	noteUnapplied(db, op, options, "without_text");
-	return null;
+	if (!payload) return null;
+	if (lacksText(parsePayload(op.payload_json))) {
+		noteUnapplied(db, op, options, "without_text");
+		return null;
+	}
+	// Nothing refuses the text from here on, so the older copies beside it can go.
+	deleteStoredCopies(db, target.replacedIds);
+	return payload;
 }
 
 function requireInboundWriteScope(
@@ -8408,7 +8406,7 @@ function applyReplicationOpsInternal(
 						}
 
 						// Update existing row from payload — skip if malformed
-						const payload = updatePayload(db, op, options, result.errors);
+						const payload = updatePayload(db, op, { target, options }, result.errors);
 						if (!payload) {
 							result.skipped++;
 							continue;

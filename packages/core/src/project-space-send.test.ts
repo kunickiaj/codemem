@@ -1321,6 +1321,21 @@ describe("an arrival refused under records older than its sender's", () => {
 		expect(stored()).toEqual(["key:orchard"]);
 	});
 
+	it("replaces several older copies only once the arrival is accepted", async () => {
+		const older = [1, 2].map(() => memory("key:twice", { project: "meadow", origin: PEER }));
+		const newer = { ...upsertOp("key:twice", "meadow", PEER), op_id: "op-newer", clock_rev: 3 };
+		const revisions = () => db.prepare("SELECT rev FROM memory_items").pluck().all();
+		await recordProjects(RECORDS);
+		expect(applyFromPeer([newer]).errors).toEqual([recheck(newer)]);
+		laterConfirmation();
+		await recordProjects(RECORDS);
+		expect(applyFromPeer([newer])).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+		expect(revisions()).toEqual(older.map((op) => op.clock_rev));
+		await recordProjects({ ...RECORDS, meadow: SPACE_A });
+		expect(applyFromPeer([newer])).toMatchObject({ applied: 1, errors: [] });
+		expect(revisions()).toEqual([3]);
+	});
+
 	it("stays held when the only confirmation was read before the refusal", async () => {
 		await recordProjects(RECORDS);
 		laterConfirmation();
