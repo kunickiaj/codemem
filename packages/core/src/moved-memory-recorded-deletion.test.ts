@@ -757,6 +757,22 @@ describe.each(PATHS)(
 			]);
 		});
 
+		it("stores the version beside the copy when the member's deletion in the new Space was refused", async () => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			const [before] = rows();
+			deletionArrives(MOVED_TO, 3, MEMBER);
+			arrives(MOVED_TO, 3, { origin: MEMBER });
+			expect(rows()[0]).toEqual(before);
+			expect(db.prepare("SELECT scope_id, body_text FROM memory_items").raw().all()).toEqual([
+				[SOURCE, "Revision 4"],
+				[MOVED_TO, "Revision 3"],
+			]);
+			expect(db.prepare("SELECT kind, reason FROM unapplied_changes").raw().all()).toEqual([
+				["deletion", "author_not_checked"],
+			]);
+		});
+
 		it("stores the creator's version after only the member deleted theirs", async () => {
 			await moveProject();
 			holdCopy(SOURCE, 4, { origin: MEMBER });
