@@ -80,6 +80,7 @@ import {
 } from "./coordinator-invite-token-route.js";
 import type { InvitePayload } from "./coordinator-invites.js";
 import { encodeInvitePayload, inviteLink } from "./coordinator-invites.js";
+import { registerCoordinatorKeptAccessRoutes } from "./coordinator-kept-access-route.js";
 import { registerCoordinatorKeyIdFillRoute } from "./coordinator-key-id-fill-api.js";
 import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-legacy-team-completion.js";
 import {
@@ -430,6 +431,7 @@ function registerSpaceRoutes(
 	};
 	registerCoordinatorProjectSpaceRoutes(app, signed);
 	registerCoordinatorSpaceAudienceRoutes(app, signed);
+	registerCoordinatorKeptAccessRoutes(app, signed);
 	const coordinatorId = spaceCoordinatorId(opts);
 	registerCoordinatorSpaceCoordinatorIdRoutes(app, { ...admin, coordinatorId });
 	registerCoordinatorGroupAdoptionRoutes(app, { ...signed, coordinatorId });

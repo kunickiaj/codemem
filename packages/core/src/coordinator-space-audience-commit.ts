@@ -7,6 +7,7 @@ import {
 	filedProjectsGuard,
 	filedProjectsProblem,
 } from "./coordinator-filed-projects.js";
+import { carryKeptAccess } from "./coordinator-kept-access.js";
 import {
 	type AudienceEdit,
 	type AudiencePlan,
@@ -211,5 +212,7 @@ export async function commitSpaceAudience(
 		],
 	);
 	if (written !== "committed") return writeRefusal(backend, input);
+	const { scopeId, revision: to } = plan;
+	await carryKeptAccess(backend, { scopeId, from: reviewed.revision, to }, options);
 	return { ...plan, kind: "committed", commitId };
 }

@@ -581,6 +581,25 @@ A built-in SQLite coordinator installs the original removal schema only when no 
 present. It leaves partial schemas untouched and refuses Team removals. Opening the database never installs
 the new trigger.
 
+### Access that an admin kept (0071)
+
+Migration `0071_add_kept_access.sql` adds the table `coordinator_kept_access`. When an admin removes a person
+from a Team and keeps a device's direct access to a Space, the coordinator stores that answer there. Admin
+devices then stop listing the access in `codemem sync doctor` and in the Viewer. The migration changes no other
+table and nobody's access, so it can be applied before or after the Worker is deployed.
+
+- **A Worker without `0071`** answers requests for kept access with `503 kept_access_unavailable`. Removals,
+  blocks and Space changes work as before. Admin devices go on listing the access that was kept, and the removal
+  says that the coordinator couldn't save the answer.
+- **An older Worker, after a rollback,** ignores the table and answers these requests with `404`. Admin devices
+  list the kept access again. When the older Worker saves a change to a Space, the stored answers for that Space
+  stop counting, also once the newer Worker is back. An admin then has to keep the access again. Leave the table
+  and the migration ledger in place.
+
+The migration fails and changes nothing if another object already has the table's name.
+A built-in SQLite coordinator installs the table when it starts. If the name is taken, it starts without the
+table and behaves like a Worker without `0071`.
+
 ### Team group bindings (0053)
 
 Each Team belongs to one coordinator group, and a Team member removal applies only in that group. Migration

@@ -195,6 +195,7 @@ import {
 	joinReviewGuardEvidence,
 	joinReviewResultChanges,
 } from "./coordinator-join-review-guards.js";
+import { type KeptAccessOperations, keptAccessOperations } from "./coordinator-kept-access.js";
 import {
 	captureLegacyCompletionOwnerProof,
 	legacyCompletionOwnerProofSql,
@@ -2186,6 +2187,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly controllerBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
+	readonly keptAccess: KeptAccessOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
 	readonly groupAdoption: GroupAdoptionOperations;
 	readonly teamRosters: TeamRosterEditOperations;
@@ -2228,16 +2230,14 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	) {
 		this.db = db;
 		this.spaceAudiences = spaceAudienceOperations(createRawD1AuthLinkBackend(db));
+		const rawBackend = createRawD1AuthLinkBackend(db);
+		this.keptAccess = keptAccessOperations(rawBackend);
 		this.spaceCoordinatorIds = spaceCoordinatorIdOperations(createRawD1AuthLinkBackend(db));
 		this.groupAdoption = groupAdoptionOperations(createRawD1AuthLinkBackend(db));
 		this.teamRosters = teamRosterEditOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
 		const tokenKeys = () => inviteTokenKeys ?? inviteTokenKeysFromEnv(globalThis.process?.env);
-		this.inviteTokens = new InviteTokenStorage(
-			createRawD1AuthLinkBackend(db),
-			tokenKeys,
-			tokenDigest,
-		);
+		this.inviteTokens = new InviteTokenStorage(rawBackend, tokenKeys, tokenDigest);
 		const ledgerBackend: DeviceRemovalBackend = {
 			all: (statement) =>
 				db
@@ -3130,12 +3130,12 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	 * enrollment has no key ID.
 	 */
 	async removeDevice(groupId: string, deviceId: string): Promise<boolean> {
-		const result = await this.deviceRemovals.removeEnrollment({ groupId, deviceId });
+		const result = await this.removeEnrollment({ groupId, deviceId });
 		return result.kind === "removed";
 	}
 
 	async removeEnrollment(input: CoordinatorRemoveEnrollmentInput) {
-		return this.deviceRemovals.removeEnrollment(input);
+		return this.keptAccess.forgetAfter(this.deviceRemovals.removeEnrollment(input));
 	}
 
 	async previewDeviceRemoval(input: CoordinatorDeviceRemovalPreviewInput) {
@@ -3151,7 +3151,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async removeDeviceEnrollments(input: CoordinatorRemoveDeviceEnrollmentsInput) {
-		return this.deviceRemovals.removeDeviceEnrollments(input);
+		return this.keptAccess.forgetAfter(this.deviceRemovals.removeDeviceEnrollments(input));
 	}
 
 	/** Bounded, so an operator route can call it until nothing remains. */
@@ -3192,7 +3192,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
-		return this.teamMemberRemovals.recordTeamMemberRemoval(input);
+		return this.keptAccess.forgetAfter(this.teamMemberRemovals.recordTeamMemberRemoval(input));
 	}
 
 	async previewTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
@@ -3244,7 +3244,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async createDeviceRevocation(input: CoordinatorCreateDeviceRevocationInput) {
-		return this.deviceRevocations.createDeviceRevocation(input);
+		return this.keptAccess.forgetAfter(this.deviceRevocations.createDeviceRevocation(input));
 	}
 
 	async listDeviceRevocations(input: CoordinatorListDeviceRevocationsInput) {
@@ -4820,7 +4820,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				if (isReconciliationRequest(request.effectId)) await this.guardJobEnding(request);
 				throw error;
 			});
-			if (outcome !== "changed") return outcome;
+			if (outcome !== "changed") return this.keptAccess.forgetAfter(Promise.resolve(outcome));
 		}
 		throw new CoordinatorMembershipError("scope_membership_changed");
 	}
