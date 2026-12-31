@@ -143,6 +143,9 @@ export interface NamedTeam {
 export interface PinnedAudiencePlan {
 	readonly plan: AudiencePlan;
 	readonly enrollments: readonly AudienceEnrollment[];
+	readonly unenrolledOwners: AudienceSnapshot["unenrolledOwners"];
+	/** The audience that the edit replaces. */
+	readonly storedEntries: readonly CoordinatorAudienceEntry[];
 	/** Removed from the group or blocked, without the devices only this Space denies. */
 	readonly refusedInGroup: readonly string[];
 	readonly guards: readonly AuthLinkStatement[];
@@ -448,6 +451,8 @@ export async function planSpaceAudience(
 	return {
 		plan: { ...plan, batchMs: space.batchMs, digest },
 		enrollments: space.evidence.enrollments,
+		unenrolledOwners: space.evidence.unenrolledOwners,
+		storedEntries: space.found.entries,
 		refusedInGroup: space.evidence.refusedDeviceIds,
 		guards: space.guards,
 		numbered: (now) => returns.numbered(names ?? [], now),

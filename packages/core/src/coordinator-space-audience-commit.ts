@@ -16,6 +16,11 @@ import {
 } from "./coordinator-space-audience-plan.js";
 import { entryRow } from "./coordinator-space-audience-read.js";
 import { AUDIENCE_ACTOR_TYPE, membershipStatements } from "./coordinator-space-membership-write.js";
+import {
+	type SpaceSaveCancellation,
+	type SpaceSaveInvitations,
+	spaceSaveCancellation,
+} from "./coordinator-space-save-invitations.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-evidence.js";
 
@@ -53,8 +58,15 @@ export interface ProjectsRefusal {
 	readonly reason: "audience_projects_changed";
 }
 
+/** Nobody records that this person was taken out, so their invitations have to be cancelled. */
+export interface InvitationsRefusal {
+	readonly kind: "refused";
+	readonly reason: "audience_invitations_unchecked";
+}
+
 export type AudienceCommitRefusal =
 	| AudienceRefusal
+	| InvitationsRefusal
 	| CommitRefusal
 	| ProjectsRefusal
 	| ClockRefusal;
@@ -62,6 +74,8 @@ export type AudienceCommitRefusal =
 export interface CommittedAudience extends Omit<AudiencePlan, "kind"> {
 	readonly kind: "committed";
 	readonly commitId: string;
+	/** Left out when the save takes nobody out. */
+	readonly invitations?: SpaceSaveInvitations;
 }
 
 const refuse = (reason: CommitRefusal["reason"]): CommitRefusal => ({ kind: "refused", reason });
@@ -175,6 +189,28 @@ async function writeRefusal(
 }
 
 /**
+ * Writes the save together with the invitations it cancels. A save that records who it takes out
+ * must not fail because of invitations, so it is then written without them.
+ */
+async function writeWithInvitations(
+	backend: CommitBackend,
+	[guards, writes]: readonly [AuthLinkStatement[], AuthLinkStatement[]],
+	{ invitations, statements }: SpaceSaveCancellation,
+) {
+	try {
+		const written = await writeGuarded(backend, guards, [...writes, ...statements]);
+		return { written, invitations };
+	} catch (error) {
+		if (!invitations || invitations.may_be_others || statements.length === 0) throw error;
+		const written = await writeGuarded(backend, guards, writes);
+		return { written, invitations: { checked: false, may_be_others: false } as const };
+	}
+}
+
+const invitationsMissing = ({ invitations }: SpaceSaveCancellation) =>
+	invitations?.checked === false && invitations.may_be_others;
+
+/**
  * Replaces a Space's audience and brings its memberships in line, in one transaction or batch.
  * It works the plan out again, and writes only the plan the admin reviewed.
  */
@@ -190,6 +226,10 @@ export async function commitSpaceAudience(
 	const { plan: reviewed, guards } = planned;
 	const refusal = await reviewRefusal(planned, input);
 	if (refusal) return refusal;
+	const now = new Date().toISOString();
+	const cancelling = await spaceSaveCancellation(backend, planned, options, now);
+	if (invitationsMissing(cancelling))
+		return { kind: "refused", reason: "audience_invitations_unchecked" };
 	const returns = planned.numbered(Date.now());
 	if (!returns) return { kind: "refused", reason: "coordinator_clock_wrong" };
 
@@ -199,20 +239,20 @@ export async function commitSpaceAudience(
 		plan,
 		commitId,
 		signedBy: input.signedBy.deviceId,
-		now: new Date().toISOString(),
+		now,
 		entries: JSON.stringify(plan.entries.map((entry) => Object.values(entryRow(entry)))),
 	};
 	const filed = input.reviewedProjects ? [filedProjectsGuard(input, input.reviewedProjects)] : [];
-	const written = await writeGuarded(
-		backend,
+	const batch: [AuthLinkStatement[], AuthLinkStatement[]] = [
 		[...guards, ...filed],
 		[
 			...audienceStatements(write),
 			...membershipStatements({ ...write, actor: editor(write), spaces: [{ ...plan, returns }] }),
 		],
-	);
+	];
+	const { written, invitations } = await writeWithInvitations(backend, batch, cancelling);
 	if (written !== "committed") return writeRefusal(backend, input);
 	const { scopeId, revision: to } = plan;
 	await carryKeptAccess(backend, { scopeId, from: reviewed.revision, to }, options);
-	return { ...plan, kind: "committed", commitId };
+	return { ...plan, kind: "committed", commitId, ...(invitations && { invitations }) };
 }
