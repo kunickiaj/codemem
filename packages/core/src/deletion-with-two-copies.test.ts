@@ -142,23 +142,43 @@ function change(
 	expect(result.errors).toEqual([]);
 }
 
+const deletedItem = (writer = AUTHOR, rev = DELETED_REV) => ({
+	entity_id: KEY,
+	op_type: "delete" as const,
+	payload_json: JSON.stringify({
+		scope_id: NAMED,
+		origin_device_id: AUTHOR,
+		active: 0,
+		deleted_at: at(rev),
+		inactive_kind: "deleted",
+	}),
+	clock_rev: rev,
+	clock_updated_at: at(rev),
+	clock_device_id: writer,
+});
+
+const textItem = (rev: number) => ({
+	entity_id: KEY,
+	op_type: "upsert" as const,
+	payload_json: JSON.stringify({
+		kind: "discovery",
+		title: "sent text",
+		body_text: "text",
+		visibility: "shared",
+		scope_id: NAMED,
+		origin_device_id: AUTHOR,
+	}),
+	clock_rev: rev,
+	clock_updated_at: at(rev),
+	clock_device_id: AUTHOR,
+});
+
 const snapshot =
 	(apply: typeof mergeBootstrapSnapshot) =>
-	({ writer = AUTHOR, sender = writer }: Deletion): void => {
-		const item = {
-			entity_id: KEY,
-			op_type: "delete" as const,
-			payload_json: JSON.stringify({
-				scope_id: NAMED,
-				origin_device_id: AUTHOR,
-				active: 0,
-				deleted_at: at(DELETED_REV),
-				inactive_kind: "deleted",
-			}),
-			clock_rev: DELETED_REV,
-			clock_updated_at: at(DELETED_REV),
-			clock_device_id: writer,
-		};
+	(
+		{ writer = AUTHOR, sender = writer }: Deletion,
+		items: Array<ReturnType<typeof deletedItem | typeof textItem>> = [deletedItem(writer)],
+	): void => {
 		const reset = {
 			...getSyncResetState(db, NAMED),
 			scope_id: NAMED,
@@ -166,7 +186,7 @@ const snapshot =
 			reason: "missing_baseline",
 		};
 		const sentBy = pairedSnapshotSender(db, LOCAL, sender);
-		apply(db, sender, [item], reset as never, undefined, sentBy);
+		apply(db, sender, items, reset as never, undefined, sentBy);
 	};
 const SNAPSHOTS = [
 	["merged", snapshot(mergeBootstrapSnapshot)],
@@ -211,7 +231,9 @@ const CHECKED_FIRST =
 	"a snapshot checks each item's author first, so only the listed reason differs";
 
 const PLACEMENT = "a snapshot also has to know which copy keeps the placement ID";
-const NOT_LISTED = "a snapshot leaves a private copy alone, but doesn't list the deletion";
+
+const RECORDED =
+	"a snapshot stores the deletion as a row beside the private copy, which keeps older text out";
 
 const BY_AUTHOR: Record<string, Case> = {
 	"one copy there": { copies: [there, elsewhere], change: "elsewhere", snapshot: "elsewhere" },
@@ -225,7 +247,7 @@ const BY_AUTHOR: Record<string, Case> = {
 		copies: [{ ...there, ...isPrivate }, elsewhere],
 		change: "elsewhere + there, copies_not_settled",
 		snapshot: "elsewhere + there",
-		why: NOT_LISTED,
+		why: RECORDED,
 	},
 	"a private and a shared copy there": {
 		copies: [{ ...there, ...isPrivate }, second],
@@ -264,8 +286,8 @@ const BY_AUTHOR: Record<string, Case> = {
 	"both there, one with a placement ID": {
 		copies: [{ ...there, ...hasPlacement }, second],
 		change: "second + there, two_copies",
-		snapshot: "second + there, unclear_placement",
-		why: PLACEMENT,
+		snapshot: "nothing",
+		why: ONE_OF_TWO,
 	},
 	"both there, one newer and one with a placement ID": {
 		copies: [
@@ -302,7 +324,7 @@ const BY_OWN_DEVICE: Record<string, Case> = {
 		copies: [{ ...there, ...isPrivate }, elsewhere],
 		change: "elsewhere + there, copies_not_settled",
 		snapshot: "elsewhere + there",
-		why: NOT_LISTED,
+		why: RECORDED,
 	},
 	"both there, one with a placement ID": {
 		copies: [{ ...there, ...hasPlacement }, second],
@@ -375,6 +397,42 @@ it("a change removes neither copy when only the sender says who wrote the memory
 	for (const copy of [there, elsewhere]) hold(copy, key);
 	change({}, { key });
 	expect(left()).toBe("elsewhere + there, copies_not_settled");
+});
+
+const mergedSnapshot = snapshot(mergeBootstrapSnapshot);
+
+describe.each(SNAPSHOTS)("a %s snapshot", (how, arrives) => {
+	it.each([AUTHOR, OWN])("keeps older text out beside a private copy, deleted by %s", (writer) => {
+		for (const copy of [{ ...there, ...isPrivate }, elsewhere]) hold(copy);
+		arrives({ writer });
+		mergedSnapshot({}, [textItem(3)]);
+		expect(left()).toBe("elsewhere + there");
+	});
+
+	// Before 0.50 a device sent both of its copies, and only one of them may be deleted.
+	it("removes neither copy when it also has a text of the memory", () => {
+		for (const copy of [{ ...there, ...hasPlacement }, second]) hold(copy);
+		arrives({}, [deletedItem(), textItem(3)]);
+		expect(left()).toBe("second + there, unclear_placement, unclear_placement");
+	});
+
+	it("leaves at most one deleted row when it has two deletions of the memory", () => {
+		for (const copy of [{ ...there, ...hasPlacement }, second]) hold(copy);
+		arrives({}, [deletedItem(), deletedItem(AUTHOR, 6)]);
+		const deleted = db.prepare("SELECT COUNT(*) FROM memory_items WHERE active = 0").pluck();
+		expect([left(), deleted.get()]).toEqual(
+			how === "merged"
+				? ["nothing", 1]
+				: ["second + there, unclear_placement, unclear_placement", 0],
+		);
+	});
+});
+
+it("stores a newer text after a deletion removed both copies", () => {
+	for (const copy of [{ ...there, ...hasPlacement }, second]) hold(copy);
+	mergedSnapshot({});
+	mergedSnapshot({}, [textItem(8)]);
+	expect(left()).toBe("sent text");
 });
 
 /** The Project of the memory moved from the deletion's Space, so the move planner decides. */
