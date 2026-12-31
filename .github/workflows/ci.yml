@@ -114,12 +114,12 @@ jobs:
           key: vitest-transform-${{ runner.os }}-${{ github.sha }}
 
   ts-test-shards:
-    name: TypeScript Test Shard ${{ matrix.shard }}/3
+    name: TypeScript Test Shard ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
 
     steps:
       - uses: actions/checkout@v6
@@ -157,11 +157,11 @@ jobs:
           restore-keys: vitest-transform-${{ runner.os }}-
 
       # A pull request runs its affected files; ci:full and non-PR events pass no base and run
-      # the whole parallel suite. Each shard selects the same files and runs its third.
+      # the whole parallel suite. Each shard selects the same files and runs its quarter.
       - name: Test shard
         env:
           CI_TEST_BASE: ${{ !contains(github.event.pull_request.labels.*.name, 'ci:full') && github.event.pull_request.base.sha || '' }}
-          CI_TEST_SHARD: ${{ matrix.shard }}/3
+          CI_TEST_SHARD: ${{ matrix.shard }}/4
         run: node scripts/ci-changed-tests.mjs test:ci:parallel
 
   ts-test:
