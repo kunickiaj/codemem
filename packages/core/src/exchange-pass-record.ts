@@ -7,6 +7,7 @@ import {
 	type SyncTransferDirection,
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
+import { noteScopeReceiveError } from "./sync-transfer-scope-errors.js";
 import { completeScopePull } from "./sync-transfer-scope-settle.js";
 
 /*
@@ -91,9 +92,12 @@ function stuck(outcome: StreamOutcome | null): Pick<Failure, "category" | "code"
 }
 
 function streamFailure(pass: RecordedExchangePass, stream: "in" | "out"): Failure | null {
-	for (const space of pass.spaces) {
-		const found = stuck(space[stream]);
-		if (!found) continue;
+	// A refusal speaks for the direction before another failure: only it is kept by Space.
+	const space =
+		pass.spaces.find((candidate) => candidate[stream] === "refused") ??
+		pass.spaces.find((candidate) => stuck(candidate[stream]));
+	const found = space && stuck(space[stream]);
+	if (space && found) {
 		// A Space carries one error text. With both directions stuck, it can't be told whose it is.
 		const other = stuck(space[stream === "in" ? "out" : "in"]);
 		const error = (!other && space.error) || `exchange_space_${space[stream]}`;
@@ -153,6 +157,15 @@ function recordDirections(
 		});
 	const readAll = complete && pass?.spaces.every((space) => space.in === "done");
 	// With no Space listed, completing one leaves an error that names none.
+	// The observation above names one Space. Each refused one has to be read before the error goes.
+	for (const space of pass?.spaces ?? [])
+		if (space.in === "refused")
+			noteScopeReceiveError(db, {
+				peerDeviceId,
+				scopeId: space.space,
+				errorCode: "scope_rejected",
+				...pairing,
+			});
 	const servedScopeIds = readAll ? pass.spaces.map((space) => space.space) : [];
 	for (const space of pass?.spaces ?? [])
 		if (space.in === "done")

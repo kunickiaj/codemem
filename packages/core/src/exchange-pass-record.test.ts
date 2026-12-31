@@ -212,3 +212,23 @@ it("keeps an error that names no Space until a whole pass has read every Space",
 	record(pass({ spaces: [space(), second] }));
 	expect(directions().receive).toBeNull();
 });
+
+it("keeps the error until every refused Space has been read", () => {
+	const second = space({ space: "space-b" });
+	record(pass({ spaces: [space({ in: "refused" }), { ...second, in: "refused" }] }));
+
+	record(pass({ spaces: [space(), { ...second, in: "more" }] }));
+	expect(directions().receive).toBe("scope_rejected");
+
+	record(pass({ spaces: [space(), second] }));
+	expect(directions().receive).toBeNull();
+});
+
+it("keeps a refusal that comes after another failure in the same pass", () => {
+	const second = space({ space: "space-b" });
+	record(pass({ spaces: [space({ in: "failed" }), { ...second, in: "refused" }] }));
+
+	record(pass({ spaces: [space(), { ...second, in: "more" }] }));
+
+	expect(directions().receive).toBe("scope_rejected");
+});
