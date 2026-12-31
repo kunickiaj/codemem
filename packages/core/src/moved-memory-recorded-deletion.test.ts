@@ -955,6 +955,29 @@ describe.each(PATHS)("a version without a text, in %s", (path, arrives) => {
 		expect(textsIn(MOVED_TO)).toEqual([""]);
 	});
 
+	it.each<[string, string, Version]>([
+		["no text", CREATOR, { text: "missing" }],
+		["a null as its text", CREATOR, { text: null }],
+		["no title", CREATOR, { withoutTitle: true }],
+		["no text, naming a member", MEMBER, { text: "missing", origin: MEMBER }],
+		["no text, naming the creator, for a member's copy", MEMBER, { text: "missing" }],
+	])(
+		"leaves the copy in the new Space when it arrives in the old one (%s)",
+		async (_what, held, version) => {
+			await moveProject();
+			holdCopy(MOVED_TO, 2, { origin: held });
+			const before = rows();
+			arrives(SOURCE, 3, version);
+			expect(rows()).toEqual(before);
+			expect(textsIn(MOVED_TO)).toEqual(["Revision 2"]);
+			expect(listed()).toEqual(["without_text"]);
+
+			arrives(SOURCE, 4);
+			expect(live()).toEqual([[MOVED_TO, 4]]);
+			expect(textsIn(MOVED_TO)).toEqual(["Revision 4"]);
+		},
+	);
+
 	it("updates a copy in the same Space as before", async () => {
 		await moveProject();
 		holdCopy(MOVED_TO, 2);

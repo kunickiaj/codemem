@@ -526,7 +526,8 @@ function unlessDeleted(
 
 /**
  * A version without its text adds no copy. It doesn't take a stored one to another Space either,
- * whose members would then get a text that the sender didn't send. It can still update a copy there.
+ * whose members would then get a text that the sender didn't send. It can still update a copy in the
+ * Space it arrives in.
  */
 function unlessTextMissing(
 	item: MoveArrival,
@@ -537,7 +538,7 @@ function unlessTextMissing(
 	const updates =
 		plan.action === "ordinary"
 			? stored.some((copy) => copy.scopeId === item.scopeId)
-			: plan.action === "apply" && plan.copyId !== null;
+			: plan.action === "apply" && plan.copyId !== null && plan.copyScopeId === item.scopeId;
 	if (updates) return plan;
 	const { scopeId } = item;
 	return { action: "none", scopeId, copyId: null, copyScopeId: null, withoutText: true };
