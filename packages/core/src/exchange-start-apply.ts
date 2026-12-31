@@ -78,7 +78,8 @@ function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotIt
 		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
 		metadata: payload.metadata_json ?? {},
 	});
-	return evidence.kind === "retracted" && evidence.marker !== undefined;
+	// As for a change, only a move out of this Space counts.
+	return evidence.kind === "retracted" && evidence.marker?.old_scope_id === scopeId;
 }
 
 /**

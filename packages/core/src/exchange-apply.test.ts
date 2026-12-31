@@ -1537,15 +1537,15 @@ const WAYS = [
 ] as const;
 
 /** Leaves the owner's memory as a received move does: inactive in the Space, saying where it went. */
-function markMovedOut(id: number): void {
+function markMovedOut(id: number, from = SPACE, to = OTHER_SPACE): void {
 	const key = owner.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id);
 	const moved = {
 		operation_id: "move",
 		memory_id: key,
 		revision: 2,
 		side: "old",
-		old_scope_id: SPACE,
-		new_scope_id: OTHER_SPACE,
+		old_scope_id: from,
+		new_scope_id: to,
 	};
 	owner
 		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 2, metadata_json = ?
@@ -1615,6 +1615,19 @@ describe.each(WAYS)("this device's filter for the peer, %s", (_way, receive, rec
 });
 
 // Nothing shows that the third device wrote its memory, so a row that the filter takes is listed.
+it("asks the filter about a row whose move isn't out of this Space", async () => {
+	const moved = written("moved");
+	await apply();
+	filter([], ["garden"]);
+	begin();
+	await removals();
+	markMovedOut(moved.id, OTHER_SPACE, SPACE);
+
+	expect(rows().stopped).toBeNull();
+
+	expect(titles()).toContain("moved");
+});
+
 it.each(FILTERS)(
 	"reads another device's row only when it may take it, with %s",
 	async (_case, include, exclude, taken) => {
