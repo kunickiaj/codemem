@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
 import { exchangeFilterHash } from "./exchange-page.js";
+import { writePassedProjectsAgain } from "./exchange-passed.js";
 import { checkSpacePosition } from "./exchange-sealed-position.js";
 import {
 	createExchangeServer,
@@ -856,5 +857,76 @@ describe("starting over: how often", () => {
 		expect(answers(3, "2026-12-31T23:59:00.000Z")).toEqual(["later", "later", "later"]);
 		expect(answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["later"]);
 		expect(changes()).toBe(written);
+	});
+});
+
+/** A memory of its own whose Project is `orchard`, which no record names yet. */
+function orchardMemory(title: string): number {
+	const { id } = memory(title);
+	db.prepare("UPDATE memory_items SET project = 'orchard' WHERE id = ?").run(id);
+	db.prepare(`UPDATE sessions SET project = 'orchard'
+		WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`).run(id);
+	return id;
+}
+
+const recordOrchard = (space: string) =>
+	confirmTestProjectSpaces(db, {
+		coordinatorUrl: COORDINATOR,
+		groupId: GROUP,
+		records: { garden: SPACE, orchard: space },
+	});
+
+const listed = () => db.prepare("SELECT project FROM passed_projects").pluck().all();
+const since = (mark: string) => titles(read({ position: mark }));
+
+describe("starting over: a Project that the records don't put in the Space", () => {
+	it("leaves its rows out, lists it, and brings them once a record names the Space", async () => {
+		memory("garden");
+		orchardMemory("orchard");
+		const start = started(startOver());
+		expect(allRows(start)).toEqual(["garden"]);
+		expect(listed()).toEqual(["orchard"]);
+
+		await recordOrchard(SPACE);
+		expect(writePassedProjectsAgain(db)).toMatchObject({ written: 1 });
+		expect(since(start.mark)).toEqual(["orchard"]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("brings also the row that was passed before a record came between two pages", async () => {
+		orchardMemory("m-000");
+		memories(100, "n");
+		orchardMemory("z");
+		const start = started(startOver());
+		const first = rows(start);
+		expect(keys(first)).not.toContain("m-000");
+
+		await recordOrchard(SPACE);
+		expect(allRows({ mark: start.mark, page: rowsBody(first).next })).toContain("z");
+		writePassedProjectsAgain(db);
+		expect(since(start.mark)).toEqual(expect.arrayContaining(["m-000"]));
+	});
+
+	it("lists a Project whose record names another Space", async () => {
+		orchardMemory("elsewhere");
+		await recordOrchard(CLOSED);
+		expect(allRows(started(startOver()))).toEqual([]);
+		expect(listed()).toEqual(["orchard"]);
+	});
+
+	it("waits, and lists nothing, while the records can't be confirmed", async () => {
+		orchardMemory("orchard");
+		const start = started(startOver());
+		await loseCoordinator();
+		expect(rows(start).body).toMatchObject({ answer: "wait" });
+		expect(listed()).toEqual([]);
+	});
+
+	it("gives no page and no token when the name can't be stored", () => {
+		orchardMemory("orchard");
+		const start = started(startOver());
+		db.exec(`CREATE TRIGGER no_list BEFORE INSERT ON passed_projects
+			BEGIN SELECT RAISE(ABORT, 'no list'); END`);
+		expect(() => rows(start)).toThrow("no list");
 	});
 });

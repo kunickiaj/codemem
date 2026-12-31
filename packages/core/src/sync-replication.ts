@@ -326,6 +326,11 @@ export interface LoadMemorySnapshotPageForPeerOptions {
 	 * reader goes on while there is a next page token.
 	 */
 	maxScanRows?: number;
+	/**
+	 * Called for a row that is left out because the confirmed records don't put its Project in the
+	 * Space. A caller whose reader goes on past the row's change notes the name first.
+	 */
+	onProjectPassed?: (project: string) => void;
 }
 
 export interface LoadMemorySnapshotPageForPeerResult {
@@ -1925,6 +1930,25 @@ function snapshotDeletionPayload(
 }
 
 /** The snapshot item for one memory row, or null when the peer may not receive it. */
+function isSnapshotCopyRefused(
+	db: Database,
+	copy: StoredMemoryCopy,
+	{ peerDeviceId, onProjectPassed }: LoadMemorySnapshotPageForPeerOptions,
+	{
+		duplicated,
+		projectSpaces,
+	}: { duplicated: ReadonlySet<string>; projectSpaces: ProjectSpaceRules | null },
+): boolean {
+	const refusal = storedCopyRefusal(db, copy, peerDeviceId ?? null, duplicated, projectSpaces);
+	if (!refusal) return false;
+	// One that only waits for its first record is passed here too: no later page brings it.
+	if (refusal.projectMoveHeld || refusal.passedProject !== undefined) {
+		const project = projectOutsideSpace(db, projectSpaces, copy);
+		if (project !== null) onProjectPassed?.(project);
+	}
+	return true;
+}
+
 function snapshotItemForPeer(
 	db: Database,
 	row: SnapshotRow,
@@ -1947,8 +1971,7 @@ function snapshotItemForPeer(
 		scopeId: cleanText(row.memory.scope_id),
 		deleted,
 	};
-	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectSpaces))
-		return null;
+	if (isSnapshotCopyRefused(db, copy, options, { duplicated, projectSpaces })) return null;
 	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
 	const clock = [
 		Number(row.memory.rev ?? 0),

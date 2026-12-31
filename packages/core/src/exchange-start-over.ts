@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { exchangeFilterHash, SPACE_PAGE_BYTES } from "./exchange-page.js";
+import { notePassedProjects } from "./exchange-passed.js";
 import { spaceStream } from "./exchange-positions.js";
 import {
 	checkSpacePosition,
@@ -154,6 +155,7 @@ export function nextSnapshotPage(
 	// An empty page would tell the reader that it has everything.
 	if (isSnapshotWithheld(db, scopeId, reader.deviceId)) return { answer: "wait" };
 	const boundary = getSyncResetState(db, scopeId);
+	const passed = new Set<string>();
 	try {
 		const { items, nextPageToken } = loadMemorySnapshotPageForPeer(db, {
 			scopeId,
@@ -172,7 +174,11 @@ export function nextSnapshotPage(
 			// A held source can't be admitted here, so the loader pauses it: the answer is `wait`.
 			legacySourceCutoff: legacySourceScopes && { scopeIds: legacySourceScopes },
 			keysDir,
+			onProjectPassed: (project) => passed.add(project),
 		});
+		// Before the page and its token go out. The mark is past these rows' changes, so only the
+		// list brings them once a record names the Space. When this fails, nothing goes.
+		notePassedProjects(db, scopeId, passed);
 		return {
 			answer: "snapshot_page",
 			items: replyStatementsThatFit(items, CHANNEL_MAX_ENTRY_BYTES),
