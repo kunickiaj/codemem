@@ -319,6 +319,9 @@ function registerSameAsApproval(run: Run) {
 		run(async (setup) => {
 			const context = await prepare(setup);
 			await setup.query(signedInWith("person@example.test"));
+			await setup.query(
+				`INSERT INTO coordinator_invitation_team_names VALUES ('${context.id}', 'Core')`,
+			);
 			const { invitation } = await admin(context.t, "", {
 				destination_kind: "space",
 				destination_id: "space-active",
@@ -327,6 +330,9 @@ function registerSameAsApproval(run: Run) {
 			});
 			expect((await remove(context)).invitations).toEqual(cancels(2));
 			expect(await stateOf(context, invitation.invitation_id)).toBe("cancelled");
+			// The same write drops the name kept for the Team invitation that it cancels.
+			const names = await setup.query("SELECT * FROM coordinator_invitation_team_names");
+			expect(names).toEqual([]);
 		}));
 }
 
