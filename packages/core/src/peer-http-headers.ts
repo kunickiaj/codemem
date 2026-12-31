@@ -92,9 +92,10 @@ function requestTarget(url: string) {
 		parsed.password
 	)
 		throw new Error();
-	const match = /^https?:\/\/[^/?#]+(.*)$/.exec(url);
-	let path = match?.[1];
-	if (path === undefined) throw new Error();
+	// The pattern stops at the authority, so it can't backtrack over the rest of the URL.
+	const origin = /^https?:\/\/[^/?#]+/.exec(url)?.[0];
+	if (origin === undefined) throw new Error();
+	let path = url.slice(origin.length);
 	if (path === "" || path.startsWith("?")) path = `/${path}`;
 	if (path !== parsed.pathname + parsed.search) throw new Error();
 	return { path, host: parsed.host, hostname: parsed.hostname };
