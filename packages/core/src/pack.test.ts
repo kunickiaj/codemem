@@ -2135,6 +2135,29 @@ describe("buildMemoryPack delta baseline page validation", () => {
 		expect(queries).toHaveLength(reads);
 	});
 
+	it.each([
+		{ newer: 19_999, available: true },
+		{ newer: 20_000, available: false },
+	])(
+		"compares with a Project's last pack before $newer others: $available",
+		({ newer, available }) => {
+			const visible = rememberFact("Visible baseline");
+			store.db.prepare("UPDATE sessions SET project = 'quiet'").run();
+			const insert = store.db.prepare(`INSERT INTO usage_events(event, tokens_read, tokens_written,
+			tokens_saved, created_at, metadata_json) VALUES ('pack', 5, 0, 0, ?, ?)`);
+			const own = { project: "quiet", pack_item_ids: [visible], pack_tokens: 5 };
+			insert.run("2025-01-01T00:00:00.000Z", JSON.stringify(own));
+			store.db.exec(`INSERT INTO usage_events(event, tokens_read, tokens_written, tokens_saved,
+				created_at, metadata_json)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${newer})
+			SELECT 'pack', 5, 0, 0, printf('2025-02-01T00:00:00.%05dZ', i), '{"project":"busy"}' FROM n`);
+
+			const { metrics } = buildMemoryPack(store, "baseline", 10, null, { project: "quiet" });
+
+			expect(metrics.pack_delta_available).toBe(available);
+		},
+	);
+
 	it("checks only the newest baseline's IDs when it is fully visible", () => {
 		const older = rememberFact("Older baseline");
 		const newest = rememberFact("Newest baseline");
