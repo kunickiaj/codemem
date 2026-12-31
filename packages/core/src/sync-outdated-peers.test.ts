@@ -11,6 +11,7 @@ import * as httpClient from "./peer-http-client.js";
 import { createRelayPeerClient } from "./relay-peer-client.js";
 import { relayAudienceId, relayBodyDigest } from "./relay-service-proof.js";
 import * as channelPass from "./sync-channel-pass.js";
+import { recordPeerSuccess, recordSyncAttempt } from "./sync-discovery.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
@@ -214,7 +215,8 @@ it("doesn't name a device that is only offline", () => {
 });
 
 it.each([
-	["an attempt succeeds", () => attempt(1)],
+	["an attempt succeeds", () => recordSyncAttempt(db, "peer", { ok: true })],
+	["a direct sync succeeds", () => recordPeerSuccess(db, "peer", null)],
 	["the device connects here with the current protocol", () => noteCurrentPeerVersion(db, "peer")],
 	[
 		"the device is paired again with another key",
@@ -230,6 +232,14 @@ it.each([
 	happens();
 
 	expect(outdatedPeers(db)).toEqual([]);
+});
+
+it("keeps naming it when an earlier release records a success in the same store", () => {
+	noteOlderPeerVersion(db, "peer");
+
+	attempt(1);
+
+	expect(outdatedPeers(db)).toEqual(NAMED);
 });
 
 it("keeps the name when the pairing is saved again unchanged", () => {

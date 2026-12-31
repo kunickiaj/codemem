@@ -194,9 +194,12 @@ function noteVersion(note: () => void): void {
  */
 function refuseEarlier(context: GateContext, request: IncomingMessage): GateRefusal {
 	const store = context.options.storeFactory();
-	const deviceId = verifiedEarlierDevice(store, signedUpgrade(request));
-	if (!deviceId) return new GateRefusal(401, "unauthorized");
-	noteVersion(() => noteOlderPeerVersion(store.db, deviceId));
+	const earlier = verifiedEarlierDevice(store, signedUpgrade(request));
+	if (!earlier) return new GateRefusal(401, "unauthorized");
+	const { deviceId } = earlier;
+	noteVersion(() => {
+		if (earlier.firstUse()) noteOlderPeerVersion(store.db, deviceId);
+	});
 	if (!context.reportedEarlier.has(deviceId)) {
 		context.reportedEarlier.add(deviceId);
 		console.warn(

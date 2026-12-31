@@ -3581,12 +3581,13 @@ export function authorizeDirectNoiseUpgrade(
 /**
  * The pinned device that signed an upgrade to the earlier encrypted protocol, or
  * null when nothing proves who sent it. It passes the same checks as a current
- * upgrade, is never admitted, and records nothing.
+ * upgrade and is never admitted. `firstUse` records the nonce, and is false for a
+ * request that was seen before, so a copy of it proves nothing again.
  */
 export function verifiedEarlierDevice(
 	store: MemoryStore,
 	request: { method: string; url: string; header(name: string): string | undefined },
-): string | null {
+): { deviceId: string; firstUse: () => boolean } | null {
 	const auth = authorizeSyncRequest(
 		store,
 		request,
@@ -3594,9 +3595,16 @@ export function verifiedEarlierDevice(
 		REQUIRE_DIRECT_SIGNATURE,
 		"peer_upgrade_required",
 	);
-	if (auth.reason === "peer_upgrade_required") return auth.deviceId;
-	logDirectPeerAuthDiagnostic(auth.reason);
-	return null;
+	if (auth.reason !== "peer_upgrade_required") {
+		logDirectPeerAuthDiagnostic(auth.reason);
+		return null;
+	}
+	const { deviceId } = auth;
+	const nonce = request.header("X-Opencode-Nonce") ?? "";
+	return {
+		deviceId,
+		firstUse: () => !recordSyncAuthNonce(store, deviceId, nonce, new Date().toISOString()),
+	};
 }
 
 function bootstrapPayloadRecord(value: unknown): value is Record<string, unknown> {

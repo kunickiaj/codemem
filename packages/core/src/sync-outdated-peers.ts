@@ -29,8 +29,9 @@ export function noteOlderPeerVersion(db: Database, peerDeviceId: string): void {
 	);
 }
 
-/** The paired device connected here with the current protocol. */
+/** The paired device and this one connected with the current protocol. */
 export function noteCurrentPeerVersion(db: Database, peerDeviceId: string): void {
+	if (!columnExists(db, "sync_peers", "older_version_seen_at")) return;
 	db.prepare(`UPDATE sync_peers SET older_version_seen_at = NULL
 		WHERE peer_device_id = ? AND older_version_seen_at IS NOT NULL`).run(peerDeviceId);
 }

@@ -21,6 +21,7 @@ import {
 	ensureSyncAttemptTransportColumn,
 } from "./db.js";
 import * as schema from "./schema.js";
+import { noteCurrentPeerVersion } from "./sync-outdated-peers.js";
 import type { SyncAttemptFailureCategory } from "./sync-pass.js";
 import { loadManualPeerAddresses, loadPeerAddresses } from "./sync-peer-addresses.js";
 
@@ -96,6 +97,7 @@ export function recordSyncAttempt(
 		.run();
 
 	if (options.ok) {
+		noteCurrentPeerVersion(db, peerDeviceId);
 		d.update(schema.syncPeers)
 			.set({ last_sync_at: now, last_error: null })
 			.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))
@@ -147,6 +149,7 @@ export function recordPeerSuccess(
 			})
 			.where(eq(schema.syncPeers.peer_device_id, deviceId))
 			.run();
+		noteCurrentPeerVersion(db, deviceId);
 		return ordered;
 	});
 	return promote.immediate(peerDeviceId, normalized, now);
