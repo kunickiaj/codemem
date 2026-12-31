@@ -789,16 +789,19 @@ describe.each(PATHS)(
 			]);
 		});
 
-		it("stores the creator's version after only the member deleted theirs", async () => {
-			await moveProject();
-			holdCopy(SOURCE, 4, { origin: MEMBER });
-			deletionArrives(SOURCE, 3, MEMBER);
-			arrives(MOVED_TO, 3);
-			expect(live()).toEqual([
-				[MOVED_TO, 3],
-				[SOURCE, 4],
-			]);
-		});
+		it.each([SOURCE, MOVED_TO])(
+			"stores the creator's version after only the member deleted theirs in %s",
+			async (where) => {
+				await moveProject();
+				holdCopy(SOURCE, 4, { origin: MEMBER });
+				deletionArrives(where, 3, MEMBER);
+				arrives(MOVED_TO, 3);
+				expect(live()).toEqual([
+					[MOVED_TO, 3],
+					[SOURCE, 4],
+				]);
+			},
+		);
 	},
 );
 
