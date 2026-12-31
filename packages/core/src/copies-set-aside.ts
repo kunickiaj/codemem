@@ -9,7 +9,7 @@ import type { Database } from "./db.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
 import { tableExists } from "./schema-lookups.js";
 
-/** A store from before schema step 56 has no choices to read. */
+/** A store from before schema step 57 has no choices to read. */
 const keepsSetAsideCopies = (db: Database): boolean => tableExists(db, "memory_copies_set_aside");
 
 /** SQL that is 1 unless the memory with this row ID was set aside. Most stores have none. */

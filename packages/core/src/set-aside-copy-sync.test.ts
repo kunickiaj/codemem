@@ -113,6 +113,22 @@ function holdTwo([first, second]: Layout, { choose = true } = {}): void {
 	if (choose) setCopyAside(db, id, at(4));
 }
 
+/** Stores what a move to another Space left in the change's Space, and gives a way to read it. */
+function holdLeftBehind(): () => unknown {
+	const id = hold(db, { title: "left behind" });
+	const move = {
+		side: "old",
+		memory_id: KEY,
+		old_scope_id: NAMED,
+		new_scope_id: ELSEWHERE,
+		revision: 2,
+	};
+	db.prepare(
+		"UPDATE memory_items SET active = 0, deleted_at = ?, metadata_json = ? WHERE id = ?",
+	).run(at(2), JSON.stringify({ clock_device_id: AUTHOR, last_scope_reassignment: move }), id);
+	return () => db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id);
+}
+
 /** The titles that this device shows, and in brackets the ones that were set aside. */
 function shown(): string {
 	const setAside = setAsideCopyIds(db, KEY);
@@ -195,6 +211,37 @@ describe.each(ARRIVALS)("the author's deletion, %s", (how, send) => {
 			"in a replacing snapshot": "nothing",
 		};
 		expect(shown()).toBe(expected[how]);
+	});
+});
+
+describe("a deletion beside what a move left behind there, as a change", () => {
+	const remove = (choose: boolean, layout: LayoutName, sender = AUTHOR) => {
+		holdTwo(LAYOUTS[layout], { choose });
+		const row = holdLeftBehind();
+		const before = row();
+		sendChange(db, sender, { ...deletion(), payload_json: undefined } as never);
+		expect(row()).toEqual(before);
+		return shown();
+	};
+
+	it.each<[LayoutName, string]>([
+		["both there", "nothing"],
+		["both there, used one newer", "used"],
+		["used one there, other elsewhere", "(aside)"],
+		["used one elsewhere, other there", "used"],
+	])("removes the author's copies once one was picked: %s", (layout, result) => {
+		expect(remove(true, layout)).toBe(result);
+	});
+
+	it.each<LayoutName>(["both there", "used one there, other elsewhere"])(
+		"waits as before without a choice: %s",
+		(layout) => {
+			expect(remove(false, layout)).toBe("aside + used, two_copies");
+		},
+	);
+
+	it("waits with a choice when someone else sent it", () => {
+		expect(remove(true, "both there", OTHER_PERSON)).toMatch(/^\(aside\) \+ used, /);
 	});
 });
 
@@ -301,18 +348,7 @@ describe.each(ARRIVALS)("copies that the author's change isn't for, %s", (how, s
 
 	it("one that a move left behind there", () => {
 		holdTwo(LAYOUTS["used one elsewhere, other there"]);
-		const id = hold(db, { title: "left behind" });
-		const move = {
-			side: "old",
-			memory_id: KEY,
-			old_scope_id: NAMED,
-			new_scope_id: ELSEWHERE,
-			revision: 2,
-		};
-		db.prepare(
-			"UPDATE memory_items SET active = 0, deleted_at = ?, metadata_json = ? WHERE id = ?",
-		).run(at(2), JSON.stringify({ clock_device_id: AUTHOR, last_scope_reassignment: move }), id);
-		const row = () => db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id);
+		const row = holdLeftBehind();
 		const before = row();
 		send(AUTHOR, text());
 		expect([shown(), row()]).toEqual(["(sent text) + used", before]);

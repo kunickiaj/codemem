@@ -6490,10 +6490,9 @@ function copiesInDeletedSpace(
 			FROM memory_items WHERE import_key = ? AND scope_id = ? ORDER BY id`,
 		)
 		.all(op.entity_id, scopeId) as DeletableCopy[];
-	if (inSpace.length > 1 && !isPickedAmong(db, op.entity_id, inSpace)) return [];
-	const copies = inSpace.filter(
-		(copy) => storedSyncVisibilityAllowed(copy) && !retiredByOldSideMove(copy, op.entity_id),
-	);
+	const present = inSpace.filter((copy) => !retiredByOldSideMove(copy, op.entity_id));
+	if (inSpace.length > 1 && !isPickedAmong(db, op.entity_id, present)) return [];
+	const copies = present.filter(storedSyncVisibilityAllowed);
 	if (copies.length === 0) return [];
 	const writer = provenWriter(op, options);
 	if (!writer || !senderMayWriteNow(db, writer, scopeId, options)) return [];
@@ -6504,10 +6503,10 @@ function copiesInDeletedSpace(
 
 type DeletableCopy = StoredCopy & { visibility: string | null; updated_at: string | null };
 
-/** Whether at most one of these copies wasn't set aside. */
+/** Whether the person made a choice, and at most one of these copies wasn't set aside. */
 function isPickedAmong(db: Database, key: string, copies: ReadonlyArray<{ id: number }>): boolean {
 	const setAside = setAsideCopyIds(db, key);
-	return copies.filter(({ id }) => !setAside.includes(id)).length <= 1;
+	return setAside.length > 0 && copies.filter(({ id }) => !setAside.includes(id)).length <= 1;
 }
 
 /**
