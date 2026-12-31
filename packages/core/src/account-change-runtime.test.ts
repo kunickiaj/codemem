@@ -12,6 +12,7 @@ import {
 	CoordinatorAccountLinkError,
 	changeCoordinatorAccount,
 } from "./coordinator-account-link-runtime.js";
+import { AUTH_LINK_ATTEMPT_TTL_MS } from "./coordinator-auth-link-contract.js";
 import { verifySignature } from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { initTestSchema } from "./test-utils.js";
@@ -823,12 +824,15 @@ test.for(["transport", "local deadline"])(
 			if (init?.method === "GET" && stop === "transport")
 				throw new Error("private transport cause");
 			const response = await forward(input, init);
-			if (init?.method === "GET") vi.spyOn(Date, "now").mockReturnValue(f.status.expiresAtMs + 1);
+			// The local limit starts with the operation, a moment after the fixture set its expiry.
+			if (init?.method === "GET")
+				vi.spyOn(Date, "now").mockReturnValue(Date.now() + AUTH_LINK_ATTEMPT_TTL_MS);
 			return response;
 		});
 		const error = await changeCoordinatorAccount(f.options).catch((error: unknown) => error);
 		expect(error).toMatchObject({ code: "cancellation_unconfirmed" });
 		expect(String(error)).not.toContain("private transport cause");
+		expect(f.fetch.mock.calls.filter(([, init]) => init?.method === "GET")).toHaveLength(1);
 		expect(f.fetch.mock.calls.filter(([input]) => String(input).endsWith("/cancel"))).toHaveLength(
 			1,
 		);
