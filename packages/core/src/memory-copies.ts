@@ -76,6 +76,16 @@ export function listMemoryCopies(store: MemoryStore): MemoryWithCopies[] {
 	})();
 }
 
+/** Describes copies of one memory, all of them readable, as the list does. Call it in a transaction. */
+export function describeCopies(
+	store: MemoryStore,
+	rows: readonly MemoryItem[],
+): StoredMemoryCopy[] {
+	const describe = copyDescriber(store, new Set(store.visibleScopeIds()));
+	const ids = rows.map(({ id }) => id);
+	return rows.map((row) => describe(row, ids));
+}
+
 /** Local only for a copy that was never filed. Otherwise the exact ID, as reading compares it. */
 const spaceIdOf = (row: MemoryItem) => row.scope_id ?? LOCAL_DEFAULT_SCOPE_ID;
 

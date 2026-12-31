@@ -127,10 +127,14 @@ export async function admin(t: App, path: string, body: object) {
 	return (await response.json()) as { invitation: { invitation_id: string }; link: string };
 }
 
-export async function invite(t: App, lifetimeMs = 3_600_000) {
+export async function invite(
+	t: App,
+	lifetimeMs = 3_600_000,
+	destination = { kind: "team", id: "team-adopted" },
+) {
 	const { invitation, link } = await admin(t, "", {
-		destination_kind: "team",
-		destination_id: "team-adopted",
+		destination_kind: destination.kind,
+		destination_id: destination.id,
 		intended_email: "person@example.test",
 		expires_at: new Date(Date.now() + lifetimeMs).toISOString(),
 	});

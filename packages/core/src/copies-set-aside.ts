@@ -6,10 +6,10 @@
  * author could mean several copies (`pickedCopyId` in `sync-replication.ts`).
  */
 import type { Database } from "./db.js";
-import { memoryCopyId } from "./memory-copy-provenance.js";
+import { memoryCopyId, storedCopyId } from "./memory-copy-provenance.js";
 import { tableExists } from "./schema-lookups.js";
 
-/** A store from before schema step 56 has no choices to read. */
+/** A store from before schema step 57 has no choices to read. */
 const keepsSetAsideCopies = (db: Database): boolean => tableExists(db, "memory_copies_set_aside");
 
 /** SQL that is 1 unless the memory with this row ID was set aside. Most stores have none. */
@@ -24,6 +24,18 @@ export function setCopyAside(db: Database, memoryId: number, at: string): void {
 	db.prepare(
 		"INSERT OR IGNORE INTO memory_copies_set_aside(copy_id, set_aside_at) VALUES (?, ?)",
 	).run(memoryCopyId(db, memoryId), at);
+}
+
+/** Shows the copy again, as it is stored now. */
+export function endCopySetAside(db: Database, memoryId: number): void {
+	const copyId = storedCopyId(db, memoryId);
+	if (copyId === null || !keepsSetAsideCopies(db)) return;
+	db.prepare("DELETE FROM memory_copies_set_aside WHERE copy_id = ?").run(copyId);
+}
+
+/** When the copy was set aside. Null for one that wasn't. */
+export function copySetAsideAt(db: Database, memoryId: number): string | null {
+	return allSetAsideAt(db, [memoryId]);
 }
 
 /** The row IDs of a memory's copies that were set aside. */

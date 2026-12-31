@@ -93,7 +93,11 @@ export const membership = (setup: Setup, scopeId: string, deviceId: string) =>
 	 VALUES ('${scopeId}', '${deviceId}', 'active', 1, 'coordinator', 'adopted', '${AT}')`);
 
 /** A linked person on a known device, and another person who is already on the Team. */
-export async function prepare(setup: Setup, beforeInvitation?: (setup: Setup) => Promise<unknown>) {
+export async function prepare(
+	setup: Setup,
+	beforeInvitation?: (setup: Setup) => Promise<unknown>,
+	destination: { kind: "team" | "space"; id: string } = { kind: "team", id: TEAM },
+) {
 	for (const sql of PERSON_INVITATION_SEED) await setup.query(sql);
 	await linkAccountForSignIn(setup);
 	const admin = await enroll(setup, "device-admin", null);
@@ -107,14 +111,14 @@ export async function prepare(setup: Setup, beforeInvitation?: (setup: Setup) =>
 	await membership(setup, SPACE, "device-other");
 	await beforeInvitation?.(setup);
 	const t = await personSignInApp(setup.storeFactory);
-	const { id, token } = await invite(t);
+	const { id, token } = await invite(t, 3_600_000, destination);
 	const pending = await toProvider(t, token, claimant);
 	expect(await finish(t, pending, { sub: "subject-linked-normal" })).toMatchObject(WAITING);
 	const request: PersonTeamApprovalRequest = {
 		groupId: "adopted",
 		invitationId: id,
-		destinationKind: "team",
-		destinationId: TEAM,
+		destinationKind: destination.kind,
+		destinationId: destination.id,
 		signedBy: { deviceId: admin.id, publicKey: admin.publicKey },
 		config: {
 			coordinatorId: "coordinator",
@@ -381,10 +385,17 @@ const ALLOWED: [string, Change][] = [
  * its batch. `alone` tells whether the batch's first statement, the authorization, still holds by
  * itself after the change. `events` records the lookups and the write in order.
  */
-export function racing(
+export function racing<
+	Commit extends PersonTeamApprovalRequest = PersonTeamApprovalCommit,
+	Result = Awaited<ReturnType<PersonTeamApprovalOperations["commit"]>>,
+>(
 	{ setup, request }: Context,
 	change: () => Promise<unknown>,
-	commit: PersonTeamApprovalCommit,
+	commit: Commit,
+	operationsFrom = personTeamApprovalOperations as unknown as (
+		backend: never,
+		invitations: never,
+	) => { commit(commit: Commit): Promise<Result> },
 ) {
 	return withStore(setup, async (store) => {
 		const invitations = store.personInvitations;
@@ -422,7 +433,7 @@ export function racing(
 				return ledger.batch(statements) as Promise<never>;
 			},
 		};
-		const result = await personTeamApprovalOperations(backend as never, watched as never).commit({
+		const result = await operationsFrom(backend as never, watched as never).commit({
 			...commit,
 			...request,
 		});

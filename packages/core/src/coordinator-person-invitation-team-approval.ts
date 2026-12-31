@@ -128,16 +128,16 @@ const refuse = (reason: PersonTeamApprovalRefusal["reason"]): PersonTeamApproval
 	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
 });
 
-type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
+export type ApprovalBackend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 
-interface Context {
-	readonly backend: Backend;
+export interface ApprovalContext {
+	readonly backend: ApprovalBackend;
 	readonly invitations: PersonInvitationOperations;
 	readonly options: StorageLayoutOptions;
 }
 
 /** The authorization of one reviewed claim, at the current time. */
-function authorizationFor({ invitations, options }: Context, bound: object) {
+export function authorizationFor({ invitations, options }: ApprovalContext, bound: object) {
 	const now = new Date(invitations.storage().clock()).toISOString();
 	const json = JSON.stringify({ ...bound, now });
 	return { now, ...teamApprovalAuthorization(json, options.checkTemp === true) };
@@ -145,7 +145,7 @@ function authorizationFor({ invitations, options }: Context, bound: object) {
 
 type Authorization = ReturnType<typeof authorizationFor>;
 
-async function failedCondition({ backend }: Context, authorization: Authorization) {
+export async function failedCondition({ backend }: ApprovalContext, authorization: Authorization) {
 	const [rows] = await backend.readBatch<{ held: string; proven: number }>([authorization.read]);
 	const [row] = rows ?? [];
 	if (!row) throw new Error("person_team_approval_unavailable");
@@ -153,7 +153,10 @@ async function failedCondition({ backend }: Context, authorization: Authorizatio
 }
 
 /** The history condition names tables, so it can't even be prepared without them. */
-export async function historyInstalled({ backend, options }: Pick<Context, "backend" | "options">) {
+export async function historyInstalled({
+	backend,
+	options,
+}: Pick<ApprovalContext, "backend" | "options">) {
 	const installed = await backend.first<{ present: number }>({
 		sql: `SELECT ${teamMembershipHistoryInstalled(options.checkTemp === true)} AS present`,
 		values: [],
@@ -166,7 +169,7 @@ export async function historyInstalled({ backend, options }: Pick<Context, "back
  * removal made after this lookup refuses. Null when a key has no key ID.
  */
 export async function boundValues(
-	{ invitations }: Pick<Context, "invitations">,
+	{ invitations }: Pick<ApprovalContext, "invitations">,
 	claim: PersonApprovalClaim,
 	{ signedBy, config }: PersonTeamApprovalRequest,
 ) {
@@ -188,7 +191,7 @@ export async function boundValues(
 
 /** The stored roster with this person added. Device mode and choices stay as they are. */
 export async function rosterAdding(
-	{ backend, options }: Pick<Context, "backend" | "options">,
+	{ backend, options }: Pick<ApprovalContext, "backend" | "options">,
 	{ groupId, destinationId }: PersonTeamApprovalRequest,
 	identityId: string,
 ): Promise<TeamRosterEdit | TeamRosterRefusal | PersonTeamApprovalRefusal> {
@@ -203,7 +206,7 @@ export async function rosterAdding(
 }
 
 async function rosterWith(
-	context: Context,
+	context: ApprovalContext,
 	request: PersonTeamApprovalRequest,
 	identityId: string,
 ) {
@@ -236,7 +239,7 @@ async function approvalDigest(claim: PersonApprovalClaim, plan: TeamRosterPlan) 
 
 /** The Project records that name each Space of the plan. */
 export const filedProjectsOf = (
-	backend: Pick<Backend, "readBatch">,
+	backend: Pick<ApprovalBackend, "readBatch">,
 	groupId: string,
 	{ spaces }: TeamRosterPlan,
 ): Promise<SpaceFiledProjects[]> =>
@@ -248,7 +251,7 @@ export const filedProjectsOf = (
 	);
 
 /** Everything a preview shows and a write needs, or why this invitation can't be approved. */
-async function planApproval(context: Context, request: PersonTeamApprovalRequest) {
+async function planApproval(context: ApprovalContext, request: PersonTeamApprovalRequest) {
 	if (request.destinationKind !== "team") return refuse("space_approval_unsupported");
 	const evidence = await readPersonApprovalEvidence(context.invitations, request);
 	if (!evidence) return refuse("claim_not_approvable");
@@ -276,7 +279,7 @@ interface Approval {
 }
 
 /** Ends the invitation as approved, keeping only the receipt. */
-function approveStatements({ invitationId, commitId, identityId, now }: Approval) {
+export function approveStatements({ invitationId, commitId, identityId, now }: Approval) {
 	const cleared = PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`);
 	return [
 		{
@@ -304,7 +307,7 @@ function reviewedEverySpace(
 }
 
 async function commitApproval(
-	context: Context,
+	context: ApprovalContext,
 	request: PersonTeamApprovalCommit,
 ): Promise<PersonTeamApproved | PersonTeamApprovalRefusal> {
 	const approval = await planApproval(context, request);
@@ -349,7 +352,7 @@ export function personTeamApprovalOperations(
 	invitations: PersonInvitationOperations,
 	options: StorageLayoutOptions = {},
 ): PersonTeamApprovalOperations {
-	const atomic: Backend = { ...backend, readBatch: requireReadBatch(backend).readBatch };
+	const atomic: ApprovalBackend = { ...backend, readBatch: requireReadBatch(backend).readBatch };
 	const context = { backend: atomic, invitations, options };
 	return {
 		preview: async (request) => {

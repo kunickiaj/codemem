@@ -8,6 +8,7 @@ import {
 } from "./exchange-failures.js";
 import { type PagePosition, SPACE_PAGE_LIMIT, type SpacePageContent } from "./exchange-page.js";
 import {
+	askToGoBack,
 	ExchangePositionRefusedError,
 	type ExchangeProgress,
 	type ExchangeReading,
@@ -260,11 +261,6 @@ export function failureDecision(error: string): Decision | "device_failed" {
 	if (DEVICE_FAILURE.test(error)) return "device_failed";
 	const missing = MISSING_INFORMATION.some((code) => error.includes(code));
 	return { waits: missing ? "missing_information" : "apply_failed" };
-}
-
-function askToGoBack(db: Database, { peerDeviceId, stream }: ExchangeReading): void {
-	db.prepare(`UPDATE exchange_positions SET go_back = 1
-		WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
 }
 
 /** A change that waited is decided, so what was left out behind it has to be read again. */

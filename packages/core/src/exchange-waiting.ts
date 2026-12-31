@@ -37,6 +37,18 @@ export function readExchangeWaiting(
 export const hasExchangeWaiting = (db: Database, key: WaitingKey): boolean =>
 	readExchangeWaiting(db, key) !== undefined;
 
+/** The streams in which a change of this memory waits until a person picks a copy. */
+export function waitingForCopyChoice(
+	db: Database,
+	memoryKey: string,
+): Array<{ peerDeviceId: string; stream: ExchangeStream }> {
+	return db
+		.prepare(`SELECT peer_device_id AS peerDeviceId, stream FROM exchange_waiting
+			WHERE memory_key = ? AND reason IN ('two_copies', 'several_copies')
+			ORDER BY peer_device_id, stream`)
+		.all(memoryKey) as Array<{ peerDeviceId: string; stream: ExchangeStream }>;
+}
+
 /** The waiting change is stored or decided now, so the memory no longer waits. */
 export function settleExchangeWaiting(
 	db: Database,

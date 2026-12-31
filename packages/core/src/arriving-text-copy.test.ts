@@ -173,16 +173,21 @@ describe.each([
 		expect(db.prepare("SELECT id FROM memory_items").pluck().all()).toEqual([newest]);
 	});
 
-	it.each<[string, Held[]]>([
-		["are in two Spaces", [{}, { scopeId: BOUNDARY }]],
-		["are both in another Space", [{ scopeId: BOUNDARY }, { scopeId: BOUNDARY }]],
-		["include a newer one", [{}, { rev: 6 }]],
-	])("waits when two copies %s", (_name, copies) => {
+	// Picking a copy settles nothing when none is in the text's Space.
+	it.each<[string, Held[], string]>([
+		["are in two Spaces", [{}, { scopeId: BOUNDARY }], "two_copies"],
+		[
+			"are both in another Space",
+			[{ scopeId: BOUNDARY }, { scopeId: BOUNDARY }],
+			"copies_not_settled",
+		],
+		["include a newer one", [{}, { rev: 6 }], "two_copies"],
+	])("waits when two copies %s", (_name, copies, reason) => {
 		for (const copy of copies) store(HERS, copy);
 		const before = stored();
 		arrive(HERS);
 		expect(stored()).toEqual(before);
-		expect(reasons()).toEqual(["two_copies"]);
+		expect(reasons()).toEqual([reason]);
 	});
 
 	it("is stopped if older than a row without text that gives no reason", () => {

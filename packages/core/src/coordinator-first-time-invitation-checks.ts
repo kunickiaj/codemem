@@ -259,6 +259,25 @@ const UNOWNED_ENROLLMENT_ONLY = none(
     AND r.enabled = 1 AND r.identity_id IS NULL) IS NOT 1`,
 );
 
+/** As in `isCurrentScopeMember`: a membership counts only with its Space's own source, or none. */
+const FROM_ITS_SPACE = ["group_id", "coordinator_id", "manifest_issuer_device_id", "manifest_hash"]
+	.map((field) => `(r.${field} IS NULL OR r.${field} IS s.${field})`)
+	.join(" AND ");
+
+/**
+ * A membership that this review couldn't show as the device's own access: enrolling the device
+ * would bring it back, it is in a Space of another group, or it doesn't count as it is stored.
+ */
+const NO_HIDDEN_ACCESS = none(
+	"coordinator_scope_memberships",
+	`r.device_id = ${DEVICE} AND r.status = 'active' AND NOT (EXISTS (
+     SELECT 1 FROM main.coordinator_scopes s
+     WHERE s.scope_id = r.scope_id AND s.group_id = ${value("group_id")}
+      AND r.membership_epoch >= s.membership_epoch AND ${FROM_ITS_SPACE})
+    AND EXISTS (SELECT 1 FROM main.enrolled_devices e
+     WHERE e.group_id = ${value("group_id")} AND e.device_id = ${DEVICE}))`,
+);
+
 /** A removal that names the device or key, by stored ID, by its text or by the looked-up ID. */
 const NAMED_REMOVAL = none(
 	"coordinator_device_removals",
@@ -273,6 +292,7 @@ const deviceConditions = (installed: ReadonlySet<string>): readonly Condition[] 
 	// What still matches here has a key that nobody can read.
 	["device_history_unverified", `NOT EXISTS (${CLAIMED_REMOVAL})`],
 	["device_not_eligible", UNOWNED_ENROLLMENT_ONLY],
+	["device_previously_recorded", NO_HIDDEN_ACCESS],
 	...DEVICE_RECORDS.filter(({ table }) => isInstalled(table, installed)).map(noEarlierOwner),
 ];
 
