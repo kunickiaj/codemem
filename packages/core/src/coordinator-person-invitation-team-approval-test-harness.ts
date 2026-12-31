@@ -43,7 +43,7 @@ const SPACE = "space-active";
 const ELSEWHERE = "space-unmanaged";
 const AT = "2026-01-01T00:00:00.000Z";
 
-interface Context {
+export interface Context {
 	readonly setup: Setup;
 	readonly t: App;
 	readonly claimant: ReturnType<typeof newDevice>;
@@ -137,14 +137,14 @@ export async function prepare(setup: Setup, beforeInvitation?: (setup: Setup) =>
 	return context;
 }
 
-async function reviewed({ approvals, request }: Context): Promise<PersonTeamApprovalCommit> {
+export async function reviewed({ approvals, request }: Context): Promise<PersonTeamApprovalCommit> {
 	const preview = await approvals((operations) => operations.preview(request));
 	if (preview.kind !== "preview") throw new Error(`refused: ${preview.reason}`);
 	const { digest, reviewedProjects } = preview;
 	return { ...request, digest, reviewedProjects, adminDevicesUpgraded: true };
 }
 
-const WRITTEN = [
+export const WRITTEN = [
 	"coordinator_teams",
 	"coordinator_team_members",
 	"coordinator_team_device_choices",
@@ -158,7 +158,7 @@ const WRITTEN = [
 	"coordinator_person_invitation_sign_ins",
 	"coordinator_space_audience_entries",
 ];
-const stored = ({ sql }: Context) =>
+export const stored = ({ sql }: Context) =>
 	Promise.all(WRITTEN.map((table) => sql(`SELECT * FROM ${table} ORDER BY rowid`)));
 
 /** Commits what was reviewed, expects this refusal, and expects nothing written. */
@@ -372,7 +372,7 @@ const ALLOWED: [string, Change][] = [
  * its batch. `alone` tells whether the batch's first statement, the authorization, still holds by
  * itself after the change. `events` records the lookups and the write in order.
  */
-function racing(
+export function racing(
 	{ setup, request }: Context,
 	change: () => Promise<unknown>,
 	commit: PersonTeamApprovalCommit,
