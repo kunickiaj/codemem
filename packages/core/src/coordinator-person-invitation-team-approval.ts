@@ -331,6 +331,7 @@ async function commitApproval(
 	const filed = reviewedProjects.map(({ scopeId, projects }) =>
 		filedProjectsGuard({ groupId, scopeId }, projects),
 	);
+	const endedNames = await context.invitations.storage().endedNames(write.now);
 	const written = await writeGuarded(
 		context.backend,
 		[snapshotGuard(authorization.guard), ...planned.guards, ...filed],
@@ -338,6 +339,7 @@ async function commitApproval(
 			...rosterStatements(write),
 			...membershipStatements({ ...write, actor: editor(write), spaces: write.plan.spaces }),
 			...approveStatements({ ...write, invitationId, identityId }),
+			...endedNames,
 		],
 	);
 	if (written === "committed") return { kind: "approved", commitId: write.commitId, identityId };

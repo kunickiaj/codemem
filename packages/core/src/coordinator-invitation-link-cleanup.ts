@@ -15,6 +15,10 @@ import {
 	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
 import {
+	deleteEndedTeamNames,
+	invitationTeamNamesPresent,
+} from "./coordinator-invitation-team-name.js";
+import {
 	PERSON_INVITATION_PRESENT_SQL,
 	SQLITE_PERSON_INVITATION_PRESENT_SQL,
 } from "./coordinator-person-invitation-schema.js";
@@ -63,11 +67,25 @@ function storagePresent(checkTemp: boolean | undefined) {
 	return present.map((sql) => `(SELECT present FROM (${sql})) IS 1`);
 }
 
+/** An expired invitation can wait a long time for the admin's request that ends it. Its name can't. */
+async function purgeEndedTeamNames(backend: AuthLinkBackend, now: number, checkTemp?: boolean) {
+	const invitations = storagePresent(checkTemp)[0];
+	const present = `${invitations} AND ${invitationTeamNamesPresent(checkTemp)} IS 1`;
+	const storage = await backend.first<{ ready: number }>({
+		sql: `SELECT 1 AS ready WHERE ${present}`,
+		values: [],
+	});
+	if (storage?.ready !== 1) return;
+	const guard = snapshotGuard({ sql: present, values: [] });
+	await writeGuarded(backend, [guard], [deleteEndedTeamNames(new Date(now).toISOString())]);
+}
+
 /** How many attempts were deleted. None where the invitation storage is missing or altered. */
 export async function purgeEndedInvitationAttempts(
 	backend: AuthLinkBackend,
 	{ coordinatorId, now, retentionMs, limit, checkTemp }: InvitationAttemptPurge,
 ): Promise<number> {
+	await purgeEndedTeamNames(backend, now, checkTemp);
 	const present = storagePresent(checkTemp);
 	const storage = await backend.first<{ ready: number }>({
 		sql: `SELECT 1 AS ready WHERE ${present.join(" AND ")}`,

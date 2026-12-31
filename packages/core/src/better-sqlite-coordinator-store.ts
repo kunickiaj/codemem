@@ -278,6 +278,10 @@ import {
 	INVITATION_LINK_REVIEW_TAKEN_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
 import {
+	INVITATION_TEAM_NAME_SCHEMA_SQL,
+	INVITATION_TEAM_NAME_TAKEN_SQL,
+} from "./coordinator-invitation-team-name.js";
+import {
 	type CoordinatorRevokeInviteInput,
 	InviteRevocationOperations,
 } from "./coordinator-invite-revocation.js";
@@ -1493,6 +1497,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(SPACE_AUDIENCE_SCHEMA_SQL)).immediate();
 	initializePersonInvitationStorage(db);
 	initializeInvitationLinkReviewStorage(db);
+	initializeInvitationTeamNameStorage(db);
 	initializeTeamMembershipHistory(db);
 	initializeKeptAccessStorage(db);
 	fillInviteTokenDigestsSync(db);
@@ -1539,6 +1544,17 @@ function initializeInvitationLinkReviewStorage(db: DatabaseType): void {
 	if (!installable()) return;
 	db.transaction(() => {
 		if (installable()) db.exec(INVITATION_LINK_REVIEW_SCHEMA_SQL);
+	}).immediate();
+}
+
+/** As for the reviews above: only where none of it exists, and nothing is repaired. */
+function initializeInvitationTeamNameStorage(db: DatabaseType): void {
+	const invitations = db.prepare(SQLITE_PERSON_INVITATION_PRESENT_SQL).pluck();
+	const taken = db.prepare(INVITATION_TEAM_NAME_TAKEN_SQL).pluck();
+	const installable = () => invitations.get() === 1 && taken.get() === 0;
+	if (!installable()) return;
+	db.transaction(() => {
+		if (installable()) db.exec(INVITATION_TEAM_NAME_SCHEMA_SQL);
 	}).immediate();
 }
 

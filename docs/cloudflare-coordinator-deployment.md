@@ -607,6 +607,26 @@ Migration `0072_add_invitation_link_reviews.sql` adds the table `coordinator_inv
 triggers. It is storage only: no Worker reads or writes it yet. Apply it before you deploy a later Worker that
 supports approving first-time invitations. The owner must approve applying it to a hosted database.
 
+### Team names on invitations (0073)
+
+The coordinator knows a Team only by its ID. Migration `0073_add_invitation_team_names.sql` adds the table
+`coordinator_invitation_team_names`, so that the page a new person reads before joining can name the Team. An
+approval of a first-time invitation stores the name that the admin's device showed, and only the invited person,
+on the device they signed in with, will be able to read it. No page or route uses it yet.
+
+The write that ends an invitation also deletes its name, whether the person joined, an admin cancelled it, or a
+removal did. The Worker's scheduled cleanup deletes the names of expired invitations.
+
+The migration only adds the table and one trigger, so apply it after `0072` and before the Worker that uses it.
+The owner must approve applying it to a hosted database.
+
+- **A Worker without `0073`** ends invitations as before, but refuses to approve a first-time invitation.
+- **An older Worker, after a rollback,** ignores the table. The names of invitations that it ends stay until the
+  newer Worker is back and runs its cleanup.
+
+The migration fails and changes nothing if another object already has one of its names. A built-in SQLite
+coordinator installs the table when it starts, unless a name is taken.
+
 ### Team group bindings (0053)
 
 Each Team belongs to one coordinator group, and a Team member removal applies only in that group. Migration
