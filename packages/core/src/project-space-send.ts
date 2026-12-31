@@ -317,27 +317,27 @@ const MAX_HELD_REFUSALS = 10_000;
 const refreshRequested = new WeakSet<Database>();
 
 /**
- * Returns when this device may refuse an arrival for good: its records were confirmed after the
- * arrival was first refused, so a sender whose records were newer than this device's has been
- * caught up with. Before that it throws, which holds the op and its cursor, and asks for a refresh.
+ * Whether this device may refuse an arrival for good: its records were confirmed after the arrival
+ * was first refused, so a sender whose records were newer than this device's has been caught up
+ * with. Until then it remembers the refusal and asks for a refresh.
  */
-export function settleArrivalRefusal(
+export function arrivalRefusalSettled(
 	db: Database,
 	rules: ProjectSpaceRules,
 	arrivalKey: string,
-): void {
+): boolean {
 	let held = firstRefusals.get(db);
 	if (!held) {
 		held = new Map();
 		firstRefusals.set(db, held);
 	}
 	const firstRefusedAt = held.get(arrivalKey);
-	if (firstRefusedAt === SETTLED) return;
+	if (firstRefusedAt === SETTLED) return true;
 	// A read stamped in the refusal's millisecond counts: the sender had to read its newer record
 	// and send the op in between, which takes longer than that.
 	if (firstRefusedAt && rules.confirmedAt && rules.confirmedAt >= firstRefusedAt) {
 		held.set(arrivalKey, SETTLED);
-		return;
+		return true;
 	}
 	if (!firstRefusedAt) {
 		// The oldest held arrival is dropped first, and is held again when it next arrives.
@@ -345,7 +345,7 @@ export function settleArrivalRefusal(
 		held.set(arrivalKey, new Date().toISOString());
 	}
 	refreshRequested.add(db);
-	throw new Error(PROJECT_SPACE_RECHECK_ERROR);
+	return false;
 }
 
 /** Asks for a records refresh, as an arrival held on unconfirmed records does. */

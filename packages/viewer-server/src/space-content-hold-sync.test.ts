@@ -13,6 +13,7 @@ import {
 	getReplicationCursor,
 	pruneReplicationOps,
 	readWaitingSpaces,
+	recordAccessCleanupOp,
 	syncOnce,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
@@ -93,9 +94,12 @@ async function twoDevices() {
 		before: async (_pull: number) => {},
 		answer: (body: PullAnswer): PullAnswer | Response => body,
 	};
+	/** Runs before the remote reads a push. */
+	const pushes = { before: () => {} };
 	const fetch = async (request: Request) => {
 		const url = new URL(request.url);
 		requested.push(url.pathname);
+		if (request.method === "POST") pushes.before();
 		if (url.searchParams.get("scope_id") !== SCOPE || url.pathname !== "/v1/ops")
 			return app.fetch(request);
 		pulls.count++;
@@ -115,6 +119,7 @@ async function twoDevices() {
 		/** The paths the client asked the remote for. */
 		requested,
 		pulls,
+		pushes,
 		/** One `sync once` run in a process of its own, which knows nothing about earlier pulls. */
 		async once({ limit }: { limit?: number } = {}) {
 			pulls.count = 0;
@@ -317,6 +322,49 @@ describe.each([
 		expect(await f.sync()).toMatchObject({ ok: true });
 		expect(f.titles("client")).toEqual(["client-own", "kept"]);
 	});
+});
+
+it("records a push that finds the peer's store locked as failed, and sends it again", async () => {
+	const f = await twoDevices();
+	f.write("client", "first");
+	expect(await f.sync()).toMatchObject({ ok: true });
+	f.write("client", "second");
+	const remote = f.remote.store.db;
+	remote.pragma("busy_timeout = 50");
+	const other = connect(remote.name);
+	cleanups.push(() => other.close());
+	f.pushes.before = () => {
+		if (!other.inTransaction) other.exec("BEGIN IMMEDIATE");
+	};
+
+	expect(await f.sync()).toMatchObject({ ok: false });
+
+	other.exec("ROLLBACK");
+	f.pushes.before = () => {};
+	expect(f.titles("remote")).toEqual(["first"]);
+	const attempt = "SELECT ok, error FROM sync_attempts ORDER BY id DESC LIMIT 1";
+	expect(f.client.db.prepare(attempt).get()).toMatchObject({ ok: 0, error: expect.any(String) });
+	expect(await f.sync()).toMatchObject({ ok: true });
+	expect(f.titles("remote")).toEqual(["first", "second"]);
+});
+
+it("removes a copy with a pushed notice that names the peer, which pulls nothing", async () => {
+	const f = await twoDevices();
+	f.write("client", "withdrawn");
+	expect(await f.sync()).toMatchObject({ ok: true });
+	expect(f.titles("remote")).toEqual(["withdrawn"]);
+	recordAccessCleanupOp(f.client.db, {
+		importKey: String(f.client.db.prepare("SELECT import_key FROM memory_items").pluck().get()),
+		deviceId: f.client.deviceId,
+		cleanupScopeId: SCOPE,
+		targetPeerDeviceId: f.remote.localDeviceId,
+		clockRev: 2,
+		clockUpdatedAt: new Date().toISOString(),
+	});
+
+	expect(await f.sync()).toMatchObject({ ok: true });
+
+	expect(f.titles("remote")).toEqual([]);
 });
 
 it("brings a deletion behind more than 2,000 waiting changes once the wait ends", async () => {

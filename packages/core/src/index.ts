@@ -2174,6 +2174,7 @@ export {
 	diagnoseStalePeerReceivedRows,
 	effectiveSyncProjectFilters,
 	extractReplicationOps,
+	filterReceivedOps,
 	filterReplicationOpsForSync,
 	filterReplicationOpsForSyncWithStatus,
 	getReplicationCursor,

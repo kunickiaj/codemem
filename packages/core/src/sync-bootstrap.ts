@@ -77,6 +77,7 @@ import {
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
 import { recordReceivedEvidence } from "./received-memory-evidence.js";
+import { decideReceive } from "./receiving-decision.js";
 import { type RefusalReason, recordRefusedChanges } from "./refused-memory-text.js";
 import { requestReplicationBackfillFrom } from "./replication-backfill-state.js";
 import * as schema from "./schema.js";
@@ -901,11 +902,17 @@ function recordsRefuseItem(
 	item: SyncMemorySnapshotItem,
 	{ scopeId, recordsReadSinceArrival }: Pick<SnapshotTarget, "scopeId" | "recordsReadSinceArrival">,
 ): boolean {
-	const refusal = arrivalRefusal(rules, scopeId, parseSnapshotPayload(item)?.project);
-	if (!rules || refusal === null) return false;
-	if (refusal === "unconfirmed") throw new TransferPausedError(scopeId ?? "");
-	if (!recordsReadSinceArrival()) throw new SnapshotRecordsOutdatedError(scopeId ?? "");
-	return true;
+	const content = item.op_type === "upsert";
+	// An item without a Project name is refused, also when this device holds a copy that has one.
+	const decision = decideReceive(rules, {
+		content,
+		scopeId,
+		project: content ? parseSnapshotPayload(item)?.project : null,
+		recordsReadSinceArrival,
+	});
+	if (decision === "records_unconfirmed") throw new TransferPausedError(scopeId ?? "");
+	if (decision === "records_outdated") throw new SnapshotRecordsOutdatedError(scopeId ?? "");
+	return decision === "refuse";
 }
 
 /**
@@ -926,9 +933,7 @@ function recordedSnapshotItems(
 		arrivalRefusal(rules, scopeId, null) === "unconfirmed"
 	)
 		throw new TransferPausedError(scopeId ?? "");
-	return items.filter(
-		(item) => item.op_type !== "upsert" || !recordsRefuseItem(rules, item, target),
-	);
+	return items.filter((item) => !recordsRefuseItem(rules, item, target));
 }
 
 /**
@@ -1497,7 +1502,6 @@ function movePlanRefused(
 	plan: MoveArrivalPlan,
 ): boolean {
 	if (target.refused.has(item) && plan.action !== "none") return true;
-	if (item.op_type !== "upsert") return false;
 	return recordsRefuseItem(loadProjectSpaceRules(target.db), item, {
 		scopeId: plan.scopeId,
 		recordsReadSinceArrival: target.recordsReadSinceArrival,
