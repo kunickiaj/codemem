@@ -26,6 +26,7 @@ import {
 } from "./coordinator-auth-read-set.js";
 import { isFreshDeviceRejoinStart } from "./coordinator-device-rejoin-start-input.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { endSelectedAttempt } from "./coordinator-first-time-invitation-attempt-end.js";
 import {
 	type FirstTimeCurrentReview,
 	type FirstTimeInvitationReviewOperations,
@@ -110,7 +111,6 @@ interface Context extends FirstTimeSignInStorage {
 export const FIRST_TIME_REVIEWS = "main.coordinator_invitation_link_reviews";
 const TABLE = FIRST_TIME_REVIEWS;
 const ATTEMPTS = "coordinator_auth_link_attempts";
-const TRANSACTIONS = "coordinator_auth_browser_transactions";
 const UNFINISHED = "('pending','browser_claimed','oidc_verified','confirmed')";
 
 /** The claim as stored, with the review that was staged for it. */
@@ -240,36 +240,6 @@ async function repeated(
 	return { kind: "existing", attemptId, expiresAtMs: read.row.expiresAtMs };
 }
 
-/** Ends the attempt that the review selected, so that it can never finish, or aborts. */
-function endStatements(coordinatorId: string, attemptId: string, now: number): AuthLinkStatement[] {
-	const attempt = [coordinatorId, attemptId];
-	const live = "CASE WHEN expires_at_ms > ? THEN";
-	return [
-		{
-			sql: `UPDATE ${ATTEMPTS} SET state = ${live} 'failed' ELSE 'expired' END,
-			 failure_reason = ${live} 'device_cancelled' END, failed_at_ms = ${live} ? END,
-			 account_subject = NULL
-			 WHERE coordinator_id = ? AND attempt_id = ? AND state IN ${UNFINISHED}`,
-			values: [now, now, now, now, ...attempt],
-		},
-		{
-			sql: `UPDATE ${TRANSACTIONS} SET state = 'expired', nonce = NULL, pkce_verifier = NULL
-			 WHERE coordinator_id = ? AND attempt_id = ? AND purpose = 'link' AND state = 'pending'`,
-			values: attempt,
-		},
-		{
-			sql: `DELETE FROM coordinator_auth_link_profiles
-			 WHERE coordinator_id = ? AND attempt_id = ? AND link_id IS NULL`,
-			values: attempt,
-		},
-		snapshotGuard({
-			sql: `NOT EXISTS (SELECT 1 FROM ${ATTEMPTS}
-			 WHERE coordinator_id = ? AND attempt_id = ? AND state NOT IN ('failed','expired'))`,
-			values: attempt,
-		}),
-	];
-}
-
 interface NewAttempt {
 	readonly claim: FirstTimeClaim;
 	readonly review: FirstTimeCurrentReview;
@@ -332,7 +302,12 @@ async function select(context: Context, attempt: NewAttempt) {
 		values: [claim.invitationId, review.approvalId, claim.attemptId, new Date(now).toISOString()],
 	});
 	const writes = [
-		...(claim.attemptId ? endStatements(context.config.coordinatorId, claim.attemptId, now) : []),
+		...endSelectedAttempt({
+			coordinatorId: context.config.coordinatorId,
+			invitationId: claim.invitationId,
+			approvalId: review.approvalId,
+			now,
+		}),
 		...selectStatements(context, attempt),
 	];
 	try {

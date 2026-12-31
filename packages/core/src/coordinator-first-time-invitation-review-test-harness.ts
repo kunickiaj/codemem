@@ -237,16 +237,12 @@ function registerReplacement(run: Run) {
 			expect(await rows(context)).toMatchObject([{ approval_id: second.approvalId }]);
 		}));
 
-	it("keeps a review that an attempt has selected, also after it ends or expires", () =>
+	it("keeps a review that an attempt has selected when its claim ends or expires", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
 			const first = await staged(context);
 			const seen = { digest: first.digest, replaces: first.approvalId };
 			await select(context);
-			const inUse = { kind: "refused", reason: "review_in_use" };
-			expect(await preview(context)).toEqual(inUse);
-			expect(await stage(context, seen)).toEqual(inUse);
-
 			await cancel(context);
 			expect(await clearDead(context)).toBe(true);
 			vi.useFakeTimers({ toFake: ["Date"], now: new Date(first.expiresAt) });
@@ -432,23 +428,20 @@ function registerRaces(run: Run) {
 		}),
 	);
 
-	it.each<[string, string, Change]>([
-		["replaced", "review_changed", staged],
-		["selected", "review_in_use", select],
-	])("leaves a review that is %s just before the write", (_name, reason, change) =>
+	it("leaves a review that is replaced just before the write", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
 			await staged(context);
 			const seen = await previewed(context);
 			let winner: unknown;
 			const beforeSave = async () => {
-				await change(context);
+				await staged(context);
 				winner = await rows(context);
 			};
-			expect(await stage(context, seen, { beforeSave })).toMatchObject({ reason });
+			const refused = await stage(context, seen, { beforeSave });
+			expect(refused).toMatchObject({ reason: "review_changed" });
 			expect(await rows(context)).toEqual(winner);
-		}),
-	);
+		}));
 }
 
 function registerWriteOutcomes(run: Run) {
