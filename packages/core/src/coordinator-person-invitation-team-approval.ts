@@ -75,6 +75,8 @@ export interface PersonTeamApprovalRefusal {
 		| "space_approval_unsupported"
 		/** Saving the roster now would also change another person's access, or end some. */
 		| "approval_would_change_others"
+		/** One of the person's devices would stay without a Space that it lost earlier. */
+		| "space_access_not_restored"
 		| "approval_plan_changed"
 		| "audience_projects_changed"
 		| "upgrade_confirmation_required";
@@ -114,6 +116,8 @@ const MESSAGES: Partial<Record<PersonTeamApprovalRefusal["reason"], string>> = {
 	access_removed_after_invitation: ACCESS_REMOVED_MESSAGE,
 	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
 	space_approval_unsupported: "Space invitations can't be approved yet.",
+	space_access_not_restored:
+		"A device previously lost access to a Space this Team shares. Cancel this invitation, then add the person from the Team roster and review the Space access to restore.",
 };
 
 const refuse = (reason: PersonTeamApprovalRefusal["reason"]): PersonTeamApprovalRefusal => ({
@@ -187,14 +191,20 @@ async function rosterWith(
 	return planTeamRoster(backend, edit, options);
 }
 
-/** Whether the roster write would do anything besides give this person the Team's access. */
-function changesOthers({ plan, enrollments }: PinnedTeamRosterPlan, identityId: string) {
+/** Why the roster write can't stand for an approval of this person, if it can't. */
+function effectRefusal({ plan, enrollments }: PinnedTeamRosterPlan, identityId: string) {
 	const own = new Set(
 		enrollments.filter((row) => row.identityId === identityId).map((row) => row.deviceId),
 	);
-	return plan.spaces.some(
+	const changesOthers = plan.spaces.some(
 		({ loses, gains }) => loses.length > 0 || gains.some((deviceId) => !own.has(deviceId)),
 	);
+	if (changesOthers) return "approval_would_change_others";
+	// The plan admits these devices, and a lost Space comes back only when a roster save names it.
+	const staysRemoved = plan.spaces.some((space) =>
+		space.staysRemoved.some((deviceId) => own.has(deviceId)),
+	);
+	return staysRemoved ? "space_access_not_restored" : null;
 }
 
 /** Names this claim and this exact roster plan. */
@@ -224,7 +234,8 @@ async function planApproval(context: Context, request: PersonTeamApprovalRequest
 	if (failed) return refuse(failed);
 	const planned = await rosterWith(context, request, identityId);
 	if ("kind" in planned) return planned;
-	if (changesOthers(planned, identityId)) return refuse("approval_would_change_others");
+	const effect = effectRefusal(planned, identityId);
+	if (effect) return refuse(effect);
 	const digest = await approvalDigest(claim, planned.plan);
 	return { kind: "planned" as const, bound, claim, digest, device, identityId, planned };
 }

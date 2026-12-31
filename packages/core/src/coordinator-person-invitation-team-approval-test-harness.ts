@@ -92,7 +92,7 @@ const membership = (setup: Setup, scopeId: string, deviceId: string) =>
 	 VALUES ('${scopeId}', '${deviceId}', 'active', 1, 'coordinator', 'adopted', '${AT}')`);
 
 /** A linked person on a known device, and another person who is already on the Team. */
-async function prepare(setup: Setup, beforeInvitation?: (setup: Setup) => Promise<unknown>) {
+export async function prepare(setup: Setup, beforeInvitation?: (setup: Setup) => Promise<unknown>) {
 	for (const sql of PERSON_INVITATION_SEED) await setup.query(sql);
 	await linkAccountForSignIn(setup);
 	const admin = await enroll(setup, "device-admin", null);
@@ -233,10 +233,12 @@ const removeFrom = (teamId: string, identityId: string, groupId = "adopted") => 
 };
 
 /** A real direct revoke of a membership in a Space that the Team doesn't reach. */
-const revoke = (deviceId: string) => (setup: Setup) =>
-	withStore(setup, (store) =>
-		store.revokeScopeMembership({ effectId: `end-${deviceId}`, scopeId: ELSEWHERE, deviceId }),
-	);
+const revoke =
+	(deviceId: string, scopeId = ELSEWHERE) =>
+	(setup: Setup) =>
+		withStore(setup, (store) =>
+			store.revokeScopeMembership({ effectId: `end-${deviceId}`, scopeId, deviceId }),
+		);
 const endAccess = (deviceId: string) => async (setup: Setup) => {
 	await membership(setup, ELSEWHERE, deviceId);
 	await revoke(deviceId)(setup);
@@ -292,7 +294,7 @@ const linkedElsewhereBefore = forced(
 	 99, created_at_ms, 'earlier', 0 FROM coordinator_auth_account_links`,
 );
 
-const cancel: Change = async (_setup, { t, id }) =>
+export const cancel: Change = async (_setup, { t, id }) =>
 	t.app.request(`${SIGN_IN_ORIGIN}/v1/admin/person-invitations/cancel`, {
 		method: "POST",
 		headers: { "X-Codemem-Coordinator-Admin": t.secret },
@@ -601,6 +603,142 @@ function registerActiveRemovals(run: Run) {
 	);
 }
 
+/** The device had direct access to the Team's Space, and lost it before the invitation. */
+export const lostEarlier = (deviceId: string) => async (setup: Setup) => {
+	await membership(setup, SPACE, deviceId);
+	await revoke(deviceId, SPACE)(setup);
+};
+
+export const NOT_RESTORED = {
+	kind: "refused",
+	reason: "space_access_not_restored",
+	message:
+		"A device previously lost access to a Space this Team shares. Cancel this invitation, then add the person from the Team roster and review the Space access to restore.",
+};
+
+/** Previews, then commits what the preview gave, or a made-up review when it refused. */
+export async function attempt({ approvals, request }: Context) {
+	const preview = await approvals((operations) => operations.preview(request));
+	const { digest, reviewedProjects } =
+		preview.kind === "preview" ? preview : { digest: "0".repeat(64), reviewedProjects: [] };
+	const commit = { ...request, digest, reviewedProjects, adminDevicesUpgraded: true };
+	return { preview, commit: await approvals((operations) => operations.commit(commit)) };
+}
+
+/** An admin's reviewed save of the Team roster, adding the person and giving the Space back. */
+async function restoreFromRoster({ setup, request }: Context, deviceId: string) {
+	return withStore(setup, async (store) => {
+		const rosters = store.teamRosters;
+		if (!rosters) throw new Error("The store has no Team rosters");
+		const target = { groupId: request.groupId, teamId: TEAM };
+		const view = await rosters.read(target);
+		if (view.kind !== "roster" || !view.contents) throw new Error("The Team has no roster");
+		const memberIdentityIds = [...view.contents.memberIdentityIds, PERSON];
+		const edit = {
+			...target,
+			revision: view.revision,
+			contents: { ...view.contents, memberIdentityIds },
+			returning: [{ scopeId: SPACE, deviceId }],
+		};
+		const plan = await rosters.preview(edit);
+		if (plan.kind !== "plan") throw new Error(`refused: ${plan.reason}`);
+		const scopeIds = plan.spaces.map(({ scopeId }) => scopeId);
+		const reviewedProjects = await rosters.filedProjects(request.groupId, scopeIds);
+		const { digest } = plan;
+		const { signedBy } = request;
+		const review = { digest, signedBy, reviewedProjects, adminDevicesUpgraded: true };
+		expect(await rosters.commit({ ...edit, ...review })).toMatchObject({ kind: "committed" });
+		return plan.spaces;
+	});
+}
+
+const spaceMembership = async ({ sql }: Context, deviceId: string) =>
+	(
+		await sql(`SELECT status, membership_epoch FROM coordinator_scope_memberships
+		 WHERE scope_id = '${SPACE}' AND device_id = '${deviceId}'`)
+	)[0] as { status: string; membership_epoch: number };
+
+/** The admin ends the invitation first, so that it can't stay open after the roster save. */
+async function cancelThenRestore(context: Context, deviceId: string) {
+	const { setup, id, claimant } = context;
+	const response = await cancel(setup, context);
+	expect((response as Response).status).toBe(200);
+	expect(await row(setup.query, id)).toMatchObject({
+		state: "cancelled",
+		claim_subject: null,
+		claim_email: null,
+		claim_public_key: null,
+		claim_identity_id: null,
+		claim_device_id: null,
+	});
+	const ended = await spaceMembership(context, deviceId);
+	const spaces = await restoreFromRoster(context, deviceId);
+	expect(spaces).toMatchObject([{ gains: expect.arrayContaining([claimant.id, deviceId]) }]);
+	expect(spaces[0]?.returning).toMatchObject([
+		{ deviceId, identityId: PERSON, endedAt: expect.any(String), removal: null, teamRemovals: [] },
+	]);
+	const restored = await spaceMembership(context, deviceId);
+	expect(restored.status).toBe("active");
+	expect(restored.membership_epoch).toBeGreaterThan(ended.membership_epoch);
+	expect(
+		await context.sql(`SELECT action, previous_status FROM coordinator_scope_membership_audit_log
+		 WHERE scope_id = '${SPACE}' AND device_id = '${deviceId}' ORDER BY event_id DESC LIMIT 1`),
+	).toEqual([{ action: "grant", previous_status: "revoked" }]);
+}
+
+const reviewedOnly = async (setup: Setup) => {
+	await setup.query("UPDATE coordinator_teams SET device_mode = 'reviewed_allowlist'");
+	await choose("device-other", "included")(setup);
+};
+const choose = (deviceId: string, decision: string) => (setup: Setup) =>
+	setup.query(`INSERT INTO coordinator_team_device_choices
+	 SELECT '${TEAM}', device_id, 'binding-${deviceId}', fingerprint, '${decision}'
+	 FROM enrolled_devices WHERE device_id = '${deviceId}'`);
+
+/** Each lost the Space before the invitation, and the Team wouldn't give it to the person. */
+const NOT_OWED: [string, string, (setup: Setup) => Promise<unknown>][] = [
+	["another person's device", "device-other", async () => {}],
+	["a device the Team excludes", "device-second", choose("device-second", "excluded")],
+	["a device the Team hasn't reviewed", "device-second", reviewedOnly],
+	[
+		"a disabled device",
+		"device-second",
+		(setup) =>
+			setup.query("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'device-second'"),
+	],
+];
+
+function registerEarlierAccess(run: Run) {
+	it.each(["device-claimant", "device-second"])(
+		"refuses while %s would stay without a Space it lost, and recovers by cancelling first",
+		(deviceId) =>
+			run(async (setup) => {
+				const context = await prepare(setup, lostEarlier(deviceId));
+				const before = await stored(context);
+				const results = await attempt(context);
+				expect(await memberships(context)).toContain(`${SPACE} ${deviceId} revoked`);
+				expect(results).toEqual({ preview: NOT_RESTORED, commit: NOT_RESTORED });
+				expect(await stored(context)).toEqual(before);
+
+				await cancelThenRestore(context, deviceId);
+				const gone = { kind: "refused", reason: STALE };
+				expect(await attempt(context)).toEqual({ preview: gone, commit: gone });
+			}),
+	);
+
+	it.each(NOT_OWED)("approves although %s lost the Space earlier", (_name, deviceId, decide) =>
+		run(async (setup) => {
+			const context = await prepare(setup, async () => {
+				if (deviceId !== "device-other") return lostEarlier(deviceId)(setup);
+				await revoke(deviceId, SPACE)(setup);
+			});
+			await decide(setup);
+			expect(await approve(context)).toMatchObject({ kind: "approved" });
+			expect(await memberships(context)).toContain(`${SPACE} ${deviceId} revoked`);
+		}),
+	);
+}
+
 function registerEffects(run: Run) {
 	it("keeps reviewed-devices-only mode, Space denials and choices", () =>
 		run(async (setup) => {
@@ -668,6 +806,7 @@ export function registerPersonTeamApprovalTests(run: Run) {
 	registerRefusalReasons(run);
 	registerRemovalReasons(run);
 	registerActiveRemovals(run);
+	registerEarlierAccess(run);
 	registerEffects(run);
 	registerRefusals(run);
 }
