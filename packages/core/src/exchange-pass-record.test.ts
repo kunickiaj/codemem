@@ -199,3 +199,16 @@ it("doesn't give one direction's error text to the other", () => {
 		{ ok: 0, error: "exchange_space_refused", failure_category: "scope" },
 	]);
 });
+
+it("keeps an error that names no Space until a whole pass has read every Space", () => {
+	// The apply step doesn't say which Space a change that it couldn't take belongs to.
+	recordSyncTransferObservation(db, "peer", "receive", { errorCode: "apply_failed", scopeId: "" });
+	const second = space({ space: "space-b" });
+
+	record(pass({ ended: "deadline" }));
+	record(pass({ spaces: [space(), space({ space: "space-b", in: "more" })] }));
+	expect(directions().receive).toBe("apply_failed");
+
+	record(pass({ spaces: [space(), second] }));
+	expect(directions().receive).toBeNull();
+});

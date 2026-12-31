@@ -129,8 +129,9 @@ const pairingStillExists = (
 
 /**
  * A receive error that names a Space stays until that Space has been read to its end: a change can
- * still wait for a retry after a pass without a failure, and a pass doesn't reach every Space. What
- * was sent has no such record, so a whole pass without a failure clears it.
+ * still wait for a retry after a pass without a failure, and a pass doesn't reach every Space. An
+ * error that names none, as the apply step records it, stays until a whole pass has read every Space
+ * to its end. What was sent has no such record, so a whole pass without a failure clears it.
  */
 function recordDirections(
 	db: Database,
@@ -150,7 +151,9 @@ function recordDirections(
 			preserveScopedError: direction === "receive",
 			...pairing,
 		});
-	const servedScopeIds = pass?.spaces.map((space) => space.space) ?? [];
+	const readAll = complete && pass?.spaces.every((space) => space.in === "done");
+	// With no Space listed, completing one leaves an error that names none.
+	const servedScopeIds = readAll ? pass.spaces.map((space) => space.space) : [];
 	for (const space of pass?.spaces ?? [])
 		if (space.in === "done")
 			completeScopePull(db, {
