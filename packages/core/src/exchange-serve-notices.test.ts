@@ -133,6 +133,18 @@ describe("the caller's page", () => {
 		}
 	});
 
+	it("changes nothing for a late page, also from another log", () => {
+		cleanup(caller, PEER, LOCAL);
+		send({ page: callerPage() });
+		const saved = () => db.prepare("SELECT * FROM exchange_positions").all();
+		const before = saved();
+
+		const late = send({ page: { ...callerPage(), attempt: 7, log_id: "another-log" } });
+
+		expect(saved()).toEqual(before);
+		expect(result(late).read).toMatchObject({ attempt: 1 });
+	});
+
 	it("shows that a notice waits, and goes on behind it", () => {
 		copy(KEY, "0b6f3c1a-2d4e-4f8a-9b1c-7d5e3a2f1c01");
 		copy(KEY);

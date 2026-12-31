@@ -238,7 +238,7 @@ describe("who is answered", () => {
 
 	it("answers `unsupported` for a kind of request that it doesn't know", () => {
 		for (const kind of ["snapshot", "write", "constructor"])
-			expect(serve()(peer, kind, encode({}))).toEqual({
+			expect(serve()(peer, kind, encode({}))).toMatchObject({
 				status: 200,
 				body: { answer: "unsupported" },
 			});
@@ -265,7 +265,7 @@ describe("who is answered", () => {
 describe("request size", () => {
 	it("refuses a request over 1 MiB before reading it", () => {
 		for (const kind of ["read", "authorize", "snapshot"])
-			expect(serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toEqual({
+			expect(serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toMatchObject({
 				status: 413,
 				body: { error: "payload_too_large" },
 			});
@@ -298,17 +298,23 @@ describe("how much one peer can ask", () => {
 		expect(ask(server).body).toHaveProperty("spaces");
 	});
 
-	it("frees a slot after a request that failed", () => {
-		const from = fromStart();
-		memory("too-large", "x".repeat(17 * 1024 * 1024));
+	it("frees a slot when a request fails", () => {
 		const server = serve();
-		for (let i = 0; i < 5; i++) expect(read(from, server).status).toBe(409);
+		db.exec("ALTER TABLE exchange_positions RENAME TO gone");
+		for (let i = 0; i < 5; i++) expect(() => ask(server)).toThrow("exchange_positions");
 	});
 
-	it("answers 120 requests a minute", () => {
+	it("answers 120 requests a minute, of any kind and size", () => {
 		const server = serve();
-		for (let i = 0; i < 120; i++) ask(server).release?.();
+		const oversized = new Uint8Array(1024 * 1024 + 1);
+		for (let i = 0; i < 40; i++) {
+			ask(server).release?.();
+			server(peer, "snapshot", encode({})).release?.();
+			server(peer, "read", oversized).release?.();
+		}
 		expect(ask(server)).toEqual(later);
+		expect(server(peer, "snapshot", encode({}))).toEqual(later);
+		expect(server(peer, "read", oversized)).toEqual(later);
 	});
 });
 

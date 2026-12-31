@@ -75,6 +75,8 @@ function applyCallerPage(
 	const stream = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: "notices" } as const;
 	const deviceAnswers = readDeviceAnswers(db);
 	const fingerprint = fingerprintPublicKey(peer.publicKey.trim());
+	// A late page changes nothing. Opening the stream for one with another log would start it over.
+	if (page.attempt !== readPositionForPeer(db, stream).attempt) return [];
 	try {
 		const { attempt, savedPages, position, lookAhead } = openExchangeStream(db, stream, {
 			writerLogId: page.logId,

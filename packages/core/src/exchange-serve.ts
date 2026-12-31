@@ -294,7 +294,23 @@ const HANDLERS: Record<string, (server: Server, asked: Asked) => ExchangeAnswer>
 	notices,
 };
 
-/** Answers one request at a time. Whoever calls it turns an unexpected error into a refusal. */
+/** What the handler of this kind answers, or why there is none. */
+function answerOf(server: Server, asked: Asked, kind: string): ExchangeAnswer {
+	if (asked.body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
+	const handler = Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
+	if (!handler) return ok({ answer: "unsupported" });
+	try {
+		return handler(server, asked);
+	} catch (error) {
+		if (!(error instanceof SyncEntryTooLargeError)) throw error;
+		return { status: 409, body: error.toResponseBody() };
+	}
+}
+
+/**
+ * Answers one request at a time. Make one per store and keep it, because the limits live in it.
+ * Whoever calls it turns an unexpected error into a refusal.
+ */
 export function createExchangeServer(options: ExchangeServerOptions) {
 	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
 	const take = createPeerLimits(options.now ?? (() => performance.now()));
@@ -304,18 +320,15 @@ export function createExchangeServer(options: ExchangeServerOptions) {
 	return (peer: ExchangePeer, kind: string, body: Uint8Array): ExchangeAnswer => {
 		const pairingInstanceId = pinnedPairing(server.db, peer);
 		if (!pairingInstanceId) return unauthorized();
-		if (body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
-		const handler = Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
-		if (!handler) return ok({ answer: "unsupported" });
+		// Every request counts. For `later` nothing more is read or changed, and the caller asks again
+		// in a later pass.
 		const release = take(peer.deviceId);
-		// Nothing is read or changed. The caller asks again in a later pass.
 		if (!release) return ok({ answer: "later" });
 		try {
-			return { ...handler(server, { peer, pairingInstanceId, body }), release };
+			return { ...answerOf(server, { peer, pairingInstanceId, body }, kind), release };
 		} catch (error) {
 			release();
-			if (!(error instanceof SyncEntryTooLargeError)) throw error;
-			return { status: 409, body: error.toResponseBody() };
+			throw error;
 		}
 	};
 }
