@@ -1,16 +1,23 @@
 import type { Database } from "./db.js";
-import type { ExchangeReading } from "./exchange-positions.js";
+import { failureDecision } from "./exchange-apply.js";
+import { countExchangeFailure, forgetPassedFailures } from "./exchange-failures.js";
+import { ExchangePositionRefusedError, type ExchangeReading } from "./exchange-positions.js";
 import { saveRowsPage } from "./exchange-start-reading.js";
 import { hasExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
-import { type BootstrapApplicationOptions, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
-import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
-import { recordingUnappliedWithin } from "./unapplied-changes.js";
+import {
+	type BootstrapApplicationOptions,
+	type BootstrapResult,
+	mergeBootstrapSnapshot,
+} from "./sync-bootstrap.js";
+import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
+import { noteUnappliedSnapshotItem, recordingUnappliedWithin } from "./unapplied-changes.js";
 
 /*
  * Stores a page of the rows that a peer sent for a start over, together with where the next page
  * starts. The rows are merged: a copy that the peer doesn't send stays. What may be stored is
- * decided by the same code as today's snapshot. Nothing outside tests calls this yet.
+ * decided by the same code as today's snapshot. A row that keeps failing is listed and passed, as a
+ * change is. Nothing outside tests calls this yet.
  */
 
 export interface RowsPageToApply {
@@ -45,6 +52,63 @@ const boundaryOf = ({ stream }: ExchangeReading, mark: string): SyncResetRequire
 	retained_floor_cursor: null,
 });
 
+/** What the failure counts know a row by. */
+const asChange = (item: SyncMemorySnapshotItem): ReplicationOp =>
+	({
+		...item,
+		op_id: `snapshot:${item.entity_id}:${item.clock_rev}:${item.clock_device_id}`,
+	}) as ReplicationOp;
+
+/** The rows that are left to merge, and what to merge them with. */
+interface Merging {
+	db: Database;
+	input: RowsPageToApply;
+	merge: (items: SyncMemorySnapshotItem[]) => BootstrapResult;
+}
+
+/** Whether the error is the row's own, so that it counts towards leaving the row out. */
+function isRowFailure(error: unknown): boolean {
+	if (error instanceof ExchangePositionRefusedError) return false;
+	const decision = failureDecision(error instanceof Error ? error.message : String(error));
+	return decision !== "device_failed" && decision.waits === "apply_failed";
+}
+
+/** True when the row failed often enough to be listed and passed. */
+function givenUp({ db, input: { reading } }: Merging, item: SyncMemorySnapshotItem): boolean {
+	if (!countExchangeFailure(db, reading, asChange(item), Date.now())) return false;
+	const stream = reading.stream.slice("space:".length);
+	const source = { peerDeviceId: reading.peerDeviceId, stream, path: "snapshot" as const };
+	noteUnappliedSnapshotItem(db, source, item, "failed_repeatedly");
+	return true;
+}
+
+/** Merges the rows one by one, so that one that fails doesn't keep the others from being stored. */
+function mergeSingly(merging: Merging, items: SyncMemorySnapshotItem[]): BootstrapResult {
+	const total: BootstrapResult = { ok: true, applied: 0, deleted: 0 };
+	for (const item of items) {
+		try {
+			const result = merging.merge([item]);
+			if (!result.ok) return { ...result, applied: total.applied };
+			total.applied += result.applied;
+		} catch (error) {
+			if (!isRowFailure(error)) throw error;
+			if (givenUp(merging, item)) continue;
+			total.ok = false;
+			total.error = "apply_failed";
+		}
+	}
+	return total;
+}
+
+function mergeRows(merging: Merging, items: SyncMemorySnapshotItem[]): BootstrapResult {
+	try {
+		return merging.merge(items);
+	} catch (error) {
+		if (!isRowFailure(error)) throw error;
+		return mergeSingly(merging, items);
+	}
+}
+
 export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRowsPage {
 	const { reading, step, answer, options, scanner } = input;
 	const { peerDeviceId, stream } = reading;
@@ -56,16 +120,19 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		const items = answer.items.filter(
 			({ entity_id }) => !hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: entity_id }),
 		);
-		const result = mergeBootstrapSnapshot(
-			db,
-			peerDeviceId,
-			items,
-			boundaryOf(reading, step.mark),
-			scanner,
-			{ ...options, cursorPolicy: "preserve", vectorCatchUp: next === null ? "full" : "defer" },
-		);
+		const boundary = boundaryOf(reading, step.mark);
+		const settings = {
+			...options,
+			cursorPolicy: "preserve" as const,
+			vectorCatchUp: next === null ? ("full" as const) : ("defer" as const),
+		};
+		const mergeInto = (rows: SyncMemorySnapshotItem[]) =>
+			mergeBootstrapSnapshot(db, peerDeviceId, rows, boundary, scanner, settings);
+		const result = mergeRows({ db, input, merge: mergeInto }, items);
 		applied = result.applied;
 		if (!result.ok) stopped = result.error ?? "snapshot_not_applied";
+		// The page is passed, so none of its rows is asked for again.
+		else forgetPassedFailures(db, reading, answer.items.map(asChange));
 		return result.ok;
 	};
 	const saved = saveRowsPage(db, reading, { step, next, mark }, () =>

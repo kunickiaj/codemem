@@ -17,7 +17,8 @@ import {
  *
  * While pages are pending, their column holds the mark and the page token. Once the peer's own rows
  * are in, the mark is the position. Rows from others go only over a direct connection and keep their
- * page until one reads them.
+ * page until one reads them. When the peer no longer takes that page, only they start again, and
+ * until the peer has given a new start their page is empty.
  */
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -30,8 +31,11 @@ const KEPT_STARTS = 6;
 const CLOCK_CORRECTION_MS = 5 * 60 * 1000;
 
 export type StartOverStep =
-	/** Ask the peer to start: `start_over: true`. It is counted when this step is given. */
-	| { step: "start" }
+	/**
+	 * Ask the peer to start: `start_over: true`. It is counted when this step is given. With
+	 * `others`, only the rows from other devices start again.
+	 */
+	| { step: "start"; others?: true }
 	| { step: "later"; until: string }
 	/** Read with `look_ahead` and `removals_only`. */
 	| { step: "removals"; lookAhead: string }
@@ -130,20 +134,28 @@ export function nextStartOverStep(
 		if (lookAhead !== null) return { step: "removals", lookAhead };
 		return rowsStep(snapshotPage, false);
 	}
-	return direct && snapshotOthersPage !== null ? rowsStep(snapshotOthersPage, true) : null;
+	if (!direct || snapshotOthersPage === null) return null;
+	const others = rowsStep(snapshotOthersPage, true);
+	if (others.step !== "rows" || others.page !== "") return others;
+	// The log is read while this start waits, so there is no `later` here.
+	const start = takeStart(db, reading, { now, ignoreLimit });
+	return start.step === "start" ? { step: "start", others: true } : null;
 }
 
-/** Saves a start that the peer gave. From here on the reading goes by what is saved. */
+/**
+ * Saves a start that the peer gave. From here on the reading goes by what is saved. A start for the
+ * rows from other devices changes only their page: the position and the peer's own rows are kept.
+ */
 export function saveStart(
 	db: Database,
 	reading: ExchangeReading,
 	{ mark, removals_from, page, others_page }: StartedAnswer,
+	{ others = false }: { others?: boolean } = {},
 ): ExchangeReading {
-	const to = {
-		snapshotPage: pending(mark, page),
-		snapshotOthersPage: pending(mark, others_page),
-		lookAhead: removals_from,
-	};
+	const snapshotOthersPage = pending(mark, others_page);
+	const to = others
+		? { snapshotOthersPage }
+		: { snapshotPage: pending(mark, page), snapshotOthersPage, lookAhead: removals_from };
 	return db.transaction(() => saveExchangeProgress(db, reading, to)).immediate();
 }
 
@@ -216,16 +228,25 @@ export function saveRowsPage(
 }
 
 /**
- * For a `start_over` answer: forgets the progress, so that the next step is a start. An answer to a
- * request that something else has overtaken changes nothing.
+ * For a `start_over` answer: forgets the progress, so that the next step is a start. An answer for a
+ * page of rows from other devices keeps the position and only lets those rows start again. An answer
+ * to a request that something else has overtaken changes nothing.
  */
-export function forgetForStartOver(db: Database, reading: ExchangeReading): void {
+export function forgetForStartOver(
+	db: Database,
+	reading: ExchangeReading,
+	step?: { others: boolean; mark: string },
+): void {
 	db.transaction(() => {
 		const current = db
 			.prepare(`SELECT 1 FROM exchange_positions
 				WHERE peer_device_id = ? AND stream = ? AND attempt = ? AND saved_pages = ?`)
 			.get(reading.peerDeviceId, reading.stream, reading.attempt, reading.savedPages);
 		if (!current) throw new ExchangePositionRefusedError();
+		if (step?.others) {
+			saveExchangeProgress(db, reading, { snapshotOthersPage: pending(step.mark, "") });
+			return;
+		}
 		forgetExchangePositions(db, { peerDeviceId: reading.peerDeviceId, stream: reading.stream });
 	}).immediate();
 }

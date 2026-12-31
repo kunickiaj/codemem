@@ -259,6 +259,26 @@ export function checkSpacePosition(
 	return checkLogPosition(db, { binding, scopeId, filterHash }, sealed);
 }
 
+/**
+ * The same for the mark that rows from other devices are asked under. They don't depend on the log,
+ * so it may have been pruned past the mark. The reader's position shows that when it reads on.
+ */
+export function checkOthersMark(
+	db: Database,
+	{
+		scopeId,
+		filterHash,
+		...pair
+	}: Omit<PositionBinding, "purpose" | "stream"> & { scopeId: string; filterHash: string },
+	sealed: unknown,
+): PositionAnswer {
+	const binding = { ...pair, purpose: "position", stream: spaceStream(scopeId) } as const;
+	const opened = openPosition(db, binding, sealed);
+	if (!opened) return { answer: "bad_position" };
+	if (opened.filterHash !== filterHash) return { answer: "start_over", reason: "filter_changed" };
+	return { answer: "good", place: opened.place };
+}
+
 /** The same for a position in the list of cleanup notices, which is part of the Local-only log. */
 export function checkNoticePosition(
 	db: Database,

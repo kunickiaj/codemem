@@ -242,7 +242,7 @@ function decisionOf(
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
 
-function failureDecision(error: string): Decision | "device_failed" {
+export function failureDecision(error: string): Decision | "device_failed" {
 	if (DEVICE_FAILURE.test(error)) return "device_failed";
 	const missing = MISSING_INFORMATION.some((code) => error.includes(code));
 	return { waits: missing ? "missing_information" : "apply_failed" };

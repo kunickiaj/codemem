@@ -1232,3 +1232,51 @@ describe("what a start over doesn't bring back", () => {
 		expect(rowsPage().step).toEqual(asked.step);
 	});
 });
+
+describe("a row of a start over that fails to store", () => {
+	fakeClock();
+
+	async function asked(message = "boom") {
+		written("broken");
+		written("fine");
+		const early = rowsNow(begin());
+		await removals();
+		const release = breakOn("broken", message);
+		return { early, release };
+	}
+
+	it("holds the page, and the other rows arrive", async () => {
+		const { early, release } = await asked();
+
+		expect(rows().stopped).toBe("apply_failed");
+
+		expect(titles()).toContain("fine");
+		expect(rowsStep().page).toBe(early.step.page);
+		release();
+		expect(rows().stopped).toBeNull();
+		expect(titles()).toContain("broken");
+		expect(counts()).toEqual([]);
+	});
+
+	it("is listed and passed after ten tries over a day", async () => {
+		await asked();
+		for (let tries = 1; tries < 10; tries++) {
+			expect(rows().stopped).toBe("apply_failed");
+			await later(3 * HOUR);
+		}
+
+		expect(rows().stopped).toBeNull();
+
+		expect(listed()).toEqual([{ reason: "failed_repeatedly", kind: "content" }]);
+		expect(nextStep()).toBeNull();
+		expect(counts()).toEqual([]);
+	});
+
+	it("isn't counted when the computer failed", async () => {
+		await asked("database is locked");
+
+		expect(() => rows()).toThrow("database is locked");
+
+		expect(counts()).toEqual([]);
+	});
+});
