@@ -2011,9 +2011,9 @@ Sync between devices that you paired without a coordinator is not affected.
   - Changes in Spaces that you can't see now are one number, without devices, names or times.
     No device is shown as incomplete because of them, but `codemem status` and `sync doctor`
     still report sync as incomplete.
-  - The list starts when you upgrade. A skipped move, a change that couldn't be read and one that
-    failed the check leave the list once the same device brings the memory into that Space, at that
-    version or a later one. Other changes stay listed even if a later one succeeds.
+  - The list starts when you upgrade. A skipped move, a change that couldn't be read, one that
+    arrived without a title or text and one that failed the check leave the list once the same
+    device brings the memory into that Space, at that version or a later one. Other changes stay listed even if a later one succeeds.
   - A memory that failed the check has one open entry in a Space for each device that sent it and
     each device that wrote a version of it, at the latest version. An entry also ends when another
     device brings that version, or a later one by the same writer, into that Space. There can be more

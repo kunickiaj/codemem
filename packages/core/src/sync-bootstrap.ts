@@ -58,6 +58,7 @@ import {
 	decideProjectMoveArrival,
 	deleteMoveCopy,
 	keepMoveCopy,
+	lacksText,
 	type MoveArrival,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
@@ -1520,7 +1521,9 @@ function applyPlannedSnapshotMove(
 ): number {
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
 	if (plan.action === "none") {
-		if (plan.unclear) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item);
+		const source = snapshotSource(target);
+		if (plan.withoutText) noteUnappliedSnapshotItem(target.db, source, item, "without_text");
+		else if (plan.unclear) noteUnappliedSnapshotItem(target.db, source, item);
 		else endSkippedEntry(target, item);
 		return 0;
 	}
@@ -1595,6 +1598,7 @@ function describeMoveSnapshot(
 			evidence?.kind === "retracted" ? evidence.marker?.new_scope_id : undefined,
 		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id] as const,
 		state: evidence?.kind ?? "live",
+		lacksText: lacksText(payload),
 	};
 }
 

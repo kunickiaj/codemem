@@ -123,13 +123,23 @@ it("doesn't say that a change whose author could not be checked stays away", () 
 	);
 });
 
-it("names no single cause for a device whose changes have several", () => {
-	record({ reason: "author_not_checked" });
-	record({ reason: "unclear_move" });
+it("doesn't say that a memory that came without its text stays away", () => {
+	record({ reason: "without_text" });
 	expect(everything().devices[0]?.message).toBe(
-		"2 changes from Work laptop were not applied, for more than one reason.",
+		"1 change from Work laptop was not applied, because it arrived without a title or text.",
 	);
 });
+
+it.each(["author_not_checked", "without_text"])(
+	"names no single cause for a device whose changes have several (%s)",
+	(reason) => {
+		record({ reason });
+		record({ reason: "unclear_move" });
+		expect(everything().devices[0]?.message).toBe(
+			"2 changes from Work laptop were not applied, for more than one reason.",
+		);
+	},
+);
 
 it("names a change by the title of a copy that the caller can read", () => {
 	const ids = [copy("team", "Unreadable"), copy("team", "Release \u001b[2Jchecklist")];

@@ -41,7 +41,16 @@ interface Copy {
 	updated_at: string;
 }
 
-export type MoveArrival = MoveFacts["incoming"] & { key: string };
+export type MoveArrival = MoveFacts["incoming"] & {
+	key: string;
+	/** The arriving version has no title or no text. No released version sends one. */
+	lacksText?: boolean;
+};
+
+/** An empty text is a text. A null counts as missing, because sync keeps the stored text for it. */
+export function lacksText(payload: Record<string, unknown> | null): boolean {
+	return typeof payload?.title !== "string" || typeof payload.body_text !== "string";
+}
 
 export interface MoveArrivalPlan {
 	action: MoveOutcome["action"];
@@ -53,6 +62,8 @@ export interface MoveArrivalPlan {
 	heldDeleteClock?: MoveClock;
 	discardCopyIds?: number[];
 	unclear?: true;
+	/** Set on a "none" that leaves a version out because it came without its title or text. */
+	withoutText?: true;
 }
 
 export function projectMovePairs(db: Database) {
@@ -243,10 +254,11 @@ function planStoredMove(
 		writtenTo: outcome.action === "ordinary" ? item.scopeId : outcome.scopeId,
 	});
 	if (byNamedDevice) return storedOutcome(item, withoutVersion(item, outcome, byNamedDevice));
-	return storedOutcome(
-		item,
-		unlessDeleted(db, incoming, outcome, { durableDeletion, alsoDeletedBy: deleters ?? [] }),
-	);
+	const written = unlessDeleted(db, incoming, outcome, {
+		durableDeletion,
+		alsoDeletedBy: deleters ?? [],
+	});
+	return unlessTextMissing(item, storedOutcome(item, written));
 }
 
 /**
@@ -489,6 +501,18 @@ function unlessDeleted(
 	return deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2], alsoDeletedBy })
 		? { action: "none", scopeId: incoming.scopeId }
 		: outcome;
+}
+
+/**
+ * A version without its text adds no copy. It doesn't take a stored one to another Space either,
+ * whose members would then get a text that the sender didn't send. It can still update a copy there.
+ */
+function unlessTextMissing(item: MoveArrival, plan: MoveArrivalPlan): MoveArrivalPlan {
+	if (!item.lacksText || item.state !== "live") return plan;
+	const adds = plan.action === "apply" && plan.copyId === null;
+	if (!adds && plan.action !== "both") return plan;
+	const { scopeId } = item;
+	return { action: "none", scopeId, copyId: null, copyScopeId: null, withoutText: true };
 }
 
 function storedOutcome(item: MoveArrival, outcome: MoveOutcome): MoveArrivalPlan {

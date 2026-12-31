@@ -188,6 +188,10 @@ interface Version {
 	/** What a snapshot says about a removed copy. */
 	removed?: "deleted" | "inactive";
 	updatedAt?: string;
+	/** Replaces the usual text. */
+	text?: "missing" | "" | null;
+	/** The key of another memory that arrives after it in the same batch. */
+	followedBy?: string;
 }
 
 /** The delete's record from a current release, which says that a person deleted the memory. */
@@ -247,11 +251,16 @@ const live = () =>
 		.raw()
 		.all();
 
-const payload = (rev: number, scopeId: string, origin: string, removed?: Version["removed"]) =>
+const payload = (
+	rev: number,
+	scopeId: string,
+	origin: string,
+	{ removed, text = `Revision ${rev}` }: Version = {},
+) =>
 	JSON.stringify({
 		kind: "discovery",
 		title: "Title",
-		body_text: `Revision ${rev}`,
+		body_text: text === "missing" ? undefined : text,
 		visibility: "shared",
 		scope_id: scopeId,
 		origin_device_id: origin,
@@ -261,11 +270,11 @@ const payload = (rev: number, scopeId: string, origin: string, removed?: Version
 function change(scopeId: string, rev: number, version: Version = {}): ReplicationOp {
 	const { key = KEY, origin = CREATOR, writer = CREATOR, updatedAt = at(rev) } = version;
 	return {
-		op_id: `upsert-${rev}-${scopeId}`,
+		op_id: `upsert-${key}-${rev}-${scopeId}`,
 		entity_type: "memory_item",
 		entity_id: key,
 		op_type: "upsert",
-		payload_json: payload(rev, scopeId, origin),
+		payload_json: payload(rev, scopeId, origin, version),
 		clock_rev: rev,
 		clock_updated_at: updatedAt,
 		clock_device_id: writer,
@@ -277,25 +286,25 @@ function change(scopeId: string, rev: number, version: Version = {}): Replicatio
 
 type Arrives = (scopeId: string, rev: number, version?: Version) => void;
 
+const batch = (version: Version): Version[] =>
+	version.followedBy ? [version, { key: version.followedBy }] : [version];
+
 const bySnapshot =
 	(apply: typeof applyBootstrapSnapshot, type: "upsert" | "delete" = "upsert"): Arrives =>
 	(scopeId, rev, version = {}) => {
-		const { key = KEY, origin = CREATOR, writer = CREATOR, sender = CREATOR } = version;
-		const { removed, updatedAt = at(rev) } = version;
+		const { sender = CREATOR } = version;
 		const reset = getSyncResetState(db, scopeId);
 		const result = apply(
 			db,
 			sender,
-			[
-				{
-					entity_id: key,
-					op_type: type,
-					payload_json: payload(rev, scopeId, origin, removed),
-					clock_rev: rev,
-					clock_updated_at: updatedAt,
-					clock_device_id: writer,
-				},
-			],
+			batch(version).map((each) => ({
+				entity_id: each.key ?? KEY,
+				op_type: type,
+				payload_json: payload(rev, scopeId, each.origin ?? CREATOR, each),
+				clock_rev: rev,
+				clock_updated_at: each.updatedAt ?? at(rev),
+				clock_device_id: each.writer ?? CREATOR,
+			})),
 			{ ...reset, scope_id: scopeId, reset_required: true, reason: "missing_baseline" } as never,
 			undefined,
 			pairedSnapshotSender(db, LOCAL, sender),
@@ -308,13 +317,8 @@ const PATHS: [string, Arrives][] = [
 		"a change",
 		(scopeId, rev, version = {}) => {
 			const { sender = CREATOR } = version;
-			applyReplicationOps(
-				db,
-				[change(scopeId, rev, version)],
-				LOCAL,
-				undefined,
-				pairedSender(db, sender),
-			);
+			const ops = batch(version).map((each) => change(scopeId, rev, each));
+			applyReplicationOps(db, ops, LOCAL, undefined, pairedSender(db, sender));
 		},
 	],
 	["a merged snapshot", bySnapshot(mergeBootstrapSnapshot)],
@@ -716,20 +720,156 @@ it.each([
 	expect(live()).toEqual([]);
 });
 
-it("a change without a text doesn't take another device's text into the new Space", async () => {
-	await moveProject();
-	holdCopy(SOURCE, 2, { origin: MEMBER });
-	const before = rows();
-	const op = change(MOVED_TO, 3);
-	const { body_text: _omitted, ...partial } = JSON.parse(op.payload_json ?? "{}");
-	const arrived = { ...op, payload_json: JSON.stringify(partial) };
-	applyReplicationOps(db, [arrived], LOCAL, undefined, pairedSender(db, CREATOR));
-	expect(rows()[0]).toEqual(before[0]);
-	const texts = db.prepare("SELECT scope_id, body_text FROM memory_items ORDER BY id").raw();
-	expect(texts.all()).toEqual([
-		[SOURCE, "Revision 2"],
-		[MOVED_TO, ""],
-	]);
+describe("a removal without a text", () => {
+	const withoutText = (op: ReplicationOp): ReplicationOp => {
+		const cut = { ...JSON.parse(op.payload_json ?? "{}"), title: undefined, body_text: undefined };
+		return { ...op, payload_json: JSON.stringify(cut) };
+	};
+	const changeArrives = (op: ReplicationOp) => {
+		const sender = pairedSender(db, CREATOR);
+		const result = applyReplicationOps(db, [op], LOCAL, undefined, sender);
+		expect(result.errors).toEqual([]);
+	};
+	const nothingListed = () =>
+		expect(db.prepare("SELECT reason FROM unapplied_changes").all()).toEqual([]);
+
+	it.each([
+		["without", withoutText],
+		["with", (op: ReplicationOp) => op],
+	])(
+		"takes the copy to the new Space as the old side of a move, %s a text",
+		async (_what, sent) => {
+			await moveProject();
+			holdCopy(SOURCE, 2);
+			const op = change(SOURCE, 3);
+			const move = {
+				...JSON.parse(op.payload_json ?? "{}"),
+				side: "old",
+				memory_id: KEY,
+				revision: 3,
+				operation_id: "one",
+				old_scope_id: SOURCE,
+				new_scope_id: MOVED_TO,
+			};
+			changeArrives(sent({ ...op, op_type: "reassign_scope", payload_json: JSON.stringify(move) }));
+			expect(live()).toEqual([[MOVED_TO, 2]]);
+			nothingListed();
+			PATHS[0]?.[1](MOVED_TO, 3);
+			expect(live()).toEqual([[MOVED_TO, 3]]);
+		},
+	);
+
+	it.each([SOURCE, MOVED_TO])(
+		"removes the copy as a deletion in %s, in a change",
+		async (scopeId) => {
+			await moveProject();
+			holdCopy(scopeId, 2);
+			changeArrives(withoutText({ ...change(scopeId, 3), op_type: "delete" }));
+			expect(live()).toEqual([]);
+			nothingListed();
+		},
+	);
+
+	it.each([
+		["merged", mergeBootstrapSnapshot, SOURCE],
+		["merged", mergeBootstrapSnapshot, MOVED_TO],
+		["replacing", applyBootstrapSnapshot, SOURCE],
+		["replacing", applyBootstrapSnapshot, MOVED_TO],
+	])("removes the copy as a deletion, in a %s snapshot", async (_what, apply, scopeId) => {
+		await moveProject();
+		holdCopy(scopeId, 2);
+		bySnapshot(apply, "delete")(scopeId, 3, { text: "missing", removed: "deleted" });
+		expect(live()).toEqual([]);
+		nothingListed();
+	});
+
+	it.each([
+		["merged", mergeBootstrapSnapshot],
+		["replacing", applyBootstrapSnapshot],
+	])(
+		"removes the copy in the old Space for a deletion in the new one, in a %s snapshot",
+		async (_what, apply) => {
+			await moveProject();
+			holdCopy(SOURCE, 2);
+			bySnapshot(apply, "delete")(MOVED_TO, 3, { text: "missing", removed: "deleted" });
+			expect(live()).toEqual([]);
+			nothingListed();
+		},
+	);
+});
+
+describe.each(PATHS)("a version without a text, in %s", (path, arrives) => {
+	const listed = () => db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+	const textsIn = (scopeId: string) =>
+		db.prepare("SELECT body_text FROM memory_items WHERE scope_id = ?").pluck().all(scopeId);
+
+	it.each([
+		[MEMBER, 3, MEMBER],
+		[MEMBER, 2, MEMBER],
+		[MEMBER, 3, CREATOR],
+		[MEMBER, 2, CREATOR],
+		[CREATOR, 3, MEMBER],
+		[CREATOR, 3, CREATOR],
+	])(
+		"leaves the copy in the old Space that names %s (revision %i, naming %s)",
+		async (held, rev, origin) => {
+			await moveProject();
+			holdCopy(SOURCE, 2, { origin: held });
+			const before = rows();
+			arrives(MOVED_TO, rev, { origin, text: "missing" });
+			expect(rows()).toEqual(before);
+			expect(listed()).toEqual(["without_text"]);
+
+			arrives(MOVED_TO, 4, { origin });
+			expect(textsIn(MOVED_TO)).toEqual(["Revision 4"]);
+		},
+	);
+
+	it.each(["missing", null] as const)("adds no memory (%s)", async (text) => {
+		await moveProject();
+		arrives(MOVED_TO, 3, { text });
+		expect(rows()).toEqual([]);
+		expect(listed()).toEqual(["without_text"]);
+
+		arrives(MOVED_TO, 4);
+		expect(live()).toEqual([[MOVED_TO, 4]]);
+	});
+
+	it("brings an empty text, and none from the copy in the old Space", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 2, { origin: MEMBER });
+		arrives(MOVED_TO, 3, { origin: MEMBER, text: "" });
+		expect(live()).toEqual([[MOVED_TO, 3]]);
+		expect(textsIn(MOVED_TO)).toEqual([""]);
+	});
+
+	it("updates a copy in the same Space as before", async () => {
+		await moveProject();
+		holdCopy(MOVED_TO, 2);
+		arrives(MOVED_TO, 3, { text: "missing" });
+		expect(live()).toEqual([[MOVED_TO, 3]]);
+		expect(textsIn(MOVED_TO)).toEqual([path === "a change" ? "Revision 2" : ""]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("is stored as before when no Project moved", () => {
+		holdCopy(SOURCE, 2);
+		arrives(MOVED_TO, 3, { text: "missing" });
+		expect(textsIn(MOVED_TO)).toEqual([path === "a change" ? "Revision 2" : ""]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("doesn't hold up the next memory", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 2, { origin: MEMBER });
+		arrives(MOVED_TO, 3, { text: "missing", followedBy: "another-memory" });
+		expect(live()).toEqual([
+			[MOVED_TO, 3],
+			[SOURCE, 2],
+		]);
+		expect(textsIn(MOVED_TO)).toEqual(["Revision 3"]);
+		expect(listed()).toEqual(["without_text"]);
+	});
 });
 
 describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
