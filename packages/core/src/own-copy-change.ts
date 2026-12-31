@@ -1,8 +1,9 @@
 import { type Database, fromJson } from "./db.js";
 import { copyRemovedHere } from "./memory-copy-provenance.js";
-import { compareMoveClock, type MoveClock } from "./project-move-arrival-plan.js";
+import type { MoveClock } from "./project-move-arrival-plan.js";
 import { receivedEvidence } from "./received-memory-evidence.js";
 import { confirmedPerson } from "./stored-memory-author.js";
+import { compareVersions } from "./version-clock.js";
 
 /*
  * What the user already decided about a memory on this device. When a Space is read again, a version
@@ -49,7 +50,7 @@ export function olderThanPrivateOrMovedCopy(
 		const changedHereAfterMove =
 			writer === localDevice && MOVE_RECORDS.some((record) => metadata[record]);
 		if (copy.visibility !== "private" && !changedHereAfterMove) return false;
-		if (compareMoveClock(clock, [copy.rev ?? 0, copy.updated_at ?? "", writer]) > 0) return false;
+		if (compareVersions(clock, [copy.rev ?? 0, copy.updated_at ?? "", writer]) > 0) return false;
 		return !arrivedFromSomebodyElse(db, copy.id);
 	});
 }

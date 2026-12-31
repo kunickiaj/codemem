@@ -588,7 +588,7 @@ The host must supply the argument. On OpenCode 2 the codemem plugin does; see
 
 ### Memory import times
 
-`codemem memory import` refuses the whole file, and writes nothing, when a memory's `created_at`, `updated_at` or `deleted_at` isn't a date and a time, such as `2026-03-01T10:00:00Z`. A space may replace the `T`, and an offset needs a colon (`+02:00`). A time that the file leaves out is filled in, and a blank `deleted_at` means that the memory wasn't deleted. If an import is refused, correct the field that the message names and run it again.
+`codemem memory import` refuses the whole file, and writes nothing, when a memory's `created_at`, `updated_at` or `deleted_at` isn't a date and a time, such as `2026-03-01T10:00:00Z`. A space may replace the `T`, and an offset needs a colon (`+02:00`). A time that the file leaves out is filled in, and a blank `deleted_at` means that the memory wasn't deleted. Times are stored in UTC, and one without an offset counts as UTC. If an import is refused, correct the field that the message names and run it again.
 
 ### Memory export visibility
 

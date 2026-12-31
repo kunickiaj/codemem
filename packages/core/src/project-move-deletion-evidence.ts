@@ -3,8 +3,9 @@ import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { copyRemovedHere } from "./memory-copy-provenance.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { storeTombstone } from "./memory-tombstones.js";
-import { compareMoveClock, type MoveClock } from "./project-move-arrival-plan.js";
+import type { MoveClock } from "./project-move-arrival-plan.js";
 import { tableExists } from "./schema-lookups.js";
+import { compareVersions } from "./version-clock.js";
 
 type InactiveEvidence =
 	| { kind: "deleted"; clock: MoveClock }
@@ -120,9 +121,9 @@ function deletionFromHistory(
 	const legacy = typeof op === "string" && op.startsWith(LEGACY_RETRACTION);
 	if (legacy && clock) return { kind: "retracted" };
 	const opClock = typeof op === "string" && !legacy ? candidate : null;
-	const storedClock = stored && (!clock || compareMoveClock(stored, clock) === 0) ? stored : null;
+	const storedClock = stored && (!clock || compareVersions(stored, clock) === 0) ? stored : null;
 	const proof =
-		storedClock && (!opClock || compareMoveClock(storedClock, opClock) > 0) ? storedClock : opClock;
+		storedClock && (!opClock || compareVersions(storedClock, opClock) > 0) ? storedClock : opClock;
 	return proof ? { kind: "deleted", clock: proof } : { kind: "inactive" };
 }
 
@@ -176,7 +177,7 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 			clock_device_id: clock[2],
 			verified: false,
 		},
-		{ replaceClock: !held || compareMoveClock(clock, held.clock) > 0 },
+		{ replaceClock: !held || compareVersions(clock, held.clock) > 0 },
 	);
 }
 
@@ -210,10 +211,10 @@ export function retainPersonMoveDelete(
 			clock_device_id: clock[2],
 			verified,
 		},
-		{ replaceClock: !retained || compareMoveClock(clock, retained.clock) > 0 },
+		{ replaceClock: !retained || compareVersions(clock, retained.clock) > 0 },
 	);
 	const previous = retained?.personDelete;
-	if (previous && compareMoveClock(previous, clock) >= 0) return;
+	if (previous && compareVersions(previous, clock) >= 0) return;
 	db.prepare(`UPDATE memory_tombstones SET person_delete_clock = ?
 		WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`).run(
 		JSON.stringify(clock),

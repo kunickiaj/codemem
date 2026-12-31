@@ -38,6 +38,7 @@ import {
 } from "./session-export-identity.js";
 import { withoutNames } from "./stored-memory-author.js";
 import { queueVectorBackfill } from "./vector-backfill-queue.js";
+import { timeInOwnFormat } from "./version-clock.js";
 
 type JsonObject = Record<string, unknown>;
 type MemoryInsert = typeof schema.memoryItems.$inferInsert;
@@ -906,7 +907,9 @@ function insertMemory(
 	const parsedActive = row.active == null ? 1 : Number(row.active);
 	const active = Number.isFinite(parsedActive) ? parsedActive : 1;
 	const deletedAt =
-		typeof row.deleted_at === "string" && row.deleted_at.trim().length > 0 ? row.deleted_at : null;
+		typeof row.deleted_at === "string" && row.deleted_at.trim().length > 0
+			? timeInOwnFormat(row.deleted_at)
+			: null;
 	const workspaceId = row.workspace_id == null ? null : String(row.workspace_id);
 	const scopeId = importedMemoryScopeId(db, row, deviceId);
 	const values: MemoryInsert = {
@@ -919,8 +922,8 @@ function insertMemory(
 		confidence: Number(row.confidence ?? 0.5),
 		tags_text: String(row.tags_text ?? ""),
 		active,
-		created_at: typeof row.created_at === "string" ? row.created_at : now,
-		updated_at: typeof row.updated_at === "string" ? row.updated_at : now,
+		created_at: typeof row.created_at === "string" ? timeInOwnFormat(row.created_at) : now,
+		updated_at: typeof row.updated_at === "string" ? timeInOwnFormat(row.updated_at) : now,
 		metadata_json: toJson(row.metadata_json ?? null),
 		actor_id: row.actor_id == null ? null : String(row.actor_id),
 		actor_display_name: row.actor_display_name == null ? null : String(row.actor_display_name),

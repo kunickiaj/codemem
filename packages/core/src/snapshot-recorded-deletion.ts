@@ -2,8 +2,8 @@ import { type Database, fromJson } from "./db.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstones, type TombstoneRecord } from "./memory-tombstones.js";
 import { isLaterVersion, type MoveClock } from "./project-move-arrival-plan.js";
-import { readSnapshotItemClock } from "./snapshot-item-clock.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
+import { readVersionClock } from "./version-clock.js";
 
 /** A version of a memory, as it would be stored in a Space. */
 export interface StoredVersion {
@@ -74,7 +74,7 @@ export function deletedBeforeSnapshotItem(
 		key: item.entity_id,
 		scopeId,
 		origin: fromJson(item.payload_json).origin_device_id,
-		clock: readSnapshotItemClock(item),
+		clock: readVersionClock(item),
 		writer: item.clock_device_id,
 	});
 }

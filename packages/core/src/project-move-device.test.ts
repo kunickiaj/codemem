@@ -12,7 +12,6 @@ import {
 	recordProjectBoundaryMigration,
 } from "./project-boundary-migration-records.js";
 import {
-	compareMoveClock,
 	type HeldMoveVersion,
 	type MoveClock,
 	type MoveFacts,
@@ -44,6 +43,7 @@ import {
 } from "./sync-replication.js";
 import { failUnappliedRecording, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+import { compareVersions } from "./version-clock.js";
 
 // These tests share through a coordinator and set up only what they check of it.
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
@@ -1775,7 +1775,7 @@ type PlannedMove = Exclude<MoveOutcome, { action: "ordinary" }>;
 function checkFreshLiveArrival({ incoming, durableDeletion }: MoveFacts, plan: PlannedMove) {
 	if (incoming.state !== "live") return;
 	const writes = plan.action === "apply" || plan.action === "both";
-	if (durableDeletion && compareMoveClock(durableDeletion.clock, incoming.clock) >= 0) {
+	if (durableDeletion && compareVersions(durableDeletion.clock, incoming.clock) >= 0) {
 		assert(!writes, "retained deletion allowed stale or equal-clock content to reappear");
 		return;
 	}
@@ -1784,7 +1784,7 @@ function checkFreshLiveArrival({ incoming, durableDeletion }: MoveFacts, plan: P
 		plan.copy && ["live", "deleted"].includes(plan.copy.state),
 		"live arrival has no surviving candidate",
 	);
-	const order = compareMoveClock(plan.copy.clock, incoming.clock);
+	const order = compareVersions(plan.copy.clock, incoming.clock);
 	assert(plan.copy.state === "live" ? order >= 0 : order > 0);
 }
 
@@ -1792,7 +1792,7 @@ function checkLiveCopyRemoved(facts: MoveFacts, plan: PlannedMove, row: HeldMove
 	const { incoming, durableDeletion } = facts;
 	if (incoming.state === "live" && plan.copy?.id === row.id) {
 		assert(
-			compareMoveClock(incoming.clock, row.clock) >= 0,
+			compareVersions(incoming.clock, row.clock) >= 0,
 			"older live arrival replaced a newer row",
 		);
 		return;
@@ -1800,7 +1800,7 @@ function checkLiveCopyRemoved(facts: MoveFacts, plan: PlannedMove, row: HeldMove
 	const deletion = plan.discardCopyIds?.includes(row.id) ? durableDeletion?.clock : undefined;
 	const proven = deletion ?? (incoming.state === "deleted" ? incoming.clock : undefined);
 	assert(proven, "live row lost without deletion proof");
-	assert(compareMoveClock(proven, row.clock) > 0, "live row lost to an equal or older deletion");
+	assert(compareVersions(proven, row.clock) > 0, "live row lost to an equal or older deletion");
 }
 
 function checkSelectedCopies(facts: MoveFacts, plan: Exclude<MoveOutcome, { action: "ordinary" }>) {

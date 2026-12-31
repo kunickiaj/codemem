@@ -8,10 +8,8 @@ import { retainedMemoryTombstones } from "./memory-tombstones.js";
 import { hiddenByUser, olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
 import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
 import {
-	compareMoveClock,
 	type HeldMoveVersion,
 	isLaterVersion,
-	isNewerMoment,
 	type MoveClock,
 	type MoveFacts,
 	type MoveOutcome,
@@ -30,6 +28,7 @@ import {
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { deletedBeforeVersion } from "./snapshot-recorded-deletion.js";
 import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
+import { compareVersions } from "./version-clock.js";
 
 interface Copy {
 	id: number;
@@ -138,7 +137,7 @@ function withDeletionRights(
 		isOnlyCopyOrOneMove(db, item.key, copies, pairs);
 	return copies.map(({ row, copy }) => {
 		const deletedByCreator =
-			isCreators && mayBeDeletedHere(db, row) && isNewerMoment(item.clock, copy.clock);
+			isCreators && mayBeDeletedHere(db, row) && compareVersions(item.clock, copy.clock) > 0;
 		const deleteAuthorized = deletedByCreator || canDeleteMoveCopy(db, sender, row, boundOrigin);
 		return { ...copy, deletedByCreator, deleteAuthorized };
 	});
@@ -280,7 +279,7 @@ function planStoredMove(
 		return storedOutcome(item, { action: "apply", scopeId: item.scopeId });
 	const rights = { durableDeletion, alsoDeletedBy: deleters ?? [] };
 	const written = unlessDeleted(db, incoming, outcome, rights);
-	return unlessTextMissing(item, stored, storedOutcome(item, written));
+	return unlessTextMissing(item, storedOutcome(item, written));
 }
 
 /**
@@ -456,7 +455,7 @@ function namedDeviceDeletion(
 				copy.shared &&
 				copy.state === "live" &&
 				scopes.includes(copy.scopeId) &&
-				isNewerMoment(clock, copy.clock),
+				compareVersions(clock, copy.clock) > 0,
 		);
 		const isPersons = removed.length > 0 && isSamePerson(db, creator, origin, scopes);
 		return { discardCopyIds: isPersons ? removed.map(({ id }) => id) : [] };
@@ -525,22 +524,9 @@ function unlessDeleted(
 		: outcome;
 }
 
-/**
- * A version without its text adds no copy. It doesn't take a stored one to another Space either,
- * whose members would then get a text that the sender didn't send. It can still update a copy in the
- * Space it arrives in.
- */
-function unlessTextMissing(
-	item: MoveArrival,
-	stored: readonly HeldMoveVersion[],
-	plan: MoveArrivalPlan,
-): MoveArrivalPlan {
+/** A version without its text adds, updates and moves no copy. */
+function unlessTextMissing(item: MoveArrival, plan: MoveArrivalPlan): MoveArrivalPlan {
 	if (!item.lacksText || item.state !== "live" || plan.action === "none") return plan;
-	const updates =
-		plan.action === "ordinary"
-			? stored.some((copy) => copy.scopeId === item.scopeId)
-			: plan.action === "apply" && plan.copyId !== null && plan.copyScopeId === item.scopeId;
-	if (updates) return plan;
 	const { scopeId } = item;
 	return { action: "none", scopeId, copyId: null, copyScopeId: null, withoutText: true };
 }
@@ -583,15 +569,6 @@ function deletionEvidenceScopes(
 	return pair ? [pair.source, pair.boundary] : [item.scopeId];
 }
 
-/** By revision, then by the moment, whatever UTC offset the times are written with. */
-function newestFirst(left: MoveClock, right: MoveClock): number {
-	return (
-		right[0] - left[0] ||
-		Date.parse(right[1]) - Date.parse(left[1]) ||
-		compareMoveClock(right, left)
-	);
-}
-
 function retainedMoveDeletion(
 	db: Database,
 	item: MoveArrival,
@@ -617,7 +594,7 @@ function retainedMoveDeletion(
 		.flatMap((scopeId) => authors.map((author) => ({ scopeId, origin: author })))
 		.map((from) => projectMoveDeletionEvidence(db, { source: "history", key: item.key, ...from }))
 		.flatMap((evidence) => (evidence.kind === "deleted" ? [evidence.clock] : []))
-		.sort(newestFirst);
+		.sort((left, right) => compareVersions(right, left));
 	return newest ? { clock: newest, scopes } : null;
 }
 

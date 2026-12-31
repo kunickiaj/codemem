@@ -111,18 +111,20 @@ describe("the time fields of an imported memory", () => {
 	});
 
 	it.each([
-		"2026-03-01T00:00:01Z",
-		"2026-03-01T00:00:01.123Z",
-		"2026-03-01T00:00:01.123456+00:00",
-		"2026-03-01T02:00:01+02:00",
-		"2026-02-28T16:00:01-08:00",
-		"2024-02-29T23:59:59Z",
-		"2026-03-01 00:00:01",
-		"2026-03-01T00:00",
-	])("stores %s as it was written", (time) => {
+		["2026-03-01T00:00:01Z"],
+		["2026-03-01T00:00:01.123Z"],
+		["2026-03-01T00:00:01.123456+00:00"],
+		["2024-02-29T23:59:59Z"],
+		["2026-03-01T02:00:01+02:00", "2026-03-01T00:00:01.000Z"],
+		["2026-02-28T16:00:01-08:00", "2026-03-01T00:00:01.000Z"],
+		["2026-03-01 00:00:01", "2026-03-01T00:00:01.000Z"],
+		["2026-03-01T00:00", "2026-03-01T00:00:00.000Z"],
+	])("stores %s, in UTC when it's written in another way", (time, written = time) => {
 		importMemories(payload({ created_at: time, updated_at: time, deleted_at: time }), { dbPath });
 
-		expect(stored().memories).toEqual([{ created_at: time, updated_at: time, deleted_at: time }]);
+		expect(stored().memories).toEqual([
+			{ created_at: written, updated_at: written, deleted_at: written },
+		]);
 		// Search ranking and date filters read the stored text with SQLite.
 		const db = new Database(dbPath, { readonly: true });
 		expect(
