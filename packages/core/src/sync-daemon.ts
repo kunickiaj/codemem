@@ -1,4 +1,5 @@
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
+
 /**
  * Sync daemon: periodic background sync with all configured peers.
  *
@@ -26,10 +27,12 @@ import {
 	connectUpgraded,
 	ensureAdditiveSchemaCompatibility,
 	resolveDbPath,
+	withBusyTimeout,
 } from "./db.js";
 import { FailureLog, failureCategory, logWithoutThrowing } from "./failure-log.js";
 import { HeldPullWaits } from "./held-pull-waits.js";
 import { releaseUncommittedLegacySourcePauses } from "./legacy-source-history-store.js";
+import { isTransientSqliteBusy } from "./maintenance-jobs.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import {
 	coordinatorPeersWhileRemoved,
@@ -129,9 +132,8 @@ function tableColumnExists(db: Database, table: string, column: string): boolean
 /**
  * Record a successful daemon tick in sync_daemon_state.
  */
-export function setSyncDaemonOk(db: Database): void {
+export function setSyncDaemonOk(db: Database, now = new Date().toISOString()): void {
 	const d = drizzle(db, { schema });
-	const now = new Date().toISOString();
 	d.insert(schema.syncDaemonState)
 		.values({ id: 1, last_ok_at: now, phase: null })
 		.onConflictDoUpdate({
@@ -144,9 +146,13 @@ export function setSyncDaemonOk(db: Database): void {
 /**
  * Record a daemon tick error in sync_daemon_state.
  */
-export function setSyncDaemonError(db: Database, error: string, traceback?: string): void {
+export function setSyncDaemonError(
+	db: Database,
+	error: string,
+	traceback?: string,
+	now = new Date().toISOString(),
+): void {
 	const d = drizzle(db, { schema });
-	const now = new Date().toISOString();
 	d.insert(schema.syncDaemonState)
 		.values({
 			id: 1,
@@ -179,6 +185,45 @@ const subjectIn = (dbPath: string, name = "") => `${JSON.stringify(dbPath)}${nam
 
 const CALLBACK_FAILED = "daemon tick callback failed";
 
+/** What a write changes. A part that is left out stays as it is stored. */
+interface DaemonStatus {
+	phase?: SyncDaemonPhase;
+	health?: (db: Database) => void;
+}
+
+/** By database, status that a locked store kept from being written. */
+const unwrittenStatus = new Map<string, DaemonStatus>();
+
+/**
+ * Writes this status, along with any part of an earlier one that is still unwritten and that this
+ * one doesn't replace. When the write fails, all of it is kept for the next write. `wait: false`
+ * doesn't wait for a locked store.
+ */
+function writeDaemonStatus(db: Database, status: DaemonStatus, { wait }: { wait: boolean }): void {
+	const next = { ...unwrittenStatus.get(db.name), ...status };
+	const write = () => {
+		if (next.phase !== undefined) setSyncDaemonPhase(db, next.phase);
+		next.health?.(db);
+	};
+	try {
+		if (wait) write();
+		else withBusyTimeout(db, 0, write);
+		unwrittenStatus.delete(db.name);
+	} catch (error) {
+		unwrittenStatus.set(db.name, next);
+		throw error;
+	}
+}
+
+/** For a write that must not pause the process. A locked store keeps the status for later. */
+function writeDaemonStatusUnlessLocked(db: Database, status: DaemonStatus): void {
+	try {
+		writeDaemonStatus(db, status, { wait: false });
+	} catch (error) {
+		if (!isTransientSqliteBusy(error)) throw error;
+	}
+}
+
 function reportSyncDaemonError(
 	db: Database,
 	error: unknown,
@@ -188,9 +233,12 @@ function reportSyncDaemonError(
 	const stack = error instanceof Error ? (error.stack ?? "") : "";
 	const reportedMessage = options?.prefix ? `${options.prefix}: ${message}` : message;
 	const subject = subjectIn(db.name, options?.prefix);
+	const now = new Date().toISOString();
+	const health = (target: Database) => setSyncDaemonError(target, reportedMessage, stack, now);
 	try {
-		setSyncDaemonError(db, reportedMessage, stack);
-		if (options?.phase) setSyncDaemonPhase(db, options.phase);
+		// Whatever failed, another writer may hold the store, and the next tick can write this.
+		const status = options?.phase ? { phase: options.phase, health } : { health };
+		writeDaemonStatus(db, status, { wait: false });
 		unstoredErrors.succeeded(subject);
 	} catch (reportingError) {
 		const failure = `${options?.prefix ? `${options.prefix}: ` : ""}${failureCategory(error)}`;
@@ -432,35 +480,51 @@ export async function syncDaemonTick(
 	return results;
 }
 
+/** The health a tick showed, or null when no peer was attempted and none can be told. */
+function tickHealth(results: SyncTickResult[]): DaemonStatus["health"] | null {
+	const now = new Date().toISOString();
+	const attempted = results.filter((r) => !r.skipped && !r.busy);
+	if (attempted.length > 0 && attempted.every((r) => !r.ok)) {
+		// Each attempt keeps its own error. Repeating one here could copy a peer's response text.
+		const error = `${ALL_PEERS_FAILED_PREFIX} (${attempted.length})`;
+		return (db) => setSyncDaemonError(db, error, undefined, now);
+	}
+	// A busy peer has its own pass running, and backoff follows this device's own failed
+	// attempts. Neither proves anything when no peer was attempted.
+	const nothingShown =
+		attempted.length === 0 && results.some((r) => r.busy || r.reason === BACKOFF_SKIP_REASON);
+	return nothingShown ? null : (db) => setSyncDaemonOk(db, now);
+}
+
 /** Records what a finished tick showed about sync. */
 function recordTickOutcome(
 	db: Database,
 	results: SyncTickResult[],
 	options: { callbackFailed: boolean },
 ): void {
-	// The reset state stands alone: a generic error would hide its guidance.
+	// The reset state stands alone: a generic error would hide its guidance. It blocks writes
+	// until someone acts, so this write waits.
 	// A first copy that met newly arrived memories wrote nothing, and the next pass merges both.
 	const blocks = (r: SyncTickResult) =>
 		!r.ok && !r.firstContact && r.error?.includes("needs_attention");
 	if (results.some(blocks)) {
-		setSyncDaemonPhase(db, "needs_attention");
+		writeDaemonStatus(db, { phase: "needs_attention", health: undefined }, { wait: true });
 		return;
 	}
-	// A callback failure is already recorded, so it is neither overwritten nor cleared here.
-	if (options.callbackFailed) return;
+	// A callback failure is this tick's health. Only what is still unwritten is tried again.
+	if (options.callbackFailed) {
+		if (unwrittenStatus.has(db.name)) writeDaemonStatusUnlessLocked(db, {});
+		return;
+	}
+	const health = tickHealth(results);
 	// An earlier phase is obsolete whatever this tick says about health, and it blocks writes.
-	setSyncDaemonPhase(db, null);
-	const attempted = results.filter((r) => !r.skipped && !r.busy);
-	if (attempted.length > 0 && attempted.every((r) => !r.ok)) {
-		// Each attempt keeps its own error. Repeating one here could copy a peer's response text.
-		setSyncDaemonError(db, `${ALL_PEERS_FAILED_PREFIX} (${attempted.length})`);
-		return;
-	}
-	// A busy peer has its own pass running, and backoff follows this device's own failed
-	// attempts. Neither proves anything when no peer was attempted.
-	const nothingShown =
-		attempted.length === 0 && results.some((r) => r.busy || r.reason === BACKOFF_SKIP_REASON);
-	if (!nothingShown) setSyncDaemonOk(db);
+	const status = health ? { phase: null, health } : { phase: null };
+	// After a failed pass, waiting for a locked store would pause the process a second time.
+	const failedPass = results.some((r) => !r.ok && !r.skipped && !r.busy);
+	// Neither does a tick that only tries an unwritten status again.
+	const isRetry = !health && unwrittenStatus.has(db.name);
+	if (failedPass || isRetry) writeDaemonStatusUnlessLocked(db, status);
+	else writeDaemonStatus(db, status, { wait: true });
 }
 
 // ---------------------------------------------------------------------------

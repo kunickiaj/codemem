@@ -650,7 +650,7 @@ export function optimizeWithoutWaiting(db: DatabaseType): void {
 }
 
 /** Runs work whose statements each wait up to `ms` for a lock, then restores the previous limit. */
-function withBusyTimeout(db: DatabaseType, ms: number, work: () => void): void {
+export function withBusyTimeout(db: DatabaseType, ms: number, work: () => void): void {
 	const previous = db.pragma("busy_timeout", { simple: true }) as number;
 	db.pragma(`busy_timeout = ${ms}`);
 	try {
