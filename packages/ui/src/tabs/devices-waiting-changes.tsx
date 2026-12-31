@@ -18,7 +18,7 @@ function SpaceChanges({ space: { changes, note } }: { space: WaitingSpace }) {
 	return (
 		<>
 			{changes.map((change) => (
-				<ChangesForOneCause key={change.cause} change={change} />
+				<ChangesForOneCause key={change.message} change={change} />
 			))}
 			{note ? <p>{note}</p> : null}
 		</>

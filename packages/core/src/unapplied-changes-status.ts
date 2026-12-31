@@ -99,11 +99,20 @@ interface Peer {
 interface Tally {
 	peer: string;
 	spaces: Map<string, UnappliedSpaceCount>;
-	reasons: Set<UnappliedReason>;
+	/** What isn't marked as seen, apart for deletions, so that none reads like a missing change. */
+	changes: Open;
+	deletions: Open;
 	open: number;
 	seen: number;
 	more: boolean;
 	seenMore: boolean;
+}
+
+interface Open {
+	count: number;
+	reasons: Set<UnappliedReason>;
+	/** Each of them has a copy that is still in use here. */
+	allInUse: boolean;
 }
 
 interface Tallies {
@@ -115,6 +124,8 @@ interface Readable {
 	peers: Map<string, Peer>;
 	/** The Space of each stored copy the rows name. */
 	copies: Map<number, string>;
+	/** Which of them are in use. */
+	inUse: ReadonlySet<number>;
 	labels: Map<string, string>;
 	visible: ReadonlySet<string>;
 }
@@ -188,7 +199,7 @@ function addRow(
 	const earlierPairing = context.peers.get(row.peer_device_id)?.pairing !== row.pairing_instance;
 	const tally = tallyFor(earlierPairing ? earlier : current, row.peer_device_id);
 	const space = place.spaceId === null ? null : spaceName(context, place.spaceId);
-	count(tally, row, { spaceId: place.spaceId, label: space });
+	count(tally, row, { spaceId: place.spaceId, label: space }, context);
 	return entryFor(row, context, { earlierPairing, spaceId: place.spaceId, space, titleOf });
 }
 
@@ -332,8 +343,9 @@ function readContext(db: Database, rows: Row[], visibleScopeIds: readonly string
 	}>;
 	const copyIds = [...new Set(rows.flatMap((row) => storedIds(row.copy_ids)))];
 	const copies = db
-		.prepare("SELECT id, scope_id FROM memory_items WHERE id IN (SELECT value FROM json_each(?))")
-		.all(JSON.stringify(copyIds)) as Array<{ id: number; scope_id: string | null }>;
+		.prepare(`SELECT id, scope_id, COALESCE(active, 1) = 1 AND deleted_at IS NULL AS inUse
+			FROM memory_items WHERE id IN (SELECT value FROM json_each(?))`)
+		.all(JSON.stringify(copyIds)) as Array<{ id: number; scope_id: string | null; inUse: 0 | 1 }>;
 	return {
 		peers: new Map(
 			peers.map((peer) => [
@@ -346,6 +358,7 @@ function readContext(db: Database, rows: Row[], visibleScopeIds: readonly string
 			]),
 		),
 		copies: new Map(copies.map((copy) => [copy.id, copy.scope_id ?? ""])),
+		inUse: new Set(copies.flatMap(({ id, inUse }) => (inUse ? [id] : []))),
 		labels: readSpaceLabels(db),
 		visible: new Set(visibleScopeIds),
 	};
@@ -383,7 +396,8 @@ function tallyFor(tallies: Map<string, Tally>, peer: string): Tally {
 	const tally: Tally = {
 		peer,
 		spaces: new Map(),
-		reasons: new Set(),
+		changes: { count: 0, reasons: new Set(), allInUse: true },
+		deletions: { count: 0, reasons: new Set(), allInUse: true },
 		open: 0,
 		seen: 0,
 		more: false,
@@ -397,6 +411,7 @@ function count(
 	tally: Tally,
 	row: Row,
 	{ spaceId, label }: { spaceId: string | null; label: string | null },
+	{ inUse }: Readable,
 ): void {
 	const key = JSON.stringify(spaceId);
 	const space = tally.spaces.get(key) ?? {
@@ -415,7 +430,17 @@ function count(
 	}
 	space.open += 1;
 	tally.open += 1;
-	tally.reasons.add(row.reason);
+	const copies = storedIds(row.copy_ids);
+	const open = row.kind === "deletion" ? tally.deletions : tally.changes;
+	open.count += 1;
+	open.reasons.add(wordedReason(row.reason, copies.length));
+	open.allInUse &&= copies.some((id) => inUse.has(id));
+}
+
+/** Up to 0.55, a change that could mean several copies was also listed as an unclear move. */
+function wordedReason(reason: UnappliedReason, copies: number): UnappliedReason {
+	if (reason === "several_copies" || reason === "copies_not_settled") return "two_copies";
+	return reason === "unclear_move" && copies > 1 ? "two_copies" : reason;
 }
 
 function entryFor(
@@ -495,32 +520,66 @@ function describe(tally: Tally, context: Readable): UnappliedDevice {
 
 /** Says nothing will bring these changes, because nothing in this release does. */
 function waitingMessage(tally: Tally, name: string): string {
-	const { open, more, reasons } = tally;
+	const { open, more, changes, deletions } = tally;
 	if (open === 0)
 		return `Some changes from ${name} were not applied, and are not listed. ${staysAway(false)}`;
-	const one = open === 1 && !more;
-	const changes = `${more ? "At least " : ""}${open === 1 ? "1 change" : `${open} changes`}`;
-	return `${changes} from ${name} ${open === 1 ? "was" : "were"} not applied, ${why(reasons, one)}`;
+	const parts = [];
+	if (changes.count > 0) {
+		const one = changes.count === 1 && !more;
+		parts.push(`${notApplied(changes, "change", { name, more })}, ${why(changes, one, name)}`);
+	}
+	if (deletions.count > 0) {
+		const atLeast = more && changes.count === 0;
+		const one = deletions.count === 1 && !atLeast;
+		const what = notApplied(deletions, "deletion", { name, more: atLeast });
+		parts.push(`${what}, ${whyNotDeleted(deletions, one)}`);
+	}
+	return parts.join(" ");
 }
 
-function why(reasons: ReadonlySet<UnappliedReason>, one: boolean): string {
-	const [reason, other] = [...reasons];
-	const them = one ? "it" : "them";
-	const refused = reasons.has("author_not_checked") || reasons.has("unreadable");
-	if (other && (refused || reasons.has("without_text"))) return "for more than one reason.";
-	// The next version of the memory that has a text can still arrive.
-	if (reason === "without_text")
-		return `because ${one ? "it" : "they"} arrived without a title or text.`;
-	// The device that wrote it can still send it.
-	if (reason === "author_not_checked")
-		return `because this device could not check who wrote ${them}.`;
-	if (reason === "unreadable")
-		return `because this device could not read ${them}. ${staysAway(one)}`;
-	if (reason === "two_copies" && !other)
-		return `because this device has two copies of the same memory. ${staysAway(one)}`;
-	const was = one ? "it was" : "they were";
-	return `because this device can't tell which stored copy ${was} for. ${staysAway(one)}`;
+function notApplied(
+	{ count }: Open,
+	what: "change" | "deletion",
+	{ name, more }: { name: string; more: boolean },
+): string {
+	const counted =
+		count === 1 ? `1 ${what} from ${name} was` : `${count} ${what}s from ${name} were`;
+	return `${more ? "At least " : ""}${counted} not applied`;
 }
+
+/** Says that the memory is still here, because the change itself says that it is gone. */
+function whyNotDeleted({ reasons, allInUse }: Open, one: boolean): string {
+	const cause = `${causeOf(reasons, one)}.`;
+	if (!allInUse) return cause;
+	return `${cause} ${one ? "The memory is" : "The memories are"} still on this device.`;
+}
+
+/** Whether the next version of the memory by its writer can still arrive. */
+const NEXT_CAN_ARRIVE: readonly UnappliedReason[] = ["without_text", "author_not_checked"];
+
+function why({ reasons }: Open, one: boolean, name: string): string {
+	const cause = `${causeOf(reasons, one)}.`;
+	const [reason, other] = [...reasons];
+	if (other || !reason || NEXT_CAN_ARRIVE.includes(reason)) return cause;
+	return `${cause} ${reason === "unclear_move" ? goesThrough(one, name) : staysAway(one)}`;
+}
+
+function causeOf(reasons: ReadonlySet<UnappliedReason>, one: boolean): string {
+	const [reason, other] = [...reasons];
+	if (other) return "for more than one reason";
+	const [they, them, were] = one ? ["it", "it", "it was"] : ["they", "them", "they were"];
+	if (reason === "without_text") return `because ${they} arrived without a title or text`;
+	if (reason === "author_not_checked")
+		return `because this device could not check who wrote ${them}`;
+	if (reason === "unreadable") return `because this device could not read ${them}`;
+	if (reason === "two_copies") return "because this device has two copies of the same memory";
+	return `because this device can't tell which stored copy ${were} for`;
+}
+
+const goesThrough = (one: boolean, name: string) =>
+	one
+		? `It goes through once ${name} sends a newer version.`
+		: `They go through once ${name} sends newer versions.`;
 
 const staysAway = (one: boolean) =>
 	`${one ? "It will not arrive by itself" : "They will not arrive by themselves"}, and this version cannot fix that yet.`;

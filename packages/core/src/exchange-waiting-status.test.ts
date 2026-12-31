@@ -65,6 +65,8 @@ const read = ({ visible = ["work", "old"], maxTitles = 10, titles = true } = {})
 		}),
 	});
 
+const ENDED = "This device should no longer have the memory, because access to it ended.";
+
 it("says nothing when nothing waits", () => {
 	expect(read()).toEqual({ devices: [], hidden: 0 });
 	expect(isWaiting(read())).toBe(false);
@@ -116,7 +118,7 @@ describe("what waits", () => {
 		copies("key", ["work", "work"]);
 		waits({ stream: "notices", opType: "access_cleanup" });
 		expect(waitingLines(read())).toEqual([
-			`The removal of "Title of key" from Sam's laptop is waiting, because this device has two copies of this memory.`,
+			`The removal of "Title of key" from Sam's laptop is waiting, because this device has two copies of this memory. ${ENDED}`,
 		]);
 		// Picking a copy settles an update or a deletion, not a removal outside the Spaces.
 		expect(read().devices[0]?.label).toBe("Incomplete");
@@ -131,9 +133,36 @@ describe("what waits", () => {
 		for (const id of placed) storePlacementId(db, id, `placement-${id}`);
 		waits({ stream: "notices", opType: "access_cleanup" });
 		expect(waitingLines(read())).toEqual([
-			`The removal of "Title of key" from Sam's laptop is waiting. This device tries again on each sync.`,
+			`The removal of "Title of key" from Sam's laptop is waiting. ${ENDED} This device tries again on each sync.`,
 		]);
 		expect(read().devices[0]?.label).toBe("Incomplete");
+	});
+
+	it("says so of several removals", () => {
+		for (const key of ["a", "b"]) {
+			copies(key, ["work", "work"]);
+			waits({ key, stream: "notices", opType: "access_cleanup" });
+		}
+		expect(waitingLines(read({ titles: false }))).toEqual([
+			"2 changes from Sam's laptop in Work team are waiting, because this device has two copies of each memory. This device should no longer have the memories, because access to them ended.",
+		]);
+	});
+
+	it("doesn't say that access ended when a memory only moved out of Local only", () => {
+		copies("a", ["work", "work"]);
+		copies("b", ["work", "work"]);
+		waits({
+			key: "a",
+			stream: "notices",
+			opType: "reassign_scope",
+			reason: "copies_not_settled",
+		});
+		waits({ key: "b", stream: "notices", opType: "access_cleanup" });
+		const why = "is waiting, because this device has two copies of this memory.";
+		expect(waitingLines(read())).toEqual([
+			`The removal of "Title of a" from Sam's laptop ${why}`,
+			`The removal of "Title of b" from Sam's laptop ${why} ${ENDED}`,
+		]);
 	});
 
 	it("asks for a choice when an update waits beside a removal", () => {

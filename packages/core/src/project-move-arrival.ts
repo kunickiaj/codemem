@@ -16,6 +16,7 @@ import {
 	type MoveFacts,
 	type MoveOutcome,
 	planProjectMove,
+	type UnclearCopy,
 } from "./project-move-arrival-plan.js";
 import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -62,7 +63,7 @@ export interface MoveArrivalPlan {
 	restoreLive?: boolean;
 	heldDeleteClock?: MoveClock;
 	discardCopyIds?: number[];
-	unclear?: true;
+	unclear?: UnclearCopy;
 	/** Set on a "none" that leaves a version out because it came without its title or text. */
 	withoutText?: true;
 }

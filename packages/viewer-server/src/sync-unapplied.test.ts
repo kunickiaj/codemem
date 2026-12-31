@@ -7,7 +7,7 @@ import { createApp } from "./index.js";
 
 const STAMP = "2026-11-01T10:00:00.000Z";
 const SENTENCE =
-	"1 change from Work laptop was not applied, because this device has two copies of the same memory. It will not arrive by itself, and this version cannot fix that yet.";
+	"1 deletion from Work laptop was not applied, because this device has two copies of the same memory. The memory is still on this device.";
 
 let directory = "";
 let store: MemoryStore;

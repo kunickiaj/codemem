@@ -737,20 +737,6 @@ describe("what doesn't count as the memory arriving", () => {
 		expect(entries()).toBe(1);
 	});
 
-	it("stays when the author deletes the memory instead", async () => {
-		const memoryId = await moveThroughMiddle();
-		await pull();
-		const now = nextTime();
-		author
-			.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, updated_at = ?, rev = rev + 1
-				WHERE id = ?`)
-			.run(now, now, memoryId);
-		recordReplicationOp(author, { memoryId, opType: "delete", deviceId: AUTHOR, createdAt: now });
-		await pull();
-		expect(JSON.parse(row(MOVED))).toMatchObject([{ active: 0, rev: 4 }]);
-		expect(listed()).toEqual(MOVE_LISTED);
-	});
-
 	it("stays when the plain copy is older than the stored removal", async () => {
 		await moveThroughMiddle();
 		await pull();
@@ -774,6 +760,56 @@ describe("what doesn't count as the memory arriving", () => {
 			expect(() => recordingUnapplied(local, () => failing.immediate())).toThrow("rolled back");
 		});
 		expect(copies(MOVED)).toEqual([{ scope_id: FIRST, active: 0 }]);
+		expect(listed()).toEqual(MOVE_LISTED);
+	});
+});
+
+describe("a listed move of a memory that its author then deletes", () => {
+	const deleteInLast = (memoryId: number) => {
+		const now = nextTime();
+		author
+			.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, updated_at = ?, rev = rev + 1
+				WHERE id = ?`)
+			.run(now, now, memoryId);
+		recordReplicationOp(author, { memoryId, opType: "delete", deviceId: AUTHOR, createdAt: now });
+	};
+
+	it("is no longer listed once the author's deletion was applied", async () => {
+		const memoryId = await moveThroughMiddle();
+		await pull();
+		expect(listed()).toEqual(MOVE_LISTED);
+		deleteInLast(memoryId);
+		await pull();
+		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 0 }]);
+		expect(listed()).toEqual([]);
+	});
+
+	it.each([
+		["merged", mergeBootstrapSnapshot],
+		["replacing", applyBootstrapSnapshot],
+	])("is no longer listed once a %s snapshot brought the deletion", async (_how, apply) => {
+		const memoryId = await moveThroughMiddle();
+		await pull();
+		deleteInLast(memoryId);
+		apply(local, AUTHOR, snapshotOfLast(), LAST_RESET, undefined, fromAuthorSnapshot());
+		expect(listed()).toEqual([]);
+	});
+
+	it("stays listed when a later edit by another device keeps the memory here", async () => {
+		const memoryId = write(MOVED, FIRST);
+		await pull();
+		local
+			.prepare(`UPDATE memory_items SET rev = 9,
+				metadata_json = json_set(metadata_json, '$.clock_device_id', 'another-device')`)
+			.run();
+		author.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(MIDDLE, memoryId);
+		move(memoryId, MIDDLE, LAST);
+		await pull();
+		expect(listed()).toEqual(MOVE_LISTED);
+		const before = row(MOVED);
+		deleteInLast(memoryId);
+		await pull();
+		expect(row(MOVED)).toBe(before);
 		expect(listed()).toEqual(MOVE_LISTED);
 	});
 });

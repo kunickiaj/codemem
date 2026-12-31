@@ -154,11 +154,13 @@ function describeSpace(changes: readonly Placed[], from: string, context: Contex
 	const [{ spaceId, stream }] = changes as [Placed, ...Placed[]];
 	const label = spaceId === null ? null : printable(context.labels.get(spaceId) || spaceId);
 	const place = label === null ? "" : ` in ${label}`;
-	const causes = [...Map.groupBy(changes, causeOf)];
+	const alike = [
+		...Map.groupBy(changes, (change) => `${causeOf(change)} ${accessEnded(change)}`).values(),
+	];
 	// Notices are read apart from the Spaces, so one that waits holds up nothing.
 	return {
 		label,
-		changes: causes.map(([cause, same]) => describeCause(cause, same, { from, place, context })),
+		changes: alike.map((same) => describeAlike(same, { from, place, context })),
 		note: stream === "notices" ? null : heldUp(changes, `${from}${place}`),
 	};
 }
@@ -172,8 +174,14 @@ function heldUp(changes: readonly Placed[], source: string): string {
 
 /** The reason as it holds now: without the copies it was about, the next try can go through. */
 function causeOf(change: Placed): Cause {
-	return change.reason === "two_copies" && couldMeanSeveral(change) ? "two_copies" : "retry";
+	return OVER_COPIES.includes(change.reason) && couldMeanSeveral(change) ? "two_copies" : "retry";
 }
+
+/** A notice also waits over copies when picking one wouldn't settle it, because it holds up nothing. */
+const OVER_COPIES: readonly string[] = ["two_copies", "copies_not_settled"];
+
+/** Otherwise the notice is the old side of a move out of Local only. */
+const accessEnded = ({ opType }: Placed): boolean => opType === ACCESS_CLEANUP_OP_TYPE;
 
 /** A removal is for a copy without a placement in one Space. The row doesn't say in which one. */
 function couldMeanSeveral({ opType, copies }: Placed): boolean {
@@ -182,32 +190,36 @@ function couldMeanSeveral({ opType, copies }: Placed): boolean {
 	return new Set(spaces).size < spaces.length;
 }
 
-function describeCause(
-	cause: Cause,
+/** Describes changes that wait for the same cause, and that are all or none an end of access. */
+function describeAlike(
 	changes: readonly Placed[],
 	{ from, place, context }: { from: string; place: string; context: Context },
 ): WaitingChanges {
 	const [first, second] = changes as [Placed, ...Placed[]];
+	const cause = causeOf(first);
+	const why = whyWaiting(cause, { one: !second, ended: accessEnded(first) });
 	const { titleOf, maxTitles = DEFAULT_MAX_TITLES } = context.options;
 	if (!second) {
 		const what = whatWaits(first, titleFor(first, titleOf));
-		const message = `${what} from ${from} is waiting${ONE[cause]}`;
+		const message = `${what} from ${from} is waiting${why}`;
 		return { cause, count: 1, message, titles: [] };
 	}
 	const titles = changes.slice(0, maxTitles).flatMap((change) => titleFor(change, titleOf) ?? []);
-	const message = `${changes.length} changes from ${from}${place} are waiting${SEVERAL[cause]}`;
+	const message = `${changes.length} changes from ${from}${place} are waiting${why}`;
 	return { cause, count: changes.length, message, titles };
 }
 
-const ONE: Record<Cause, string> = {
-	two_copies: ", because this device has two copies of this memory.",
-	retry: ". This device tries again on each sync.",
-};
-
-const SEVERAL: Record<Cause, string> = {
-	two_copies: ", because this device has two copies of each memory.",
-	retry: ". This device tries again on each sync.",
-};
+/**
+ * Without its second sentence, a removal reads like an update that is missing. No control settles it:
+ * Forget is for a person's own memories, goes to other devices too, and leaves the copy stored.
+ */
+function whyWaiting(cause: Cause, { one, ended }: { one: boolean; ended: boolean }): string {
+	const [each, them] = one ? ["this memory", "the memory"] : ["each memory", "the memories"];
+	const access = `This device should no longer have ${them}, because access to ${one ? "it" : "them"} ended.`;
+	const gone = ended ? ` ${access}` : "";
+	if (cause === "two_copies") return `, because this device has two copies of ${each}.${gone}`;
+	return `.${gone} This device tries again on each sync.`;
+}
 
 function whatWaits({ opType, stream }: Row, title: string | null): string {
 	const memory = title === null ? "a memory" : `"${title}"`;
