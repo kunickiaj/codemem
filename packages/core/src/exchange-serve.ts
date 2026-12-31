@@ -36,7 +36,8 @@ export const REQUEST_BODY_LIMIT = 1024 * 1024;
 export const AUTHORIZE_BODY_LIMIT = 128 * 1024;
 export const AUTHORIZE_SPACE_LIMIT = 500;
 const ID_LENGTH = 256;
-const POSITION_LENGTH = 2048;
+/** A sealed position has 424 characters. */
+const POSITION_LENGTH = 1024;
 
 /** `removals_only`: both devices are members, but the content of the Space waits. */
 export type SpaceAccess = "no" | "removals_only" | "ready";
@@ -179,7 +180,9 @@ function readFrom(body: Record<string, unknown>): SpaceReadFrom | null | undefin
 	const [first] = named;
 	if (!first) return null;
 	const [kind, value] = first;
-	return named.length === 1 && isText(value, POSITION_LENGTH) ? { kind, value } : undefined;
+	// An earlier release's position holds the entry's ID as it is, whatever its length.
+	const length = kind === "older" ? REQUEST_BODY_LIMIT : POSITION_LENGTH;
+	return named.length === 1 && isText(value, length) ? { kind, value } : undefined;
 }
 
 function readRequest(body: Record<string, unknown> | null) {

@@ -437,6 +437,45 @@ describe("read", () => {
 		expect(page(second).more).toBe(false);
 	});
 
+	it("reads a log whose entries have long IDs to the end, also across a restart", () => {
+		// Made for imported memories, as a backfill names them after their import keys.
+		const longId = (n: number) => `backfill:memory_item:${"k".repeat(5000)}:${n}`;
+		const imported = db.transaction(() =>
+			Array.from({ length: 601 }, (_, n) => {
+				const { id } = memory(`imported-${n}`);
+				db.prepare("DELETE FROM replication_ops WHERE entity_id = ?").run(`key:imported-${n}`);
+				const op = { memoryId: id, opType: "upsert" as const, deviceId: LOCAL, scopeId: SPACE };
+				recordReplicationOp(db, { ...op, opId: longId(n) });
+				// Seven share each time, so the ID decides their order.
+				const at = new Date(Date.parse(STAMP) + Math.floor(n / 7)).toISOString();
+				db.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?").run(at, longId(n));
+				return { at, opId: longId(n) };
+			}),
+		)();
+		imported.sort((a, b) => a.at.localeCompare(b.at) || (a.opId < b.opId ? -1 : 1));
+		const [first, ...rest] = imported;
+		let from: Record<string, unknown> = { older_cursor: `${first?.at}|${first?.opId}` };
+		const got: string[] = [];
+		let pages = 0;
+		let more = true;
+		while (more && pages < 50) {
+			const answer = read(from);
+			const { ops, positions } = page(answer);
+			// Every other time, the reader stops inside the page, as it may.
+			const stop = pages % 2 === 0 ? positions.at(-1) : (positions[1] ?? positions.at(-1));
+			got.push(...ops.slice(0, stop?.after).map((op) => op.op_id));
+			from = { position: stop?.value };
+			more = page(answer).more || (stop?.after ?? 0) < ops.length;
+			if (++pages === 3) {
+				const restarted = new Database(db.serialize());
+				db.close();
+				db = restarted;
+			}
+		}
+		expect(got).toEqual(rest.map((entry) => entry.opId));
+		expect(pages).toBeGreaterThan(3);
+	});
+
 	it("looks through 20,000 log entries at most", () => {
 		const from = fromStart();
 		const insert = db.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { Database } from "./db.js";
 import { readExchangeLog, storedExchangeLog } from "./exchange-log.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
@@ -31,9 +31,12 @@ const TAG_BYTES = 16;
 const HASH_BYTES = 32;
 /**
  * An entry of this device's own log takes about 100 bytes. One made later for an imported memory
- * holds its import key, which can name a Project and two paths.
+ * holds its import key, which can have any length. A longer place is sealed as its time and a hash
+ * of its ID.
  */
-const PLACE_BYTES = 1024;
+const PLACE_BYTES = 256;
+/** Marks, in the length field, a place that holds the hash of the ID. */
+const HASHED = 0x8000;
 const PLAIN_BYTES = HASH_BYTES + 2 + PLACE_BYTES;
 /** A multiple of three, so base64url has exactly one form for it. */
 const SEALED_BYTES = NONCE_BYTES + PLAIN_BYTES + TAG_BYTES;
@@ -52,18 +55,35 @@ const boundTo = ({ purpose, stream, writer, reader }: PositionBinding) =>
 		]),
 	);
 
+const idHash = (opId: string) => createHash("sha256").update(opId).digest("hex");
+
+/** The two halves of `created_at|op_id`. A time holds no `|`, and an ID may. */
+function halves(place: string): [time: string, opId: string] {
+	const separator = place.indexOf("|");
+	return separator < 0 ? [place, ""] : [place.slice(0, separator), place.slice(separator + 1)];
+}
+
+/** What is sealed for a place: itself, or its time and the hash of an ID that doesn't fit. */
+function sealedForm(place: string): { bytes: Buffer; flag: number } {
+	const whole = Buffer.from(place);
+	if (whole.length <= PLACE_BYTES) return { bytes: whole, flag: 0 };
+	const [time, opId] = halves(place);
+	const short = Buffer.from(`${time}|${idHash(opId)}`);
+	if (!opId || short.length > PLACE_BYTES) throw new Error("exchange_place_too_long");
+	return { bytes: short, flag: HASHED };
+}
+
 export function sealPosition(
 	db: Database,
 	binding: PositionBinding,
 	{ place, filterHash }: SealedPlace,
 ): string {
 	const hash = Buffer.from(filterHash, "hex");
-	const placeBytes = Buffer.from(place);
 	if (hash.length !== HASH_BYTES) throw new Error("exchange_filter_hash_invalid");
-	if (placeBytes.length > PLACE_BYTES) throw new Error("exchange_place_too_long");
+	const { bytes: placeBytes, flag } = sealedForm(place);
 	const plain = Buffer.alloc(PLAIN_BYTES);
 	hash.copy(plain);
-	plain.writeUInt16BE(placeBytes.length, HASH_BYTES);
+	plain.writeUInt16BE(flag | placeBytes.length, HASH_BYTES);
 	placeBytes.copy(plain, HASH_BYTES + 2);
 	const nonce = randomBytes(NONCE_BYTES);
 	const cipher = createCipheriv(CIPHER, readExchangeLog(db).sealingKey, nonce);
@@ -73,7 +93,11 @@ export function sealPosition(
 }
 
 /** Null unless this device sealed exactly this value for this pair, stream and purpose. */
-function openPosition(db: Database, binding: PositionBinding, sealed: unknown): SealedPlace | null {
+function openPosition(
+	db: Database,
+	binding: PositionBinding,
+	sealed: unknown,
+): (SealedPlace & { hashed: boolean }) | null {
 	if (typeof sealed !== "string" || !SEALED_PATTERN.test(sealed)) return null;
 	const log = storedExchangeLog(db);
 	if (!log) return null;
@@ -89,10 +113,12 @@ function openPosition(db: Database, binding: PositionBinding, sealed: unknown): 
 			decipher.final(),
 		]);
 		const placeStart = HASH_BYTES + 2;
-		const placeEnd = placeStart + plain.readUInt16BE(HASH_BYTES);
+		const length = plain.readUInt16BE(HASH_BYTES);
+		const placeEnd = placeStart + (length & ~HASHED);
 		return {
 			filterHash: plain.toString("hex", 0, HASH_BYTES),
 			place: plain.toString("utf8", placeStart, placeEnd),
+			hashed: (length & HASHED) !== 0,
 		};
 	} catch {
 		return null;
@@ -144,8 +170,12 @@ function checkLogPosition(
 	const { binding, scopeId, filterHash } = log;
 	const opened = openPosition(db, binding, sealed);
 	if (!opened) return { answer: "bad_position" };
-	const { place } = opened;
 	const prunedThrough = readPrunedThrough(db, scopeId);
+	const place = opened.hashed ? wholePlace(db, scopeId, opened.place, prunedThrough) : opened.place;
+	if (place === null) {
+		const pruned = halves(opened.place)[0] <= halves(prunedThrough)[0];
+		return { answer: "start_over", reason: pruned ? "pruned" : "restored" };
+	}
 	if (place < prunedThrough) return { answer: "start_over", reason: "pruned" };
 	if (place !== prunedThrough && !logHasEntry(db, scopeId, place))
 		return { answer: "start_over", reason: "restored" };
@@ -170,15 +200,38 @@ export function readPrunedThrough(db: Database, scopeId: string): string {
 	return floor ?? "";
 }
 
+/** Older entries of the Local-only log name no Space. */
+const filedIn = (scopeId: string) =>
+	scopeId === DEFAULT_SYNC_SCOPE_ID ? "(scope_id IS NULL OR scope_id = ?)" : "scope_id = ?";
+
+/**
+ * The place that was sealed as a time and the hash of an ID, while the log or its pruned end still
+ * has it. It looks through the entries of that time.
+ */
+function wholePlace(
+	db: Database,
+	scopeId: string,
+	sealed: string,
+	prunedThrough: string,
+): string | null {
+	const [time, hash] = halves(sealed);
+	const [prunedTime, prunedId] = halves(prunedThrough);
+	if (prunedTime === time && idHash(prunedId) === hash) return prunedThrough;
+	const ids = db
+		.prepare(`SELECT op_id FROM replication_ops WHERE created_at = ? AND ${filedIn(scopeId)}`)
+		.pluck()
+		.iterate(time, scopeId) as IterableIterator<string>;
+	for (const opId of ids) if (idHash(opId) === hash) return `${time}|${opId}`;
+	return null;
+}
+
 function logHasEntry(db: Database, scopeId: string, place: string): boolean {
-	const separator = place.indexOf("|");
-	if (separator < 0) return false;
-	// Older entries of the Local-only log name no Space.
-	const filed =
-		scopeId === DEFAULT_SYNC_SCOPE_ID ? "(scope_id IS NULL OR scope_id = ?)" : "scope_id = ?";
+	const [time, opId] = halves(place);
+	if (!opId) return false;
+	const filed = filedIn(scopeId);
 	return (
 		db
 			.prepare(`SELECT 1 FROM replication_ops WHERE op_id = ? AND created_at = ? AND ${filed}`)
-			.get(place.slice(separator + 1), place.slice(0, separator), scopeId) !== undefined
+			.get(opId, time, scopeId) !== undefined
 	);
 }
