@@ -237,8 +237,8 @@ describe("who is answered", () => {
 	});
 
 	it("answers `unsupported` for a kind of request that it doesn't know", () => {
-		for (const kind of ["snapshot", "notices", "write", "constructor"])
-			expect(serve()(peer, kind, encode({}))).toEqual({
+		for (const kind of ["snapshot", "write", "constructor"])
+			expect(serve()(peer, kind, encode({}))).toMatchObject({
 				status: 200,
 				body: { answer: "unsupported" },
 			});
@@ -265,11 +265,56 @@ describe("who is answered", () => {
 describe("request size", () => {
 	it("refuses a request over 1 MiB before reading it", () => {
 		for (const kind of ["read", "authorize", "snapshot"])
-			expect(serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toEqual({
+			expect(serve()(peer, kind, new Uint8Array(1024 * 1024 + 1))).toMatchObject({
 				status: 413,
 				body: { error: "payload_too_large" },
 			});
 		expect(serve()(peer, "read", new Uint8Array(1024 * 1024)).status).toBe(400);
+	});
+});
+
+describe("how much one peer can ask", () => {
+	const ask = (server: ReturnType<typeof serve>) =>
+		server(peer, "authorize", encode({ spaces: [SPACE] }));
+	const later = { status: 200, body: { answer: "later" } };
+
+	it("says `later` while four answers wait to be sent, until their connections end", () => {
+		const server = serve();
+		const unsent = [1, 2, 3, 4].map(() => ask(server));
+		const before = changes();
+		expect(ask(server)).toEqual(later);
+		expect(changes()).toBe(before);
+		for (const answer of unsent) answer.release?.();
+		expect(ask(server).body).toHaveProperty("spaces");
+	});
+
+	it("frees a slot when its request times out", () => {
+		let time = 0;
+		const server = serve({ now: () => time });
+		for (let i = 0; i < 4; i++) ask(server);
+		time = 59_999;
+		expect(ask(server)).toEqual(later);
+		time = 60_000;
+		expect(ask(server).body).toHaveProperty("spaces");
+	});
+
+	it("frees a slot when a request fails", () => {
+		const server = serve();
+		db.exec("ALTER TABLE exchange_positions RENAME TO gone");
+		for (let i = 0; i < 5; i++) expect(() => ask(server)).toThrow("exchange_positions");
+	});
+
+	it("answers 120 requests a minute, of any kind and size", () => {
+		const server = serve();
+		const oversized = new Uint8Array(1024 * 1024 + 1);
+		for (let i = 0; i < 40; i++) {
+			ask(server).release?.();
+			server(peer, "snapshot", encode({})).release?.();
+			server(peer, "read", oversized).release?.();
+		}
+		expect(ask(server)).toEqual(later);
+		expect(server(peer, "snapshot", encode({}))).toEqual(later);
+		expect(server(peer, "read", oversized)).toEqual(later);
 	});
 });
 
@@ -283,9 +328,9 @@ describe("authorize", () => {
 		const answer = authorize([SPACE, CLOSED, "space-unknown"], server);
 		expect(answer.body).toEqual({
 			log_id: expect.any(String),
-			supports: ["authorize", "read"],
+			supports: ["authorize", "read", "notices"],
 			spaces: [
-				{ space: SPACE, answer: "ready", position: null, attempt: 0 },
+				{ space: SPACE, answer: "ready", position: null, attempt: 1 },
 				{ space: CLOSED, answer: "no" },
 				{ space: "space-unknown", answer: "no" },
 			],
@@ -307,10 +352,10 @@ describe("authorize", () => {
 	it("refuses a list that is too long, names a Space twice or isn't a list", () => {
 		const many = Array.from({ length: 501 }, (_, i) => `space-${i}`);
 		for (const spaces of [many, [SPACE, SPACE], [""], [1], SPACE, undefined])
-			expect(authorize(spaces)).toEqual({ status: 400, body: { error: "invalid_request" } });
+			expect(authorize(spaces)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
 		expect(authorize(many.slice(1)).status).toBe(200);
 		expect(serve()(peer, "authorize", new TextEncoder().encode("{")).status).toBe(400);
-		expect(serve()(peer, "authorize", new Uint8Array(128 * 1024 + 1))).toEqual({
+		expect(serve()(peer, "authorize", new Uint8Array(128 * 1024 + 1))).toMatchObject({
 			status: 413,
 			body: { error: "payload_too_large" },
 		});
@@ -390,6 +435,45 @@ describe("read", () => {
 		const second = read({ position: last(first) }, server);
 		expect(page(second).ops).toHaveLength(50);
 		expect(page(second).more).toBe(false);
+	});
+
+	it("reads a log whose entries have long IDs to the end, also across a restart", () => {
+		// Made for imported memories, as a backfill names them after their import keys.
+		const longId = (n: number) => `backfill:memory_item:${"k".repeat(5000)}:${n}`;
+		const imported = db.transaction(() =>
+			Array.from({ length: 601 }, (_, n) => {
+				const { id } = memory(`imported-${n}`);
+				db.prepare("DELETE FROM replication_ops WHERE entity_id = ?").run(`key:imported-${n}`);
+				const op = { memoryId: id, opType: "upsert" as const, deviceId: LOCAL, scopeId: SPACE };
+				recordReplicationOp(db, { ...op, opId: longId(n) });
+				// Seven share each time, so the ID decides their order.
+				const at = new Date(Date.parse(STAMP) + Math.floor(n / 7)).toISOString();
+				db.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?").run(at, longId(n));
+				return { at, opId: longId(n) };
+			}),
+		)();
+		imported.sort((a, b) => a.at.localeCompare(b.at) || (a.opId < b.opId ? -1 : 1));
+		const [first, ...rest] = imported;
+		let from: Record<string, unknown> = { older_cursor: `${first?.at}|${first?.opId}` };
+		const got: string[] = [];
+		let pages = 0;
+		let more = true;
+		while (more && pages < 50) {
+			const answer = read(from);
+			const { ops, positions } = page(answer);
+			// Every other time, the reader stops inside the page, as it may.
+			const stop = pages % 2 === 0 ? positions.at(-1) : (positions[1] ?? positions.at(-1));
+			got.push(...ops.slice(0, stop?.after).map((op) => op.op_id));
+			from = { position: stop?.value };
+			more = page(answer).more || (stop?.after ?? 0) < ops.length;
+			if (++pages === 3) {
+				const restarted = new Database(db.serialize());
+				db.close();
+				db = restarted;
+			}
+		}
+		expect(got).toEqual(rest.map((entry) => entry.opId));
+		expect(pages).toBeGreaterThan(3);
 	});
 
 	it("looks through 20,000 log entries at most", () => {
@@ -490,7 +574,7 @@ describe("read: where the reader goes on", () => {
 			{ pairing_instance_id: undefined },
 			{ removals_only: "yes" },
 		])
-			expect(read(extra)).toEqual({ status: 400, body: { error: "invalid_request" } });
+			expect(read(extra)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
 	});
 });
 

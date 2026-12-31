@@ -1,6 +1,8 @@
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { createPeerLimits } from "./exchange-limits.js";
 import { readExchangeLog, startExchange } from "./exchange-log.js";
+import { isRemovalNotice, type NoticePage } from "./exchange-notices.js";
 import {
 	carriesContent,
 	nextSpacePage,
@@ -8,12 +10,20 @@ import {
 	type SpaceReadFrom,
 } from "./exchange-page.js";
 import { readPositionForPeer, spaceStream } from "./exchange-positions.js";
+import {
+	type CallerNoticePage,
+	exchangeNotices,
+	type NoticesRequest,
+	recheckOwnList,
+	SERVED_NOTICE_LIMIT,
+} from "./exchange-serve-notices.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
+import type { SecretScanner } from "./secret-scanner.js";
 import { loadSpaceHolds } from "./space-content-hold.js";
 import { SyncEntryTooLargeError } from "./sync-entry-size.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { prepareReply, type ReplyRevision } from "./sync-replication.js";
+import { extractReplicationOps, prepareReply, type ReplyRevision } from "./sync-replication.js";
 import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
 
 /*
@@ -27,7 +37,8 @@ export const REQUEST_BODY_LIMIT = 1024 * 1024;
 export const AUTHORIZE_BODY_LIMIT = 128 * 1024;
 export const AUTHORIZE_SPACE_LIMIT = 500;
 const ID_LENGTH = 256;
-const POSITION_LENGTH = 2048;
+/** A sealed position has 424 characters. */
+const POSITION_LENGTH = 1024;
 
 /** `removals_only`: both devices are members, but the content of the Space waits. */
 export type SpaceAccess = "no" | "removals_only" | "ready";
@@ -46,6 +57,10 @@ export interface ExchangeReply {
 export interface ExchangeAnswer extends ExchangeReply {
 	/** Run it right before the reply is written. It returns what goes out instead, or null. */
 	recheck?: () => ExchangeReply | null;
+	/** Call once the reply is written or its connection ends. */
+	release?: () => void;
+	/** Memories that the request removed here. Their vectors have to go too. */
+	deletedMemoryIds?: number[];
 }
 
 export interface ExchangeServerOptions {
@@ -53,7 +68,8 @@ export interface ExchangeServerOptions {
 	localDeviceId: string;
 	localPublicKey: string;
 	keysDir?: string;
-	/** A clock in milliseconds, for the time limit of a page. */
+	scanner?: SecretScanner;
+	/** A clock in milliseconds, for the time limits of pages and requests. */
 	now?: () => number;
 }
 
@@ -127,7 +143,8 @@ function authorizedSpace(server: Server, { peer, pairingInstanceId }: Asked, spa
 	const answer = server.access(space, peer);
 	if (answer === "no") return { space, answer };
 	const of = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: spaceStream(space) };
-	return { space, answer, ...readPositionForPeer(server.db, of) };
+	const { position, attempt } = readPositionForPeer(server.db, of);
+	return { space, answer, position, attempt };
 }
 
 /** It only reads, so a peer can't make this device work by asking again. */
@@ -138,7 +155,7 @@ function authorize(server: Server, asked: Asked): ExchangeAnswer {
 	const answer = () =>
 		ok({
 			log_id: readExchangeLog(server.db).logId,
-			supports: ["authorize", "read"],
+			supports: Object.keys(HANDLERS),
 			spaces: spaces.map((space) => authorizedSpace(server, asked, space)),
 		});
 	const prepared = answer();
@@ -164,7 +181,9 @@ function readFrom(body: Record<string, unknown>): SpaceReadFrom | null | undefin
 	const [first] = named;
 	if (!first) return null;
 	const [kind, value] = first;
-	return named.length === 1 && isText(value, POSITION_LENGTH) ? { kind, value } : undefined;
+	// An earlier release's position holds the entry's ID as it is, whatever its length.
+	const length = kind === "older" ? REQUEST_BODY_LIMIT : POSITION_LENGTH;
+	return named.length === 1 && isText(value, length) ? { kind, value } : undefined;
 }
 
 function readRequest(body: Record<string, unknown> | null) {
@@ -227,27 +246,97 @@ function read(server: Server, { peer, pairingInstanceId, body }: Asked): Exchang
 	};
 }
 
+const isAttempt = (value: unknown): value is number =>
+	Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The caller's page of notices, which may only hold its own removals. */
+function callerPage(value: unknown, peer: ExchangePeer): CallerNoticePage | null {
+	if (!value || typeof value !== "object") return null;
+	const { ops, position, from, log_id: logId, attempt } = value as Record<string, unknown>;
+	if (!Array.isArray(ops) || ops.length > SERVED_NOTICE_LIMIT) return null;
+	if (!isText(position, POSITION_LENGTH) || !isText(logId, ID_LENGTH)) return null;
+	if (!(from === null || isText(from, POSITION_LENGTH)) || !isAttempt(attempt)) return null;
+	const notices = extractReplicationOps({ ops });
+	const ownRemovals = notices.every(
+		(op) =>
+			op.device_id === peer.deviceId && op.clock_device_id === peer.deviceId && isRemovalNotice(op),
+	);
+	if (notices.length !== ops.length || !ownRemovals) return null;
+	return { ops: notices, position, from, logId, attempt };
+}
+
+function readNoticesRequest(
+	body: Record<string, unknown> | null,
+	peer: ExchangePeer,
+): NoticesRequest | null {
+	if (!body) return null;
+	const { pairing_instance_id: readerPairing, position = null } = body;
+	if (!isText(readerPairing, ID_LENGTH)) return null;
+	if (!(position === null || isText(position, POSITION_LENGTH))) return null;
+	if (body.page === undefined) return { readerPairing, position, page: null };
+	const page = callerPage(body.page, peer);
+	return page && { readerPairing, position, page };
+}
+
+/** The pairing and this device's own notices are decided again before the answer is written. */
+function notices(server: Server, asked: Asked): ExchangeAnswer {
+	const request = readNoticesRequest(parseBody(asked.body), asked.peer);
+	if (!request) return invalid();
+	const { list, read, attempts, deletedMemoryIds } = exchangeNotices(server, asked, request);
+	if (list.answer === "not_paired") return unauthorized();
+	const answer = (own: NoticePage) => ok({ answer: "notices", list: own, read, attempts });
+	return {
+		...answer(list),
+		deletedMemoryIds,
+		recheck: () => {
+			if (pinnedPairing(server.db, asked.peer) !== asked.pairingInstanceId) return unauthorized();
+			const current = recheckOwnList(server, asked, request, list);
+			return current && answer(current);
+		},
+	};
+}
+
 const HANDLERS: Record<string, (server: Server, asked: Asked) => ExchangeAnswer> = {
 	authorize,
 	read,
+	notices,
 };
 
-/** Answers one request at a time. Whoever calls it turns an unexpected error into a refusal. */
+/** What the handler of this kind answers, or why there is none. */
+function answerOf(server: Server, asked: Asked, kind: string): ExchangeAnswer {
+	if (asked.body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
+	const handler = Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
+	if (!handler) return ok({ answer: "unsupported" });
+	try {
+		return handler(server, asked);
+	} catch (error) {
+		if (!(error instanceof SyncEntryTooLargeError)) throw error;
+		return { status: 409, body: error.toResponseBody() };
+	}
+}
+
+/**
+ * Answers one request at a time. Make one per store and keep it, because the limits live in it.
+ * Whoever calls it turns an unexpected error into a refusal.
+ */
 export function createExchangeServer(options: ExchangeServerOptions) {
 	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
+	const take = createPeerLimits(options.now ?? (() => performance.now()));
 	// Both write once per store. No request has to write for them.
 	startExchange(server.db);
 	readExchangeLog(server.db);
 	return (peer: ExchangePeer, kind: string, body: Uint8Array): ExchangeAnswer => {
 		const pairingInstanceId = pinnedPairing(server.db, peer);
 		if (!pairingInstanceId) return unauthorized();
-		if (body.byteLength > REQUEST_BODY_LIMIT) return failed(413, "payload_too_large");
-		if (!Object.hasOwn(HANDLERS, kind)) return ok({ answer: "unsupported" });
+		// Every request counts. For `later` nothing more is read or changed, and the caller asks again
+		// in a later pass.
+		const release = take(peer.deviceId);
+		if (!release) return ok({ answer: "later" });
 		try {
-			return HANDLERS[kind]?.(server, { peer, pairingInstanceId, body }) ?? invalid();
+			return { ...answerOf(server, { peer, pairingInstanceId, body }, kind), release };
 		} catch (error) {
-			if (!(error instanceof SyncEntryTooLargeError)) throw error;
-			return { status: 409, body: error.toResponseBody() };
+			release();
+			throw error;
 		}
 	};
 }

@@ -7,7 +7,7 @@ import {
 	type PositionBinding,
 	sealPosition,
 } from "./exchange-sealed-position.js";
-import { pruneReplicationOps } from "./sync-replication.js";
+import { pruneReplicationOps, setSyncResetState } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
 
 const SPACE = "space-a";
@@ -60,7 +60,7 @@ it("opens for the writer that sealed it, and tells the reader nothing", () => {
 	expect(Buffer.from(sealed, "base64url").toString("latin1")).not.toContain("op-2");
 	expect(seal(2)).not.toBe(sealed);
 	const long = sealPosition(db, BINDING, {
-		place: `${at(2)}|${"x".repeat(900)}`,
+		place: `${at(2)}|${"x".repeat(5000)}`,
 		filterHash: FILTER,
 	});
 	const empty = sealPosition(db, BINDING, { place: "", filterHash: FILTER });
@@ -68,9 +68,11 @@ it("opens for the writer that sealed it, and tells the reader nothing", () => {
 });
 
 it("refuses to seal what would lose a part", () => {
-	expect(() => sealPosition(db, BINDING, { place: "x".repeat(1025), filterHash: FILTER })).toThrow(
-		"exchange_place_too_long",
-	);
+	// Only the ID after the time may be long.
+	for (const place of ["x".repeat(257), `${"x".repeat(257)}|op`])
+		expect(() => sealPosition(db, BINDING, { place, filterHash: FILTER })).toThrow(
+			"exchange_place_too_long",
+		);
 	expect(() => sealPosition(db, BINDING, { place: place(1), filterHash: "ab" })).toThrow(
 		"exchange_filter_hash_invalid",
 	);
@@ -135,6 +137,30 @@ it("starts over when this log doesn't have the entry, as after restoring a backu
 	db.prepare("DELETE FROM replication_ops WHERE op_id = 'op-4'").run();
 	expect(check(sealed)).toEqual(startOver("restored"));
 	expect(check(seal(5))).toEqual(startOver("restored"));
+});
+
+it("finds an entry with a long ID again, and starts over once it is gone", () => {
+	const longId = (letter: string) => `op-${letter.repeat(5000)}`;
+	const write = db.prepare(`INSERT INTO replication_ops (op_id, entity_type, entity_id, op_type,
+		clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+		VALUES (?, 'memory_item', 'key', 'upsert', 1, ?, 'device-writer', 'device-writer', ?, ?)`);
+	// Two share their time, after the entries of the four days.
+	for (const letter of ["a", "b"]) write.run(longId(letter), at(6), at(6), SPACE);
+	const longPlace = (letter: string) => `${at(6)}|${longId(letter)}`;
+	const [a, b] = ["a", "b"].map((letter) =>
+		sealPosition(db, BINDING, { place: longPlace(letter), filterHash: FILTER }),
+	);
+	expect(check(a)).toEqual({ answer: "good", place: longPlace("a") });
+	expect(check(b)).toEqual({ answer: "good", place: longPlace("b") });
+
+	// Both entries go. A position exactly at the pruned end is still good.
+	db.prepare("DELETE FROM replication_ops WHERE created_at = ?").run(at(6));
+	expect(check(a)).toEqual(startOver("restored"));
+	setSyncResetState(db, { retained_floor_cursor: longPlace("b") }, SPACE);
+	expect(check(b)).toEqual({ answer: "good", place: longPlace("b") });
+	expect(check(a)).toEqual(startOver("pruned"));
+	setSyncResetState(db, { retained_floor_cursor: `${at(9)}|op` }, SPACE);
+	expect(check(b)).toEqual(startOver("pruned"));
 });
 
 it("starts over when the filter for this reader changed", () => {
