@@ -82,7 +82,7 @@ function loadRows(db: Database, visibility: ReportReadability, opts: MemoryArtif
 				END AS session_minutes
 			FROM memory_items m
 			JOIN sessions s ON s.id = m.session_id
-			WHERE 1 = 1 ${activeClause} ${projectClause}`,
+			WHERE ${visibility.notSetAside} ${activeClause} ${projectClause}`,
 		)
 		.all(...visibility.params, ...projectParams) as Array<{
 		id: number;

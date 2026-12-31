@@ -82,7 +82,7 @@ function loadRows(
 				FROM opencode_sessions
 				WHERE session_id IS NOT NULL
 			) os ON os.session_id = m.session_id
-			WHERE 1 = 1 ${activeClause} ${inProject.clause}`,
+			WHERE ${visibility.notSetAside} ${activeClause} ${inProject.clause}`,
 		)
 		.all(...visibility.params, ...inProject.params) as Array<{
 		id: number;
@@ -126,7 +126,7 @@ function loadTotals(
 			 FROM (SELECT m.active, m.session_id, ${visibility.readableColumn}
 				FROM memory_items m
 				JOIN sessions s ON s.id = m.session_id
-				WHERE 1 = 1 ${inProject.clause})`,
+				WHERE ${visibility.notSetAside} ${inProject.clause})`,
 		)
 		.get(...visibility.params, ...inProject.params) as MemoryRoleReport["totals"];
 }

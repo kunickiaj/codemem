@@ -23,6 +23,7 @@ interface SyncDuplicatesOptions {
 const STATE_TEXT: Record<MemoryCopyState, string> = {
 	live: "in use",
 	only_me: "in use, Only me",
+	set_aside: "not shown on this device, because you use another copy",
 	forgotten: "forgotten, kept so an older version can't bring it back",
 	moved: "left behind when the memory moved to another Space",
 	removed_here: "removed from this device only, kept so an older version can't bring it back",
