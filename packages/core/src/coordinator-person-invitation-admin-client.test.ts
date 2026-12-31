@@ -68,6 +68,13 @@ describe("listing person invitations", () => {
 		["no expiry time", { version: 1, items: [invitation({ expires_at: null })] }],
 		["an unknown destination", { version: 1, items: [invitation({ destination_kind: "org" })] }],
 		["a waiting one with no email", { version: 1, items: [invitation({ intended_email: null })] }],
+		[
+			"one invalid item among valid ones",
+			{
+				version: 1,
+				items: [invitation(), invitation({ invitation_id: "invitation-b", intended_email: null })],
+			},
+		],
 		["an ended one with an email", { version: 1, items: [cancelled({ intended_email: "a@b" })] }],
 		["a cancellation with no time", { version: 1, items: [cancelled({ cancelled_at: null })] }],
 		["a missing field", { version: 1, items: [invitation({ cancelled_at: undefined })] }],
