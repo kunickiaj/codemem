@@ -6,7 +6,10 @@ import { expect, it } from "vitest";
 import { CONNECTION_BIRTH_COLUMNS } from "./coordinator-account-connection-storage.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
-import { firstTimeInvitationPlanner } from "./coordinator-first-time-invitation-plan.js";
+import {
+	type FirstTimeTeamRequest,
+	firstTimeInvitationPlanner,
+} from "./coordinator-first-time-invitation-plan.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import { personSignInApp } from "./coordinator-person-invitation-app-test-harness.js";
 import {
@@ -32,6 +35,7 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 type Run = (test: (setup: Setup) => Promise<void>) => Promise<void>;
 
 const TEAM = "team-adopted";
+export const TEAM_NAME = "Book Club";
 const SPACE = "space-active";
 const AT = "2026-01-01T00:00:00.000Z";
 const CLAIMANT = "device-claimant";
@@ -92,11 +96,12 @@ export async function prepare(
 	const { id, token } = await invite(t, lifetimeMs);
 	const pending = await toProvider(t, token, claimant);
 	expect(await finish(t, pending, { sub: "subject-new" })).toMatchObject(WAITING);
-	const request: PersonTeamApprovalRequest = {
+	const request: FirstTimeTeamRequest = {
 		groupId: "adopted",
 		invitationId: id,
 		destinationKind: "team",
 		destinationId: TEAM,
+		teamName: TEAM_NAME,
 		signedBy: { deviceId: admin.id, publicKey: admin.publicKey },
 		config: {
 			coordinatorId: "coordinator",

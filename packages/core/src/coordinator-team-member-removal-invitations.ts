@@ -21,6 +21,10 @@
 import { connectionProfileColumns } from "./coordinator-account-connection-session.js";
 import type { DeviceRemovalBackend, RemovalStatement } from "./coordinator-device-removal.js";
 import {
+	deleteEndedTeamNames,
+	invitationTeamNamesPresent,
+} from "./coordinator-invitation-team-name.js";
+import {
 	END_PENDING_SQL,
 	PERSON_INVITATION_STORAGE_VERSION,
 } from "./coordinator-person-invitation.js";
@@ -131,10 +135,12 @@ export function removalInvitationOperations(
 	const present = checkTemp ? SQLITE_PERSON_INVITATION_PRESENT_SQL : PERSON_INVITATION_PRESENT_SQL;
 	const installed = teamMembershipHistoryInstalled(checkTemp);
 	const trusted = teamMembershipHistoryTrusted(checkTemp);
-	const ready = async () => {
-		const sql = `SELECT (${present}) = 1 AND ${installed} AS ready`;
+	const readiness = async () => {
+		const sql = `SELECT (${present}) = 1 AND ${installed} AS ready,
+		 ${invitationTeamNamesPresent(checkTemp)} AS names`;
 		const result = await backend.all({ sql, values: [], read: true });
-		return rowsOf<{ ready: number }>(result)[0]?.ready === 1;
+		const [row] = rowsOf<{ ready: number; names: number }>(result);
+		return { ready: row?.ready === 1, names: row?.names === 1 };
 	};
 	const boundValues = ({ groupId, teamId, identityId }: RemovedMember, now: string) => [
 		groupId,
@@ -159,7 +165,7 @@ export function removalInvitationOperations(
 	return {
 		preview: async (member, now) => {
 			try {
-				return (await ready())
+				return (await readiness()).ready
 					? decodeCounts(await backend.all(count(member, now)))
 					: INVITATIONS_NOT_CHECKED;
 			} catch {
@@ -167,9 +173,11 @@ export function removalInvitationOperations(
 			}
 		},
 		cancelling: async (member, now) => {
-			if (!(await ready().catch(() => false))) return null;
+			const storage = await readiness().catch(() => null);
+			if (!storage?.ready) return null;
+			const names = storage.names ? [deleteEndedTeamNames(now)] : [];
 			return {
-				statements: [count(member, now), cancel(member, now)],
+				statements: [count(member, now), cancel(member, now), ...names],
 				decode: ([counts]) => decodeCounts(counts),
 			};
 		},

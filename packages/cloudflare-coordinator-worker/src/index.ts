@@ -220,6 +220,17 @@ function createBrowserAuthSetup(
 	};
 }
 
+/**
+ * The scheduled work of every Worker. With browser sign-in off it needs a trusted coordinator ID, and
+ * without one it leaves the database alone.
+ */
+async function runMaintenance(snapshot: CoordinatorBrowserAuthSnapshot, db: D1DatabaseLike) {
+	const store = new D1CoordinatorStore(db);
+	const maintained = await maintainCoordinatorBrowserAuth(snapshot, store);
+	if (maintained.kind !== "disabled") await store.personInvitations.purgeEndedNames();
+	return maintained;
+}
+
 function createBrowserAuthWorker(
 	opts: CreateCloudflareCoordinatorWorkerOptions,
 	snapshot: CoordinatorBrowserAuthSnapshot,
@@ -280,7 +291,7 @@ function createBrowserAuthWorker(
 		): void {
 			const db = pinBinding(env);
 			if (!db) return;
-			ctx.waitUntil(maintainCoordinatorBrowserAuth(snapshot, new D1CoordinatorStore(db)));
+			ctx.waitUntil(runMaintenance(snapshot, db));
 		},
 	};
 }
@@ -330,9 +341,7 @@ function createCloudflareCoordinatorWorkerRuntime(
 				ctx: ExecutionContext,
 			): void {
 				if (!env.COORDINATOR_DB) return;
-				ctx.waitUntil(
-					maintainCoordinatorBrowserAuth(snapshot, new D1CoordinatorStore(env.COORDINATOR_DB)),
-				);
+				ctx.waitUntil(runMaintenance(snapshot, env.COORDINATOR_DB));
 			},
 		};
 	}

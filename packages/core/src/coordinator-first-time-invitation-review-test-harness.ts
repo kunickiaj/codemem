@@ -14,6 +14,7 @@ import {
 	type FirstTimeReviewClaimant,
 	firstTimeInvitationReviewOperations,
 } from "./coordinator-first-time-invitation-review.js";
+import { INVITATION_TEAM_NAME_TABLE } from "./coordinator-invitation-team-name.js";
 import { newDevice, type Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
 import { ENDED } from "./coordinator-person-invitation-team-approval-test-harness.js";
 
@@ -60,7 +61,7 @@ function hooked(backend: AuthLinkBackend, hooks: Hooks): AuthLinkBackend {
 	};
 }
 
-const reviewing = <T>(
+export const reviewing = <T>(
 	context: Context,
 	use: (operations: FirstTimeInvitationReviewOperations) => Promise<T>,
 	hooks: Hooks = {},
@@ -74,17 +75,17 @@ const reviewing = <T>(
 		),
 	);
 
-const preview = (context: Context) =>
+export const preview = (context: Context) =>
 	reviewing(context, (operations) => operations.preview(context.request));
 
-async function previewed(context: Context) {
+export async function previewed(context: Context) {
 	const result = await preview(context);
 	if (result.kind !== "planned") throw new Error(`refused: ${result.reason}`);
 	return result;
 }
 
 /** Stages what the admin was just shown, unless `seen` says what an admin saw earlier. */
-async function stage(
+export async function stage(
 	context: Context,
 	seen?: { digest: string; replaces: string | null; adminDevicesUpgraded?: boolean },
 	hooks: Hooks = {},
@@ -99,7 +100,7 @@ async function stage(
 	);
 }
 
-async function staged(context: Context) {
+export async function staged(context: Context) {
 	const result = await stage(context);
 	if (result.kind !== "staged") throw new Error(`refused: ${result.reason}`);
 	return result;
@@ -116,27 +117,28 @@ async function claimantOf(context: Context): Promise<FirstTimeReviewClaimant> {
 	return { groupId, invitationId, config, claimant };
 }
 
-async function read(context: Context, wanted?: FirstTimeReviewClaimant, hooks: Hooks = {}) {
+export async function read(context: Context, wanted?: FirstTimeReviewClaimant, hooks: Hooks = {}) {
 	const claim = wanted ?? (await claimantOf(context));
 	return reviewing(context, (operations) => operations.read(claim), hooks);
 }
 
-const clearDead = (context: Context, hooks: Hooks = {}) =>
+export const clearDead = (context: Context, hooks: Hooks = {}) =>
 	reviewing(context, (operations) => operations.clearDead(), hooks);
 /** All that a claimant learns about a review that no longer matches. */
 const STALE = { kind: "stale" };
 const rows = (context: Context) => context.sql(`SELECT * FROM ${TABLE}`);
 
-/** Every row of every other table. */
+/** Every row of every table that an approval doesn't write. */
 export async function everythingElse(context: Context) {
 	const tables = await context.sql(`SELECT name FROM sqlite_schema WHERE type = 'table'
-	 AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%' AND name <> '${TABLE}' ORDER BY name`);
+	 AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('${TABLE}', '${INVITATION_TEAM_NAME_TABLE}')
+	 ORDER BY name`);
 	const found: Record<string, unknown> = {};
 	for (const { name } of tables) found[String(name)] = await context.sql(`SELECT * FROM "${name}"`);
 	return found;
 }
 
-async function listed(context: Context) {
+export async function listed(context: Context) {
 	const response = await context.t.app.request(
 		"/v1/admin/person-invitations?version=1&group_id=adopted",
 		{ headers: { "X-Codemem-Coordinator-Admin": context.t.secret } },
@@ -569,8 +571,8 @@ function registerStorage(run: Run) {
 			await trigger.drop();
 			try {
 				const unready = { kind: "refused", reason: "review_storage_unavailable" };
-				expect(await preview(context)).toEqual(unready);
-				expect(await stage(context, seen)).toEqual(unready);
+				expect(await preview(context)).toMatchObject(unready);
+				expect(await stage(context, seen)).toMatchObject(unready);
 				expect(await read(context)).toBeNull();
 				expect(await clearDead(context)).toBe(false);
 				expect(await rows(context)).toEqual([]);

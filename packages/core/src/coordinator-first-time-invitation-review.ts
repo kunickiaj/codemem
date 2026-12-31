@@ -21,12 +21,19 @@ import { endSelectedAttempt } from "./coordinator-first-time-invitation-attempt-
 import {
 	type FirstTimeTeamPlan,
 	type FirstTimeTeamRefusal,
+	type FirstTimeTeamRequest,
 	firstTimeInvitationPlanner,
+	refuse,
 } from "./coordinator-first-time-invitation-plan.js";
 import {
 	INVITATION_LINK_REVIEW_PRESENT_SQL,
 	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
+import {
+	deleteEndedTeamNames,
+	INVITATION_TEAM_NAME_TABLE,
+	invitationTeamNamesPresent,
+} from "./coordinator-invitation-team-name.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
 	explainEndedInvitation,
@@ -35,7 +42,7 @@ import {
 import type { PersonTeamApprovalRequest } from "./coordinator-person-invitation-team-approval.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
-export interface FirstTimeReviewRequest extends PersonTeamApprovalRequest {
+export interface FirstTimeReviewRequest extends FirstTimeTeamRequest {
 	/** The plan that the admin reviewed. */
 	readonly digest: string;
 	/** The staged review that the admin saw and replaces, or null when there was none. */
@@ -86,9 +93,7 @@ export interface FirstTimeReviewPreview extends FirstTimeTeamPlan {
 
 export interface FirstTimeInvitationReviewOperations {
 	/** Writes nothing. */
-	preview(
-		request: PersonTeamApprovalRequest,
-	): Promise<FirstTimeReviewPreview | FirstTimeTeamRefusal>;
+	preview(request: FirstTimeTeamRequest): Promise<FirstTimeReviewPreview | FirstTimeTeamRefusal>;
 	/**
 	 * Saves the reviewed approval, or nothing. Replacing an earlier one ends the sign-in attempt
 	 * that it selected, in the same write, so nothing that started on it can finish on the new one.
@@ -120,13 +125,13 @@ interface Context {
 	readonly backend: Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 	readonly invitations: PersonInvitationOperations;
 	readonly planner: ReturnType<typeof firstTimeInvitationPlanner>;
-	/** Aborts a batch unless the review table is exactly as shipped. */
+	/** Aborts a batch unless the tables for reviews and Team names are exactly as shipped. */
 	readonly storageGuard: AuthLinkStatement;
 }
 
 const TABLE = "main.coordinator_invitation_link_reviews";
-
-const refuse = (reason: string): FirstTimeTeamRefusal => ({ kind: "refused", reason });
+const TEAM_NAMES = `main.${INVITATION_TEAM_NAME_TABLE}`;
+const TEAM_NAME = `(SELECT n.team_name FROM ${TEAM_NAMES} n WHERE n.invitation_id = r.invitation_id)`;
 
 const storageReady = ({ backend, storageGuard }: Context) => guardsHold(backend, [storageGuard]);
 
@@ -138,10 +143,11 @@ const storedReview = ({ backend }: Context, invitationId: string) =>
 		identityId: string;
 		digest: string;
 		approvedByDeviceId: string;
+		teamName: string | null;
 	}>({
 		sql: `SELECT approval_id AS approvalId, identity_id AS identityId, review_digest AS digest,
-		 approved_by_device_id AS approvedByDeviceId
-		 FROM ${TABLE} WHERE invitation_id = ?`,
+		 approved_by_device_id AS approvedByDeviceId, ${TEAM_NAME} AS teamName
+		 FROM ${TABLE} r WHERE invitation_id = ?`,
 		values: [invitationId],
 	});
 
@@ -159,6 +165,8 @@ interface Reviewed {
 	readonly identityId: string;
 	readonly digest: string;
 	readonly approvedByDeviceId: string;
+	/** As stored with the review. Another admin's device can show another name. */
+	readonly teamName: string | null;
 }
 
 /** The fresh plan, while the stored approver still qualifies and it is what that admin reviewed. */
@@ -170,13 +178,17 @@ async function matchingPlan(
 ) {
 	if (!approver) return null;
 	const signedBy = { deviceId: review.approvedByDeviceId, publicKey: approver.publicKey };
-	const plan = await context.planner.plan({ ...target, signedBy });
+	const plan = await context.planner.plan({
+		...target,
+		signedBy,
+		teamName: review.teamName,
+	});
 	if (plan.kind === "refused") return null;
 	const same = plan.digest === review.digest && plan.identityId === review.identityId;
 	return same ? plan : null;
 }
 
-async function previewReview(context: Context, request: PersonTeamApprovalRequest) {
+async function previewReview(context: Context, request: FirstTimeTeamRequest) {
 	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
 	const plan = await context.planner.plan(request);
 	if (plan.kind === "refused") return plan;
@@ -209,7 +221,7 @@ interface NewReview extends FirstTimeStagedReview {
 }
 
 function reviewStatements(
-	{ invitationId, replaces, config }: FirstTimeReviewRequest,
+	{ invitationId, replaces, config, teamName }: FirstTimeReviewRequest,
 	review: NewReview,
 ) {
 	const { coordinatorId } = config;
@@ -238,6 +250,12 @@ function reviewStatements(
 				review.approvedAt,
 				review.expiresAt,
 			],
+		},
+		changedRows(),
+		{ sql: `DELETE FROM ${TEAM_NAMES} WHERE invitation_id = ?`, values: [invitationId] },
+		{
+			sql: `INSERT INTO ${TEAM_NAMES} (invitation_id, team_name) VALUES (?, ?)`,
+			values: [invitationId, teamName],
 		},
 		changedRows(),
 	];
@@ -289,6 +307,7 @@ async function stageReview(
 
 interface ReviewRow extends FirstTimeStagedReview {
 	readonly destinationId: string;
+	readonly teamName: string | null;
 }
 
 /**
@@ -297,7 +316,7 @@ interface ReviewRow extends FirstTimeStagedReview {
  */
 const REVIEW_SQL = `SELECT json_object('approvalId', r.approval_id, 'identityId', r.identity_id,
  'digest', r.review_digest, 'approvedByDeviceId', r.approved_by_device_id,
- 'expiresAt', r.expires_at, 'destinationId', p.destination_id) AS row
+ 'expiresAt', r.expires_at, 'destinationId', p.destination_id, 'teamName', ${TEAM_NAME}) AS row
  FROM ${TABLE} r
  JOIN main.coordinator_person_invitations p
   ON p.invitation_id = r.invitation_id AND p.claimed_at = r.claimed_at
@@ -341,9 +360,9 @@ async function readReview(
 	);
 	const [row] = seen.rows.review;
 	if (!row) return null;
-	const { destinationId, ...review } = row;
+	const { destinationId, teamName, ...review } = row;
 	const target = { groupId, invitationId, config, destinationKind: "team" as const, destinationId };
-	const plan = await matchingPlan(context, target, review, seen.rows.approver[0]);
+	const plan = await matchingPlan(context, target, { ...review, teamName }, seen.rows.approver[0]);
 	if (!plan) return staleUnlessGone(context, wanted, review.approvalId);
 	const guards = [context.storageGuard, seen.guards.review, seen.guards.approver, ...plan.guards];
 	// The same rows and the same plan conditions, checked together in one batch.
@@ -366,7 +385,7 @@ async function clearDead(context: Context) {
 	const written = await writeGuarded(
 		context.backend,
 		[context.storageGuard],
-		[{ sql: CLEAR_DEAD_SQL, values: [now(context)] }],
+		[{ sql: CLEAR_DEAD_SQL, values: [now(context)] }, deleteEndedTeamNames(now(context))],
 	);
 	return written === "committed";
 }
@@ -393,7 +412,8 @@ export function firstTimeInvitationReviewOperations(
 		invitations,
 		planner: firstTimeInvitationPlanner(backend, invitations, options),
 		storageGuard: snapshotGuard({
-			sql: `(SELECT present FROM (${present})) IS 1`,
+			sql: `(SELECT present FROM (${present})) IS 1
+			 AND ${invitationTeamNamesPresent(options.checkTemp)} IS 1`,
 			values: [],
 		}),
 	};
