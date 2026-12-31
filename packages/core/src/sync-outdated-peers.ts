@@ -8,17 +8,30 @@ import { readPeerTransportPolicy } from "./sync-transport-policy.js";
  * encrypted protocol: it answers our upgrade with 400. A current listener
  * answers 400 only to a malformed request.
  */
-const EARLIER_PEER_ANSWER = /noise_rejected: peer refused the encrypted connection \(status 400\)/;
+const EARLIER_PEER_ANSWER = "noise_rejected: peer refused the encrypted connection (status 400)";
 
 export function isOutdatedPeerError(error: unknown): boolean {
-	return typeof error === "string" && EARLIER_PEER_ANSWER.test(error);
+	return typeof error === "string" && error.includes(EARLIER_PEER_ANSWER);
 }
+
+/**
+ * Whether attempt `a` of peer `p` found an earlier version and the two devices have connected with
+ * the current protocol since, so it says nothing any more. Needs `p.current_version_seen_at`.
+ */
+export const OVERTAKEN_REFUSAL_SQL = `(COALESCE(a.started_at <= p.current_version_seen_at, 0)
+	AND instr(COALESCE(a.error, ''), '${EARLIER_PEER_ANSWER}') > 0)`;
 
 /*
  * A device that dials this one with an earlier protocol leaves no attempt here, and one that only
  * this side can't dial would never be named. So the listener notes it on the pairing, once the
  * device has signed the upgrade with its pinned key.
  */
+
+/** A column of one peer's latest attempt, for a query over `sync_peers AS p`. */
+function latestAttemptSql(column: string): string {
+	return `(SELECT ${column} FROM sync_attempts AS a
+	WHERE a.peer_device_id = p.peer_device_id ORDER BY a.started_at DESC, a.id DESC LIMIT 1)`;
+}
 
 /** The paired device has proven its key and speaks an earlier protocol. */
 export function noteOlderPeerVersion(db: Database, peerDeviceId: string): void {
@@ -29,16 +42,24 @@ export function noteOlderPeerVersion(db: Database, peerDeviceId: string): void {
 	);
 }
 
-/** The paired device and this one connected with the current protocol. */
+/**
+ * The paired device and this one connected with the current protocol. Writes only when something
+ * still calls the device outdated: a note of its own, or this device's latest attempt.
+ */
 export function noteCurrentPeerVersion(db: Database, peerDeviceId: string): void {
-	if (!columnExists(db, "sync_peers", "older_version_seen_at")) return;
-	db.prepare(`UPDATE sync_peers SET older_version_seen_at = NULL
-		WHERE peer_device_id = ? AND older_version_seen_at IS NOT NULL`).run(peerDeviceId);
+	if (!columnExists(db, "sync_peers", "current_version_seen_at")) return;
+	db.prepare(`UPDATE sync_peers AS p SET older_version_seen_at = NULL, current_version_seen_at = ?
+		WHERE p.peer_device_id = ? AND (p.older_version_seen_at IS NOT NULL
+			OR instr(COALESCE(${latestAttemptSql("a.error")}, ''), '${EARLIER_PEER_ANSWER}') > 0)`).run(
+		new Date().toISOString(),
+		peerDeviceId,
+	);
 }
 
-/** SQL for the error of one peer's latest attempt, for a query over `sync_peers AS p`. */
-export const LATEST_PEER_ATTEMPT_ERROR_SQL = `(SELECT a.error FROM sync_attempts AS a
-	WHERE a.peer_device_id = p.peer_device_id ORDER BY a.started_at DESC, a.id DESC LIMIT 1)`;
+/** SQL for the error of one peer's latest attempt, without a refusal that was overtaken. */
+export const LATEST_PEER_ATTEMPT_ERROR_SQL = latestAttemptSql(
+	`CASE WHEN ${OVERTAKEN_REFUSAL_SQL} THEN NULL ELSE a.error END`,
+);
 
 export interface OutdatedPeer {
 	peer_device_id: string;
@@ -51,7 +72,7 @@ export function outdatedPeers(db: Database): OutdatedPeer[] {
 	if (!tableExists(db, "sync_peers") || !tableExists(db, "sync_attempts")) return [];
 	const rows = db
 		.prepare(
-			`SELECT p.peer_device_id, p.name, ${LATEST_PEER_ATTEMPT_ERROR_SQL} AS error,
+			`SELECT p.peer_device_id, p.name, ${latestErrorSql(db)} AS error,
 				${olderVersionSql(db)} AS seen
 			FROM sync_peers AS p ORDER BY p.name, p.peer_device_id`,
 		)
@@ -72,9 +93,20 @@ export function outdatedPeers(db: Database): OutdatedPeer[] {
 		}));
 }
 
-/** A store that a read-only command opens may not have the column yet. */
+/** A store that a read-only command opens may not have the columns yet. */
+const latestErrorSql = (db: Database): string =>
+	columnExists(db, "sync_peers", "current_version_seen_at")
+		? LATEST_PEER_ATTEMPT_ERROR_SQL
+		: latestAttemptSql("a.error");
+
 const olderVersionSql = (db: Database): string =>
 	columnExists(db, "sync_peers", "older_version_seen_at") ? "p.older_version_seen_at" : "NULL";
+
+const overtaken = (db: Database, peerDeviceId: string, startedAt: string): boolean =>
+	columnExists(db, "sync_peers", "current_version_seen_at") &&
+	db
+		.prepare(`SELECT 1 FROM sync_peers WHERE peer_device_id = ? AND current_version_seen_at >= ?`)
+		.get(peerDeviceId, startedAt) !== undefined;
 
 const dialedWithEarlierProtocol = (db: Database, peerDeviceId: string): boolean =>
 	db
@@ -130,10 +162,13 @@ export function peerUpdateAdvice(
 				`SELECT * FROM sync_attempts WHERE peer_device_id = ? ${where}
 				ORDER BY started_at DESC, id DESC LIMIT 1`,
 			)
-			.get(peerDeviceId) as { error: string | null; finished_at: string | null } | undefined;
+			.get(peerDeviceId) as
+			| { error: string | null; started_at: string; finished_at: string | null }
+			| undefined;
 	const attempt = latest("");
 	if (!attempt) return null;
-	if (isOutdatedPeerError(attempt.error)) return "needs_update";
+	if (isOutdatedPeerError(attempt.error) && !overtaken(db, peerDeviceId, attempt.started_at))
+		return "needs_update";
 	if (readPeerTransportPolicy(db, peerDeviceId) !== "legacy_plaintext") return null;
 	const success = latest("AND ok <> 0");
 	const age = (options.now ?? Date.now()) - Date.parse(success?.finished_at ?? "");

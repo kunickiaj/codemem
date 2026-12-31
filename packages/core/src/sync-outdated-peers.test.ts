@@ -198,6 +198,9 @@ function attempt(ok: 0 | 1, error: string | null = null): void {
 	);
 }
 
+const EARLIER_ANSWER =
+	"noise_rejected: peer refused the encrypted connection (status 400); plaintext refused";
+
 const advice = () => peerUpdateAdvice(db, "peer", { staleAfterMs: 60_000 });
 
 it("keeps naming a device that dialed with an earlier protocol while it can't be reached", () => {
@@ -256,4 +259,48 @@ it("notes nothing for a device that isn't paired", () => {
 
 	expect(outdatedPeers(db)).toEqual([]);
 	expect(db.prepare("SELECT count(*) FROM sync_peers").pluck().get()).toBe(1);
+});
+
+/** This device's own attempt that found an earlier version, a minute ago. */
+function refused(): void {
+	const at = new Date(Date.now() - 60_000).toISOString();
+	db.prepare(`INSERT INTO sync_attempts(peer_device_id, started_at, finished_at, ok, ops_in,
+		ops_out, error) VALUES ('peer', ?, ?, 0, 0, 0, ?)`).run(at, at, EARLIER_ANSWER);
+}
+
+it("stops naming a device whose connection came after the attempt that found it outdated", () => {
+	refused();
+	expect(outdatedPeers(db)).toEqual(NAMED);
+
+	noteCurrentPeerVersion(db, "peer");
+
+	expect(outdatedPeers(db)).toEqual([]);
+	expect(advice()).not.toBe("needs_update");
+});
+
+it("names it again when a later attempt finds an earlier version", () => {
+	refused();
+	noteCurrentPeerVersion(db, "peer");
+
+	db.prepare("UPDATE sync_peers SET current_version_seen_at = ?").run("2026-01-01T00:00:00.000Z");
+	attempt(0, EARLIER_ANSWER);
+
+	expect(outdatedPeers(db)).toEqual(NAMED);
+	expect(advice()).toBe("needs_update");
+});
+
+it("names it again when it dials with an earlier protocol after connecting", () => {
+	refused();
+	noteCurrentPeerVersion(db, "peer");
+
+	noteOlderPeerVersion(db, "peer");
+
+	expect(outdatedPeers(db)).toEqual(NAMED);
+	expect(advice()).toBe("needs_update");
+});
+
+it("writes nothing for a connection from a device that nothing calls outdated", () => {
+	noteCurrentPeerVersion(db, "peer");
+
+	expect(db.prepare("SELECT current_version_seen_at FROM sync_peers").pluck().get()).toBeNull();
 });

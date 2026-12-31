@@ -5,6 +5,7 @@ import {
 	fingerprintPublicKey,
 	MemoryStore,
 	mayNeedUpdateMessage,
+	noteCurrentPeerVersion,
 	noteOlderPeerVersion,
 	recordSyncTransferObservation,
 } from "@codemem/core";
@@ -227,6 +228,30 @@ it("counts a device as working again once a newer exchange overtook an old refus
 		recordSyncTransferObservation(f.store.db, peerId, direction, { source: "inbound" });
 
 	expect(await f.status()).toMatchObject({ sync_health: { state: "exchange_succeeded" } });
+});
+
+it("says nothing about updating once the refused device has connected here since", async () => {
+	const f = fixture();
+	const at = "2026-01-01T00:00:00.000Z";
+	f.store.db
+		.prepare(`INSERT INTO sync_attempts(peer_device_id, started_at, finished_at, ok, ops_in, ops_out,
+		error, failure_category) VALUES (?, ?, ?, 0, 0, 0, ?, 'compatibility')`)
+		.run(
+			peerId,
+			at,
+			at,
+			"noise_rejected: peer refused the encrypted connection (status 400); plaintext refused",
+		);
+	expect(await f.status()).toMatchObject({
+		direct_sync_refusal: "peer_outdated",
+		sync_health: { state: "needs_attention" },
+	});
+
+	noteCurrentPeerVersion(f.store.db, peerId);
+
+	const status = await f.status();
+	expect(status?.direct_sync_refusal).not.toBe("peer_outdated");
+	expect(status?.sync_health).not.toMatchObject({ state: "needs_attention" });
 });
 
 // The doctor's own test expects the same sentence for the same stored state.

@@ -2120,6 +2120,7 @@ export {
 	mayNeedUpdateMessage,
 	noteCurrentPeerVersion,
 	noteOlderPeerVersion,
+	OVERTAKEN_REFUSAL_SQL,
 	olderVersionDialers,
 	outdatedPeerMessage,
 	outdatedPeers,
