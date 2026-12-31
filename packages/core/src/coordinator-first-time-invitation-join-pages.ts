@@ -24,10 +24,14 @@ import type {
 
 const MEMORIES: Record<FirstTimeJoinAccess, string> = {
 	all: "Memories shared with the Team will sync to this device.",
-	some: "Some of the memories shared with the Team will sync to this device.",
+	// Whether those Spaces hold any memories isn't part of the plan.
+	some: "This device can sync memories from some of the Team’s Spaces, but not all of them.",
 	waiting: "An admin still has to add this device before it gets the Team’s memories.",
 	none: "The Team doesn’t share any memories yet.",
 };
+
+/** In plain text, characters that isolate the name's direction stand in for <bdi>. */
+const isolated = (teamName: string) => `\u2068${teamName}\u2069`;
 
 interface JoinForm extends FirstTimeJoin {
 	readonly issuer: string;
@@ -40,11 +44,12 @@ function joinPage({ teamName, device, access, issuer, profile, attemptId, csrfTo
 	const deviceName = `<bdi>${escapeHtml(device.deviceName)}</bdi>`;
 	const team = `<bdi>${escapeHtml(teamName)}</bdi>`;
 	const { confirmLink, cancelLink } = AUTH_BROWSER_FORM_ACTIONS;
+	const title = `Join ${isolated(teamName)}`;
 	const actions =
-		form(confirmLink, csrfToken, `Join ${teamName}`, { attemptId }) +
+		form(confirmLink, csrfToken, title, { attemptId }) +
 		form(cancelLink, csrfToken, "Cancel", { attemptId, secondary: true });
 	return buildPage(
-		`Join ${teamName}`,
+		title,
 		`<h1>Join ${team}</h1><p>An admin approved your invitation to this Team.</p>${profileMarkup(projectAccountProfileView(profile, issuer))}<section aria-label="Device"><dl><dt>Device name</dt><dd>${deviceName}</dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl></section><p>Joining adds you to ${team} and links this device to your account. ${MEMORIES[access]}</p><p>Only continue if you started this in codemem on ${deviceName} and the key matches.</p><div class="actions">${actions}</div>`,
 		issuer,
 		{ referrerPolicy: "same-origin" },
@@ -66,13 +71,11 @@ export function firstTimeInvitationLinkPages(
 			const join = await store.readJoin(proof, config);
 			if (!join) return null;
 			const { attemptId } = proof;
-			// Plain text, so characters that isolate the name's direction stand in for <bdi>.
-			const team = `\u2068${join.teamName}\u2069`;
 			return renderAuthLinkCompletionHopPage(
 				{ destination, attemptId, completionSecret },
 				{
 					title: "Finishing in codemem",
-					text: `You join ${team} when codemem finishes on this device. ${MEMORIES[join.access]}`,
+					text: `You join ${isolated(join.teamName)} when codemem finishes on this device. ${MEMORIES[join.access]}`,
 				},
 			);
 		},

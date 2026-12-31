@@ -45,7 +45,26 @@ const textOf = (html: string) =>
 		.replace(/\s+/gu, " ")
 		.trim();
 
-const INTERNAL = /identity|group|space|device-claimant|subject-|invite-link|adopted|space-/iu;
+const INTERNAL = /identity|group|device-claimant|subject-|invite-link|adopted|space-/iu;
+
+/** Two Spaces of the Team, one of which refuses this device. */
+async function oneSpaceRefuses(context: Context) {
+	await context.sql(`INSERT INTO coordinator_scopes (scope_id, label, group_id, coordinator_id,
+	 created_at, updated_at) SELECT 'space-refusing', 'Refusing', group_id, coordinator_id,
+	 created_at, updated_at FROM coordinator_scopes WHERE scope_id = 'space-active'`);
+	await context.sql(`INSERT INTO coordinator_managed_scopes
+	 (scope_id, coordinator_id, group_id, revision)
+	 VALUES ('space-refusing', 'coordinator', 'adopted', 1)`);
+	await context.sql(`INSERT INTO coordinator_scope_memberships
+	 (scope_id, device_id, status, membership_epoch, coordinator_id, group_id, updated_at)
+	 SELECT 'space-refusing', device_id, status, membership_epoch, coordinator_id, group_id,
+	 updated_at FROM coordinator_scope_memberships
+	 WHERE scope_id = 'space-active' AND device_id = 'device-other'`);
+	await context.sql(`INSERT INTO coordinator_space_audience_entries
+	 VALUES ('space-refusing', 'team', 'team-adopted', NULL, NULL)`);
+	await context.sql(`INSERT INTO coordinator_space_device_denials
+	 VALUES ('space-refusing', 'device-claimant', 'review', 'admin', 'then')`);
+}
 
 const PLANS: [string, string, (context: Context) => Promise<unknown>][] = [
 	["sync", "Memories shared with the Team will sync to this device.", async () => {}],
@@ -53,6 +72,11 @@ const PLANS: [string, string, (context: Context) => Promise<unknown>][] = [
 		"waiting",
 		"An admin still has to add this device before it gets the Team’s memories.",
 		reviewedDevicesOnly,
+	],
+	[
+		"some-spaces",
+		"This device can sync memories from some of the Team’s Spaces, but not all of them.",
+		oneSpaceRefuses,
 	],
 	["nothing-shared", "The Team doesn’t share any memories yet.", shrink],
 	[
@@ -95,7 +119,7 @@ function registerPlans(run: Run, capture?: CapturePage) {
 			expect(text).toMatch(/Device key SHA256:[0-9a-f]{8}\.\.\.[0-9a-f]{8} /u);
 			expect(text).toMatch(new RegExp(`Join ${TEAM_NAME} Cancel$`, "u"));
 			expect(text).toContain(`Join ${TEAM_NAME} An admin approved your invitation to this Team.`);
-			expect(consent.body).toContain(`<title>Join ${TEAM_NAME} · Codemem</title>`);
+			expect(consent.body).toContain(`<title>Join \u2068${TEAM_NAME}\u2069 · Codemem</title>`);
 			expect(text).not.toMatch(INTERNAL);
 
 			const { response, outcome } = await confirming(web, pending, csrf);
@@ -148,7 +172,9 @@ function registerOtherPages(run: Run, capture?: CapturePage) {
 			expect(html).not.toContain(TEAM_NAME);
 			expect(await attempts(s.context)).toMatchObject([{ state: "failed" }]);
 		}));
+}
 
+function registerTeamNames(run: Run, capture?: CapturePage) {
 	it.each([
 		["markup", `<b>"Q&A"</b> 'x'`, "&lt;b&gt;&quot;Q&amp;A&quot;&lt;/b&gt; "],
 		["120 characters", "W".repeat(120), "W".repeat(120)],
@@ -163,6 +189,10 @@ function registerOtherPages(run: Run, capture?: CapturePage) {
 				await capture?.(`join-name-${name.replaceAll(" ", "-")}`, consent.body);
 				expect(consent.body.split(escaped)).toHaveLength(5);
 				expect(consent.body).toContain(`<h1>Join <bdi>${escaped}`);
+				expect(consent.body).toContain(`<title>Join \u2068${escaped}`);
+				expect(consent.body).toContain(`<button type="submit">Join \u2068${escaped}`);
+				expect(consent.body).toContain("\u2069</button>");
+				expect(consent.body).toContain("\u2069 · Codemem</title>");
 				expect(consent.body).not.toContain("<b>");
 				const { response } = await confirming(web, pending, csrf);
 				const finishing = await response.text();
@@ -184,6 +214,23 @@ function registerDeviceName(run: Run) {
 				expect(consent.body).not.toContain("<b>");
 			});
 		}));
+}
+
+function registerPageRace(run: Run) {
+	it.each([
+		["the plan changes", shrink],
+		["the invitation is cancelled", cancel],
+	] as const)("shows no page when %s while the page reads the account", (_name, change) =>
+		session(run, async (s) => {
+			const web = await webFor(s);
+			const { client, started } = await begun(s);
+			const pending = await toProvider(web, started.attemptId, client);
+			s.hooks.before = ["AND b.browser_transaction_hash = ?", () => change(s.context)];
+			await expectGeneric(await returned(web, pending));
+			expect(s.hooks.before).toBeUndefined();
+			expect(await attempts(s.context)).toMatchObject([{ state: "oidc_verified" }]);
+		}),
+	);
 }
 
 async function transactionOf(context: Context, attemptId: string) {
@@ -268,7 +315,9 @@ export function registerFirstTimeInvitationJoinPageTests(
 ) {
 	registerPlans(run, capturePage);
 	registerOtherPages(run, capturePage);
+	registerTeamNames(run, capturePage);
 	registerDeviceName(run);
 	registerRefusals(run);
+	registerPageRace(run);
 	registerConfirmingRefusals(run);
 }

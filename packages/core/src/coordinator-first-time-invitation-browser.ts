@@ -191,9 +191,10 @@ async function readJoin(
 	proof: FirstTimeBrowserTransaction,
 	config: CoordinatorAuthLinkConfig,
 ): Promise<FirstTimeJoin | null> {
-	const found = await selected(context, proof.attemptId, config);
-	const account = found && (await verifiedAccount(context, proof, config));
-	if (!found || account?.issuer !== found.claim.issuer || account.subject !== found.claim.subject)
+	const account = await verifiedAccount(context, proof, config);
+	// The approval comes last, so that a change before that read is seen.
+	const found = account && (await selected(context, proof.attemptId, config));
+	if (!found || account.issuer !== found.claim.issuer || account.subject !== found.claim.subject)
 		return null;
 	const { plan } = found.review;
 	const access = firstTimeJoinAccess(plan, found.claim.deviceId);

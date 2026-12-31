@@ -513,11 +513,10 @@ Migration `0070_gate_team_readmission.sql` prepares for readmitting removed peop
 trigger that refuses deleting a removal record, so that an older coordinator no longer recognizes the removal
 storage. Removal records stay immutable, no rows change, and nothing can readmit anyone yet.
 
-**Apply `0068` through `0070` and deploy the compatible Worker in the same maintenance window.** Wait for the
-owner to approve the hosted rollout. Pause access changes and let in-flight writes finish before applying the
-migrations. An older Worker can finish a write that passed its checks before `0070` applied. Keep access
-changes paused until every Worker that uses the database accepts the new trigger and the deployment serves
-all traffic.
+**Apply `0068` through `0070` and deploy the compatible Worker in the same maintenance window.** Pause access
+changes and let in-flight writes finish before applying the migrations. An older Worker can finish a write that
+passed its checks before `0070` applied. Keep access changes paused until every Worker that uses the database
+accepts the new trigger and the deployment serves all traffic.
 
 An older Worker cannot open, cancel, or expire person invitations created by the upgraded Worker. If you
 roll back, restore a compatible Worker so it can process cancellation or expiry and clear the stored
@@ -605,14 +604,14 @@ table and behaves like a Worker without `0071`.
 
 Migration `0072_add_invitation_link_reviews.sql` adds the table `coordinator_invitation_link_reviews` and its
 triggers. It is storage only: no Worker reads or writes it yet. Apply it before you deploy a later Worker that
-supports approving first-time invitations. The owner must approve applying it to a hosted database.
+supports approving first-time invitations.
 
 ### Team names on invitations (0073)
 
 The coordinator knows a Team only by its ID. Migration `0073_add_invitation_team_names.sql` adds the table
 `coordinator_invitation_team_names`, so that the page a new person reads before joining can name the Team. An
 approval of a first-time invitation stores the name that the admin's device showed, and only the invited person,
-on the device they signed in with, will be able to read it. No page or route uses it yet.
+on the device they signed in with, will be able to read it. No route uses it yet.
 
 The write that ends an invitation also deletes its name, whether the person joined, an admin cancelled it, or a
 removal did. Nobody can read a name once its invitation has expired, but the row can stay longer. It is deleted when
@@ -620,7 +619,6 @@ an admin next lists, creates or cancels an invitation, or when another invitatio
 handler deletes it too, but the shipped `wrangler.jsonc` has no cron trigger that runs the handler.
 
 The migration only adds the table and one trigger, so apply it after `0072` and before the Worker that uses it.
-The owner must approve applying it to a hosted database.
 
 - **A Worker without `0073`** ends invitations as before, but refuses to approve a first-time invitation.
 - **An older Worker, after a rollback,** ignores the table. The names of invitations that it ends stay until the
