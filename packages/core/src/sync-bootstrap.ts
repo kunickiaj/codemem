@@ -1889,7 +1889,6 @@ function describeMoveSnapshot(
 	};
 }
 
-/** Removes rows a snapshot item is about to replace. Returns how many were removed. */
 function clearScopedAckedCursor(db: Database, peerDeviceId: string, scopeId: string): void {
 	drizzle(db, { schema })
 		.update(schema.replicationCursorsV2)

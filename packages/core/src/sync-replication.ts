@@ -6106,7 +6106,7 @@ function opTargetsAmbiguousCopies(
 	db: Database,
 	op: ReplicationOp,
 	localDeviceId: string,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	editedCopyId: number | null,
 ): boolean {
 	if (editedCopyId !== null) return false;
@@ -6124,7 +6124,7 @@ function opTargetsAmbiguousCopies(
 function untouchedCopyIds(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	localDeviceId: string,
 ): number[] {
 	const sender = inboundSender(options);
@@ -6134,8 +6134,9 @@ function untouchedCopyIds(
 	const kept = [...new Set([...protectedIds, ...unwritableCopyIds(db, op, options)])];
 	const untouched = [...kept, ...moveRetiredCopyIds(db, op, kept)];
 	if (op.entity_type !== "memory_item" || op.op_type !== "upsert") return untouched;
+	const { skipsLeftBehind = false } = options;
 	const candidates = copyIdsExcept(db, op.entity_id, untouched);
-	return [...untouched, ...rowsNotMeant(db, arrivingVersion(op), candidates)];
+	return [...untouched, ...rowsNotMeant(db, arrivingVersion(op), candidates, { skipsLeftBehind })];
 }
 
 function copyIdsExcept(db: Database, key: string, kept: readonly number[]): Set<number> {
@@ -6711,7 +6712,7 @@ function reasonToLeaveOut(
 	const unclear = !move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId);
 	if (!unclear || olderCopiesToReplace(db, op, kept)) return null;
 	// No choice between the copies would store a text that a recorded deletion stops.
-	if (op.op_type === "upsert" && decidedAgainstOp(db, op, target)) return null;
+	if (op.op_type === "upsert" && decidedAgainstOp(db, op, target, options)) return null;
 	return unclearCopyReason(db, op, options, "two_copies");
 }
 
@@ -6741,7 +6742,7 @@ function skipOwnRetiredOrAppliedOp(
 	}
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
-	if (!move && opCreatesContent(op) && decidedAgainstOp(db, op, target)) return true;
+	if (!move && opCreatesContent(op) && decidedAgainstOp(db, op, target, options)) return true;
 	const applied = opWasRecorded(db, op);
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
 	if (!applied && op.op_type === "delete")
@@ -6782,9 +6783,10 @@ export type TextPlacement =
 export function placeArrivingText(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	source: ApplyReplicationOpsOptions,
 	localDeviceId: string,
 ): TextPlacement {
+	const options = { ...source, skipsLeftBehind: true };
 	const refusal = unprovenStaleCopyRefusal(db, op, options);
 	if (refusal) {
 		recordInboundScopeRejections(db, [refusal]);
@@ -6793,7 +6795,7 @@ export function placeArrivingText(
 	const target = targetWithoutMove(db, options, op, options, localDeviceId);
 	const reason = reasonToLeaveOut(db, op, localDeviceId, options, target);
 	if (reason) return { kind: "left_out", reason };
-	if (decidedAgainstOp(db, op, target)) return { kind: "decided" };
+	if (decidedAgainstOp(db, op, target, options)) return { kind: "decided" };
 	const older = olderCopiesToReplace(db, op, target.kept);
 	const [found] = copyIdsExcept(db, op.entity_id, target.kept);
 	const copyId = target.editedCopyId ?? older?.newest ?? found;
@@ -6806,10 +6808,11 @@ function decidedAgainstOp(
 	db: Database,
 	op: ReplicationOp,
 	{ editedCopyId, kept }: InboundTarget,
+	{ skipsLeftBehind = false }: CheckedApplyOptions,
 ): boolean {
 	if (op.op_type !== "upsert") return newerTombstoneSuppresses(db, op);
 	const hasCopy = editedCopyId !== null || copyIdsExcept(db, op.entity_id, kept).size > 0;
-	return decidedAgainst(db, arrivingVersion(op), { hasCopy });
+	return decidedAgainst(db, arrivingVersion(op), { hasCopy, skipsLeftBehind });
 }
 
 /**
@@ -7759,6 +7762,11 @@ type CheckedApplyOptions = ApplyReplicationOpsOptions & {
 	authorCheck?: CheckedBatch;
 	/** The sender isn't the device the exchange started with, so nothing of the batch applies. */
 	senderChanged?: boolean;
+	/**
+	 * Set for a snapshot's text. An inactive copy in another Space with exactly the arriving version
+	 * then doesn't hold it back, also when nothing proves that a move left it there.
+	 */
+	skipsLeftBehind?: boolean;
 };
 
 /**

@@ -132,11 +132,6 @@ describe.each([
 			[`${BOUNDARY} 4 off`, `${SPACE} 5`],
 		],
 		[
-			"ignores what it left behind in another Space itself",
-			[{ scopeId: BOUNDARY, rev: 5, state: "deleted" }],
-			[`${BOUNDARY} 5 off`, `${SPACE} 5`],
-		],
-		[
 			"doesn't bring back its own version, deleted in its Space",
 			[{ rev: 5, state: "deleted" }],
 			[`${SPACE} 5 off`],
@@ -187,18 +182,12 @@ describe.each([
 		expect(reasons()).toEqual(["two_copies"]);
 	});
 
-	it.each([
-		[5, [`${BOUNDARY} 5 off`, `${SPACE} 5`]],
-		[6, [`${BOUNDARY} 6 off`, `${SPACE} 3`]],
-	])(
-		"is stopped if older than a row without text at revision %i that gives no reason",
-		(rev, expected) => {
-			store(HERS, {});
-			store(HERS, { scopeId: BOUNDARY, rev, state: "blank" });
-			arrive(HERS);
-			expect(stored()).toEqual(expected);
-		},
-	);
+	it("is stopped if older than a row without text that gives no reason", () => {
+		store(HERS, {});
+		store(HERS, { scopeId: BOUNDARY, rev: 6, state: "blank" });
+		arrive(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 6 off`, `${SPACE} 3`]);
+	});
 
 	it("is stored when it comes again after one of two copies is gone, and isn't listed any more", () => {
 		store(HERS, {});
@@ -362,6 +351,21 @@ describe.each([
 	});
 });
 
+/** The one exception: a change stays as strict here as it was (codemem-xgr2r). */
+const mayBeLeftBehind = ({ scopeId, rev, state }: Held) =>
+	scopeId !== SPACE && rev === 5 && state !== "live";
+
+it.each<[string, Held[], string[]]>([
+	["an inactive copy", [{ scopeId: BOUNDARY, rev: 5, state: "deleted" }], []],
+	["a row without text", [{}, { scopeId: BOUNDARY, rev: 5, state: "blank" }], [`${SPACE} 3`]],
+])("goes past %s with its own version in another Space only in a snapshot", (_, rows, kept) => {
+	for (const row of rows) store(HERS, row);
+	asChange(HERS);
+	expect(stored()).toEqual([`${BOUNDARY} 5 off`, ...kept]);
+	asSnapshot(HERS);
+	expect(stored()).toEqual([`${BOUNDARY} 5 off`, `${SPACE} 5`]);
+});
+
 it("waits as a change when one of two copies in its Space has a placement", () => {
 	store(HERS, {});
 	storePlacementId(db, store(HERS, {}), "11111111-1111-4111-8111-111111111111");
@@ -418,14 +422,17 @@ it.each(comparisons)(
 			const [first, second] = [asChange, asSnapshot].map((arrive) => {
 				db.exec("SAVEPOINT situation");
 				for (const row of rows) store(key, row);
+				const before = stored();
 				if (deletedBy) recordDeletion(key, 5, { by: deletedBy, person });
 				// Lists what is left out, which otherwise waits for the end of the savepoint.
 				recordingUnappliedWithin(db, () => arrive(key), { isWaiting: () => false });
-				const result = { stored: stored(), reasons: reasons(), refused: refused() };
+				const result = { before, stored: stored(), reasons: reasons(), refused: refused() };
 				db.exec("ROLLBACK TO situation; RELEASE situation");
 				return result;
 			});
-			if (JSON.stringify(first) !== JSON.stringify(second))
+			if (JSON.stringify(first) === JSON.stringify(second)) continue;
+			const stricter = JSON.stringify(first?.stored) === JSON.stringify(first?.before);
+			if (!rows.some(mayBeLeftBehind) || !stricter)
 				different.push({ rows, deletedBy, person, first, second });
 		}
 		expect(different).toEqual([]);
