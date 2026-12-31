@@ -21,6 +21,7 @@ import {
 } from "./project-move-arrival-plan.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -38,6 +39,7 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
 	getSyncResetState,
+	hasUnsyncedSharedMemoryChanges,
 	loadMemorySnapshotPageForPeer,
 	recordScopeReassignment,
 } from "./sync-replication.js";
@@ -286,6 +288,23 @@ it.each(["merge", "replace"] as const)(
 		expect(store.get(id)).toMatchObject({ scope_id: boundary, active: 1, body_text: "Test body" });
 	},
 );
+
+it("has a moved copy's version logged in its new Space, also when it is older than the last check", async () => {
+	await announce();
+	const id = memory({ id: "received-copy", origin: peer });
+	const older = new Date(Date.parse(now) - 60_000).toISOString();
+	const catchUp = () => runReplicationBackfillSlice(db(), { maxRuntimeMs: 60_000 });
+	expect(catchUp().complete).toBe(true);
+
+	applyTestArrival("snapshot merge", boundary, 4, older);
+	catchUp();
+
+	expect(onlyCopyId()).toBe(id);
+	expect(store.get(id)).toMatchObject({ scope_id: boundary, rev: 4, body_text: "incoming" });
+	const logged = db().prepare("SELECT scope_id FROM replication_ops WHERE clock_rev = 4").pluck();
+	expect(logged.all()).toEqual([boundary]);
+	expect(hasUnsyncedSharedMemoryChanges(db()).dirty).toBe(false);
+});
 
 it("remembers a proven snapshot deletion applied before a move", async () => {
 	await announce({ listMoves: async () => ({ moves: [] }) });

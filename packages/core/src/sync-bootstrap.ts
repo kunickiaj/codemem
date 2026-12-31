@@ -1525,21 +1525,19 @@ function updateSnapshotCopy(
 	return 0;
 }
 
-/** Has the vectors of changed copies updated, and the missing op of each deletion prepared. */
+/** Has the vectors of changed copies updated, and their missing ops prepared. */
 function followUpChangedCopies({ db, deactivated, updated }: SnapshotTarget): void {
 	// A later item of the same snapshot can delete a copy that an earlier one updated.
 	const live = db
-		.prepare<[string], number>(`SELECT id FROM memory_items
-			WHERE id IN (SELECT value FROM json_each(?)) AND active = 1`)
-		.pluck()
+		.prepare<[string], { id: number; updatedAt: string }>(`SELECT id, updated_at AS updatedAt
+			FROM memory_items WHERE id IN (SELECT value FROM json_each(?)) AND active = 1`)
 		.all(JSON.stringify(updated));
 	queueVectorBackfillForIncrementalSync(db, {
-		upsertMemoryIds: live,
+		upsertMemoryIds: live.map(({ id }) => id),
 		deleteMemoryIds: deactivated.map(({ id }) => id),
 	});
-	if (deactivated.length === 0) return;
-	const [earliest = ""] = deactivated.map(({ updatedAt }) => updatedAt).sort();
-	requestReplicationBackfillFrom(db, earliest);
+	const [earliest] = [...live, ...deactivated].map(({ updatedAt }) => updatedAt).sort();
+	if (earliest !== undefined) requestReplicationBackfillFrom(db, earliest);
 }
 
 function snapshotDeletionEvidence(

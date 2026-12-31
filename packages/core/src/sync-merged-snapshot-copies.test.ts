@@ -23,10 +23,12 @@ import {
 	SHARED_TEXT,
 } from "./memory-sharing-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
+import { readBackfillState } from "./replication-backfill-state.js";
 import { SecretScanner } from "./secret-scanner.js";
 import type { MemoryStore } from "./store.js";
 import {
 	applyReplicationOps,
+	filterReplicationOpsForSync,
 	hasUnsyncedSharedMemoryChanges,
 	loadReplicationOpsSince,
 } from "./sync-replication.js";
@@ -95,6 +97,11 @@ function withHolder(): void {
 
 /** The second device deletes the memory that the author created. */
 const forgetOnSecond = () => expect(devices.second.forgetForUser(devices.copyId)).toBe(true);
+const editOnAuthor = () =>
+	writeMemoryRevision(devices.author.db, {
+		memoryId: devices.authoredId,
+		changes: { body_text: "New text." },
+	});
 
 describe("a deletion in a merged snapshot", () => {
 	withHolder();
@@ -196,21 +203,101 @@ describe("a deletion in a merged snapshot", () => {
 	});
 });
 
+describe("the log entry of a copy that a merged snapshot changed", () => {
+	withHolder();
+	const catchUp = () => runReplicationBackfillSlice(holder.db, { maxRuntimeMs: HOUR });
+	const unsynced = () => hasUnsyncedSharedMemoryChanges(holder.db).dirty;
+
+	/** Has the backfill get past the time of the change before the snapshot brings it. */
+	function changedBeforeLastCheck(change: () => void) {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		change();
+		vi.setSystemTime(Date.now() + HOUR);
+		expect(catchUp().complete).toBe(true);
+		expect(unsynced()).toBe(false);
+	}
+
+	it.each([
+		["deletion", () => devices.second, forgetOnSecond, "delete"],
+		["newer text", () => devices.author, editOnAuthor, "upsert"],
+	])("is written for a %s older than the last check", (_what, from, change, op_type) => {
+		changedBeforeLastCheck(change);
+		mergeSnapshot(from(), holder);
+		catchUp();
+
+		const [copy] = rows(holder);
+		expect(copy).toMatchObject({ id: heldId, rev: 2 });
+		expect(
+			holder.db
+				.prepare(`SELECT op_type, clock_rev, clock_updated_at, clock_device_id, scope_id
+					FROM replication_ops WHERE clock_rev = 2`)
+				.all(),
+		).toEqual([
+			{
+				op_type,
+				clock_rev: 2,
+				clock_updated_at: copy?.updated_at,
+				clock_device_id: from().deviceId,
+				scope_id: copy?.scope_id,
+			},
+		]);
+		// Unsynced changes would refuse the next snapshot that replaces what is stored.
+		expect(unsynced()).toBe(false);
+		replaceSnapshot(from(), holder);
+		expect(rows(holder)).toMatchObject([{ rev: 2, active: copy?.active }]);
+	});
+
+	/** What the store's log offers a peer of the new text. */
+	function offeredNewText({ db, deviceId }: MemoryStore, peer: string) {
+		const [logged] = loadReplicationOpsSince(db, null);
+		const [ops] = filterReplicationOpsForSync(db, logged, peer, { localDeviceId: deviceId });
+		return ops.filter((op) => op.clock_rev === 2);
+	}
+
+	it("brings the version to a third device", () => {
+		changedBeforeLastCheck(editOnAuthor);
+		mergeSnapshot(devices.author, holder);
+		catchUp();
+		const { db, deviceId } = devices.second;
+		// The third device takes what the holder passes on, because all three are one person's.
+		for (const own of [devices.author, holder]) confirmAsOwnDevice(devices.second, own.deviceId);
+
+		const sender = pairedSender(db, holder.deviceId);
+		applyReplicationOps(db, offeredNewText(holder, deviceId), deviceId, undefined, sender);
+
+		expect(rows(devices.second)).toMatchObject([{ rev: 2, body_text: "New text." }]);
+	});
+
+	it("isn't looked for again when the same snapshot arrives again", () => {
+		changedBeforeLastCheck(editOnAuthor);
+		mergeSnapshot(devices.author, holder);
+		expect(readBackfillState(holder.db)?.updatedAt).toBe(rows(holder)[0]?.updated_at);
+		catchUp();
+		const position = readBackfillState(holder.db);
+
+		mergeSnapshot(devices.author, holder);
+
+		expect(readBackfillState(holder.db)).toEqual(position);
+	});
+
+	it("is offered to the devices that the author offers the change to, and to no others", () => {
+		changedBeforeLastCheck(editOnAuthor);
+		mergeSnapshot(devices.author, holder);
+		catchUp();
+
+		const member = devices.second.deviceId;
+		const outsideTheSpace = "device-grantee";
+		for (const store of [devices.author, holder]) {
+			expect(offeredNewText(store, member)).toHaveLength(1);
+			expect(offeredNewText(store, outsideTheSpace)).toEqual([]);
+			store.db.exec(`UPDATE sync_peers SET projects_exclude_json = '["fixture"]'`);
+			expect(offeredNewText(store, member)).toEqual([]);
+		}
+	});
+});
+
 describe("what a merged deletion records", () => {
 	withHolder();
-
-	it("has its op prepared even when the deletion is older than the last check", () => {
-		vi.useFakeTimers({ toFake: ["Date"] });
-		forgetOnSecond();
-		vi.setSystemTime(Date.now() + HOUR);
-		expect(runReplicationBackfillSlice(holder.db, { maxRuntimeMs: HOUR }).complete).toBe(true);
-		expect(hasUnsyncedSharedMemoryChanges(holder.db).dirty).toBe(false);
-
-		mergeSnapshot(devices.second, holder);
-		runReplicationBackfillSlice(holder.db, { maxRuntimeMs: HOUR });
-
-		expect(hasUnsyncedSharedMemoryChanges(holder.db).dirty).toBe(false);
-	});
 
 	it("queues the removal of the row's vectors", () => {
 		forgetOnSecond();
