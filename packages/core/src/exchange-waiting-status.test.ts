@@ -118,13 +118,15 @@ describe("what waits", () => {
 		expect(waitingLines(read())).toEqual([
 			`The removal of "Title of key" from Sam's laptop is waiting, because this device has two copies of this memory.`,
 		]);
+		// Picking a copy settles an update or a deletion, not a removal outside the Spaces.
+		expect(read().devices[0]?.label).toBe("Incomplete");
 	});
 
 	it.each([
 		["one copy in each of two Spaces", ["work", "old"], []],
 		["two copies in one Space, one of them placed", ["work", "work"], [1]],
 		["two copies in one Space, both placed", ["work", "work"], [1, 2]],
-	])("no longer asks for a choice for a removal with %s", (_what, spaces, placed) => {
+	])("no longer names two copies for a removal with %s", (_what, spaces, placed) => {
 		copies("key", spaces);
 		for (const id of placed) storePlacementId(db, id, `placement-${id}`);
 		waits({ stream: "notices", opType: "access_cleanup" });
@@ -134,10 +136,11 @@ describe("what waits", () => {
 		expect(read().devices[0]?.label).toBe("Incomplete");
 	});
 
-	it("asks for a choice for the old side of a move with one copy in each of two Spaces", () => {
-		copies("key", ["work", "old"]);
-		waits({ stream: "notices", opType: "reassign_scope" });
-		expect(read().devices[0]?.label).toBe("Waiting for your choice");
+	it("asks for a choice when an update waits beside a removal", () => {
+		copies("key", ["work", "work"]);
+		waits({ stream: "notices", opType: "access_cleanup" });
+		waits();
+		expect(read().devices).toMatchObject([{ label: "Waiting for your choice", count: 2 }]);
 	});
 
 	it("no longer asks for a choice once there is only one copy", () => {

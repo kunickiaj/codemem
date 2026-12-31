@@ -141,7 +141,10 @@ function describeDevice(changes: readonly Placed[], context: Context): WaitingDe
 	const spaces = [
 		...Map.groupBy(changes, ({ stream, spaceId }) => `${stream}\0${spaceId}`).values(),
 	];
-	const forChoice = changes.some((change) => causeOf(change) === "two_copies");
+	// Picking a copy doesn't settle a notice, which is a removal outside the Spaces.
+	const forChoice = changes.some(
+		(change) => change.stream !== "notices" && causeOf(change) === "two_copies",
+	);
 	return {
 		peer_device_id: peer,
 		name: from,
