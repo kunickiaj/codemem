@@ -272,7 +272,7 @@ describe("the transaction of a push", () => {
 			writingPush(db, { peerDeviceId: MIA, selected }, () => db.inTransaction);
 		expect([during(false), during(true)]).toEqual([true, true]);
 		check.on = false;
-		expect([during(false), during(true)]).toEqual([false, true]);
+		expect([during(false), during(true)]).toEqual([true, true]);
 	});
 
 	it.each([true, false])("keeps the record of a failed push (check: %s)", (on) => {

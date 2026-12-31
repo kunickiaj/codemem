@@ -752,6 +752,98 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 	});
 });
 
+describe("one decision about an arriving memory, however it arrives", () => {
+	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
+	afterEach(() => vi.useRealTimers());
+
+	type Answer = "accepts" | "refuses" | "waits";
+	const arriving = (project: string | undefined) => {
+		const op = upsertOp("key:arriving", project ?? "", PEER);
+		const { project: named, ...content } = JSON.parse(op.payload_json ?? "{}");
+		const payload = { ...content, ...(project === undefined ? {} : { project: named }) };
+		return {
+			...op,
+			op_id: "op-arriving",
+			clock_rev: 2,
+			payload_json: toJson({ ...payload, title: "arrived" }),
+		};
+	};
+	const arrived = () =>
+		db.prepare("SELECT 1 FROM memory_items WHERE title = 'arrived' AND active = 1").get()
+			? "accepts"
+			: "refuses";
+	const change = (op: ReplicationOp): Answer =>
+		applyFromPeer([op]).errors.length > 0 ? "waits" : arrived();
+	const snapshot =
+		(apply: (typeof snapshotPaths)[number][1]) =>
+		(op: ReplicationOp, readSince: boolean): Answer => {
+			const records = { recordsReadSinceArrival: () => readSince, ...snapshotSender() };
+			const item = { ...op, op_type: op.op_type as "upsert" | "delete" };
+			try {
+				apply(db, PEER, [item], secondSnapshot, undefined, records);
+			} catch (error) {
+				expect(error).toBeInstanceOf(TransferPausedError);
+				return "waits";
+			}
+			return arrived();
+		};
+
+	const cases: [string, string | undefined, boolean, Answer, Answer][] = [
+		["a Project recorded in this Space", "garden", false, "accepts", "accepts"],
+		["the same name with spaces around it", " garden ", false, "accepts", "accepts"],
+		["a Project recorded in another Space", "meadow", false, "waits", "refuses"],
+		["a Project without a record", "orchard", false, "waits", "refuses"],
+		["no Project name", undefined, false, "waits", "refuses"],
+		["an empty Project name", "  ", false, "waits", "refuses"],
+		["another Project than the copy held here", "meadow", true, "waits", "refuses"],
+	];
+	describe.each([
+		["a change", change],
+		...snapshotPaths.map(([name, apply]) => [name, snapshot(apply)] as const),
+	] as const)("%s", (name, arrive) => {
+		const hold = () => applyFromPeer([upsertOp("key:arriving", "garden", PEER)]);
+
+		it.each(cases)("with %s", async (_case, project, held, first, afterRead) => {
+			await recordProjects(RECORDS);
+			if (held) hold();
+			expect(arrive(arriving(project), false)).toBe(first);
+			laterConfirmation();
+			await recordProjects(RECORDS);
+			expect(arrive(arriving(project), true)).toBe(afterRead);
+		});
+
+		it("waits while the records aren't confirmed, whatever they say", async () => {
+			await recordProjects(RECORDS);
+			await failRefresh();
+			for (const project of ["garden", "meadow", undefined])
+				expect(arrive(arriving(project), true)).toBe("waits");
+		});
+
+		// A snapshot refuses a deletion that carries no content as invalid.
+		it.each(name === "a change" ? [true, false] : [true])(
+			"always takes a deletion (with content: %s)",
+			async (content) => {
+				await recordProjects(RECORDS);
+				hold();
+				laterConfirmation();
+				await recordProjects({ ...RECORDS, garden: SPACE_B });
+				const op = arriving("garden");
+				const payload = content ? op.payload_json : null;
+				arrive({ ...op, op_type: "delete", payload_json: payload }, true);
+				const active = "SELECT 1 FROM memory_items WHERE import_key = ? AND active = 1";
+				expect(db.prepare(active).get(op.entity_id)).toBeUndefined();
+			},
+		);
+
+		it("takes the Project from a copy held here only for a change", async () => {
+			await recordProjects(RECORDS);
+			hold();
+			const takesIt = name === "a change";
+			expect(arrive(arriving(undefined), true)).toBe(takesIt ? "accepts" : "refuses");
+		});
+	});
+});
+
 it("pauses a snapshot of a Space whose kind of manager it doesn't know, keeping its copies", async () => {
 	await recordProjects(RECORDS);
 	applyFromPeer([upsertOp("key:in-a", "garden", PEER)]);

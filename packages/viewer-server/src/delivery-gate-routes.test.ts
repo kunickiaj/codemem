@@ -393,6 +393,24 @@ describe("a change that the pairing's Project filter withholds", () => {
 	});
 });
 
+describe("the Project filter that a push is checked against", () => {
+	it("is read in the transaction that applies the push", async () => {
+		await arrange("a current, proven member", peer);
+		const { db } = store;
+		const prepare = db.prepare.bind(db);
+		const reads: boolean[] = [];
+		vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+			if (sql.includes("projects_include_json")) reads.push(db.inTransaction);
+			return prepare(sql);
+		}) as typeof db.prepare);
+
+		expect(await push("held", { scope_id: GATE_SPACE })).toBe("stored");
+
+		expect(reads.length).toBeGreaterThan(0);
+		expect(reads).not.toContain(false);
+	});
+});
+
 describe("sync routes long after the last confirmation", () => {
 	it("still answer as they did when it was confirmed", async () => {
 		await arrange("a current, proven member", peer);

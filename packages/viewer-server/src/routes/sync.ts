@@ -114,6 +114,7 @@ import {
 	extractInvitePayload,
 	extractReplicationOps,
 	type FilterReplicationSkipped,
+	filterReceivedOps,
 	filterReplicationOpsForSyncWithStatus,
 	fingerprintPublicKey,
 	firstPeerAddressWithPath,
@@ -4529,8 +4530,6 @@ function filterOpsForPeer(
 	localDeviceId: string | null,
 	ops: ReplicationOp[],
 	options: {
-		/** The peer sent these ops. Apply decides their Spaces, not the outbound scope filter. */
-		received?: boolean;
 		supportsReassignScope?: boolean;
 		legacySourceCutoff?: LegacySourceCutoffSelection;
 	} = {},
@@ -4543,8 +4542,6 @@ function filterOpsForPeer(
 	let cursorBeforeHold: string | null | undefined;
 	const [allowed, , skipped] = filterReplicationOpsForSyncWithStatus(store.db, ops, peerDeviceId, {
 		localDeviceId,
-		applyScopeFilter: options.received ? false : undefined,
-		received: options.received,
 		supportsReassignScope: options.supportsReassignScope,
 		legacySourceCutoff: options.legacySourceCutoff,
 		keysDir: syncKeysDir(),
@@ -4833,12 +4830,12 @@ function writeProtocolPush(
 		auth: AuthenticatedSyncPeer;
 		body: Record<string, unknown>;
 		ops: ReplicationOp[];
-		filtered: ReturnType<typeof filterOpsForPeer>;
+		supportsReassignScope: boolean;
 		scopeId: string | null;
 		selection?: { selected?: ReadonlySet<string>; scopeIds: ReadonlySet<string> };
 	},
 ) {
-	const { context, auth, body, ops, scopeId, filtered } = input;
+	const { context, auth, body, ops, scopeId } = input;
 	const selection = currentPostSelection(store.db, input.selection);
 	const { localDeviceId, peerDeviceId } = context;
 	// What the sender may hear about. A change that was refused names nothing in the answer.
@@ -4848,9 +4845,10 @@ function writeProtocolPush(
 			? directPostAdmission(auth, body, scopeId, selection.selected, ops)
 			: undefined;
 		const options = peerApplyOptions(auth, scopeId, selection !== undefined);
+		const { allowed, skipped } = filterReceivedOps(store.db, ops, { ...input, ...context });
 		const { refusedEarlier, originalOps, ...checked } = takeOutRefusedChanges(
 			store.db,
-			{ ops: filtered.allowed, originalOps: ops },
+			{ ops: allowed, originalOps: ops },
 			localDeviceId,
 			options,
 		);
@@ -4884,8 +4882,8 @@ function writeProtocolPush(
 			...(selection && result.rejected
 				? { rejections: peerFacingRejections(originalOps, result.rejections) }
 				: {}),
-			skipped: result.skipped + filtered.skipped,
-			skipped_detail: filtered.skippedDetail,
+			skipped: result.skipped + (skipped?.skipped_count ?? 0),
+			skipped_detail: skipped && peerSkippedSyncDetail(skipped),
 			sync_capability: LOCAL_SYNC_CAPABILITY,
 			scope_id: scopeId,
 			...legacySourceGenerationFields(scopeId, admission),
@@ -6569,17 +6567,12 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 				);
 			}
 		}
-		// Preserve legacy visibility/project filtering without the outbound scope gate.
-		const filtered = filterOpsForPeer(store, peerDeviceId, localDeviceId, normalizedOps, {
-			received: true,
-			supportsReassignScope: peerFeatures.includes("reassign_scope"),
-		});
 		return finishProtocolPush(c, store, {
 			context: scopeContext,
 			auth,
 			body,
 			ops: normalizedOps,
-			filtered,
+			supportsReassignScope: peerFeatures.includes("reassign_scope"),
 			scopeId: scopeRequest.scope_id,
 			selection: protocolPostSelection(mode, opts, sources),
 		});

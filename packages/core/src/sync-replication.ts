@@ -112,23 +112,24 @@ import {
 } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
-	arrivalRefusal,
+	arrivalRefusalSettled,
 	type CopyProjects,
 	copyAwaitsFirstRecord,
 	copyProjectsConflict,
 	copySendRefusal,
 	followsProjectRecords,
 	loadProjectSpaceRules,
+	PROJECT_SPACE_RECHECK_ERROR,
 	PROJECT_SPACE_UNCONFIRMED_ERROR,
 	type ProjectSpaceRules,
 	requestProjectSpaceRefresh,
-	settleArrivalRefusal,
 } from "./project-space-send.js";
 import {
 	receivedEvidence,
 	recordReceivedEvidence,
 	updateCoversCopy,
 } from "./received-memory-evidence.js";
+import { decideReceive } from "./receiving-decision.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { knownSpace } from "./refused-memory-text.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -3096,8 +3097,6 @@ export interface FilterReplicationSkipped {
 export interface FilterReplicationOpsForSyncOptions {
 	localDeviceId?: string | null;
 	applyScopeFilter?: boolean;
-	/** The peer sent these ops. Its deletion of a memory it created passes the Project filter. */
-	received?: boolean;
 	supportsReassignScope?: boolean;
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
 	/** Internal opt-in. Passing no selection preserves the ordinary outbound decision. */
@@ -4167,6 +4166,12 @@ function legacyDefaultReassignAllowed(
 	return syncProjectAllowed(db, existing.project, peerDeviceId);
 }
 
+interface DeleteRefusalOptions {
+	applyScopeFilter: boolean;
+	/** The peer sent it. Its deletion of a memory it created passes the Project filter. */
+	received?: boolean;
+}
+
 /**
  * Filter replication ops for peer sync scopes.
  *
@@ -4179,7 +4184,7 @@ function contentFreeDeleteRefusal(
 	db: Database,
 	op: ReplicationOp,
 	peerDeviceId: string | null,
-	options: { applyScopeFilter: boolean; received?: boolean },
+	options: DeleteRefusalOptions,
 ): Parameters<typeof addSkipped>[2] | null {
 	const rejection = existingDeleteRejection(db, op, peerDeviceId, options);
 	if (rejection) return rejection;
@@ -4195,7 +4200,7 @@ function existingDeleteRejection(
 	db: Database,
 	op: ReplicationOp,
 	peerDeviceId: string | null,
-	options: { applyScopeFilter: boolean; received?: boolean },
+	options: DeleteRefusalOptions,
 ): Parameters<typeof addSkipped>[2] | null {
 	const existing = existingMemoryFilterContext(db, op.entity_id);
 	if (!existing) return null;
@@ -4312,6 +4317,73 @@ export function filterReplicationOpsForSyncWithStatus(
 	}
 
 	return [allowed, nextCursor, skipped.first];
+}
+
+/** Who sent the ops of a push, and what that device's version understands. */
+export interface ReceivedOpsSender {
+	peerDeviceId: string;
+	localDeviceId: string | null;
+	supportsReassignScope?: boolean;
+}
+
+/**
+ * Leaves out what this device doesn't take from the peer: ops that its Project filter for the
+ * pairing or the peer's private access refuses, and ops that name no Space. Which Space an op may
+ * write to is decided when it's applied. Only a push asks here today. A pull and a snapshot take
+ * what the sender's filter let through, until peers use the single exchange.
+ */
+export function filterReceivedOps(
+	db: Database,
+	ops: ReplicationOp[],
+	sender: ReceivedOpsSender,
+): { allowed: ReplicationOp[]; skipped: FilterReplicationSkipped | null } {
+	const skipped = { count: 0, first: null as FilterReplicationSkipped | null };
+	const allowed = ops.filter((op) => {
+		const refusal = receivedOpRefusal(db, op, sender);
+		if (refusal) addSkipped(skipped, op, refusal);
+		return !refusal;
+	});
+	if (skipped.first) skipped.first.skipped_count = skipped.count;
+	return { allowed, skipped: skipped.first };
+}
+
+function receivedOpRefusal(
+	db: Database,
+	op: ReplicationOp,
+	sender: ReceivedOpsSender,
+): OutboundRefusal | null {
+	const scopeId = cleanText(op.scope_id);
+	const scopeRefusal: OutboundRefusal = { reason: "scope_filter", scope_id: scopeId };
+	if (retirementBlocksMemoryOp(db, op)) return scopeRefusal;
+	if (op.entity_type !== "memory_item") return null;
+	const payload = parsePayload(op.payload_json);
+	if (op.op_type === ACCESS_CLEANUP_OP_TYPE)
+		return accessCleanupTargetsPeer(op, sender.peerDeviceId)
+			? null
+			: { ...scopeRefusal, scope_id: cleanText(payload?.cleanup_scope_id ?? op.scope_id) };
+	const move = receivedMoveDecision(db, op, payload, sender);
+	if (move === "take") return null;
+	if (move === "skip" || !scopeId || scopeId === DEFAULT_SYNC_SCOPE_ID) return scopeRefusal;
+	return op.op_type === "delete" && payload == null
+		? contentFreeDeleteRefusal(db, op, sender.peerDeviceId, {
+				applyScopeFilter: false,
+				received: true,
+			})
+		: opPayloadRefusal(db, op, payload, sender.peerDeviceId);
+}
+
+/** Takes a move's old side as it is, and checks its new side like any other op. */
+function receivedMoveDecision(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	{ peerDeviceId, localDeviceId, supportsReassignScope }: ReceivedOpsSender,
+): "skip" | "take" | "check" {
+	if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return "check";
+	if (!supportsReassignScope) return "skip";
+	const checks = { applyScopeFilter: false, localDeviceId };
+	const move = reassignOutboundDecision(db, op, payload, peerDeviceId, checks);
+	return move === "send" ? "take" : move;
 }
 
 function effectiveOutboundFilterOptions(db: Database, input: FilterReplicationOpsForSyncOptions) {
@@ -6635,13 +6707,11 @@ function storedMemoryProject(db: Database, memoryId: number): unknown {
  * the sender may change counts, so a protected local copy's Project never shapes the outcome.
  * An edit whose copy is already known takes that copy's Project.
  */
-function arrivalProjectName(
+function storedArrivalProject(
 	db: Database,
 	op: ReplicationOp,
-	payloadProject: unknown,
 	{ kept, editedCopyId }: InboundTarget,
 ): unknown {
-	if (typeof payloadProject === "string" && payloadProject.trim()) return payloadProject;
 	if (editedCopyId !== null) return storedMemoryProject(db, editedCopyId);
 	const stored = (
 		db
@@ -6649,7 +6719,7 @@ function arrivalProjectName(
 			.pluck()
 			.all(op.entity_id) as number[]
 	).find((id) => !kept.includes(id));
-	return stored === undefined ? payloadProject : storedMemoryProject(db, stored);
+	return stored === undefined ? null : storedMemoryProject(db, stored);
 }
 
 /** One batch's Project records, keyed by the batch's own query handle. */
@@ -6669,21 +6739,27 @@ function projectSpaceArrivalRefused(
 	target: InboundTarget,
 ): boolean {
 	if (!opCreatesContent(op)) return false;
-	let rules = arrivalRulesByBatch.get(batch);
-	if (rules === undefined) {
-		rules = loadProjectSpaceRules(db);
-		arrivalRulesByBatch.set(batch, rules);
+	let loaded = arrivalRulesByBatch.get(batch);
+	if (loaded === undefined) {
+		loaded = loadProjectSpaceRules(db);
+		arrivalRulesByBatch.set(batch, loaded);
 	}
-	const project = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, target);
-	const refusal = arrivalRefusal(rules, target.move?.scopeId ?? cleanText(op.scope_id), project);
-	if (refusal === "unconfirmed") {
+	const rules = loaded;
+	if (!rules) return false;
+	const decision = decideReceive(rules, {
+		content: true,
+		scopeId: target.move?.scopeId ?? cleanText(op.scope_id),
+		project: parsePayload(op.payload_json)?.project,
+		storedProject: () => storedArrivalProject(db, op, target),
+		recordsReadSinceArrival: () => arrivalRefusalSettled(db, rules, op.op_id),
+	});
+	if (decision === "records_unconfirmed") {
 		// A failed refresh left them unconfirmed, so the sender's retry asks for another.
 		requestProjectSpaceRefresh(db);
 		throw new Error(PROJECT_SPACE_UNCONFIRMED_ERROR);
 	}
-	if (refusal !== "unrecorded" || !rules) return false;
-	settleArrivalRefusal(db, rules, op.op_id);
-	return true;
+	if (decision === "records_outdated") throw new Error(PROJECT_SPACE_RECHECK_ERROR);
+	return decision === "refuse";
 }
 
 function moveAppliesIncoming(move: MoveArrivalPlan | null): boolean {
