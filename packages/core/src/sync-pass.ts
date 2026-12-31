@@ -55,6 +55,7 @@ import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
 	type BootstrapResult,
+	COPY_UNCLEAR_ERROR,
 	fetchAllSnapshotPages,
 	fetchSnapshotPage,
 	hasLocalRowsInScope,
@@ -3966,6 +3967,9 @@ async function attemptSpaceMerge(
 		});
 		if (merge.ok) return {};
 		if (merge.error === CLEANUP_ARRIVED) return { skipped: "sync_ran", cleanupArrived: true };
+		// This says what the user can do about it, and is this device's own text.
+		if (merge.error === COPY_UNCLEAR_ERROR)
+			return { skipped: "failed", detail: COPY_UNCLEAR_ERROR };
 		return { skipped: "not_available" };
 	} catch (error) {
 		// Access that ended during the fetch says no more than access that had already ended.

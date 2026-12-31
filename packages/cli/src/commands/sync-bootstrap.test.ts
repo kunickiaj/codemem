@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import {
+	COPY_UNCLEAR_ERROR,
 	connect,
 	fingerprintPublicKey,
 	getSyncResetState,
@@ -20,6 +21,7 @@ import {
 	legacySourceTransportScopes,
 	pinLegacySourceTransport,
 } from "../../../core/src/legacy-source-history-store.js";
+import { storePlacementId } from "../../../core/src/memory-placement.js";
 import { recordOwnMemoryScopeMove } from "../../../core/src/project-scope-settings.js";
 import { refreshTestScopeRows } from "../../../core/src/scope-membership-cache-test-fixtures.js";
 import { promotePeerToNoiseRequired } from "../../../core/src/sync-transport-policy.js";
@@ -814,8 +816,7 @@ const sendPayload = (change: (payload: string) => string) => {
 		items.map((item) => ({ ...item, payload_json: change(item.payload_json) }));
 };
 
-// The merge doesn't do this yet. Fails here once it does: make it an ordinary test then.
-it.fails("replaces a private copy with a newer version and stores no second one", async () => {
+it("replaces a private copy with a newer version and stores no second one", async () => {
 	const s = await newerVersionThanStored();
 	s.worker.db.prepare("UPDATE memory_items SET visibility = 'private'").run();
 
@@ -826,10 +827,11 @@ it.fails("replaces a private copy with a newer version and stores no second one"
 	]);
 });
 
-// The merge doesn't do this yet. Fails here once it does: make it an ordinary test then.
-it.fails("keeps the stored text when a newer version comes without one", async () => {
+it("keeps the stored text when a newer version comes without one", async () => {
 	const s = await newerVersionThanStored();
-	sendPayload((payload) => JSON.stringify({ ...JSON.parse(payload), title: "", body_text: "" }));
+	sendPayload((payload) =>
+		JSON.stringify({ ...JSON.parse(payload), title: null, body_text: null }),
+	);
 
 	await s.bootstrap();
 
@@ -867,10 +869,13 @@ function addSecondSpace(store: MemoryStore) {
 	}
 }
 
-// The merge doesn't do this yet. Fails here once it does: make it an ordinary test then.
-it.fails("moves the one copy from another Space to the newer version's Space", async () => {
+it("moves the one copy from another Space to the newer version's Space", async () => {
 	const s = await newerVersionThanStored();
 	addSecondSpace(s.worker);
+	await refreshTestScopeRows(s.worker.db, {
+		[s.localDeviceId]: s.localPublicKey,
+		[s.peerDeviceId]: s.peerPublicKey,
+	});
 	s.worker.db.prepare("UPDATE memory_items SET scope_id = 'second-space'").run();
 
 	await s.bootstrap();
@@ -878,4 +883,30 @@ it.fails("moves the one copy from another Space to the newer version's Space", a
 	expect(copiesOf(s.worker, s.key)).toEqual([
 		{ title: "Newer", scope_id: SCOPE, visibility: "shared" },
 	]);
+});
+
+it("says why when it can't tell which stored copy a newer version is for", async () => {
+	const s = await newerVersionThanStored();
+	const { db } = s.worker;
+	// Two stored copies, one with a placement, and no room to list the change as left out.
+	const id = db.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck().get(s.key);
+	storePlacementId(db, id as number, "11111111-1111-4111-8111-111111111111");
+	const columns = (db.pragma("table_info(memory_items)") as { name: string }[])
+		.map(({ name }) => name)
+		.filter((name) => name !== "id");
+	const changed: Record<string, string> = { dedup_key: "NULL" };
+	const copied = columns.map((name) => changed[name] ?? name);
+	db.exec(`INSERT INTO memory_items(${columns}) SELECT ${copied} FROM memory_items`);
+	db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+		INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream, change_token, kind,
+			reason, path, copy_ids, first_seen_at, last_seen_at)
+		SELECT peer_device_id, COALESCE(pairing_instance_id, ''), '', i, 'content', 'unreadable', 'pull',
+			'[]', '', '' FROM n, sync_peers WHERE peer_device_id = ?`).run(s.localDeviceId);
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({
+		ok: false,
+		spaces: [{ skipped: "failed", detail: COPY_UNCLEAR_ERROR }],
+	});
 });
