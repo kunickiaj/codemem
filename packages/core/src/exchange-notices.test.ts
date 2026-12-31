@@ -418,19 +418,25 @@ describe("what a reader removes", () => {
 		expect(stored("SELECT reason FROM exchange_waiting")).toEqual([{ reason: "two_copies" }]);
 	});
 
-	it("is the copy in the notice's Space, also when another one was stored first", async () => {
-		cleanup();
-		const held = [{ scope: OTHER_SPACE }, {}];
-		reader = await readerStore(held);
-		todaysPull();
-		expect(copies()).toHaveLength(2);
-		reader.close();
-		reader = await readerStore(held);
+	it.each([
+		["another one was stored first", [{ scope: OTHER_SPACE }, {}], 2],
+		["it was stored first", [{}, { scope: OTHER_SPACE }], 1],
+	] as Array<[string, Held[], number]>)(
+		"is the copy in the notice's Space, when %s",
+		async (_order, held, leftToday) => {
+			cleanup();
+			reader = await readerStore(held);
+			todaysPull();
+			// Today's pull looks only at the copy that was stored first.
+			expect(copies()).toHaveLength(leftToday);
+			reader.close();
+			reader = await readerStore(held);
 
-		exchange();
+			exchange();
 
-		expect(copies()).toMatchObject([{ scope: OTHER_SPACE }]);
-	});
+			expect(copies()).toMatchObject([{ scope: OTHER_SPACE }]);
+		},
+	);
 
 	it("isn't a copy that its creator shares in that Space again", async () => {
 		const id = addMemory(owner);
