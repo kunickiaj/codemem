@@ -42,8 +42,10 @@ function insert(db: Database, row: SyncAttemptRow): void {
 function insertKept(db: Database, { row, pairing }: KeptAttempt): void {
 	// An empty peer ID is a device-wide diagnostic, which belongs to no pairing.
 	if (row.peer_device_id !== "") {
-		const exists = pairingStillExists(row.peer_device_id, pairing);
+		const exists = pairingStillExists(row.peer_device_id, null);
 		if (db.prepare(`SELECT ${exists.sql}`).pluck().get(exists.params) !== 1) return;
+		// Exact, so that a row from before the peer was paired isn't written for that pairing.
+		if (readPairingInstanceId(db, row.peer_device_id) !== pairing) return;
 	}
 	insert(db, row);
 }

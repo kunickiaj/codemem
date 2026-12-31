@@ -372,6 +372,18 @@ describe("a failed attempt kept while the store is locked", () => {
 		expect(attempts()).toEqual([{ ok: 1, error: null }, asRow(failed("after"))]);
 	});
 
+	it("is dropped when the peer is paired only after it failed", () => {
+		store.db.prepare("DELETE FROM sync_peers").run();
+		recordWhileLocked(store.db, "before pairing");
+		store.db
+			.prepare("INSERT INTO sync_peers (peer_device_id, created_at) VALUES (?, ?)")
+			.run(PEER, "2026-01-02");
+
+		writeKeptSyncAttempts(store.db);
+
+		expect(attempts()).toEqual([]);
+	});
+
 	it("is dropped for a replaced pairing when the store is free too", () => {
 		recordSyncAttempt(store.db, PEER, { ...failed("late"), pairingInstanceId: "old" });
 
