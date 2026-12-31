@@ -1520,17 +1520,13 @@ function mergeDeletionElsewhere(
 			evidence.kind === "deleted" && Boolean(target.vouched.get(item)?.creatorDeviceId),
 	});
 	if (placed.kind === "none") return null;
-	const copy = placed.kind === "only" ? snapshotCopy(target, placed.id) : undefined;
-	if (copy && storedSyncVisibilityAllowed(copy) && deletesCopyInPlace(target, item)) {
-		removeCopies(target, rowIds);
-		deactivateSnapshotCopy(target, item, copy);
-		return 0;
-	}
-	// This device passes a deletion on only as a shared row in its Space, which a private copy isn't.
-	if (copy || shouldReplaceExistingSnapshotRows(stored, item))
-		applyLegacySnapshotItem(target, item, true, copy ? [copy.id, ...rowIds] : rowIds);
+	const only = placed.kind === "only";
+	// The removed copy's own row wouldn't pass the deletion on to every peer that an empty one reaches:
+	// a private row is never sent, and one from another Space keeps a Project that a peer may exclude.
+	if (only || shouldReplaceExistingSnapshotRows(stored, item))
+		applyLegacySnapshotItem(target, item, true, only ? [placed.id, ...rowIds] : rowIds);
 	// Last, because storing the row ends the entry of the deletion.
-	if (!copy) noteUnappliedSnapshotItem(db, snapshotSource(target), item, "copies_not_settled");
+	if (!only) noteUnappliedSnapshotItem(db, snapshotSource(target), item, "copies_not_settled");
 	return 0;
 }
 
@@ -1617,10 +1613,7 @@ function deletesCopyInPlace(target: SnapshotTarget, item: SyncMemorySnapshotItem
 	return snapshotDeletionEvidence(target.db, item, target.scopeId, payload).kind !== "retracted";
 }
 
-/**
- * Marks the stored copy deleted at the item's revision. Its row, text and placement stay. A copy
- * from another Space is then in the deletion's Space, so that this device passes the deletion on.
- */
+/** Marks the stored copy deleted at the item's revision. Its row, text and placement stay. */
 function deactivateSnapshotCopy(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -1641,7 +1634,6 @@ function deactivateSnapshotCopy(
 			rev: item.clock_rev,
 			updated_at: item.clock_updated_at,
 			metadata_json: toJson(metadata),
-			...(scopeId ? { scope_id: scopeId } : {}),
 		})
 		.where(eq(schema.memoryItems.id, id))
 		.run();
@@ -1848,18 +1840,10 @@ function unclearReason(
 	return reasonForUnclearCopy(db, unclear, { ...item, scope_id: scopeId }, devices);
 }
 
-function snapshotCopy({ d }: SnapshotTarget, id: number) {
-	const { active, deleted_at, rev, updated_at, metadata_json, visibility } = schema.memoryItems;
+function snapshotCopy({ d }: SnapshotTarget, id: number): ExistingSnapshotRow | undefined {
+	const { active, deleted_at, rev, updated_at, metadata_json } = schema.memoryItems;
 	return d
-		.select({
-			id: schema.memoryItems.id,
-			active,
-			deleted_at,
-			rev,
-			updated_at,
-			metadata_json,
-			visibility,
-		})
+		.select({ id: schema.memoryItems.id, active, deleted_at, rev, updated_at, metadata_json })
 		.from(schema.memoryItems)
 		.where(eq(schema.memoryItems.id, id))
 		.get();

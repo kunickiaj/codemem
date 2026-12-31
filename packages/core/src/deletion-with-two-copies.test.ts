@@ -535,7 +535,7 @@ describe("a merged snapshot's deletion of at most one copy", () => {
 		["nothing is stored", [], [{ title: "", ...removed }]],
 		["the copy is shared", [there], [{ title: "there", ...removed }]],
 		["the copy is private", [{ ...there, ...isPrivate }], [{ title: "", ...removed }]],
-		["the copy is elsewhere", [elsewhere], [{ title: "elsewhere", ...removed }]],
+		["the copy is elsewhere", [elsewhere], [{ title: "", ...removed }]],
 		[
 			"the copy elsewhere is private",
 			[{ ...elsewhere, ...isPrivate }],
@@ -545,6 +545,17 @@ describe("a merged snapshot's deletion of at most one copy", () => {
 		for (const copy of copies) hold(copy);
 		mergedSnapshot({});
 		expect(rows()).toEqual(after);
+		expect(passedOn()).toEqual([`delete ${DELETED_REV}`]);
+	});
+
+	it("passes the deletion on to a peer that excludes the Project of the removed copy", () => {
+		hold(elsewhere);
+		db.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?").run(
+			JSON.stringify([db.prepare("SELECT project FROM sessions").pluck().get()]),
+			OWN,
+		);
+		mergedSnapshot({});
+		expect(left()).toBe("nothing");
 		expect(passedOn()).toEqual([`delete ${DELETED_REV}`]);
 	});
 
@@ -565,7 +576,7 @@ describe("a merged snapshot's deletion of at most one copy", () => {
 		db.prepare("DELETE FROM memory_items WHERE title = 'third'").run();
 		mergedSnapshot({});
 		expect(left()).toBe("nothing");
-		expect(rows()).toEqual([{ title: "elsewhere", ...removed }]);
+		expect(rows()).toEqual([{ title: "", ...removed }]);
 	});
 
 	it("removes a private copy that an earlier version left beside a deleted row", () => {
