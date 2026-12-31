@@ -126,11 +126,20 @@ it("counts a change once when its device later sends it under the longer ID", ()
 	expect([log(db), outcome(db)]).toEqual(before);
 });
 
-it("applies a change although its device logged another one whose ID only starts the same", () => {
+it.each([
+	["whose ID only starts the same", `${SHARED_ID}~${SECOND}-2`, SHARED_ID],
+	["under the ID it would get itself", `${SHARED_ID}~${SECOND}`, SHARED_ID],
+	["that got its ID", SHARED_ID, `${SHARED_ID}~${SECOND}`],
+])("applies a deletion after another change of its device %s", (_what, earlier, id) => {
 	const db = store();
-	send(db, op(SECOND, 1, { id: `${SHARED_ID}~${SECOND}-2` }));
+	send(db, op(FIRST, 1, { id: SHARED_ID }));
+	send(db, op(SECOND, 1, { id: earlier }));
+	const deletion = op(SECOND, 2, { id, type: "delete" });
 
-	expect(send(db, op(SECOND, 2, { id: SHARED_ID, type: "delete" })).applied).toBe(1);
+	expect(send(db, deletion).applied).toBe(1);
+	const before = [log(db), outcome(db)];
+	expect(send(db, deletion)).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+	expect([log(db), outcome(db)]).toEqual(before);
 });
 
 it("lists a skipped change unless the same device's change was applied", () => {
@@ -141,7 +150,7 @@ it("lists a skipped change unless the same device's change was applied", () => {
 			noteUnappliedOp(
 				db,
 				{ peerDeviceId: device, stream: "", path: "pull" },
-				op(device, 2, { id: SHARED_ID }),
+				op(device, 1, { id: SHARED_ID }),
 				"two_copies",
 			),
 		);

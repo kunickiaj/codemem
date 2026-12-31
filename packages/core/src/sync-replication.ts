@@ -1402,7 +1402,12 @@ function loggedReassignment(
 	move: [operationId: string, memoryId: string, oldScopeId: string, newScopeId: string],
 ): { oldOpId: string; newOpId: string; revision: number | null } {
 	const own = (side: "old" | "new") =>
-		loggedOpId(db, { op_id: deterministicReassignOpId(...move, side), device_id: deviceId }).id;
+		loggedOpId(db, {
+			op_id: deterministicReassignOpId(...move, side),
+			device_id: deviceId,
+			entity_id: move[1],
+			op_type: REASSIGN_SCOPE_OP_TYPE,
+		}).id;
 	const ids = { oldOpId: own("old"), newOpId: own("new") };
 	const [first, second] = db
 		.prepare("SELECT clock_rev FROM replication_ops WHERE op_id IN (?, ?)")
@@ -1582,10 +1587,7 @@ export function reissueOwnOpInScope(
 	if (!op || !localDeviceId) return null;
 	if (op.device_id !== localDeviceId || op.clock_device_id !== localDeviceId) return null;
 	return withOwnOpWriteLock(db, () => {
-		const { id: reissuedId, logged } = loggedOpId(db, {
-			op_id: `rescoped:${op.op_id}`,
-			device_id: localDeviceId,
-		});
+		const { id: reissuedId, logged } = loggedOpId(db, { ...op, op_id: `rescoped:${op.op_id}` });
 		if (logged) return null;
 		db.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type,
 				payload_json, clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
@@ -5787,6 +5789,9 @@ export function insertBackfillReplicationOp(
 	const { id: opId, logged } = loggedOpId(db, {
 		op_id: `backfill:memory_item:${importKey}:${rev}:${opType}`,
 		device_id: originDeviceId,
+		entity_id: importKey,
+		op_type: opType,
+		clock_rev: rev,
 	});
 	if (logged) return false;
 	const scopeId = ensureBackfilledOpScopeId(db, rowId);
