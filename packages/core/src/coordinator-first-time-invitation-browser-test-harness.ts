@@ -289,7 +289,12 @@ async function approveAgain({ context, backend, storage: [invitations, options] 
 	const shown = await reviews.preview(context.request);
 	if (shown.kind !== "planned") throw new Error(`refused: ${shown.reason}`);
 	const { digest, replaces, needsApprovalAgain } = shown;
-	const saved = await reviews.stage({ ...context.request, digest, replaces });
+	const saved = await reviews.stage({
+		...context.request,
+		digest,
+		replaces,
+		adminDevicesUpgraded: true,
+	});
 	if (saved.kind !== "staged") throw new Error(`refused: ${saved.reason}`);
 	return { ...saved, replaces, needsApprovalAgain };
 }

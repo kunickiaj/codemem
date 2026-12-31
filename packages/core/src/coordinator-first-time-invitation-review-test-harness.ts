@@ -86,13 +86,15 @@ async function previewed(context: Context) {
 /** Stages what the admin was just shown, unless `seen` says what an admin saw earlier. */
 async function stage(
 	context: Context,
-	seen?: { digest: string; replaces: string | null },
+	seen?: { digest: string; replaces: string | null; adminDevicesUpgraded?: boolean },
 	hooks: Hooks = {},
 ) {
 	const { digest, replaces } = seen ?? (await previewed(context));
+	const adminDevicesUpgraded = seen?.adminDevicesUpgraded ?? true;
 	return reviewing(
 		context,
-		(operations) => operations.stage({ ...context.request, digest, replaces }),
+		(operations) =>
+			operations.stage({ ...context.request, digest, replaces, adminDevicesUpgraded }),
 		hooks,
 	);
 }
@@ -159,6 +161,17 @@ export async function cancel(context: Context) {
 const select = (context: Context) => context.sql(`UPDATE ${TABLE} SET attempt_id = '${ATTEMPT}'`);
 export const shrink = (context: Context) =>
 	context.sql("DELETE FROM coordinator_space_audience_entries");
+/** An admin's edit added a device in this group, so the admin devices were confirmed then. */
+async function firstGrant(context: Context) {
+	await context.sql(`INSERT INTO coordinator_access_commits
+	 (commit_id, group_id, kind, subject_id, revision, plan_digest, signed_by_device_id, created_at)
+	 VALUES ('earlier', 'adopted', 'team_edit', 'team-other', 1, '${"a".repeat(64)}', 'device-admin',
+	 '2026-01-01T00:00:00.000Z')`);
+	await context.sql(`INSERT INTO coordinator_scope_membership_audit_log
+	 (effect_id, action, scope_id, device_id, role, status, membership_epoch, group_id, actor_type,
+	  created_at) VALUES ('audience:earlier:0', 'grant', 'space-other', 'device-elsewhere', 'member',
+	  'active', 1, 'adopted', 'space_audience', '2026-01-01T00:00:00.000Z')`);
+}
 const disableAdmin = (context: Context) =>
 	context.sql("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'device-admin'");
 
@@ -198,7 +211,47 @@ function registerStaging(run: Run) {
 			expect(await listed(context)).toEqual(invitation);
 			expect(invitation).toMatchObject({ state: "claimed" });
 		}));
+}
 
+function registerUpgradeConfirmation(run: Run) {
+	it("saves nothing until the admin confirms that the other admin devices are updated", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			const shown = await previewed(context);
+			expect(shown.plan.needsUpgradeConfirmation).toBe(true);
+			const { digest, replaces } = shown;
+			const unconfirmed = { digest, replaces, adminDevicesUpgraded: false };
+			expect(await stage(context, unconfirmed)).toEqual({
+				kind: "refused",
+				reason: "upgrade_confirmation_required",
+			});
+			expect(await rows(context)).toEqual([]);
+			// A plan that gives no Space needs no confirmation.
+			await shrink(context);
+			const smaller = await previewed(context);
+			expect(smaller.plan.needsUpgradeConfirmation).toBe(false);
+			expect(await stage(context, { ...unconfirmed, digest: smaller.digest })).toMatchObject({
+				kind: "staged",
+			});
+		}));
+
+	it("needs approval again once the confirmation is no longer the one that was asked for", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			await staged(context);
+			const before = await previewed(context);
+			await firstGrant(context);
+			const after = await previewed(context);
+			expect(after.plan).toMatchObject({
+				digest: before.plan.digest,
+				needsUpgradeConfirmation: false,
+			});
+			expect(after.needsApprovalAgain).toBe(true);
+			expect(await read(context)).toEqual(STALE);
+		}));
+}
+
+function registerSwitch(run: Run) {
 	it("touches nothing unless it is turned on", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
@@ -529,6 +582,8 @@ function registerStorage(run: Run) {
 
 export function registerFirstTimeInvitationReviewTests(run: Run) {
 	registerStaging(run);
+	registerUpgradeConfirmation(run);
+	registerSwitch(run);
 	registerReplacement(run);
 	registerCurrent(run);
 	registerExpiry(run);
