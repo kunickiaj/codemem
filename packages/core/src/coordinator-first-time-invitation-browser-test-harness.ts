@@ -445,7 +445,7 @@ function registerStaleUnverified(run: Run) {
 			expect(await web.store.needsApprovalAgain(proof, STORE_CONFIG)).toBe(false);
 		}));
 
-	it("answers only the browser and account that this sign-in verified", () =>
+	it("answers only the browser and account that an unfinished sign-in verified", () =>
 		browsing(run, async (s, web) => {
 			const { started } = await verified(s, web);
 			await shrink(s.context);
@@ -453,8 +453,14 @@ function registerStaleUnverified(run: Run) {
 			const ask = (held = proof) => web.store.needsApprovalAgain(held, STORE_CONFIG);
 			expect(await ask()).toBe(true);
 			expect(await ask({ ...proof, binderHash: "c".repeat(64) })).toBe(false);
-			await s.context.sql(`UPDATE ${ATTEMPTS} SET account_subject = 'subject-other'
-			 WHERE attempt_id = '${started.attemptId}'`);
+			const set = (assignment: string) =>
+				s.context.sql(`UPDATE ${ATTEMPTS} SET ${assignment}
+				 WHERE attempt_id = '${started.attemptId}'`);
+			await set("account_subject = 'subject-other'");
+			expect(await ask()).toBe(false);
+			// Ended, with its account not cleared yet.
+			await set(`account_subject = 'subject-new', state = 'failed',
+			 failure_reason = 'browser_cancelled', failed_at_ms = oidc_verified_at_ms`);
 			expect(await ask()).toBe(false);
 		}));
 }
