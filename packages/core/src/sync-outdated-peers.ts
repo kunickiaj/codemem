@@ -82,6 +82,19 @@ const dialedWithEarlierProtocol = (db: Database, peerDeviceId: string): boolean 
 		.pluck()
 		.get(peerDeviceId) != null;
 
+/**
+ * The devices that dialed with an earlier protocol and haven't connected with the current one since.
+ * A failed attempt of our own isn't among them: a newer exchange can already have overtaken it.
+ */
+export function olderVersionDialers(db: Database): Set<string> {
+	if (!columnExists(db, "sync_peers", "older_version_seen_at")) return new Set();
+	const ids = db
+		.prepare("SELECT peer_device_id FROM sync_peers WHERE older_version_seen_at IS NOT NULL")
+		.pluck()
+		.all() as string[];
+	return new Set(ids);
+}
+
 export function outdatedPeerMessage(label: string): string {
 	return `${label} runs a version of codemem that can't sync with this one. Update codemem on it.`;
 }

@@ -2120,6 +2120,7 @@ export {
 	mayNeedUpdateMessage,
 	noteCurrentPeerVersion,
 	noteOlderPeerVersion,
+	olderVersionDialers,
 	outdatedPeerMessage,
 	outdatedPeers,
 	peerUpdateAdvice,

@@ -6,6 +6,7 @@ import {
 	MemoryStore,
 	mayNeedUpdateMessage,
 	noteOlderPeerVersion,
+	recordSyncTransferObservation,
 } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
@@ -208,6 +209,24 @@ it("names a peer that dialed with an earlier protocol, also while it can't be re
 		direct_sync_refusal: "peer_outdated",
 		sync_health: { state: "needs_attention" },
 	});
+});
+
+it("counts a device as working again once a newer exchange overtook an old refusal", async () => {
+	const f = fixture();
+	// A refusal of this device's own attempt, from before the other device was updated.
+	f.store.db
+		.prepare(`INSERT INTO sync_attempts(peer_device_id, started_at, finished_at, ok, ops_in, ops_out,
+		error, failure_category) VALUES (?, ?, ?, 0, 0, 0, ?, 'compatibility')`)
+		.run(
+			peerId,
+			"2026-01-01T00:00:00.000Z",
+			"2026-01-01T00:00:00.000Z",
+			"noise_rejected: peer refused the encrypted connection (status 400); plaintext refused",
+		);
+	for (const direction of ["send", "receive"] as const)
+		recordSyncTransferObservation(f.store.db, peerId, direction, { source: "inbound" });
+
+	expect(await f.status()).toMatchObject({ sync_health: { state: "exchange_succeeded" } });
 });
 
 // The doctor's own test expects the same sentence for the same stored state.
