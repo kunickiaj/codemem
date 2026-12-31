@@ -567,6 +567,51 @@ describe("what the position passes", () => {
 		expect(changesAfterSaved()).toBe(2);
 	});
 
+	/** Fills the list as far as one device may fill it. */
+	const fillList = () =>
+		reader
+			.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
+					change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at)
+				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+				SELECT ?, 'earlier', 'earlier', i, 'content', 'unreadable', 'inbound', '[]', ?, ? FROM n`)
+			.run(OWNER, NOW, NOW);
+	/** The peers that are marked as having more that isn't listed. */
+	const marked = () =>
+		reader
+			.prepare("SELECT peer_device_id FROM unapplied_change_marks WHERE since IS NOT NULL")
+			.pluck()
+			.all();
+
+	it("is past a left-out change that a full list has no room for, and marks the peer", async () => {
+		staleCopy("key:note");
+		written("peer edit", "key:note");
+		written("other");
+		fillList();
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(changesAfterSaved()).toBe(0);
+		expect(listed()).toHaveLength(1000);
+		expect(marked()).toEqual([OWNER]);
+	});
+
+	it("is never past a change that a full list has no room for when the mark fails", async () => {
+		staleCopy("key:note");
+		written("peer edit", "key:note");
+		written("other");
+		fillList();
+		reader.exec(`CREATE TRIGGER nomark BEFORE INSERT ON unapplied_change_marks
+			BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+
+		await apply();
+
+		expect(titles()).toContain("other");
+		expect(waiting("key:note")?.reason).toBe("apply_failed");
+		expect(changesAfterSaved()).toBe(2);
+		expect(marked()).toEqual([]);
+	});
+
 	it("lists a change of a type that this version doesn't apply", async () => {
 		written("from later");
 		written("other");

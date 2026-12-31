@@ -123,8 +123,9 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
 /**
  * For a caller that moves a read position past what it lists. Runs `work` and stores what it noted
  * in the caller's transaction, so the position is never saved without the list. It throws when a
- * change can't be noted or stored. A change noted for a reason that `isWaiting` names isn't listed,
- * because the caller keeps it as one that waits.
+ * change can't be noted or stored. A full list is no such failure: the peer is then marked as having
+ * more that isn't listed. A change noted for a reason that `isWaiting` names isn't listed, because
+ * the caller keeps it as one that waits.
  */
 export function recordingUnappliedWithin<T>(
 	db: Database,
@@ -556,6 +557,11 @@ function copyIds(db: Database, keys: readonly string[]): number[] {
 
 function storeFrame(db: Database, { pending, refused, overflowed }: Frame): void {
 	const now = new Date().toISOString();
+	// A full list doesn't hold a read position back, so the result of `storeRow` isn't used. It marks
+	// the peer as having more that isn't listed, in the caller's transaction, so a person sees that
+	// something is missing. Holding the position would let a full list stop all later content from one
+	// peer, or from every peer, until someone cleared it. A change that no choice can settle must not
+	// hold up what comes after it.
 	for (const observation of [...refused, ...pending]) storeRow(db, observation, now);
 	const unlisted = new Map([...overflowed.refused, ...overflowed.pending]);
 	for (const [peer, instance] of unlisted) markPeer(db, { peer, instance }, now);
