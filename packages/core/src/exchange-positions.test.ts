@@ -252,7 +252,9 @@ describe("releases before the exchange that delete received copies", () => {
 			.run(insertTestSession(db), NOW, NOW, PEER, SPACE);
 	const copies = () => db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get();
 
-	it("are noticed when this device lost the Space, without any earlier position there", () => {
+	// An earlier release counts them among the answers about devices, which is noticed (above). This
+	// release says that the write is its own, and forgets the exchange's positions with the others.
+	it("are counted when this device lost the Space, without any earlier position there", () => {
 		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
 			membership_epoch, status, created_at, updated_at)
 			VALUES (?, 'A', 'team', 'coordinator', 3, 'active', ?, ?)`).run(SPACE, NOW, NOW);
@@ -274,11 +276,16 @@ describe("releases before the exchange that delete received copies", () => {
 		);
 		received();
 		startExchange(db);
+		const { reading } = begin();
+		save(reading, "sealed-1");
+		const answers = readDeviceAnswers(db);
 
 		reconcileStalePeerReceivedRows(db, { localDeviceId: LOCAL, peerDeviceId: PEER });
 
 		expect(copies()).toBe(0);
-		expect(mustStartOverWithEveryPeer(db)).toBe(true);
+		expect(readDeviceAnswers(db)).not.toBe(answers);
+		expect(mustStartOverWithEveryPeer(db)).toBe(false);
+		expect(begin().opened).toMatchObject({ position: null, attempt: reading.attempt + 1 });
 	});
 
 	it("are all known, with why the copies come back or don't have to", () => {
@@ -548,6 +555,8 @@ it("is used by nothing but its schema step, unpairing, status and tests", () => 
 		// The same, for a change that was passed and listed.
 		"core/src/read-again-after-answer.ts",
 		"core/src/schema-migrations.ts",
+		// Only forgets positions, after lost access.
+		"core/src/sync-replication.ts",
 		// Carries the exchange over either connection, in the same way.
 		"viewer-server/src/sync-channel-dispatch.ts",
 	]);
