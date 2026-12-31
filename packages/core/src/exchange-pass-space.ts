@@ -63,6 +63,8 @@ export interface PassRun {
 	pace: ApplyPace;
 	upsertMemoryIds: number[];
 	deletedMemoryIds: number[];
+	/** The Spaces whose page this device refused in this pass. A `no` of the peer is not one. */
+	refusedHere: Set<string>;
 }
 
 /** A Space that the peer takes part in, and where it is in this device's log. */
@@ -160,6 +162,13 @@ async function requestPage(read: Read, { ahead, place }: Page) {
 	return { page, heldBack: reply.held_back === true };
 }
 
+/** How the Space ends when the page wasn't applied to its end. */
+function stopReading({ run, space, reading }: Read, stop: PageStop): StreamOutcome {
+	if (stop === "list_full") goBackIfDue(run.db, reading);
+	if (stop === "refused") run.refusedHere.add(space.space);
+	return STOPPED[stop];
+}
+
 /** Takes one page. Returns how the Space ended, or null with whether to read ahead from now on. */
 async function readPage(
 	read: Read,
@@ -182,10 +191,7 @@ async function readPage(
 		vectorWork: run,
 	});
 	read.reading = applied.reading;
-	if (applied.stopped) {
-		if (applied.stopped === "list_full") goBackIfDue(db, reading);
-		return { outcome: STOPPED[applied.stopped] };
-	}
+	if (applied.stopped) return { outcome: stopReading(read, applied.stopped) };
 	const waits = heldBack || countExchangeWaiting(db, reading) > 0;
 	if (!page.more) {
 		// Reading has reached the end, so what waits is tried again from the position, in order.

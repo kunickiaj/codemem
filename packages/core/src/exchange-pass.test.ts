@@ -566,6 +566,56 @@ describe("whose turn it is", () => {
 		expect(result.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
 	});
 
+	it("asks again in the next pass when the peer's content starts to wait mid-write", async () => {
+		const setAuthority = (authority: string) =>
+			peer
+				.prepare("UPDATE replication_scopes SET authority_type = ? WHERE scope_id = ?")
+				.run(authority, SPACE);
+		const authority = peer
+			.prepare("SELECT authority_type FROM replication_scopes WHERE scope_id = ?")
+			.pluck()
+			.get(SPACE) as string;
+		for (let index = 0; index < 45; index++) written(caller, `from the caller ${index}`);
+		const send = sendTo(peer);
+		let interrupted = false;
+		const interrupting: ExchangeSend = (kind, body) => {
+			// Runs while the answering side lets other requests be answered, after its first batch.
+			if (kind === "write" && !interrupted) {
+				interrupted = true;
+				setImmediate(() => setAuthority("unknown"));
+			}
+			return send(kind, body);
+		};
+		const stored = () => [...titles(peer)].filter((title) => title.startsWith("from the"));
+		const position = () => readPositionForPeer(peer, streamOf(peer)).position;
+
+		expect(spaceResult(await pass({ send: interrupting }))?.out).toBe("refused");
+		expect(stored()).toHaveLength(20);
+		const stopped = position();
+		setAuthority(authority);
+
+		expect(spaceResult(await pass({ send }))).toMatchObject({ in: "done", out: "done" });
+		expect(stored()).toHaveLength(45);
+		expect(position()).not.toBe(stopped);
+	});
+
+	it("reads a Space again in the next pass after the peer answered no", async () => {
+		written(peer, "from the peer");
+		const send = sendTo(peer);
+		let refused = false;
+		const once: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (kind !== "read" || refused) return reply;
+			refused = true;
+			return { status: 200, body: { answer: "no", space: SPACE } };
+		};
+
+		expect(spaceResult(await pass({ send: once }))?.in).toBe("refused");
+
+		expect(spaceResult(await pass({ send: once }))?.in).toBe("done");
+		expect(titles(caller)).toContain("from the peer");
+	});
+
 	it("doesn't read a Space again for an hour after refusing its page", async () => {
 		const setStatus = (status: string) =>
 			caller

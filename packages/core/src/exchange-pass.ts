@@ -152,7 +152,7 @@ async function exchangeSpace(
 	const read = resting
 		? { outcome: "refused" as const }
 		: await spaceStep(() => readSpace(run, space));
-	if (!resting && read.outcome === "refused") memory.refused.set(key, now());
+	if (!resting && run.refusedHere.has(space.space)) memory.refused.set(key, now());
 	else if (!resting) memory.refused.delete(key);
 	const written = await spaceStep(() => writeSpace(run, space));
 	const error = read.error ?? written.error;
@@ -193,6 +193,7 @@ function passRun(
 		pace: newApplyPace() satisfies ApplyPace,
 		upsertMemoryIds: result.upsertMemoryIds,
 		deletedMemoryIds: result.deletedMemoryIds,
+		refusedHere: new Set(),
 	};
 }
 
