@@ -2,7 +2,7 @@ import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { createPeerLimits } from "./exchange-limits.js";
 import { readExchangeLog, startExchange } from "./exchange-log.js";
-import { isRemovalNotice } from "./exchange-notices.js";
+import { isRemovalNotice, type NoticePage } from "./exchange-notices.js";
 import {
 	carriesContent,
 	nextSpacePage,
@@ -14,6 +14,7 @@ import {
 	type CallerNoticePage,
 	exchangeNotices,
 	type NoticesRequest,
+	recheckOwnList,
 	SERVED_NOTICE_LIMIT,
 } from "./exchange-serve-notices.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -277,17 +278,21 @@ function readNoticesRequest(
 	return page && { readerPairing, position, page };
 }
 
-/** The answer's own notices are removals, so only the pairing is decided again. */
+/** The pairing and this device's own notices are decided again before the answer is written. */
 function notices(server: Server, asked: Asked): ExchangeAnswer {
 	const request = readNoticesRequest(parseBody(asked.body), asked.peer);
 	if (!request) return invalid();
 	const { list, read, attempts, deletedMemoryIds } = exchangeNotices(server, asked, request);
 	if (list.answer === "not_paired") return unauthorized();
+	const answer = (own: NoticePage) => ok({ answer: "notices", list: own, read, attempts });
 	return {
-		...ok({ answer: "notices", list, read, attempts }),
+		...answer(list),
 		deletedMemoryIds,
-		recheck: () =>
-			pinnedPairing(server.db, asked.peer) === asked.pairingInstanceId ? null : unauthorized(),
+		recheck: () => {
+			if (pinnedPairing(server.db, asked.peer) !== asked.pairingInstanceId) return unauthorized();
+			const current = recheckOwnList(server, asked, request, list);
+			return current && answer(current);
+		},
 	};
 }
 

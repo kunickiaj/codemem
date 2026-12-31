@@ -107,21 +107,49 @@ function applyCallerPage(
 	}
 }
 
-export function exchangeNotices(
-	server: NoticesServer,
-	asked: NoticesPeer,
+/** This device's page of notices for the caller, decided from what is stored now. */
+function ownList(
+	{ db, localDeviceId }: NoticesServer,
+	{ peer, pairingInstanceId }: NoticesPeer,
 	request: NoticesRequest,
-): NoticesResult {
-	const { db, localDeviceId } = server;
-	const { peer, pairingInstanceId } = asked;
-	const deletedMemoryIds = request.page ? applyCallerPage(server, asked, request.page) : [];
-	const list = nextNoticePage(db, {
+	unsent?: readonly ReplicationOp[],
+): NoticePage {
+	return nextNoticePage(db, {
 		writer: { deviceId: localDeviceId, pairingInstanceId },
 		reader: { deviceId: peer.deviceId, pairingInstanceId: request.readerPairing },
 		position: request.position,
 		filterHash: exchangeFilterHash(db, peer.deviceId),
 		limit: SERVED_NOTICE_LIMIT,
+		unsent,
 	});
+}
+
+/**
+ * This device's page decided again right before the answer is written, without applying the caller's
+ * page again. Null while every notice of `list` may still go.
+ */
+export function recheckOwnList(
+	server: NoticesServer,
+	asked: NoticesPeer,
+	request: NoticesRequest,
+	list: NoticePage,
+): NoticePage | null {
+	if (list.answer !== "page") return null;
+	const again = ownList(server, asked, request, list.ops);
+	if (again.answer !== "page") return again;
+	const goes = new Set(again.ops.map((op) => op.op_id));
+	return list.ops.every((op) => goes.has(op.op_id)) ? null : again;
+}
+
+export function exchangeNotices(
+	server: NoticesServer,
+	asked: NoticesPeer,
+	request: NoticesRequest,
+): NoticesResult {
+	const { db } = server;
+	const { peer, pairingInstanceId } = asked;
+	const deletedMemoryIds = request.page ? applyCallerPage(server, asked, request.page) : [];
+	const list = ownList(server, asked, request);
 	const of = { peerDeviceId: peer.deviceId, pairingInstanceId };
 	const saved = readPositionForPeer(db, { ...of, stream: "notices" });
 	return {

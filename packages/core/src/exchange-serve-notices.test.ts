@@ -196,6 +196,26 @@ describe("the caller's page", () => {
 });
 
 describe("this device's own list", () => {
+	it("holds back a notice for a memory that is shared again before the answer is written", () => {
+		cleanup(db, LOCAL, PEER);
+		cleanup(db, LOCAL, PEER, "memory:two");
+		const answer = send();
+		const [first] = (result(answer).list as Extract<NoticePage, { answer: "page" }>).ops;
+		expect(answer.recheck?.()).toBeNull();
+
+		copy(first?.entity_id);
+		const rechecked = answer.recheck?.()?.body as unknown as NoticesResult;
+		const list = rechecked.list as Extract<NoticePage, { answer: "page" }>;
+
+		expect(list).toMatchObject({ answer: "page", more: false });
+		expect(list.ops.map((op) => op.entity_id)).toEqual(["memory:two"]);
+		// The sharing ends again, and the reader goes on from the position it got.
+		db.prepare("UPDATE memory_items SET active = 0").run();
+		const later = result(send({ position: list.position })).list;
+		expect(later).toMatchObject({ answer: "page" });
+		expect((later as typeof list).ops.map((op) => op.op_id)).toContain(first?.op_id);
+	});
+
 	it("is sent after the caller's position, without a shared Space", () => {
 		cleanup(db, LOCAL, PEER);
 		const first = result(send()).list as Extract<NoticePage, { answer: "page" }>;

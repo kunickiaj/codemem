@@ -58,6 +58,11 @@ export interface NoticeRequest {
 	filterHash: string;
 	limit?: number;
 	scanLimit?: number;
+	/**
+	 * The notices of a page that was built for this request and isn't written yet. The position stays
+	 * in front of one that may no longer go, so that the reader can still get it later.
+	 */
+	unsent?: readonly ReplicationOp[];
 }
 
 export type NoticePage =
@@ -97,17 +102,39 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 					heldAfter ??= cursorBefore ?? after;
 				},
 			});
+			const ops = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
+			const dropped = placeBeforeDropped(scanned.ops, after, request.unsent ?? [], ops);
+			const held = earlierPlace(heldAfter, dropped);
 			const binding = { ...pair, purpose: "position", stream: "notices" } as const;
 			return {
 				answer: "page",
-				ops: allowed.filter((op) => !holdBack(db, op, reader.deviceId)),
-				position: sealPosition(db, binding, { place: heldAfter ?? scanned.place, filterHash }),
+				ops,
+				position: sealPosition(db, binding, { place: held ?? scanned.place, filterHash }),
 				// Nothing further is reached until the hold ends, so the reader isn't to ask again at once.
-				more: heldAfter === null && scanned.more,
+				more: held === null && scanned.more,
 			};
 		})
 		.immediate();
 }
+
+/** The place in front of the first notice of `unsent` that isn't among those that may go now. */
+function placeBeforeDropped(
+	scanned: readonly ReplicationOp[],
+	after: string,
+	unsent: readonly ReplicationOp[],
+	goes: readonly ReplicationOp[],
+): string | null {
+	const waiting = new Set(unsent.map((op) => op.op_id));
+	for (const op of goes) waiting.delete(op.op_id);
+	const first = scanned.findIndex((op) => waiting.has(op.op_id));
+	if (first < 0) return null;
+	const before = scanned[first - 1];
+	return before ? cursorOf(before) : after;
+}
+
+/** The earlier of two places in the log, of which either may be missing. */
+const earlierPlace = (a: string | null, b: string | null): string | null =>
+	a === null || (b !== null && b < a) ? b : a;
 
 const capped = (asked: number | undefined, most: number) =>
 	asked !== undefined && Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, most) : most;
