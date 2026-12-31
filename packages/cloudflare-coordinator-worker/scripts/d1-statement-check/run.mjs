@@ -16,7 +16,7 @@
  * under a directory, so the parts run on separate runners and are checked together.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createReadStream, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -74,13 +74,26 @@ function capture(directory, part) {
 	});
 }
 
+/** Keep only the current chunk and any unfinished record while reading the captures. */
+async function* captureLines(files) {
+	for (const file of files) {
+		let partial = "";
+		for await (const chunk of createReadStream(file, "utf8")) {
+			const lines = (partial + chunk).split("\n");
+			partial = lines.pop();
+			yield* lines;
+		}
+		if (partial) yield partial;
+	}
+}
+
 /** Every statement and schema in the capture files under a directory, at any depth. */
-function readCaptures(directory) {
+export async function readCaptures(directory) {
 	const files = readdirSync(directory, { recursive: true, withFileTypes: true })
 		.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
 		.map((entry) => join(entry.parentPath, entry.name));
 	if (files.length === 0) throw new Error(`No capture files under ${directory}.`);
-	return readCapture(files.flatMap((file) => readFileSync(file, "utf8").split("\n")));
+	return readCapture(captureLines(files));
 }
 
 const brief = (sql) => sql.replace(/\s+/g, " ").slice(0, 140);
@@ -122,7 +135,7 @@ async function compile(directory, runs) {
 		remoteBindings: false,
 	});
 	try {
-		const captured = { capture: readCaptures(directory), runs };
+		const captured = { capture: await readCaptures(directory), runs };
 		reportCapture(captured);
 		const started = performance.now();
 		const result = await checkStatements(proxy.env.COORDINATOR_DB, captured.capture);

@@ -420,10 +420,10 @@ export function verdict(result) {
  * Reads captured records: one entry per statement and schema it was prepared on, with
  * the frames that prepared it, and each captured schema by its hash.
  */
-export function readCapture(lines) {
+export async function readCapture(lines) {
 	const statements = new Map();
 	const schemas = new Map();
-	for (const line of lines) {
+	for await (const line of lines) {
 		if (!line.trim()) continue;
 		const { kind, hash, value } = JSON.parse(line);
 		if (kind === "statement") statements.set(hash, value);
