@@ -197,7 +197,7 @@ export async function runSyncRetentionPass(
 ): Promise<void> {
 	if (!config.syncRetentionEnabled) return;
 	ensureSyncRetentionStateTables(db);
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const startedAt = new Date().toISOString();
 	const scopeIds =
 		config.scopeId === undefined

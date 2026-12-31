@@ -30,7 +30,7 @@ export function resolveSameActorPeerIds(db: Database, actorId: string): string[]
 	if (sets.boundDeviceIds.size > 0 && !hasAliasEvidence) return [...sets.deviceIds].sort();
 	if (sets.boundDeviceIds.size > 0) resolveAliases(db, sets);
 	if (legacyPairingAssignmentsConverted(db)) return [...sets.deviceIds].sort();
-	const legacyRows = drizzle(db, { schema })
+	const legacyRows = drizzle(db)
 		.select({ peer_device_id: schema.syncPeers.peer_device_id })
 		.from(schema.syncPeers)
 		.where(or(eq(schema.syncPeers.claimed_local_actor, 1), eq(schema.syncPeers.actor_id, actorId)))

@@ -80,7 +80,7 @@ export function recordSyncAttempt(
 	// Exported for direct callers whose connect() skips the additive schema pass.
 	ensureSyncAttemptFailureCategoryColumn(db);
 	ensureSyncAttemptTransportColumn(db);
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const now = new Date().toISOString();
 	d.insert(schema.syncAttempts)
 		.values({
@@ -137,7 +137,7 @@ export function recordPeerSuccess(
 				successfulAddress: promotedAddress || undefined,
 			},
 		);
-		const d = drizzle(db, { schema });
+		const d = drizzle(db);
 		d.update(schema.syncPeers)
 			.set({
 				addresses_json: JSON.stringify(ordered),
@@ -174,7 +174,7 @@ export function setPeerProjectFilter(
 ): void {
 	const includeJson = options.include === null ? null : JSON.stringify(options.include);
 	const excludeJson = options.exclude === null ? null : JSON.stringify(options.exclude);
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.update(schema.syncPeers)
 		.set({ projects_include_json: includeJson, projects_exclude_json: excludeJson })
 		.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))
@@ -185,7 +185,7 @@ export function setPeerProjectFilter(
  * Set the claimed_local_actor flag for a peer.
  */
 export function setPeerLocalActorClaim(db: Database, peerDeviceId: string, claimed: boolean): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.update(schema.syncPeers)
 		.set({ claimed_local_actor: claimed ? 1 : 0 })
 		.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))

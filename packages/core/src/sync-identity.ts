@@ -259,7 +259,7 @@ function loadStoredDeviceIdentity(dbPath?: string): StoredDeviceIdentity | null 
 	if (!existsSync(path)) return null;
 	const conn = connectDb(path);
 	try {
-		const d = drizzle(conn, { schema });
+		const d = drizzle(conn);
 		const row = d
 			.select({
 				device_id: schema.syncDevice.device_id,
@@ -532,7 +532,7 @@ export function ensureDeviceIdentity(
 	warnKeychainLimitations();
 
 	// Check for existing device row
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = deviceRowForEnsure(db);
 	const existingDeviceId = row?.device_id ?? "";
 	const existingPublicKey = row?.public_key ?? "";
@@ -657,7 +657,7 @@ export function ensureDeviceIdentity(
 }
 
 function deviceRowForEnsure(db: Database) {
-	return drizzle(db, { schema })
+	return drizzle(db)
 		.select({
 			device_id: schema.syncDevice.device_id,
 			public_key: schema.syncDevice.public_key,

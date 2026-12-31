@@ -4074,7 +4074,7 @@ export function ensureLocalActorRecord(store: MemoryStore): boolean {
 }
 
 function persistLocalActorRecord(store: MemoryStore): void {
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const now = new Date().toISOString();
 	// Invariant: exactly one row in `actors` has is_local=1, and it is the
 	// row whose actor_id matches store.actorId. Stale is_local=1 rows can
@@ -4430,7 +4430,7 @@ async function acceptDiscoveredPeer(
 		}
 		groupId = groupIds[0] as string;
 	}
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const existing = d
 		.select({
 			peer_device_id: schema.syncPeers.peer_device_id,
@@ -5652,7 +5652,7 @@ function readPeerScopeDiagnostics(store: MemoryStore, showDiag: boolean) {
 	);
 	const recentOpsByPeer = recentPeerOps(store);
 	const scopeRejectionsByPeer = recentScopeRejectionsByPeer(store);
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const deviceRow = d
 		.select({ device_id: schema.syncDevice.device_id })
 		.from(schema.syncDevice)
@@ -6926,7 +6926,7 @@ function resolvePeerIdentityAssignment(
 	if (requestedActorId !== undefined) {
 		nextActorId = requestedActorId;
 		if (requestedActorId) {
-			const d = drizzle(store.db, { schema });
+			const d = drizzle(store.db);
 			const actor = d
 				.select({
 					actor_id: schema.actors.actor_id,
@@ -6956,7 +6956,7 @@ function resolvePeerIdentityAssignment(
 function persistPeerIdentityMutation(store: MemoryStore, body: Record<string, unknown>) {
 	const peerDeviceId = String(body.peer_device_id ?? "").trim();
 	if (!peerDeviceId) return { error: "peer_device_id required", status: 400 as const };
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const peer = d
 		.select({
 			peer_device_id: schema.syncPeers.peer_device_id,
@@ -7071,7 +7071,7 @@ async function createActorRoute(
 	const written = store.db
 		.transaction(() => {
 			if (!canChangeRecipientAccess(readConfig)) return false;
-			drizzle(store.db, { schema }).insert(schema.actors).values(actor).run();
+			drizzle(store.db).insert(schema.actors).values(actor).run();
 			return true;
 		})
 		.immediate();
@@ -7099,7 +7099,7 @@ async function renameActorRoute(
 	} catch (error) {
 		return c.json({ error: error instanceof Error ? error.message : "display_name_invalid" }, 400);
 	}
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const updatedAt = new Date().toISOString();
 	// The gate checked on entry, but reading the body can outlast that.
 	const result = store.db
@@ -7517,7 +7517,7 @@ function storeNewPairing(
 			if (newPairingFiltersRefused(store, own, row.peer_device_id)) {
 				return "needs_admin_device" as const;
 			}
-			drizzle(store.db, { schema }).insert(schema.syncPeers).values(row).run();
+			drizzle(store.db).insert(schema.syncPeers).values(row).run();
 			return "saved" as const;
 		})
 		.immediate();
@@ -7729,7 +7729,7 @@ function removeLocalPeerRoute(
 	options: SyncRoutesOptions,
 ): Response {
 	const store = getStore();
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const peerDeviceId = c.req.param("peer_device_id")?.trim();
 	if (!peerDeviceId) return c.json({ error: "peer_device_id required" }, 400);
 	const exists = d
@@ -8299,7 +8299,7 @@ export function syncRoutes(
 		const store = getStore();
 		{
 			ensureLocalActorRecord(store);
-			const d = drizzle(store.db, { schema });
+			const d = drizzle(store.db);
 			const includeMerged = queryBool(c.req.query("includeMerged"));
 			const query = d.select().from(schema.actors);
 			const rows = includeMerged
@@ -8316,7 +8316,7 @@ export function syncRoutes(
 	app.get("/api/sync/attempts", (c) => {
 		const store = getStore();
 		{
-			const d = drizzle(store.db, { schema });
+			const d = drizzle(store.db);
 			let limit = queryInt(c.req.query("limit"), 25);
 			if (limit <= 0) return c.json({ error: "invalid_limit" }, 400);
 			limit = Math.min(limit, 500);
@@ -8352,7 +8352,7 @@ export function syncRoutes(
 		const store = getStore();
 		{
 			const config = readCoordinatorSyncConfig();
-			const d = drizzle(store.db, { schema });
+			const d = drizzle(store.db);
 			let deviceId: string | undefined;
 			let publicKey: string | undefined;
 			let fingerprint: string | undefined;
@@ -8387,7 +8387,7 @@ export function syncRoutes(
 	app.post("/api/sync/peers/rename", async (c) => {
 		const store = getStore();
 		{
-			const d = drizzle(store.db, { schema });
+			const d = drizzle(store.db);
 			let body: Record<string, unknown>;
 			try {
 				body = await c.req.json<Record<string, unknown>>();
@@ -8830,7 +8830,7 @@ export function syncRoutes(
 		if (!primaryActorId) return c.json({ error: "primary_actor_id required" }, 400);
 		if (!secondaryActorId) return c.json({ error: "secondary_actor_id required" }, 400);
 		if (primaryActorId === secondaryActorId) return c.json({ error: "actor ids must differ" }, 400);
-		const d = drizzle(store.db, { schema });
+		const d = drizzle(store.db);
 		const releaseActorMutations = await claimRecipientPolicyActorMutations(store.db, [
 			primaryActorId,
 			secondaryActorId,
@@ -9148,7 +9148,7 @@ export function syncRoutes(
 		const releaseActorMutations = await claimRecipientPolicyActorMutations(store.db, [actorId]);
 		// All following reads and writes are synchronous, so release after this turn.
 		queueMicrotask(releaseActorMutations);
-		const d = drizzle(store.db, { schema });
+		const d = drizzle(store.db);
 		const actor = d.select().from(schema.actors).where(eq(schema.actors.actor_id, actorId)).get();
 		if (!actor) return c.json({ error: "actor not found" }, 404);
 		if (actor.status !== "active") return c.json({ error: "actor not active" }, 409);
@@ -9368,7 +9368,7 @@ export function syncRoutes(
 		}
 		if (pairingResult?.kind === "pair") {
 			try {
-				const d = drizzle(store.db, { schema });
+				const d = drizzle(store.db);
 				const existing = d
 					.select({ pinned_fingerprint: schema.syncPeers.pinned_fingerprint })
 					.from(schema.syncPeers)

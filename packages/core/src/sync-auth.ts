@@ -477,7 +477,7 @@ export function recordNonce(
 	nonce: string,
 	createdAt: string,
 ): boolean {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	try {
 		d.insert(schema.syncNonces).values({ nonce, device_id: deviceId, created_at: createdAt }).run();
 		return true;
@@ -493,6 +493,6 @@ export function recordNonce(
  * Remove nonces older than the given cutoff timestamp.
  */
 export function cleanupNonces(db: Database, cutoff: string): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.delete(schema.syncNonces).where(lt(schema.syncNonces.created_at, cutoff)).run();
 }

@@ -11,7 +11,7 @@ import type { RawEventStatusResult } from "./types.js";
 import { withDb } from "./with-db.js";
 
 /** The last captured event of each session. */
-function lastEvents(d: BetterSQLite3Database<typeof schema>) {
+function lastEvents(d: BetterSQLite3Database) {
 	return d
 		.select({
 			source: schema.rawEvents.source,
@@ -25,7 +25,7 @@ function lastEvents(d: BetterSQLite3Database<typeof schema>) {
 
 /** Captured sessions with events that aren't extracted yet, the latest first. */
 function readPendingCaptures(db: Database, limit: number) {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const maxEvents = lastEvents(d);
 	return d
 		.select({
@@ -82,7 +82,7 @@ export function getRawEventStatus(dbPath?: string, limit = 25): RawEventStatusRe
 			};
 		});
 
-		const d = drizzle(db, { schema });
+		const d = drizzle(db);
 		const maxEvents = lastEvents(d);
 		const totalsRow = d
 			.select({
@@ -119,7 +119,7 @@ export function getRawEventStatus(dbPath?: string, limit = 25): RawEventStatusRe
 
 export function retryRawEventFailures(dbPath?: string, limit = 25): { retried: number } {
 	return withDb(dbPath, (db) => {
-		const d = drizzle(db, { schema });
+		const d = drizzle(db);
 		const now = new Date().toISOString();
 		return db.transaction(() => {
 			const candidateIds = d
