@@ -572,6 +572,9 @@ function causeOf(reasons: ReadonlySet<UnappliedReason>, one: boolean): string {
 	if (reason === "author_not_checked")
 		return `because this device could not check who wrote ${them}`;
 	if (reason === "unreadable") return `because this device could not read ${them}`;
+	if (reason === "failed_repeatedly") return `because this device could not apply ${them}`;
+	if (reason === "copy_in_unshared_space")
+		return `because ${they} would change a copy in a Space that you don't share with that device`;
 	if (reason === "two_copies") return "because this device has two copies of the same memory";
 	return `because this device can't tell which stored copy ${were} for`;
 }
