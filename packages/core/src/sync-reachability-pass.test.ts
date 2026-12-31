@@ -18,6 +18,7 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as syncIdentity from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
+import { noteOlderPeerVersion, outdatedPeers } from "./sync-outdated-peers.js";
 import * as syncPass from "./sync-pass.js";
 import { consecutiveConnectivityFailures, type SyncPassOptions, syncOnce } from "./sync-pass.js";
 import { PeerTransportRefused } from "./sync-peer-transport.js";
@@ -797,6 +798,7 @@ it("records only the selected relay result after direct probing fails", async ()
 		JSON.stringify(addresses),
 	);
 	const execute = vi.fn<RequestJsonExecutor>().mockRejectedValue(networkError());
+	noteOlderPeerVersion(db, "peer");
 	// Act.
 	const result = await runSyncPass(db, "peer", options(execute, approvedClient()));
 	// Assert.
@@ -808,6 +810,8 @@ it("records only the selected relay result after direct probing fails", async ()
 			)
 			.all(),
 	).toEqual([{ ok: 1, ops_in: 0, ops_out: 0, error: null, transport: "relay" }]);
+	// The relay exchange uses the current protocol, so the device runs a current version.
+	expect(outdatedPeers(db)).toEqual([]);
 });
 
 it("records relay failure diagnostics without inheriting the failed direct probe transport", async () => {

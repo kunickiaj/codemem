@@ -13,6 +13,7 @@ import {
 	createRelayCoordinatorClient,
 	createRelayPeerClient,
 	createRelayPeerReachability,
+	noteCurrentPeerVersion,
 	RELAY_LOGICAL_ORIGIN,
 	type RelayGroupClientConfig,
 	type RelayGroupResolution,
@@ -131,6 +132,25 @@ interface Deps {
 	readonly dispatch: ReturnType<typeof createSyncChannelDispatcher>;
 }
 
+/** Serves a relay channel that a paired device opened, after it proved its pinned key. */
+export function serveRelayInbound({
+	options,
+	dispatch,
+}: {
+	options: Pick<ViewerRelayReachabilityOptions, "store" | "log">;
+	dispatch: Deps["dispatch"];
+}): NonNullable<Parameters<typeof createRelayPeerClient>[0]["onInbound"]> {
+	return (_connection, context) => {
+		// The handshake binds the protocol version, so this device runs a current one.
+		try {
+			noteCurrentPeerVersion(options.store.db, context.peerDeviceId);
+		} catch (error) {
+			options.log?.(`[codemem] couldn't note a device's codemem version: ${error}`, "warn");
+		}
+		return context.serve({ origin: RELAY_LOGICAL_ORIGIN, dispatch });
+	};
+}
+
 function buildClient(deps: Deps, config: RelayGroupClientConfig): RelayPeerClient {
 	const { options, device } = deps;
 	const db = options.store.db;
@@ -168,8 +188,7 @@ function buildClient(deps: Deps, config: RelayGroupClientConfig): RelayPeerClien
 			}
 			options.log?.(`[codemem] ${diagnostic}`, "warn");
 		},
-		onInbound: (_connection, context) =>
-			context.serve({ origin: RELAY_LOGICAL_ORIGIN, dispatch: deps.dispatch }),
+		onInbound: serveRelayInbound(deps),
 	});
 }
 

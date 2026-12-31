@@ -8,6 +8,8 @@ import {
 	buildDirectPeerAuthHeaders,
 	fingerprintPublicKey,
 	loadPrivateKey,
+	noteCurrentPeerVersion,
+	outdatedPeers,
 	readPeerTransportPolicy,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
@@ -272,7 +274,7 @@ it.each([
 	expect(nonceCount(f)).toBe(0);
 });
 
-it("answers a device's signed earlier upgrade 426, and keeps no nonce, stream slot or policy", async () => {
+it("answers a device's signed earlier upgrade 426, and keeps no stream slot or policy", async () => {
 	// One stream per device, so a slot the refusal kept would block the current upgrade below.
 	const f = await gate({ limits: { streamsPerPeer: 1 } });
 	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -284,9 +286,27 @@ it("answers a device's signed earlier upgrade 426, and keeps no nonce, stream sl
 	expect(answer.head).toContain("\r\nUpgrade: codemem-peer-stream/2");
 	expect(answer.rest.toString()).toBe('{"error":"peer_upgrade_required"}');
 	expect(warn).toHaveBeenCalledWith(expect.stringContaining(f.peerDeviceId));
-	expect(nonceCount(f)).toBe(0);
+	expect(nonceCount(f)).toBe(1);
 	expect(readPeerTransportPolicy(f.store.db, f.peerDeviceId)).toBe("legacy_plaintext");
-	expect((await send(f.port, (await upgradeRequest(f)).raw)).status).toBe(101);
+	// Status and Devices name it from here on, until it connects with the current protocol.
+	expect(outdatedPeers(f.store.db).map((peer) => peer.peer_device_id)).toEqual([f.peerDeviceId]);
+	const current = await upgradeRequest(f);
+	const { status, socket } = await send(f.port, current.raw);
+	expect(status).toBe(101);
+	expect((await exchange(f, current, socket))[0]).toBe(200);
+	expect(outdatedPeers(f.store.db)).toEqual([]);
+});
+
+it("doesn't note a device again from a copy of its earlier upgrade", async () => {
+	vi.spyOn(console, "warn").mockImplementation(() => {});
+	const f = await gate();
+	const captured = (await upgradeRequest(f, { earlier: { target: true, protocol: true } })).raw;
+	expect((await send(f.port, captured)).status).toBe(426);
+	noteCurrentPeerVersion(f.store.db, f.peerDeviceId);
+
+	expect((await send(f.port, captured)).status).toBe(426);
+
+	expect(outdatedPeers(f.store.db)).toEqual([]);
 });
 
 it.each([
@@ -321,6 +341,7 @@ it.each([
 		expect(answer.rest.toString()).toBe('{"error":"unauthorized"}');
 		expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("earlier sync protocol"));
 		expect(nonceCount(f)).toBe(0);
+		expect(outdatedPeers(f.store.db)).toEqual([]);
 	},
 );
 

@@ -1,5 +1,7 @@
 import {
 	type MemoryStore,
+	OVERTAKEN_REFUSAL_SQL,
+	olderVersionDialers,
 	readCoordinatorSyncConfig,
 	readPeerSyncActivity,
 	syncStaleAfterMs,
@@ -155,9 +157,10 @@ export function readPeerSyncHealth(
 		       THEN p.explicit_pairing_saved_at END AS pairing_saved_at
 		FROM sync_peers p
 		JOIN sync_attempts a ON a.id = (
-			SELECT id FROM sync_attempts WHERE peer_device_id = p.peer_device_id
-			AND (ok <> 0 OR failure_category IN ('trust', 'scope', 'compatibility'))
-			ORDER BY started_at DESC, id DESC LIMIT 1
+			SELECT a.id FROM sync_attempts AS a WHERE a.peer_device_id = p.peer_device_id
+			AND (a.ok <> 0 OR a.failure_category IN ('trust', 'scope', 'compatibility'))
+			AND NOT ${OVERTAKEN_REFUSAL_SQL}
+			ORDER BY a.started_at DESC, a.id DESC LIMIT 1
 		)`);
 	const failed = new Map<string, LatestAttempt>();
 	for (const row of latest.all() as LatestAttempt[]) {
@@ -169,6 +172,8 @@ export function readPeerSyncHealth(
 			failed.set(row.peer_device_id, row);
 	}
 	const connections = readLastSuccessfulConnections(store);
+	// A device that must update can't sync, also when only it dials and no attempt here failed.
+	const outdated = olderVersionDialers(store.db);
 	return new Map(
 		peerIds.map((id) => {
 			const connection = connections.get(id);
@@ -184,6 +189,7 @@ export function readPeerSyncHealth(
 				id,
 				{
 					...health,
+					...(outdated.has(id) ? { state: "needs_attention" as const } : {}),
 					...(refusal && health.state === "needs_attention"
 						? { authorization_failure: refusal }
 						: {}),
