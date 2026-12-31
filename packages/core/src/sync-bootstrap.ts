@@ -221,7 +221,8 @@ type AuthorCheckContext = Parameters<typeof authorDecisions>[1];
 export const COPY_UNCLEAR_ERROR =
 	"This device can't tell which stored copy of a memory a new version is for, and couldn't add it to " +
 	"the list of unapplied changes. So it applied nothing from the other device this time. To see the " +
-	"copies, run `codemem sync duplicates --all-spaces`. Don't use forget to remove one of them, " +
+	"copies, run `codemem sync duplicates --all-spaces`. To keep using one of them on this device, run " +
+	"`codemem sync duplicates use <id>`. Don't use forget to remove one of them, " +
 	"because that can delete the memory on other devices too.";
 export const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during_bootstrap";
 

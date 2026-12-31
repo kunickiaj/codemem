@@ -22,6 +22,7 @@ import {
 	isWaiting,
 	listPerPeerScopeSyncState,
 	listProjectsKeptLocal,
+	listSetAsideCopies,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
 	mdnsEnabled,
@@ -86,6 +87,7 @@ import {
 import { staleGroupLines, staleGroupsJson } from "./sync-doctor-stale-groups.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand, printable } from "./sync-duplicates.js";
+import { setAsideLines } from "./sync-duplicates-text.js";
 import {
 	buildServeLifecycleArgs,
 	formatSyncAttempt,
@@ -531,6 +533,7 @@ async function readDoctorWaiting(
 	const refused = await readRefusedAccess({ db: store.db, dbPath: store.dbPath, config }, issues);
 	return {
 		keptLocal,
+		setAside: listSetAsideCopies(store),
 		refused,
 		triggerAdvice: triggerMissing ? authorTriggerWarning(lost, store.db.name) : null,
 		awaiting: pairingsAwaitingAcceptance(store.db, {
@@ -560,6 +563,8 @@ function printWaiting(
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, incomplete);
 	printKeptLocal(waiting.keptLocal);
+	for (const line of setAsideLines(waiting.setAside))
+		console.log(line.startsWith(" ") ? line : `- ${line}`);
 	printRefusedAccess(waiting.refused, opts);
 }
 
@@ -571,6 +576,7 @@ function waitingJson({
 	withheld,
 	stale,
 	keptLocal,
+	setAside,
 	refused,
 }: Awaited<ReturnType<typeof readDoctorWaiting>>) {
 	return {
@@ -581,6 +587,7 @@ function waitingJson({
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
 		projects_kept_local: keptLocal,
+		...(setAside.length > 0 && { set_aside_copies: setAside.length }),
 		...refusedAccessJson(refused),
 	};
 }

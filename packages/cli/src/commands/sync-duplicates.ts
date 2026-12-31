@@ -2,47 +2,38 @@ import * as p from "@clack/prompts";
 import {
 	listDuplicatedMemoryCopies,
 	listMemoryCopies,
-	type MemoryCopyState,
 	MemoryStore,
 	type MemoryWithCopies,
 	resolveDbPath,
-	type StoredMemoryCopy,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
-import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
+import {
+	addDbOption,
+	addJsonOption,
+	emitJsonError,
+	passOptionsToSubcommands,
+	resolveDbOpt,
+} from "../shared-options.js";
+import { copyLine } from "./sync-duplicates-text.js";
+import {
+	buildShowCopyCommand,
+	buildUseCopyCommand,
+	printSetAsideCopies,
+} from "./sync-duplicates-use.js";
+
+export { printable } from "./sync-duplicates-text.js";
 
 interface SyncDuplicatesOptions {
 	allSpaces?: boolean;
+	setAside?: boolean;
 	db?: string;
 	dbPath?: string;
 	json?: boolean;
 }
 
-/** What each state means to the person, and why the copy is still stored. */
-const STATE_TEXT: Record<MemoryCopyState, string> = {
-	live: "in use",
-	only_me: "in use, Only me",
-	set_aside: "not shown on this device, because you use another copy",
-	forgotten: "forgotten, kept so an older version can't bring it back",
-	moved: "left behind when the memory moved to another Space",
-	removed_here: "removed from this device only, kept so an older version can't bring it back",
-	inactive: "not in use, and codemem can't tell why",
-};
-
-/** Titles and Space names can come from other people, so nothing in them may control the terminal. */
-export function printable(value: string): string {
-	return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ");
-}
-
-function copyLine({ id, title, state, written_here, space }: StoredMemoryCopy): string {
-	const place = space ? printable(space.label || space.id) : "Space not available on this device";
-	const author = written_here ? "written on this device" : "not written on this device";
-	return `  #${id} ${printable(title)}\n      ${place}: ${STATE_TEXT[state]}; ${author}`;
-}
-
 function memoryLines({ copies, withheld_from_sending }: MemoryWithCopies): string {
-	const lines = copies.map(copyLine);
+	const lines = copies.map((copy) => copyLine(copy));
 	if (withheld_from_sending)
 		lines.push("  Two or more of these copies are in one Space, so sync doesn't send those.");
 	return lines.join("\n");
@@ -61,6 +52,7 @@ function printAllSpaces(store: MemoryStore, json: boolean | undefined): void {
 	}
 	const count = memories.length === 1 ? "1 memory has" : `${memories.length} memories have`;
 	p.log.info(`${count} more than one copy:\n${memories.map(memoryLines).join("\n\n")}`);
+	p.log.message("To use only one of them on this device, run `codemem sync duplicates use <id>`.");
 }
 
 /** Prints the memories this device stores more than one copy of in one scope now. */
@@ -87,7 +79,8 @@ function runSyncDuplicates(opts: SyncDuplicatesOptions): void {
 	let store: MemoryStore | null = null;
 	try {
 		store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
-		if (opts.allSpaces) printAllSpaces(store, opts.json);
+		if (opts.setAside) printSetAsideCopies(store, opts.json);
+		else if (opts.allSpaces) printAllSpaces(store, opts.json);
 		else printSameScope(store, opts.json);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : "Listing duplicate copies failed";
@@ -106,9 +99,12 @@ export function buildSyncDuplicatesCommand(): Command {
 	const cmd = new Command("duplicates")
 		.configureHelp(helpStyle)
 		.description("List memories stored more than once in a scope, which sync withholds")
-		.option("--all-spaces", "list every readable copy of a memory, across Spaces");
+		.option("--all-spaces", "list every readable copy of a memory, across Spaces")
+		.option("--set-aside", "list the copies you don't use on this device");
 	addDbOption(cmd);
 	addJsonOption(cmd);
 	cmd.action((opts: SyncDuplicatesOptions) => runSyncDuplicates(opts));
-	return cmd;
+	cmd.addCommand(buildUseCopyCommand());
+	cmd.addCommand(buildShowCopyCommand());
+	return passOptionsToSubcommands(cmd);
 }

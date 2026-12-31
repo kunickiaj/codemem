@@ -96,7 +96,7 @@ it("says per device and Space what will not arrive, and since when", () => {
 			more: false,
 			spaces: [{ space_id: "team", label: "Team notes", open: 2, seen: 0, since: FIRST }],
 			label: "Incomplete",
-			message: `2 changes from Work laptop were not applied, because this device has two copies of the same memory. ${WILL_NOT_ARRIVE}`,
+			message: `2 changes from Work laptop were not applied, because this device has two copies of the same memory. They will not arrive by themselves.`,
 		},
 	]);
 	expect(isIncomplete(report)).toBe(true);
@@ -106,11 +106,19 @@ it("says per device and Space what will not arrive, and since when", () => {
 	]);
 });
 
+it.each(["two_copies", "several_copies", "copies_not_settled", "unclear_move"])(
+	"words one change that has two copies here: %s",
+	(reason) => {
+		record({ reason });
+
+		// No promise that choosing a copy settles it, and none that nothing does.
+		expect(everything().devices[0]?.message).toBe(
+			"1 change from Work laptop was not applied, because this device has two copies of the same memory. It will not arrive by itself.",
+		);
+	},
+);
+
 it.each([
-	["two_copies", "because this device has two copies of the same memory"],
-	["several_copies", "because this device has two copies of the same memory"],
-	["copies_not_settled", "because this device has two copies of the same memory"],
-	["unclear_move", "because this device has two copies of the same memory"],
 	["unclear_placement", "because this device can't tell which stored copy it was for"],
 	["unreadable", "because this device could not read it"],
 ])("words one change that was %s", (reason, why) => {

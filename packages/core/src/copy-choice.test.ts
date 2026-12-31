@@ -200,20 +200,6 @@ describe("choosing a copy", () => {
 			"not_in_use",
 		],
 		[
-			"a memory whose other copy was written here",
-			() => {
-				const here = store.remember(
-					insertTestSession(store.db),
-					"discovery",
-					"written here",
-					"text",
-				);
-				const key = store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?");
-				return hold(store.db, { title: "other" }, key.pluck().get(here) as string);
-			},
-			"written_here",
-		],
-		[
 			"a memory with one copy",
 			() => hold(store.db, { title: "alone" }, "other:key"),
 			"nothing_to_choose",
@@ -224,6 +210,37 @@ describe("choosing a copy", () => {
 		expect(previewCopyChoice(store, id)).toEqual({ status });
 		expect(chooseCopy(store, { keepId: id, shown: "", now: NOW })).toEqual({ status });
 		expect(stored()).toBe(before);
+	});
+
+	/** A copy that was written here, and a received one of the same memory. */
+	function writtenHere() {
+		const here = store.remember(insertTestSession(store.db), "discovery", "written here", "text");
+		const keyOf = store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck();
+		const key = keyOf.get(here) as string;
+		return { here, key, received: hold(store.db, { title: "other" }, key) };
+	}
+
+	it("is refused when another copy was written here, and names that copy", () => {
+		const { here, received } = writtenHere();
+		const refused = { status: "written_here", use_instead: here };
+		const before = stored();
+		expect(previewCopyChoice(store, received)).toEqual(refused);
+		expect(chooseCopy(store, { keepId: received, shown: "", now: NOW })).toEqual(refused);
+		expect(stored()).toBe(before);
+		expect(previewCopyChoice(store, here)).toMatchObject({ status: "choice" });
+	});
+
+	it("names no copy that couldn't be chosen either", () => {
+		const { here, key, received } = writtenHere();
+		const refused = { status: "written_here", use_instead: null };
+		const second = store.remember(insertTestSession(store.db), "discovery", "also here", "text");
+		store.db.prepare("UPDATE memory_items SET import_key = ? WHERE id = ?").run(key, second);
+		expect(previewCopyChoice(store, received)).toEqual(refused);
+		expect(previewCopyChoice(store, second)).toEqual(refused);
+
+		store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(second);
+		forget(here);
+		expect(previewCopyChoice(store, received)).toEqual(refused);
 	});
 
 	it.each<[string, (ids: readonly [number, number]) => void]>([
