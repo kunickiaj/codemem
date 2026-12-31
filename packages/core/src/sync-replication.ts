@@ -198,6 +198,7 @@ import {
 	type UnappliedReason,
 } from "./unapplied-changes.js";
 import { reasonForUnclearCopy } from "./unapplied-outcome.js";
+import { compareVersions, readVersionClock } from "./version-clock.js";
 import {
 	ownWriterStatement,
 	verifyWriterStatement,
@@ -1145,16 +1146,13 @@ export function clockTuple(
 /**
  * Return true if `candidate` clock is strictly newer than `existing`.
  *
- * Comparison order: rev (higher wins) → updated_at → device_id.
- * Mirrors Python's `_is_newer_clock` which relies on tuple ordering.
+ * Comparison order: rev (higher wins) → updated_at → device_id (compareVersions).
  */
 export function isNewerClock(
 	candidate: [number, string, string],
 	existing: [number, string, string],
 ): boolean {
-	if (candidate[0] !== existing[0]) return candidate[0] > existing[0];
-	if (candidate[1] !== existing[1]) return candidate[1] > existing[1];
-	return candidate[2] > existing[2];
+	return compareVersions(candidate, existing) > 0;
 }
 
 // Record a replication op
@@ -6634,6 +6632,18 @@ function inboundSender(options: ApplyReplicationOpsOptions): string | null {
 
 const opWasRecorded = (db: Database, op: ReplicationOp): boolean => loggedOpId(db, op).logged;
 
+function reasonToLeaveOut(
+	db: Database,
+	op: ReplicationOp,
+	localDeviceId: string,
+	options: CheckedApplyOptions,
+	{ move, editedCopyId }: Pick<InboundTarget, "move" | "editedCopyId">,
+): UnappliedReason | null {
+	if (opCreatesContent(op) && !readVersionClock(op)) return "unreadable";
+	const unclear = !move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId);
+	return unclear ? unclearCopyReason(db, op, options, "two_copies") : null;
+}
+
 function skipOwnRetiredOrAppliedOp(
 	db: Database,
 	op: ReplicationOp,
@@ -6646,13 +6656,15 @@ function skipOwnRetiredOrAppliedOp(
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) {
 		if (move.withoutText) noteUnapplied(db, op, options, "without_text");
-		else if (move.unclear) noteUnclearCopy(db, op, options, move.unclear);
+		else if (move.unclear)
+			noteUnapplied(db, op, options, unclearCopyReason(db, op, options, move.unclear));
 		else endSkippedEntry(db, op, options);
 		return true;
 	}
-	// Not recorded either: which copy the op would change is unclear until repaired.
-	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId)) {
-		noteUnclearCopy(db, op, options, "two_copies");
+	// Not recorded either: a version that nothing orders, or whose copy is unclear until repaired.
+	const reason = reasonToLeaveOut(db, op, localDeviceId, options, { move, editedCopyId });
+	if (reason) {
+		noteUnapplied(db, op, options, reason);
 		return true;
 	}
 	// The move planner already compared author evidence across the authorized
@@ -6665,15 +6677,32 @@ function skipOwnRetiredOrAppliedOp(
 	return applied;
 }
 
-/** Lists a change without a clear copy, and whether picking one would settle it. */
-function noteUnclearCopy(
+/** Why a change without a clear copy is listed. It says whether picking a copy would settle it. */
+function unclearCopyReason(
 	db: Database,
 	op: ReplicationOp,
 	options: ApplyReplicationOpsOptions,
 	reason: "two_copies" | "several_copies" | "unclear_move",
-): void {
+): UnappliedReason {
 	const devices = [inboundSender(options), op.device_id, op.clock_device_id];
-	noteUnapplied(db, op, options, reasonForUnclearCopy(db, reason, op, devices));
+	return reasonForUnclearCopy(db, reason, op, devices);
+}
+
+/**
+ * A change's content. When it can't be read, the change can never be applied. Then it is listed, and
+ * recorded as well, so that it is read only once and the position moves on past it.
+ */
+function readablePayload(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	errors: string[],
+): MemoryPayload | null {
+	const payload = parseMemoryPayload(op, errors);
+	if (payload) return payload;
+	noteUnapplied(db, op, options, "unreadable");
+	insertReplicationOpRow(drizzle(db, { schema }), op);
+	return null;
 }
 
 function noteUnapplied(
@@ -8041,9 +8070,27 @@ function inboundApplyMovePlan(
 }
 
 /** The payload of a memory about to be stored as a new row. An edit of a known copy never adds one. */
-function newCopyPayload(op: ReplicationOp, { editedCopyId }: InboundTarget, errors: string[]) {
-	if (editedCopyId !== null) throw new Error("edited_copy_missing");
-	return parseMemoryPayload(op, errors);
+function newCopyPayload(
+	db: Database,
+	op: ReplicationOp,
+	{ target, options }: { target: InboundTarget; options: ApplyReplicationOpsOptions },
+	errors: string[],
+): MemoryPayload | null {
+	if (target.editedCopyId !== null) throw new Error("edited_copy_missing");
+	return readablePayload(db, op, options, errors);
+}
+
+/** What a newer version writes to a stored copy, or null when it is left out and listed. */
+function updatePayload(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	errors: string[],
+): MemoryPayload | null {
+	const payload = readablePayload(db, op, options, errors);
+	if (!payload || !lacksText(parsePayload(op.payload_json))) return payload;
+	noteUnapplied(db, op, options, "without_text");
+	return null;
 }
 
 function requireInboundWriteScope(
@@ -8211,13 +8258,8 @@ function applyReplicationOpsInternal(
 						}
 
 						// Update existing row from payload — skip if malformed
-						const payload = parseMemoryPayload(op, result.errors);
+						const payload = updatePayload(db, op, options, result.errors);
 						if (!payload) {
-							// A malformed payload can never be applied. Record the op so
-							// it is acknowledged exactly once (not re-parsed and re-errored
-							// every pass) and the inbound cursor can eventually advance
-							// past it instead of stalling forever.
-							insertReplicationOpRow(d, op);
 							result.skipped++;
 							continue;
 						}
@@ -8299,11 +8341,8 @@ function applyReplicationOpsInternal(
 						else if (shouldQueueVectorUpsert) queueVectorUpsert(Number(memRow.id));
 					} else {
 						// Insert new memory item — skip if malformed
-						const payload = newCopyPayload(op, target, result.errors);
+						const payload = newCopyPayload(db, op, { target, options }, result.errors);
 						if (!payload) {
-							// See the update branch: record malformed ops so they are
-							// acknowledged once and never block inbound cursor progress.
-							insertReplicationOpRow(d, op);
 							result.skipped++;
 							continue;
 						}

@@ -1,7 +1,8 @@
 import type { Database } from "./db.js";
 import { fromJson } from "./db.js";
 import { chunkCopyLookups } from "./memory-copy-lookups.js";
-import { compareMoveClock, type MoveClock } from "./project-move-arrival-plan.js";
+import type { MoveClock } from "./project-move-arrival-plan.js";
+import { compareVersions } from "./version-clock.js";
 
 interface StoredCopy {
 	id: number;
@@ -84,7 +85,7 @@ function supersededByMove(copy: StoredCopy, siblings: readonly StoredCopy[]): bo
 			copy.origin !== "" &&
 			other.origin === copy.origin &&
 			other.movedOutOf === copy.scopeId &&
-			compareMoveClock(other.clock, copy.clock) > 0,
+			compareVersions(other.clock, copy.clock) > 0,
 	);
 }
 

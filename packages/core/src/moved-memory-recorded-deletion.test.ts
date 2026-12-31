@@ -982,20 +982,22 @@ describe.each(PATHS)("a version without a text, in %s", (path, arrives) => {
 		},
 	);
 
-	it("updates a copy in the same Space as before", async () => {
+	it("leaves a copy in the same Space as it is", async () => {
 		await moveProject();
 		holdCopy(MOVED_TO, 2);
 		arrives(MOVED_TO, 3, { text: "missing" });
-		expect(live()).toEqual([[MOVED_TO, 3]]);
-		expect(textsIn(MOVED_TO)).toEqual([path === "a change" ? "Revision 2" : ""]);
-		expect(listed()).toEqual([]);
+		expect(live()).toEqual([[MOVED_TO, 2]]);
+		expect(textsIn(MOVED_TO)).toEqual(["Revision 2"]);
+		expect(listed()).toEqual(["without_text"]);
 	});
 
-	it("is stored as before when no Project moved", () => {
+	it("leaves a copy in another Space as it is when no Project moved", () => {
 		holdCopy(SOURCE, 2);
 		arrives(MOVED_TO, 3, { text: "missing" });
-		expect(textsIn(MOVED_TO)).toEqual([path === "a change" ? "Revision 2" : ""]);
-		expect(listed()).toEqual([]);
+		expect(textsIn(SOURCE)).toEqual(["Revision 2"]);
+		// A snapshot still adds a copy beside one in another Space.
+		expect(textsIn(MOVED_TO)).toEqual(path === "a change" ? [] : [""]);
+		expect(listed()).toEqual(path === "a change" ? ["without_text"] : []);
 	});
 
 	it("doesn't hold up the next memory", async () => {

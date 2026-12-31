@@ -344,6 +344,7 @@ function existingMemoryMutation(
 	scopeId: string,
 	entityId: string,
 	opId: string,
+	text: { title: string | null; body_text: string | null } = { title: null, body_text: null },
 ) {
 	return {
 		...memoryOp(scopeId, opId),
@@ -355,8 +356,7 @@ function existingMemoryMutation(
 				? null
 				: JSON.stringify({
 						scope_id: scopeId,
-						title: null,
-						body_text: null,
+						...text,
 						kind: "discovery",
 						visibility: "shared",
 						updated_at: new Date().toISOString(),
@@ -435,6 +435,7 @@ describe("managed authorization for the existing row behind another scope's oper
 				"managed-work",
 				entityId,
 				`within-managed-${opType}`,
+				{ title: "Updated", body_text: "Signed push content" },
 			);
 			const labeledControl = { ...controlFields, entity_type: entityType };
 			const control = { ...labeledControl, scope_id: controlScope };
@@ -457,7 +458,7 @@ describe("managed authorization for the existing row behind another scope's oper
 					.get(entityId),
 			).toEqual({
 				scope_id: "managed-work",
-				title: `protected-${opType}-seed`,
+				title: supported && opType === "upsert" ? "Updated" : `protected-${opType}-seed`,
 				body_text: "Signed push content",
 				active: supported && opType === "delete" ? 0 : 1,
 			});

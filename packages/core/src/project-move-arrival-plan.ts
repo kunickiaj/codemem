@@ -1,6 +1,7 @@
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
+import { compareVersions, type VersionClock } from "./version-clock.js";
 
-export type MoveClock = readonly [number, string, string];
+export type MoveClock = VersionClock;
 export type MoveState = "live" | "deleted" | "retracted" | "inactive";
 export type MoveKind = "upsert" | "delete" | "reassignment";
 
@@ -65,30 +66,12 @@ export type MoveOutcome =
  */
 export type UnclearCopy = "several_copies" | "unclear_move";
 
-export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
-	if (incoming[0] !== held[0]) return incoming[0] > held[0] ? 1 : -1;
-	if (incoming[1] !== held[1]) return incoming[1] > held[1] ? 1 : -1;
-	if (incoming[2] === held[2]) return 0;
-	return incoming[2] > held[2] ? 1 : -1;
-}
-
-/** Times are compared as text, so only one that starts with date and time can prove a later version. */
+/** Only a time that starts with date and time can prove a later version than a deletion. */
 const DATE_AND_TIME = /^\d{4}-\d{2}-\d{2}[T ]/;
-
-/**
- * Whether the first is newer, in the order that every stored copy uses. That order compares times as
- * text, so at the same revision the moment itself, which can have any UTC offset, must agree.
- */
-export function isNewerMoment(clock: MoveClock, than: MoveClock): boolean {
-	if (compareMoveClock(clock, than) <= 0) return false;
-	if (clock[0] !== than[0]) return true;
-	const later = Date.parse(clock[1]) - Date.parse(than[1]);
-	return later === 0 ? clock[2] > than[2] : !(later < 0);
-}
 
 /** Whether this is a later version than the deletion. */
 export function isLaterVersion(clock: MoveClock | null, deletion: MoveClock): boolean {
-	return !!clock && DATE_AND_TIME.test(clock[1]) && isNewerMoment(clock, deletion);
+	return !!clock && DATE_AND_TIME.test(clock[1]) && compareVersions(clock, deletion) > 0;
 }
 
 function retainedDeleteOutcome(
@@ -105,8 +88,8 @@ function retainedDeleteOutcome(
 	const arrivalIsStale = incomingLive && !isLaterVersion(incoming.clock, clock);
 	const deletesStored =
 		storedCount > 0 &&
-		live.every((copy) => isNewerMoment(clock, copy.clock)) &&
-		(!incomingLive || isNewerMoment(clock, incoming.clock));
+		live.every((copy) => compareVersions(clock, copy.clock) > 0) &&
+		(!incomingLive || compareVersions(clock, incoming.clock) > 0);
 	if (!arrivalIsStale && !deletesStored) return null;
 
 	const scopeId = incoming.scopeId;
@@ -122,7 +105,7 @@ function retainedDeleteOutcome(
 
 /** An older change has no effect whichever copy it was for, so only a newer one is unclear. */
 function newerThanAll(incoming: MoveVersion, copies: readonly HeldMoveVersion[]): boolean {
-	return copies.every((copy) => compareMoveClock(incoming.clock, copy.clock) > 0);
+	return copies.every((copy) => compareVersions(incoming.clock, copy.clock) > 0);
 }
 
 /** Nothing is stored, because several copies could be meant. */
@@ -177,7 +160,7 @@ function multiCopyDeleteOutcome(
 
 function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): boolean {
 	if (incoming.state === "retracted") return false;
-	const order = compareMoveClock(incoming.clock, held.clock);
+	const order = compareVersions(incoming.clock, held.clock);
 	if (incoming.state === "live" && held.state !== "live") {
 		if (held.state === "deleted") return order >= 0;
 		// A copy that was only removed here has the version that is offered again. The check for
@@ -319,9 +302,7 @@ function fitsSeveralMoves({ incoming, pairs }: MoveFacts, copies: readonly HeldM
 function undoesOwnChange({ incoming, held, olderThanOwnCopy }: MoveFacts): boolean {
 	if (incoming.state !== "live") return false;
 	if (olderThanOwnCopy) return true;
-	return held.some(
-		(copy) => copy.hiddenByUser && compareMoveClock(incoming.clock, copy.clock) <= 0,
-	);
+	return held.some((copy) => copy.hiddenByUser && compareVersions(incoming.clock, copy.clock) <= 0);
 }
 
 /** Nothing is stored. A move that names no copy's Space shows nothing about them, so it's listed. */

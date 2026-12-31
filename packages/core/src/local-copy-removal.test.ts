@@ -670,8 +670,9 @@ describe.each(BACKFILLS)(
 		])(
 			"treats maintenance like any other once its author sent the revision again at $clock",
 			(it) => {
-				const id = removedAlpha(NOW, { body_text: "No new deliverables" });
-				deliver(withContent(it.arrival(), { body_text: undefined, active: undefined }));
+				const body_text = "No new deliverables";
+				const id = removedAlpha(NOW, { body_text });
+				deliver(withContent(it.arrival(), { body_text, active: undefined }));
 				expect(rowOf(id)).toMatchObject({ rev: 1, active: 1, deleted_at: null, scope_id: SPACE });
 
 				expect(deactivateLowSignalMemories(store.db)).toMatchObject({ deactivated: 1 });

@@ -158,8 +158,6 @@ describe("text for a copy that nobody vouched for yet", () => {
 	});
 
 	it.each([
-		["title", "Held title"],
-		["body_text", "Held body"],
 		["tags_text", "held"],
 		["tags_text", "held", " "],
 		["visibility", "shared"],
@@ -314,17 +312,17 @@ describe("text for a copy with evidence", () => {
 	beforeEach(() => receive(db, MIA, [upsert(MIAS, { trust_state: "trusted" })]));
 
 	it("covers what it leaves out", () => {
-		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
+		const partial = upsert(MIAS, { body_text: "Newer" }, { clock_rev: 6 });
 		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
-		expect(db.prepare("SELECT title, body_text, trust_state FROM memory_items").all()).toEqual([
-			{ title: "New title", body_text: "Newer", trust_state: "trusted" },
+		expect(db.prepare("SELECT body_text, trust_state FROM memory_items").all()).toEqual([
+			{ body_text: "Newer", trust_state: "trusted" },
 		]);
 		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
 	});
 
 	it("doesn't cover what something else changed since", () => {
-		db.exec("UPDATE memory_items SET title = 'Changed here'");
-		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
+		db.exec("UPDATE memory_items SET trust_state = 'changed'");
+		const partial = upsert(MIAS, { body_text: "Newer" }, { clock_rev: 6 });
 		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
 		expect(evidenceFor(db, MIAS)).toBeNull();
 	});
@@ -338,7 +336,7 @@ describe("text for a copy with evidence", () => {
 		["pairing", "pairing_instance_id = 'the pairing before'"],
 	])("doesn't cover what it leaves out when that came with another %s", (_, earlier) => {
 		db.exec(`UPDATE received_memory_evidence SET ${earlier}`);
-		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
+		const partial = upsert(MIAS, { body_text: "Newer" }, { clock_rev: 6 });
 		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
 		expect(evidenceFor(db, MIAS)).toBeNull();
 	});
