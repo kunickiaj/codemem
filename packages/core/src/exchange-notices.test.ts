@@ -24,6 +24,7 @@ import {
 	EXCHANGE_WAITING_LIMIT,
 	noteExchangeWaiting,
 } from "./exchange-waiting.js";
+import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
 import { storePlacementId } from "./memory-placement.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -892,6 +893,23 @@ describe("a list for a pairing", () => {
 
 		expect(nextNoticePage(owner, before)).toEqual({ answer: "not_paired" });
 		expect(owner.prepare("SELECT 1 FROM withheld_notices").all()).toEqual([]);
+	});
+
+	it("keeps its position in front of a notice that is held here, and still sends later ones", () => {
+		cleanup();
+		cleanup(OTHER_SPACE, { key: "memory:two" });
+		// An unfinished move from 0.51 holds everything about its Space, also its cleanup notices.
+		pinLegacySourceTransport(owner, "coordinator-1", "group-1", new Set([SPACE]));
+		const sent = (next: ReturnType<typeof page>) => next.ops.map((op) => op.entity_id);
+
+		const held = page(null);
+		expect(sent(held)).toEqual(["memory:two"]);
+		expect(held.more).toBe(false);
+		expect(page(null, 1)).toMatchObject({ ops: [], more: false });
+		expect(sent(page(held.position))).toEqual(["memory:two"]);
+
+		owner.prepare("DELETE FROM legacy_source_transport_sources").run();
+		expect(sent(page(held.position))).toEqual([KEY, "memory:two"]);
 	});
 
 	it("never goes past the page and scan limits", () => {

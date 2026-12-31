@@ -86,16 +86,23 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 				after = checked.place;
 			}
 			const scanned = scanLocalOnlyLog(db, writer.deviceId, after, { limit, scanLimit });
+			// As in today's pull, the position stays in front of a notice that is only held for now,
+			// for example by an unfinished move from 0.51. Later notices of the page still go.
+			let heldAfter: string | null = null;
 			const [allowed] = filterReplicationOpsForSyncWithStatus(db, scanned.ops, reader.deviceId, {
 				localDeviceId: writer.deviceId,
 				supportsReassignScope: true,
+				onProjectMoveHeld: (_op, cursorBefore) => {
+					heldAfter ??= cursorBefore ?? after;
+				},
 			});
 			const binding = { ...pair, purpose: "position", stream: "notices" } as const;
 			return {
 				answer: "page",
 				ops: allowed.filter((op) => !holdBack(db, op, reader.deviceId)),
-				position: sealPosition(db, binding, { place: scanned.place, filterHash }),
-				more: scanned.more,
+				position: sealPosition(db, binding, { place: heldAfter ?? scanned.place, filterHash }),
+				// Nothing further is reached until the hold ends, so the reader isn't to ask again at once.
+				more: heldAfter === null && scanned.more,
 			};
 		})
 		.immediate();
