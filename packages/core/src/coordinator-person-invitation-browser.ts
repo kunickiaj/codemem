@@ -70,7 +70,7 @@ const NOTICES = {
 	waiting: [
 		200,
 		"Waiting for approval",
-		"An admin needs to approve you. Until then, this device doesn't get any of the Team's memories.",
+		"An admin needs to approve you. Until then, this device doesn't get the memories this invitation shares.",
 	],
 	wrong_account: [
 		403,
@@ -116,7 +116,7 @@ async function confirmationPage(device: PersonInvitationDevice, fields: Record<s
 	return page(
 		await buildPage(
 			"Accept your invitation",
-			`<h1>Accept your invitation</h1><dl><dt>Device name</dt><dd>${deviceName}</dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl><p>Only continue if you started this in codemem on ${deviceName} and the key matches.</p><p>Next, choose the Google account your invitation was sent to.</p><div class="actions"><form method="post" action="${PERSON_INVITATION_BROWSER_PATH}">${hidden}<button type="submit">Confirm device and continue</button></form></div>`,
+			`<h1>Accept your invitation</h1><dl><dt>Device name</dt><dd>${deviceName}</dd><dt>Device key</dt><dd><code>${escapeHtml(device.shortKey)}</code></dd></dl><p>Only continue if you started this in codemem on ${deviceName} and the key matches.</p><p>If not, close this page.</p><p>Next, choose the Google account your invitation was sent to.</p><div class="actions"><form method="post" action="${PERSON_INVITATION_BROWSER_PATH}">${hidden}<button type="submit">Confirm device and continue</button></form></div>`,
 			undefined,
 			{ referrerPolicy: "same-origin" },
 		),
