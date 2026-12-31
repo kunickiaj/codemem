@@ -1,7 +1,10 @@
+import type { MemoryStore } from "@codemem/core";
 import {
 	EXCHANGE_PATH_PREFIX,
 	type ExchangeReply,
+	type ExchangeSearchWork,
 	type ExchangeServer,
+	updateExchangeSearch,
 } from "@codemem/core/internal/relay-runtime";
 import type { SyncChannelRequest, SyncChannelResponse } from "./sync-channel-dispatch.js";
 
@@ -11,6 +14,9 @@ export function exchangeKind({ method, target }: SyncChannelRequest): string | n
 	const kind = target.slice(EXCHANGE_PATH_PREFIX.length);
 	return /^[a-z]+$/.test(kind) ? kind : null;
 }
+
+const changedMemories = ({ upsertMemoryIds, deletedMemoryIds }: ExchangeSearchWork) =>
+	Boolean(upsertMemoryIds?.length || deletedMemoryIds?.length);
 
 function channelReply({ status, body }: ExchangeReply): SyncChannelResponse {
 	return {
@@ -27,13 +33,18 @@ function channelReply({ status, body }: ExchangeReply): SyncChannelResponse {
 export async function answerExchange(
 	exchange: ExchangeServer,
 	request: SyncChannelRequest,
-	{ kind, direct }: { kind: string; direct: boolean },
+	{ kind, direct, store }: { kind: string; direct: boolean; store: () => MemoryStore },
 ): Promise<SyncChannelResponse> {
 	const { peerDeviceId: deviceId, peerPin: publicKey } = request;
 	if (!deviceId) return channelReply({ status: 401, body: { error: "unauthorized" } });
 	try {
 		const peer = { deviceId, publicKey, direct };
 		const answer = await exchange(peer, kind, new Uint8Array(request.bodyBytes));
+		// What was stored isn't reported again, so its search work is noted before the reply goes.
+		if (changedMemories(answer)) {
+			const failed = await updateExchangeSearch(store().db, answer);
+			if (failed) console.warn("[sync] search update after an exchange request failed");
+		}
 		const { recheck, release } = answer;
 		return {
 			...channelReply(answer),

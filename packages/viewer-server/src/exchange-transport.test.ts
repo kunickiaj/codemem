@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
+import { getMaintenanceJob, VECTOR_MODEL_MIGRATION_JOB } from "@codemem/core";
 import {
 	createExchangeServer,
 	DIRECT_NOISE_LOGICAL_ORIGIN,
@@ -221,6 +222,34 @@ describe("the exchange on a channel", () => {
 		answered.resolve();
 		// Assert.
 		await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+	});
+
+	it("notes the search work for what an answer stored and removed", async () => {
+		// Arrange.
+		const f = await twoDevices();
+		const answered = { status: 200, body: {}, upsertMemoryIds: [1], deletedMemoryIds: [2] };
+		const dispatch = createSyncChannelDispatcher({
+			storeFactory: f.remote.storeFactory,
+			exchange: async () => answered,
+		});
+		const target = "/v3/exchange/notices";
+		// Act.
+		await dispatch({
+			method: "POST",
+			headers: {},
+			bodyBytes: new TextEncoder().encode("{}"),
+			peerPin: f.remote.peerPin,
+			peerDeviceId: f.remote.peerDeviceId,
+			signal: new AbortController().signal,
+			target,
+			url: `${RELAY_LOGICAL_ORIGIN}${target}`,
+		});
+		// Assert.
+		const job = getMaintenanceJob(f.remote.store.db, VECTOR_MODEL_MIGRATION_JOB);
+		expect(job?.metadata).toMatchObject({
+			pending_upsert_memory_ids: [1],
+			pending_delete_memory_ids: [2],
+		});
 	});
 
 	it.each([

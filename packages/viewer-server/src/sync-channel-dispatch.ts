@@ -221,7 +221,10 @@ export function createSyncChannelDispatcher(options: {
 		const kind = exchange ? exchangeKind(input) : null;
 		if (exchange && kind) {
 			checkCancellation(input.signal);
-			return exchangeRefusal(input) ?? answerExchange(exchange, input, { kind, direct });
+			return (
+				exchangeRefusal(input) ??
+				answerExchange(exchange, input, { kind, direct, store: storeFactory })
+			);
 		}
 		const prepared = prepareChannelRequest(input);
 		if (!("request" in prepared)) return prepared;
