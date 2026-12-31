@@ -5,6 +5,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { exportMemories } from "./export-import.js";
 import { unreadableMemoriesSql } from "./filters.js";
+import { readableMemorySql } from "./local-read-context.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import { findByConcept, findByFile } from "./ref-queries.js";
 import { search } from "./search.js";
@@ -123,7 +124,64 @@ it("reaches only memories in other Spaces, also by statistics from before those 
 	// The step to the next Space, which reads one entry. DISTINCT would read one per memory.
 	expect(plan()).toContainEqual(expect.stringMatching(/^SEARCH later .*\(scope_id>\?\)$/));
 	expect(plan()).toContainEqual(expect.stringMatching(/^SEARCH memory_items .*\(scope_id=\?\)$/));
-	for (const detail of plan()) expect(detail).toMatch(/^SEARCH /);
+	// SQLite scans `written` only once it reaches a memory in a Space without a coordinator.
+	const always = plan().filter((detail) => !detail.startsWith("SCAN written USING COVERING INDEX"));
+	for (const detail of always) expect(detail).toMatch(/^SEARCH /);
+});
+
+it("withholds the sessions that the full check withholds, whoever wrote the memory", () => {
+	const { store, spaces } = fixture;
+	const { db, deviceId } = store;
+	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, membership_epoch,
+			status, created_at, updated_at)
+		VALUES ('unmanaged', 'u', 'team', 'manual', 1, 'active', '2026', '2026'),
+			('managed', 'm', 'team', 'coordinator', 1, 'active', '2026', '2026')`).run();
+	const copy = db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, active,
+			created_at, updated_at, scope_id, import_key, origin_device_id, metadata_json)
+		SELECT ?, kind, title, body_text, 1, created_at, updated_at, ?, ?, ?, ?
+		FROM memory_items WHERE id = ?`);
+	const origins = [
+		deviceId,
+		` ${deviceId} `,
+		"local",
+		"",
+		null,
+		"another-device",
+		Buffer.from("x"),
+	];
+	const metadata = [deviceId, "local", "another-device", 7].map((origin_device_id) =>
+		JSON.stringify({ origin_device_id }),
+	);
+	let key = 0;
+	for (const scope of ["unmanaged", "managed", "unknown-space"])
+		for (const origin of origins)
+			for (const json of [...metadata, "{}", "{broken"])
+				for (const importKey of [null, `written-${key++}`])
+					copy.run(insertTestSession(db), scope, importKey, origin, json, spaces.personalId);
+	const readable = readableMemorySql(store.ownershipFilterContext());
+	const expected = db
+		.prepare(`SELECT DISTINCT session_id FROM memory_items WHERE NOT ${readable.sql} ORDER BY 1`)
+		.pluck()
+		.all(...readable.params);
+	expect(withheld().sort((a, b) => a - b)).toEqual(expected);
+	// Both answers occur in the Space without a coordinator, so the comparison means something.
+	const unmanaged = db
+		.prepare(`SELECT ${readable.sql} AS shown, COUNT(*) FROM memory_items
+			WHERE scope_id = 'unmanaged' GROUP BY 1`)
+		.pluck()
+		.all(...readable.params);
+	expect(unmanaged).toEqual([0, 1]);
+});
+
+it("opens no row of a memory that another device wrote", () => {
+	const { store } = fixture;
+	const { sql, params } = unreadableMemoriesSql(store.ownershipFilterContext(), "session_id") ?? {};
+	const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params ?? [])) as {
+		detail: string;
+	}[];
+	const written = plan.filter(({ detail }) => / written /.test(detail));
+	expect(written).toHaveLength(1);
+	expect(written[0]?.detail).toMatch(/^SCAN written USING COVERING INDEX/);
 });
 
 it("finds no unreadable memory by file or concept, on every way to ask", () => {

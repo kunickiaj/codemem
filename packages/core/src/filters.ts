@@ -22,6 +22,10 @@ import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { isSharingReads, sharedRead } from "./shared-reads.js";
 import type { MemoryFilters } from "./types.js";
 
+/** The Spaces without a coordinator. What this device wrote there stays readable to it. */
+const UNMANAGED_SPACES_SQL = `SELECT scope_id FROM replication_scopes
+	WHERE authority_type IN ('local', 'manual', 'invite')`;
+
 export interface OwnershipFilterContext {
 	actorId: string;
 	deviceId: string;
@@ -52,6 +56,8 @@ export interface OwnershipFilterContext {
 	 * same transaction, because access can end after it.
 	 */
 	withheldSessionIds?: readonly number[];
+	/** What `localCreationSourcesForFilter` answers, when the caller asked already. */
+	localCreationSources?: string[];
 	/** Set by `withSetAsideCopies`. */
 	includesSetAside?: boolean;
 }
@@ -265,17 +271,15 @@ function addReadableSpacesFilter(
 	// Mutable origin fields cannot prove managed authorship. Retain this legacy
 	// exception only for explicitly unmanaged scopes, even after membership loss.
 	// A legacy 'local' origin with an import key may be a foreign replica.
-	const unmanagedAuthored = `(memory_items.scope_id IN (
-		SELECT scope_id FROM replication_scopes
-		WHERE authority_type IN ('local', 'manual', 'invite')
-	) AND ((${OWNERSHIP_ORIGIN_DEVICE_SQL} = ? AND ? <> 'local')
+	const unmanagedAuthored = `(memory_items.scope_id IN (${UNMANAGED_SPACES_SQL}) AND ((${OWNERSHIP_ORIGIN_DEVICE_SQL} = ? AND ? <> 'local')
 		OR (${OWNERSHIP_ORIGIN_DEVICE_SQL} = 'local'
 			AND COALESCE(TRIM(memory_items.import_key), '') = '')))`;
 	let authored = unmanagedAuthored;
 	const authoredBranches: FilterResult[] = [
 		{ clauses: [unmanagedAuthored], params: [deviceId, deviceId], joinSessions: false },
 	];
-	const sourceIds = localCreationSourcesForFilter(context, visibleScopeIds);
+	const sourceIds =
+		context.localCreationSources ?? localCreationSourcesForFilter(context, visibleScopeIds);
 	if (sourceIds.length && context.scopeVisibilityDb) {
 		// Immutable creation history can also remain readable in managed scopes.
 		const bindingFilter = `msb.evidence = 'local_creation'
@@ -450,25 +454,44 @@ export function unreadableMemoriesSql(
 	if (!ownership?.enforceScopeVisibility && !ownership?.visibleScopeIds) return null;
 	const visibleScopeIds = readableSpaces(ownership, ownership.deviceId.trim());
 	const access = { ...ownership, enforceScopeVisibility: true, visibleScopeIds };
-	const { clauses, params } = buildFilterClausesWithContext(null, withSetAsideCopies(access));
-	const unreadable = `memory_items.${column} IS NOT NULL
-		AND NOT COALESCE((${clauses.join(" AND ")}), 0)`;
+	const localCreationSources = localCreationSourcesForFilter(access, visibleScopeIds);
+	const { clauses, params } = buildFilterClausesWithContext(
+		null,
+		withSetAsideCopies({ ...access, localCreationSources }),
+	);
+	const unreadable = `NOT COALESCE((${clauses.join(" AND ")}), 0)`;
 	if (!visibleScopeIds) {
 		return {
 			sql: `SELECT memory_items.${column} FROM memory_items
-				WHERE memory_items.scope_id IS NOT NULL AND ${unreadable}`,
+				WHERE memory_items.scope_id IS NOT NULL AND memory_items.${column} IS NOT NULL
+					AND ${unreadable}`,
 			params,
 		};
 	}
+	const hasProof = localCreationSources.length > 0;
+	const check = hasProof
+		? unreadable
+		: `CASE WHEN memory_items.scope_id NOT IN (${UNMANAGED_SPACES_SQL}) THEN 1
+			WHEN memory_items.id IN (${MAYBE_WRITTEN_HERE_SQL}) THEN ${unreadable} ELSE 1 END`;
+	const checkParams = hasProof ? params : [ownership.deviceId.trim(), ...params];
 	// `unlikely` keeps SQLite on the index. By statistics from before another Space was stored, it
 	// would read every memory once per Space.
 	return {
 		sql: `SELECT memory_items.${column} FROM (${OTHER_SPACES_SQL}) other_spaces
 			CROSS JOIN memory_items ON unlikely(memory_items.scope_id = other_spaces.scope_id)
-			WHERE ${unreadable}`,
-		params: [JSON.stringify(visibleScopeIds), ...params],
+			WHERE memory_items.${column} IS NOT NULL AND ${check}`,
+		params: [JSON.stringify(visibleScopeIds), ...checkParams],
 	};
 }
+
+/**
+ * The memories in another Space that this device may have written, by an index alone. No other memory
+ * there is readable, unless the device has proof of its own creations. The full check has to open the
+ * wide memory row, so CASE runs it for these only. The `+` keeps SQLite on the index with both columns.
+ */
+const MAYBE_WRITTEN_HERE_SQL = `SELECT written.id FROM memory_items written
+	WHERE +written.scope_id IN (${UNMANAGED_SPACES_SQL})
+		AND TRIM(COALESCE(written.origin_device_id, '')) IN ('', 'local', ?)`;
 
 /** The sessions that SQL from `unreadableMemoriesSql` lists, each one once. */
 export function readUnreadableSessionIds(
