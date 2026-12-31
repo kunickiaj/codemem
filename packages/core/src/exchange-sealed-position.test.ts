@@ -252,6 +252,26 @@ describe("the row number beside a long ID", () => {
 		expect(check(sealed)).toEqual(startOver("restored"));
 	});
 
+	// The same bytes as a position sealed before the number was added: zeros behind the place.
+	it("looks once for a position that holds no number", () => {
+		const remove = db.prepare("DELETE FROM replication_ops WHERE op_id = ?");
+		remove.run(longId("c"));
+		const sealed = sealLong("c");
+		db.prepare(`INSERT INTO replication_ops (op_id, entity_type, entity_id, op_type, clock_rev,
+			clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+			VALUES (?, 'memory_item', 'key', 'upsert', 1, ?, 'device-writer', 'device-writer', ?, ?)`).run(
+			longId("c"),
+			at(6),
+			at(6),
+			SPACE,
+		);
+
+		const first = checked(sealed);
+		expect(first).toEqual({ answer: { ...good("c"), fresh: expect.any(String) }, scans: 1 });
+		const fresh = first.answer.answer === "good" ? first.answer.fresh : "";
+		expect(checked(fresh)).toEqual({ answer: good("c"), scans: 0 });
+	});
+
 	it("starts over for a pruned entry after at most one look", () => {
 		const sealed = sealLong("b");
 		db.prepare("DELETE FROM replication_ops WHERE op_id = ?").run(longId("b"));

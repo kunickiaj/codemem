@@ -1039,6 +1039,8 @@ describe("a position whose row number changed", () => {
 		const { next } = rowsBody(answer);
 		saveRowsPage(store.reader, reading, { step, next, mark }, () => {});
 		expect(store.open().saved.snapshotPage).toBe(JSON.stringify([mark, next]));
+		expect(takeStep(store)).toMatchObject({ step: "own" });
+		expect(store.open().saved.position).toBe(mark);
 	});
 });
 
@@ -1099,7 +1101,8 @@ function takeStep(
 			return { step: "start_over", keys: [] };
 		}
 		const arrived = keys(answer);
-		saveRowsPage(reader, reading, { step: next, next: rowsBody(answer).next }, () => {});
+		const { mark } = answer.body as { mark?: string };
+		saveRowsPage(reader, reading, { step: next, next: rowsBody(answer).next, mark }, () => {});
 		return { step: next.others ? "others" : "own", keys: arrived };
 	}
 	return { step: next?.step ?? "log", keys: [] };
