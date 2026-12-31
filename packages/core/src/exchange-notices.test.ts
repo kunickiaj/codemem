@@ -536,6 +536,19 @@ describe("the writer", () => {
 		expect(owner.prepare("SELECT 1 FROM withheld_notices").all()).toEqual([]);
 	});
 
+	it("leaves out a stored cleanup that names no Space, so that later notices still go", () => {
+		const own = page(null).ops.map((op) => op.op_id);
+		owner
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, payload_json,
+					clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+				SELECT 'unnamed', entity_type, entity_id, op_type, '{}', clock_rev, clock_updated_at,
+					clock_device_id, device_id, '2000-01-01T00:00:00.000Z', scope_id
+				FROM replication_ops WHERE op_id = ?`)
+			.run(own[0]);
+
+		expect(page(null).ops.map((op) => op.op_id)).toEqual(own);
+	});
+
 	it("never lists a change that adds or changes a memory", () => {
 		share(addMemory(owner, { scope: LOCAL_ONLY, key: "memory:three" }), SPACE);
 		// A move into Local only files its new side, with the memory's text, in the same log.
@@ -689,6 +702,19 @@ describe("a page of notices", () => {
 		);
 		expect(copies()).toMatchObject([{ key: KEY }]);
 		expect(stored("SELECT position FROM exchange_positions")).toEqual([{ position: null }]);
+	});
+
+	it("is refused as a whole when a cleanup names no Space", () => {
+		const at = reading();
+		const next = page(at.from);
+		const unnamed = { ...next.ops[0], op_id: "unnamed", payload_json: "{}" } as ReplicationOp;
+
+		expect(() => apply(at, [...next.ops, unnamed], next.position)).toThrow(
+			"exchange_notice_page_invalid",
+		);
+		expect(copies()).toMatchObject([{ key: KEY }]);
+		expect(stored("SELECT position FROM exchange_positions")).toEqual([{ position: null }]);
+		expect(stored("SELECT 1 FROM replication_ops WHERE op_id = 'unnamed'")).toEqual([]);
 	});
 
 	it("is refused when it holds more than a page may", () => {

@@ -167,12 +167,16 @@ function scanLocalOnlyLog(
 	return { ops, place: cursorOf(lastInReach), more: beyond !== undefined };
 }
 
-/** Whether a change only removes. A reader takes nothing else from this list. */
+/**
+ * Whether a change only removes, and a cleanup names the Space it removes from. A reader takes
+ * nothing else from this list.
+ */
 function isRemovalNotice(op: ReplicationOp): boolean {
 	if (op.entity_type !== "memory_item") return false;
-	if (op.op_type === ACCESS_CLEANUP_OP_TYPE) return true;
-	if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return false;
 	try {
+		if (op.op_type === ACCESS_CLEANUP_OP_TYPE)
+			return parseAccessCleanupPayload(op).cleanup_scope_id !== null;
+		if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return false;
 		const move = parseReassignScopePayload(op);
 		return move.side === "old" && move.old_scope_id === DEFAULT_SYNC_SCOPE_ID;
 	} catch {
