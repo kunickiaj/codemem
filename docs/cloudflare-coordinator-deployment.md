@@ -605,14 +605,14 @@ table and behaves like a Worker without `0071`.
 
 Migration `0072_add_invitation_link_reviews.sql` adds the table `coordinator_invitation_link_reviews` and its
 triggers. It is storage only: no Worker reads or writes it yet. Apply it before you deploy a later Worker that
-supports approving first-time invitations. The owner must approve applying it to a hosted database.
+supports approving first-time invitations.
 
 ### Team names on invitations (0073)
 
 The coordinator knows a Team only by its ID. Migration `0073_add_invitation_team_names.sql` adds the table
 `coordinator_invitation_team_names`, so that the page a new person reads before joining can name the Team. An
 approval of a first-time invitation stores the name that the admin's device showed, and only the invited person,
-on the device they signed in with, will be able to read it. No page or route uses it yet.
+on the device they signed in with, will be able to read it. No route uses it yet.
 
 The write that ends an invitation also deletes its name, whether the person joined, an admin cancelled it, or a
 removal did. Nobody can read a name once its invitation has expired, but the row can stay longer. It is deleted when
@@ -620,7 +620,6 @@ an admin next lists, creates or cancels an invitation, or when another invitatio
 handler deletes it too, but the shipped `wrangler.jsonc` has no cron trigger that runs the handler.
 
 The migration only adds the table and one trigger, so apply it after `0072` and before the Worker that uses it.
-The owner must approve applying it to a hosted database.
 
 - **A Worker without `0073`** ends invitations as before, but refuses to approve a first-time invitation.
 - **An older Worker, after a rollback,** ignores the table. The names of invitations that it ends stay until the

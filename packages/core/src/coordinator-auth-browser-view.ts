@@ -355,9 +355,19 @@ export async function buildPage(
 	}
 }
 
+/** Fixed text of a flow that isn't an ordinary account link. */
+export interface CoordinatorAuthLinkPageText {
+	readonly title: string;
+	readonly text: string;
+}
+
 /** Caller releases this secret-bearing page only after confirmation commits. */
 export async function renderAuthLinkCompletionHopPage(
 	input: CoordinatorAuthLinkCompletionHopPageInput,
+	{ title, text }: CoordinatorAuthLinkPageText = {
+		title: "Finishing account link",
+		text: "Returning to Codemem on this computer.",
+	},
 ): Promise<CoordinatorAuthBrowserPage> {
 	let href: string;
 	try {
@@ -381,8 +391,8 @@ export async function renderAuthLinkCompletionHopPage(
 		return invalidInput();
 	}
 	return buildPage(
-		"Finishing account link",
-		`<h1>Finishing account link…</h1><p>Returning to Codemem on this computer. If nothing happens, continue below.</p><p class="note">Do not share this link.</p><div class="actions"><a class="link" href="${escapeHtml(href)}" referrerpolicy="no-referrer" rel="noreferrer">Continue on this computer</a></div>`,
+		title,
+		`<h1>${escapeHtml(title)}…</h1><p>${escapeHtml(text)} If nothing happens, continue below.</p><p class="note">Do not share this link.</p><div class="actions"><a class="link" href="${escapeHtml(href)}" referrerpolicy="no-referrer" rel="noreferrer">Continue on this computer</a></div>`,
 		undefined,
 		{ refreshUrl: href },
 	);
@@ -416,6 +426,10 @@ export async function renderAuthLinkCompletionPage(
 /** Private handoff code stays in hidden form data, never visible copy or provider URLs. */
 export async function renderAuthLinkStartPage(
 	input: CoordinatorAuthLinkStartPageInput,
+	{ title, text }: CoordinatorAuthLinkPageText = {
+		title: "Link this device",
+		text: "You’ll choose an account and confirm it before linking. Linking does not change project access.",
+	},
 ): Promise<CoordinatorAuthBrowserPage> {
 	const attemptId = capturePageField(input, "attemptId");
 	const startCode = capturePageField(input, "startCode");
@@ -427,8 +441,8 @@ export async function renderAuthLinkStartPage(
 	)
 		return invalidInput();
 	return buildPage(
-		"Link this device",
-		`<h1>Connecting to Google…</h1><p>You’ll choose an account and confirm it before linking. Linking does not change project access.</p><p class="note">If nothing happens, continue below. Do not share this page.</p><div class="actions">${form(AUTH_BROWSER_FORM_ACTIONS.startLink, csrfToken, "Continue with Google", { attemptId, startCode })}</div>`,
+		title,
+		`<h1>Connecting to Google…</h1><p>${escapeHtml(text)}</p><p class="note">If nothing happens, continue below. Do not share this page.</p><div class="actions">${form(AUTH_BROWSER_FORM_ACTIONS.startLink, csrfToken, "Continue with Google", { attemptId, startCode })}</div>`,
 		undefined,
 		{ referrerPolicy: "same-origin", autoSubmit: true },
 	);

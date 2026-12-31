@@ -70,6 +70,10 @@ function hooked(store: unknown, hooks: Hooks): AuthLinkBackend {
 	};
 	return {
 		...backend,
+		first: async <T>(statement: AuthLinkStatement) => {
+			await before([statement]);
+			return backend.first<T>(statement);
+		},
 		readBatch: async <T>(statements: AuthLinkStatement[]) => {
 			await before(statements);
 			return backend.readBatch<T>(statements);
