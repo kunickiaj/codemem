@@ -17,10 +17,29 @@ import {
 	signInsOf,
 } from "./coordinator-person-invitation-schema-test-harness.js";
 import { personSignInProofMessage } from "./coordinator-person-invitation-sign-in.js";
+import { TeamMemberRemovalOperations } from "./coordinator-team-member-removals.js";
 
 export interface Setup {
 	storeFactory(): PersonSignInStore;
 	query: PersonInvitationQuery;
+}
+
+/**
+ * A removal that cancels no invitation: one from an older release, or one that couldn't check them.
+ * Approval has to refuse the invitation by itself then.
+ */
+export async function removeWithoutCancelling(
+	{ storeFactory }: Setup,
+	member: { groupId: string; teamId: string; identityId: string },
+) {
+	const store = storeFactory();
+	try {
+		if (!store.personInvitations) throw new Error("The store has no person invitations");
+		const { backend } = store.personInvitations.storage();
+		return await new TeamMemberRemovalOperations(backend).recordTeamMemberRemoval(member);
+	} finally {
+		await store.close();
+	}
 }
 export type App = Awaited<ReturnType<typeof personSignInApp>>;
 

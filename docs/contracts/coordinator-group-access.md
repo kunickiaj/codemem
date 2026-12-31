@@ -711,14 +711,36 @@ batch also ends the person's memberships in every active Space that names the Te
 - A removal that was recorded has usually ended what its digest names, so repeating the request
   with that digest answers `409 team_member_removal_changed`. When an answer is lost, list the
   removals to see whether it was recorded.
-- The preview and the answer have the same `access` object. An open or frozen group's answer
-  doesn't have it, and its preview answers `409 group_not_adopted`.
+- **The removal also cancels the person's pending Team invitations** that were created with
+  `POST /v1/admin/person-invitations`, for every Team of the group. Approval would refuse them
+  because of the removal. An invitation counts as the person's in three cases:
+  - Its claim names the person.
+  - Its claim names nobody, and the account that claimed it has only been connected to the person.
+  - Nobody has claimed it, and it was sent to the verified address of the person's connected
+    account. An address that was also verified for somebody else's account doesn't count.
+- An admin still has to cancel the person's other invitations. The coordinator can't recognize
+  one that went to another address. Space invitations stay open, because no Space invitation can be
+  approved yet. Repeating a removal leaves invitations alone that were created after it.
+- The preview and the answer have the same `access` and `invitations` objects. An open or frozen
+  group's answer has neither, and its preview answers `409 group_not_adopted`. A coordinator on
+  0.55 sends no `invitations`.
+- The `digest` doesn't cover invitations. One that expires or arrives after the preview doesn't
+  stop the removal. Neither does a problem with the invitation tables: the removal is recorded, no
+  invitation is cancelled, and `checked` is `false`.
 
 | Field | Meaning |
 |---|---|
 | `ended` | How many memberships end |
 | `lost_access` | Why a device loses its access although another entry names it: `scope_id`, `device_id`, `entry_kind`, `entry_id`, `problem` and `permanent`, which is always `true`. The `problem` says what is out of date about the entry. `device_not_reviewed` names the Team that hasn't reviewed the device. `device_excluded` names the Team that excludes it. `device_refused` means that a removal, a block or a denial refuses the device whatever the entry says |
 | `truncated` | `true` when there are more than the 1,000 reasons listed |
+
+`invitations` holds only numbers, so that it doesn't tell an admin which address belongs to whom:
+
+| Field | Meaning |
+|---|---|
+| `checked` | `false` when the coordinator couldn't check the invitations. The other fields are missing then |
+| `cancelled` | How many invitations the removal cancels. A repeated request counts only those that it cancels itself |
+| `spaces_open` | How many of the person's Space invitations stay open |
 
 - Repeating the request ends whatever has become active since. Its answer covers everything that
   this removal has ended.

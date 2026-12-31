@@ -67,6 +67,20 @@ export interface RemovalAccess {
 	readonly truncated: boolean;
 }
 
+/** The invitations that name the removed person by email. */
+export type RemovalInvitations =
+	| {
+			readonly checked: true;
+			/** How many the removal cancels, or has just cancelled. */
+			readonly cancelled: number;
+			/** How many of the person's invitations to a Space stay open. */
+			readonly spaces_open: number;
+	  }
+	/** Their storage is missing or altered, or couldn't be read. None was cancelled. */
+	| { readonly checked: false };
+
+export const INVITATIONS_NOT_CHECKED: RemovalInvitations = { checked: false };
+
 /** The actor type of a membership that a removal from a Team ended. */
 export const TEAM_MEMBER_REMOVAL_ACTOR_TYPE = "team_member_removal";
 export const REMOVAL_ACCESS_LIST_SIZE = 1000;
