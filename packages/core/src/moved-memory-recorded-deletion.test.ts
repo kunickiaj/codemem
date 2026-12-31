@@ -69,7 +69,6 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 const at = (rev: number) => `2026-11-28T12:0${rev}:00.000Z`;
-const clockOf = (rev: number, device = CREATOR): MoveClock => [rev, at(rev), device];
 
 const PERSON_OF: Record<string, string> = {
 	[CREATOR]: "person-creator",
@@ -190,6 +189,7 @@ interface Version {
 	updatedAt?: string;
 	/** Replaces the usual text. */
 	text?: "missing" | "" | null;
+	withoutTitle?: boolean;
 	/** The key of another memory that arrives after it in the same batch. */
 	followedBy?: string;
 }
@@ -198,9 +198,9 @@ interface Version {
 function recordDeletion(
 	scopeId: string,
 	rev: number,
-	{ key = KEY, writer = CREATOR }: Version = {},
+	{ key = KEY, writer = CREATOR, updatedAt = at(rev) }: Version = {},
 ) {
-	const clock = clockOf(rev, writer);
+	const clock: MoveClock = [rev, updatedAt, writer];
 	retainPersonMoveDelete(db, { key, scopeId, author: writer, clock, verified: writer === CREATOR });
 }
 
@@ -255,11 +255,11 @@ const payload = (
 	rev: number,
 	scopeId: string,
 	origin: string,
-	{ removed, text = `Revision ${rev}` }: Version = {},
+	{ removed, withoutTitle, text = `Revision ${rev}` }: Version = {},
 ) =>
 	JSON.stringify({
 		kind: "discovery",
-		title: "Title",
+		title: withoutTitle ? undefined : "Title",
 		body_text: text === "missing" ? undefined : text,
 		visibility: "shared",
 		scope_id: scopeId,
@@ -589,17 +589,46 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 			},
 		);
 
-		it.each([CREATOR, MEMBER])("adds no copy when both moves fit (naming %s)", async (origin) => {
-			await moveProject([MOVED_TO, SECOND]);
-			holdCopy(MOVED_TO, 2);
-			holdCopy(SECOND, 2);
-			arrives(SOURCE, 3, { origin });
-			expect(live()).toEqual([
-				[MOVED_TO, 2],
-				[SECOND, 2],
-			]);
-			expect(db.prepare("SELECT COUNT(*) FROM unapplied_changes").pluck().get()).toBe(1);
-		});
+		it.each([CREATOR, MEMBER, ""])(
+			"adds no copy when both moves fit (naming '%s')",
+			async (origin) => {
+				await moveProject([MOVED_TO, SECOND]);
+				holdCopy(MOVED_TO, 2);
+				holdCopy(SECOND, 2);
+				arrives(SOURCE, 3, { origin });
+				expect(live()).toEqual([
+					[MOVED_TO, 2],
+					[SECOND, 2],
+				]);
+				expect(db.prepare("SELECT COUNT(*) FROM unapplied_changes").pluck().get()).toBe(1);
+			},
+		);
+	});
+});
+
+describe.each([
+	["merged", mergeBootstrapSnapshot],
+	["replacing", applyBootstrapSnapshot],
+])("a version without an origin when both moves fit, in a %s snapshot", (_what, apply) => {
+	const arrives = bySnapshot(apply);
+
+	it("still updates the copy in its own Space", async () => {
+		await moveProject([MOVED_TO, SECOND]);
+		for (const scopeId of [SOURCE, MOVED_TO, SECOND]) holdCopy(scopeId, 2);
+		arrives(SOURCE, 3, { origin: "" });
+		expect(live()).toEqual([
+			[MOVED_TO, 2],
+			[SECOND, 2],
+			[SOURCE, 3],
+		]);
+	});
+
+	it("is stored as before when nothing proves the creator", async () => {
+		const key = "memory-without-a-creator";
+		await moveProject([MOVED_TO, SECOND]);
+		for (const scopeId of [MOVED_TO, SECOND]) holdCopy(scopeId, 2, { key });
+		arrives(SOURCE, 3, { key, origin: "" });
+		expect(live()).toHaveLength(3);
 	});
 });
 
@@ -878,30 +907,39 @@ describe.each(PATHS)("a version without a text, in %s", (path, arrives) => {
 		db.prepare("SELECT body_text FROM memory_items WHERE scope_id = ?").pluck().all(scopeId);
 
 	it.each([
-		[MEMBER, 3, MEMBER],
-		[MEMBER, 2, MEMBER],
-		[MEMBER, 3, CREATOR],
-		[MEMBER, 2, CREATOR],
-		[CREATOR, 3, MEMBER],
-		[CREATOR, 3, CREATOR],
+		[MEMBER, 2, 3, MEMBER],
+		[MEMBER, 2, 2, MEMBER],
+		[MEMBER, 2, 3, CREATOR],
+		[MEMBER, 2, 2, CREATOR],
+		[CREATOR, 2, 3, MEMBER],
+		[CREATOR, 2, 3, CREATOR],
+		[CREATOR, 2, 2, CREATOR],
+		[CREATOR, 4, 3, CREATOR],
+		[CREATOR, 4, 3, MEMBER],
+		["", 2, 3, ""],
 	])(
-		"leaves the copy in the old Space that names %s (revision %i, naming %s)",
-		async (held, rev, origin) => {
+		"leaves the copy in the old Space that names '%s' at revision %i (revision %i, naming '%s')",
+		async (held, heldRev, rev, origin) => {
 			await moveProject();
-			holdCopy(SOURCE, 2, { origin: held });
+			holdCopy(SOURCE, heldRev, { origin: held });
 			const before = rows();
 			arrives(MOVED_TO, rev, { origin, text: "missing" });
 			expect(rows()).toEqual(before);
 			expect(listed()).toEqual(["without_text"]);
 
-			arrives(MOVED_TO, 4, { origin });
-			expect(textsIn(MOVED_TO)).toEqual(["Revision 4"]);
+			arrives(MOVED_TO, 5, { origin });
+			expect(textsIn(MOVED_TO)).toEqual(["Revision 5"]);
 		},
 	);
 
-	it.each(["missing", null] as const)("adds no memory (%s)", async (text) => {
+	it.each<[string, Version]>([
+		["no text", { text: "missing" }],
+		["a null as its text", { text: null }],
+		["no text and no origin", { text: "missing", origin: "" }],
+		["no title", { withoutTitle: true }],
+	])("adds no memory (%s)", async (_what, version) => {
 		await moveProject();
-		arrives(MOVED_TO, 3, { text });
+		arrives(MOVED_TO, 3, version);
 		expect(rows()).toEqual([]);
 		expect(listed()).toEqual(["without_text"]);
 
@@ -1318,6 +1356,21 @@ it.each([
 	expect(live()).toEqual([]);
 });
 
+it.each([
+	["an earlier moment", "2026-11-28T13:00:00.000+02:00"],
+	["the same moment", "2026-11-28T14:03:00.000+02:00"],
+])(
+	"a creator's deletion at %s in another offset leaves the member's copy",
+	async (_what, updatedAt) => {
+		await moveProject();
+		holdCopy(SOURCE, 3, { origin: MEMBER });
+		const before = rows();
+		const op = { ...change(SOURCE, 3, { updatedAt }), op_type: "delete" as const, op_id: "delete" };
+		applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, CREATOR));
+		expect(rows()).toEqual(before);
+	},
+);
+
 describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => {
 	it.each([
 		[SOURCE, CREATOR, CREATOR],
@@ -1332,11 +1385,29 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 		async (where, writer, origin) => {
 			await moveProject();
 			recordDeletion(where, 3, { writer });
-			// Two hours ahead of UTC: as text it sorts after the deletion, but it is an earlier moment.
-			arrives(MOVED_TO, 3, { origin, updatedAt: "2026-11-28T13:00:00.000+02:00" });
+			// Two hours ahead of UTC: as text these sort after the deletion. The first is an earlier
+			// moment, and the second is the same one.
+			for (const time of ["13:00", "14:03"])
+				arrives(MOVED_TO, 3, { origin, updatedAt: `2026-11-28T${time}:00.000+02:00` });
 			expect(live()).toEqual([]);
 		},
 	);
+
+	it("leaves a copy that is later than the deletion, whatever offset they have", async () => {
+		await moveProject();
+		holdCopy(SOURCE, 3);
+		recordDeletion(SOURCE, 3, { updatedAt: "2026-11-28T13:00:00.000+02:00" });
+		arrives(SOURCE, 2);
+		expect(live()).toEqual([[SOURCE, 3]]);
+	});
+
+	it("is compared with the later of two deletions, whatever offset they have", async () => {
+		await moveProject();
+		recordDeletion(SOURCE, 3);
+		recordDeletion(MOVED_TO, 3, { updatedAt: "2026-11-28T13:00:00.000+02:00" });
+		arrives(MOVED_TO, 3, { updatedAt: "2026-11-28T13:30:00.000+02:00" });
+		expect(live()).toEqual([]);
+	});
 
 	it.each([SOURCE, MOVED_TO])(
 		"isn't stored at the revision that its creator deleted in %s, and an older copy stays",

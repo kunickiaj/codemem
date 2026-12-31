@@ -39,6 +39,8 @@ export interface MoveFacts {
 	pairs: readonly { source: string; boundary: string; canUseBoundary: boolean }[];
 	/** Key-level creation evidence can veto a cross-scope match. */
 	verifiedOrigin?: string | null;
+	/** The key or a stored record proves the creator, also when the arrival names no origin. */
+	creatorProven?: boolean;
 	durableDeletion?: { clock: MoveClock; scopes: readonly string[] } | null;
 	/** The user made the memory private here, or moved it, and the arrival isn't newer than that. */
 	olderThanOwnCopy?: boolean;
@@ -68,13 +70,19 @@ export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
 const DATE_AND_TIME = /^\d{4}-\d{2}-\d{2}[T ]/;
 
 /**
- * Whether this is a later version than the deletion, in the order that every stored copy uses.
- * That order compares times as text, so at the same revision the moment itself must not be earlier.
+ * Whether the first is newer, in the order that every stored copy uses. That order compares times as
+ * text, so at the same revision the moment itself, which can have any UTC offset, must agree.
  */
+export function isNewerMoment(clock: MoveClock, than: MoveClock): boolean {
+	if (compareMoveClock(clock, than) <= 0) return false;
+	if (clock[0] !== than[0]) return true;
+	const later = Date.parse(clock[1]) - Date.parse(than[1]);
+	return later === 0 ? clock[2] > than[2] : !(later < 0);
+}
+
+/** Whether this is a later version than the deletion. */
 export function isLaterVersion(clock: MoveClock | null, deletion: MoveClock): boolean {
-	if (!clock || !DATE_AND_TIME.test(clock[1])) return false;
-	if (compareMoveClock(clock, deletion) <= 0) return false;
-	return clock[0] !== deletion[0] || !(Date.parse(clock[1]) < Date.parse(deletion[1]));
+	return !!clock && DATE_AND_TIME.test(clock[1]) && isNewerMoment(clock, deletion);
 }
 
 function retainedDeleteOutcome(
@@ -91,8 +99,8 @@ function retainedDeleteOutcome(
 	const arrivalIsStale = incomingLive && !isLaterVersion(incoming.clock, clock);
 	const deletesStored =
 		storedCount > 0 &&
-		live.every((copy) => compareMoveClock(clock, copy.clock) > 0) &&
-		(!incomingLive || compareMoveClock(clock, incoming.clock) > 0);
+		live.every((copy) => isNewerMoment(clock, copy.clock)) &&
+		(!incomingLive || isNewerMoment(clock, incoming.clock));
 	if (!arrivalIsStale && !deletesStored) return null;
 
 	const scopeId = incoming.scopeId;
@@ -241,10 +249,15 @@ export function planProjectMove(facts: MoveFacts): MoveOutcome {
 	if (
 		hasUnattributedOrigin(incoming.origin) ||
 		held.some((copy) => hasUnattributedOrigin(copy.origin))
-	)
+	) {
+		const live = liveCopies(held);
+		const inScope = live.some((copy) => copy.scopeId === incoming.scopeId);
+		if (facts.creatorProven && !inScope && fitsSeveralMoves(facts, live))
+			return noCopyOutcome(incoming.scopeId, newerThanAll(incoming, live));
 		return addsUnattributedVersion(facts)
 			? leaveOut(facts)
 			: { action: "ordinary", reason: "unattributed" };
+	}
 	if (!incoming.shared) return independentOutcome(facts);
 	if (facts.authorizeDelete) return planOwnedDelete(facts);
 	return planContentArrival(facts);

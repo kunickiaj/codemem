@@ -11,6 +11,7 @@ import {
 	compareMoveClock,
 	type HeldMoveVersion,
 	isLaterVersion,
+	isNewerMoment,
 	type MoveClock,
 	type MoveFacts,
 	type MoveOutcome,
@@ -136,7 +137,7 @@ function withDeletionRights(
 		isOnlyCopyOrOneMove(db, item.key, copies, pairs);
 	return copies.map(({ row, copy }) => {
 		const deletedByCreator =
-			isCreators && mayBeDeletedHere(db, row) && compareMoveClock(item.clock, copy.clock) > 0;
+			isCreators && mayBeDeletedHere(db, row) && isNewerMoment(item.clock, copy.clock);
 		const deleteAuthorized = deletedByCreator || canDeleteMoveCopy(db, sender, row, boundOrigin);
 		return { ...copy, deletedByCreator, deleteAuthorized };
 	});
@@ -259,6 +260,7 @@ function planStoredMove(
 		incoming,
 		held,
 		verifiedOrigin,
+		creatorProven: creator !== null,
 		durableDeletion,
 		authorizeDelete: !!deletion,
 		pairs: authorized,
@@ -268,9 +270,8 @@ function planStoredMove(
 	if (outcome.action === "ordinary" && creatorDeleted(db, item, held, evidence))
 		return storedOutcome(item, { action: "none", scopeId: item.scopeId });
 	const byNamedDevice = namedDeviceDeletion(db, item, stored, {
-		pairs: authorized,
+		...evidence,
 		boundOrigin,
-		creator,
 		writtenTo: outcome.action === "ordinary" ? item.scopeId : outcome.scopeId,
 	});
 	if (byNamedDevice) return storedOutcome(item, withoutVersion(item, outcome, byNamedDevice));
@@ -278,7 +279,7 @@ function planStoredMove(
 		return storedOutcome(item, { action: "apply", scopeId: item.scopeId });
 	const rights = { durableDeletion, alsoDeletedBy: deleters ?? [] };
 	const written = unlessDeleted(db, incoming, outcome, rights);
-	return unlessTextMissing(item, storedOutcome(item, written));
+	return unlessTextMissing(item, stored, storedOutcome(item, written));
 }
 
 /**
@@ -454,7 +455,7 @@ function namedDeviceDeletion(
 				copy.shared &&
 				copy.state === "live" &&
 				scopes.includes(copy.scopeId) &&
-				compareMoveClock(clock, copy.clock) > 0,
+				isNewerMoment(clock, copy.clock),
 		);
 		const isPersons = removed.length > 0 && isSamePerson(db, creator, origin, scopes);
 		return { discardCopyIds: isPersons ? removed.map(({ id }) => id) : [] };
@@ -510,7 +511,7 @@ function unlessDeleted(
 		const { origin, clock } = copy;
 		const isDeleted =
 			copy.state === "live" &&
-			((durableDeletion && compareMoveClock(durableDeletion.clock, clock) >= 0) ||
+			((durableDeletion && !isLaterVersion(clock, durableDeletion.clock)) ||
 				deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2], alsoDeletedBy }));
 		return copy.namesOther || isDeleted ? { action: "none", scopeId: copy.scopeId, copy } : outcome;
 	}
@@ -527,10 +528,17 @@ function unlessDeleted(
  * A version without its text adds no copy. It doesn't take a stored one to another Space either,
  * whose members would then get a text that the sender didn't send. It can still update a copy there.
  */
-function unlessTextMissing(item: MoveArrival, plan: MoveArrivalPlan): MoveArrivalPlan {
-	if (!item.lacksText || item.state !== "live") return plan;
-	const adds = plan.action === "apply" && plan.copyId === null;
-	if (!adds && plan.action !== "both") return plan;
+function unlessTextMissing(
+	item: MoveArrival,
+	stored: readonly HeldMoveVersion[],
+	plan: MoveArrivalPlan,
+): MoveArrivalPlan {
+	if (!item.lacksText || item.state !== "live" || plan.action === "none") return plan;
+	const updates =
+		plan.action === "ordinary"
+			? stored.some((copy) => copy.scopeId === item.scopeId)
+			: plan.action === "apply" && plan.copyId !== null;
+	if (updates) return plan;
 	const { scopeId } = item;
 	return { action: "none", scopeId, copyId: null, copyScopeId: null, withoutText: true };
 }
@@ -573,6 +581,15 @@ function deletionEvidenceScopes(
 	return pair ? [pair.source, pair.boundary] : [item.scopeId];
 }
 
+/** By revision, then by the moment, whatever UTC offset the times are written with. */
+function newestFirst(left: MoveClock, right: MoveClock): number {
+	return (
+		right[0] - left[0] ||
+		Date.parse(right[1]) - Date.parse(left[1]) ||
+		compareMoveClock(right, left)
+	);
+}
+
 function retainedMoveDeletion(
 	db: Database,
 	item: MoveArrival,
@@ -598,7 +615,7 @@ function retainedMoveDeletion(
 		.flatMap((scopeId) => authors.map((author) => ({ scopeId, origin: author })))
 		.map((from) => projectMoveDeletionEvidence(db, { source: "history", key: item.key, ...from }))
 		.flatMap((evidence) => (evidence.kind === "deleted" ? [evidence.clock] : []))
-		.sort((left, right) => compareMoveClock(right, left));
+		.sort(newestFirst);
 	return newest ? { clock: newest, scopes } : null;
 }
 
