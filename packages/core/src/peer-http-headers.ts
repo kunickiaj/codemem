@@ -79,6 +79,16 @@ function copyBody(options: RequestJsonOptions): { bytes: Buffer; supplied: boole
 	return { bytes: owned, supplied: true };
 }
 
+/** Where the path, query or fragment starts. The scheme is lowercase and a host follows it. */
+function authorityEnd(url: string): number {
+	const scheme = ["http://", "https://"].find((prefix) => url.startsWith(prefix));
+	if (!scheme) throw new Error();
+	let end = scheme.length;
+	while (end < url.length && !"/?#".includes(url.charAt(end))) end++;
+	if (end === scheme.length) throw new Error();
+	return end;
+}
+
 function requestTarget(url: string) {
 	if (typeof url !== "string") throw new Error();
 	for (const character of url) {
@@ -92,9 +102,7 @@ function requestTarget(url: string) {
 		parsed.password
 	)
 		throw new Error();
-	const match = /^https?:\/\/[^/?#]+(.*)$/.exec(url);
-	let path = match?.[1];
-	if (path === undefined) throw new Error();
+	let path = url.slice(authorityEnd(url));
 	if (path === "" || path.startsWith("?")) path = `/${path}`;
 	if (path !== parsed.pathname + parsed.search) throw new Error();
 	return { path, host: parsed.host, hostname: parsed.hostname };

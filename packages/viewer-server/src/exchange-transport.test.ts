@@ -4,24 +4,22 @@ import { getMaintenanceJob, VECTOR_MODEL_MIGRATION_JOB } from "@codemem/core";
 import {
 	createExchangeServer,
 	DIRECT_NOISE_LOGICAL_ORIGIN,
-	EXCHANGE_PATH_PREFIX,
-	type ExchangeReply,
 	type ExchangeServer,
+	exchangeSendOver,
 	RELAY_LOGICAL_ORIGIN,
 } from "@codemem/core/internal/relay-runtime";
 import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { directNoiseConnectionFactory } from "../../core/src/direct-noise-client.js";
+import { newExchangeMemory, runExchangePass } from "../../core/src/exchange-pass.js";
+import type { ExchangeSend } from "../../core/src/exchange-pass-link.js";
 import { readPairingInstanceId } from "../../core/src/pairing-instance.js";
-import {
-	createPeerHttpExecutor,
-	type PeerHttpConnectionFactory,
-} from "../../core/src/peer-http-client.js";
 import { simulatedRelayPairPacing } from "../../core/src/relay-pair-pacing-test-fixtures.js";
 import {
 	relayClientFixture,
 	relayDeadline,
 } from "../../core/src/relay-peer-client-test-fixtures.js";
+import { setReplicationCursor } from "../../core/src/sync-replication.js";
 import { createViewerRelayReachability } from "./relay-reachability.js";
 import { COORDINATOR, identity, resolver } from "./relay-reachability-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
@@ -38,10 +36,33 @@ afterEach(async () => {
 	vi.unstubAllEnvs();
 });
 
+/**
+ * Both sides have read one change of the other, as after an upgrade. Without such a position a
+ * pass only reports that the Space has to be read again.
+ */
+function readBefore(f: Awaited<ReturnType<typeof passFixture>>): void {
+	for (const [reader, writer, side] of [
+		[f.client, f.remote.store, "remote"],
+		[f.remote.store, f.client, "client"],
+	] as const) {
+		// Its entry sorts before the ones that a test adds, which have the same time.
+		const op = f.seed(side, `0 before, ${side}`);
+		const at = writer.db
+			.prepare("SELECT created_at FROM replication_ops WHERE op_id = ?")
+			.pluck()
+			.get(op.op_id) as string;
+		const writerId = side === "remote" ? f.remote.localDeviceId : f.remote.peerDeviceId;
+		setReplicationCursor(reader.db, writerId, { lastApplied: `${at}|${op.op_id}` }, SCOPE);
+	}
+}
+
 /** Device A calls, device B answers, and both are members of one Space. */
 async function twoDevices() {
 	const f = await passFixture();
 	cleanups.push(f.cleanup);
+	// Before the answering side starts its exchange, as after an upgrade. A later write to these
+	// positions would look like an older release's.
+	readBefore(f);
 	const serverKeys = join(dirname(f.remote.peerKeysDir), "local-keys");
 	const server = createExchangeServer({
 		db: f.remote.store.db,
@@ -67,19 +88,7 @@ async function twoDevices() {
 
 type Devices = Awaited<ReturnType<typeof twoDevices>>;
 
-type Send = (kind: string, body: unknown, signal?: AbortSignal) => Promise<ExchangeReply>;
-
-const sendOver =
-	(factory: PeerHttpConnectionFactory, origin: string): Send =>
-	async (kind, body, signal) => {
-		const execute = createPeerHttpExecutor({ factory, signal });
-		const url = `${origin}${EXCHANGE_PATH_PREFIX}${kind}`;
-		const bodyBytes = new TextEncoder().encode(JSON.stringify(body));
-		const [status, payload] = await execute("POST", url, { bodyBytes });
-		return { status, body: payload ?? {} };
-	};
-
-async function directSend(f: Devices, exchange?: ExchangeServer): Promise<Send> {
+async function directSend(f: Devices, exchange?: ExchangeServer): Promise<ExchangeSend> {
 	const app = createSyncApp({ storeFactory: f.remote.storeFactory });
 	const createServer = createGuardedSyncServer({
 		directNoise: { storeFactory: f.remote.storeFactory, keysDir: f.serverKeys, exchange },
@@ -100,11 +109,11 @@ async function directSend(f: Devices, exchange?: ExchangeServer): Promise<Send> 
 		dbPath: f.options.dbPath,
 		expectedPin: f.remote.localPublicKey.trim(),
 	});
-	return sendOver(factory, DIRECT_NOISE_LOGICAL_ORIGIN);
+	return exchangeSendOver(factory, DIRECT_NOISE_LOGICAL_ORIGIN);
 }
 
 /** B answers through the Viewer's own relay clients, on a real local relay. */
-async function relaySend(f: Devices): Promise<Send> {
+async function relaySend(f: Devices): Promise<ExchangeSend> {
 	const clock = simulatedRelayPairPacing();
 	const relay = await relayClientFixture(
 		{
@@ -136,7 +145,7 @@ async function relaySend(f: Devices): Promise<Send> {
 	if (!target) throw new Error("No relay client");
 	await target.connect(new AbortController().signal, relayDeadline());
 	const factory = relay.client("source").factory(f.remote.localDeviceId, f.remote.localPublicKey);
-	return sendOver(factory, RELAY_LOGICAL_ORIGIN);
+	return exchangeSendOver(factory, RELAY_LOGICAL_ORIGIN);
 }
 
 const TRANSPORTS = [
@@ -144,48 +153,68 @@ const TRANSPORTS = [
 	{ transport: "relay", direct: false, sender: relaySend },
 ];
 
-const about = (f: Devices) => ({
-	space: SCOPE,
-	attempt: 1,
-	pairing_instance_id: readPairingInstanceId(f.client.db, f.remote.localDeviceId),
-});
+function pass(f: Devices, send: ExchangeSend) {
+	return runExchangePass({
+		db: f.client.db,
+		localDeviceId: f.remote.peerDeviceId,
+		localPublicKey: f.remote.peerPublicKey,
+		peer: { deviceId: f.remote.localDeviceId, publicKey: f.remote.localPublicKey },
+		send,
+		memory: newExchangeMemory(),
+		keysDir: f.remote.peerKeysDir,
+		scanner: f.client.scanner,
+	});
+}
 
-/** Asks for the changes after B's first one, as with a position of an earlier release. */
-function askForChanges(f: Devices, send: Send) {
-	const first = f.seed("remote", "0 before");
-	const at = f.remote.store.db
-		.prepare("SELECT created_at FROM replication_ops WHERE op_id = ?")
+const titlesOn = (f: Devices, side: "client" | "remote") =>
+	(side === "client" ? f.client : f.remote.store).db
+		.prepare("SELECT title FROM memory_items WHERE scope_id = ? ORDER BY title")
 		.pluck()
-		.get(first.op_id) as string;
-	f.seed("remote", "from B");
-	return send("read", { ...about(f), older_cursor: `${at}|${first.op_id}` });
+		.all(SCOPE);
+
+/** Asks for rows of other devices, which only a direct connection may get. */
+function askForOthersRows(f: Devices, send: ExchangeSend) {
+	const request = {
+		space: SCOPE,
+		attempt: 1,
+		pairing_instance_id: readPairingInstanceId(f.client.db, f.remote.localDeviceId),
+		snapshot: { mark: "mark", page: "page", others: true },
+	};
+	return send("read", new TextEncoder().encode(JSON.stringify(request)));
 }
 
 describe.each(TRANSPORTS)("the exchange over $transport", ({ direct, sender }) => {
-	it("answers with a Space's changes, for the peer as the channel proved it", async () => {
+	it("syncs a Space both ways, with the peer as the channel proved it", async () => {
 		// Arrange.
 		const f = await twoDevices();
+		f.seed("client", "from A");
+		f.seed("remote", "from B");
 		const send = await sender(f);
 		// Act.
-		const reply = await askForChanges(f, send);
+		const result = await pass(f, send);
 		// Assert.
-		expect(reply).toMatchObject({ status: 200, body: { answer: "page", space: SCOPE } });
-		expect(JSON.stringify(reply.body.ops)).toContain("from B");
-		expect(f.exchange.mock.calls.map(([peer]) => peer)).toEqual([
-			{ deviceId: f.remote.peerDeviceId, publicKey: f.remote.peerPublicKey.trim(), direct },
-		]);
-		await vi.waitFor(() => expect(f.release).toHaveBeenCalledTimes(1));
+		expect(result.ended).toBeNull();
+		// Each side lacks the other's earlier memory, which its position says it has read.
+		expect(titlesOn(f, "client")).toEqual(["0 before, client", "from A", "from B"]);
+		expect(titlesOn(f, "remote")).toEqual(["0 before, remote", "from A", "from B"]);
+		const peers = f.exchange.mock.calls.map(([peer]) => peer);
+		expect(peers.length).toBeGreaterThan(1);
+		for (const peer of peers)
+			expect(peer).toEqual({
+				deviceId: f.remote.peerDeviceId,
+				publicKey: f.remote.peerPublicKey.trim(),
+				direct,
+			});
+		await vi.waitFor(() => expect(f.release).toHaveBeenCalledTimes(peers.length));
 	}, 60_000);
 
 	it("gives rows of other devices only to a direct peer", async () => {
 		// Arrange.
 		const f = await twoDevices();
+		f.seed("remote", "from B");
 		const send = await sender(f);
 		// Act.
-		const reply = await send("read", {
-			...about(f),
-			snapshot: { mark: "mark", page: "page", others: true },
-		});
+		const reply = await askForOthersRows(f, send);
 		// Assert.
 		expect(reply.status).toBe(200);
 		expect(reply.body.answer === "no").toBe(!direct);
@@ -198,7 +227,7 @@ describe("the exchange on a channel", () => {
 		const f = await twoDevices();
 		const send = await directSend(f);
 		// Act.
-		const reply = await send("authorize", { spaces: [] });
+		const reply = await send("authorize", new TextEncoder().encode('{"spaces":[]}'));
 		// Assert.
 		expect(reply.status).toBe(404);
 		expect(f.exchange).not.toHaveBeenCalled();
@@ -217,7 +246,7 @@ describe("the exchange on a channel", () => {
 		};
 		const send = await directSend(f, slow as unknown as ExchangeServer);
 		// Act.
-		const reply = send("authorize", {}, gone.signal);
+		const reply = send("authorize", new TextEncoder().encode("{}"), gone.signal);
 		await expect(reply).rejects.toThrow();
 		answered.resolve();
 		// Assert.
