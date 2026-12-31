@@ -23,6 +23,7 @@ import {
 	type SpaceAccess,
 } from "./exchange-serve.js";
 import { cleanUpReceivedCopies } from "./received-copy-cleanup.js";
+import { listActiveSpaceIds, spaceRecordsMark } from "./scope-membership-cache-read.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -77,12 +78,8 @@ const keyOf = (peer: ExchangePeer, space: string) => `${peer.deviceId}\0${space}
 
 /** By this device's records, the Spaces that it shares with the peer. */
 function sharedSpaces(db: Database, access: (space: string) => SpaceAccess): Map<string, string> {
-	const active = db
-		.prepare("SELECT scope_id FROM replication_scopes WHERE status = 'active' ORDER BY scope_id")
-		.pluck()
-		.all() as string[];
 	const shared = new Map<string, SpaceAccess>();
-	for (const space of active) {
+	for (const space of listActiveSpaceIds(db)) {
 		if (space === LOCAL_DEFAULT_SCOPE_ID) continue;
 		const answer = access(space);
 		if (answer !== "no") shared.set(space, answer);
@@ -166,19 +163,6 @@ function passRun(
 	};
 }
 
-/** What the cleanup after lost access goes by: this device's own records of its Spaces. */
-const ownAccess = (db: Database, localDeviceId: string): string =>
-	JSON.stringify(
-		db
-			.prepare(`SELECT s.scope_id, s.status, s.authority_type, s.membership_epoch, m.status,
-					m.membership_epoch
-				FROM replication_scopes AS s LEFT JOIN scope_memberships AS m
-					ON m.scope_id = s.scope_id AND m.device_id = ?
-				ORDER BY s.scope_id`)
-			.raw()
-			.all(localDeviceId),
-	);
-
 /** The steps after `authorize` has shown that the peer is there. */
 async function exchange(pass: Pass, shared: Iterable<string>): Promise<void> {
 	const { options, link, result } = pass;
@@ -188,7 +172,8 @@ async function exchange(pass: Pass, shared: Iterable<string>): Promise<void> {
 	// The peer has proved its key. This comes before its answer is looked at and before anything is
 	// read, so that nothing the peer does can delay it.
 	const cleanup = { localDeviceId, peerDeviceId: peer.deviceId, keysDir };
-	const before = ownAccess(db, localDeviceId);
+	// What the cleanup goes by: this device's own records of its Spaces.
+	const before = spaceRecordsMark(db, localDeviceId);
 	await cleanUpReceivedCopies(db, cleanup);
 	try {
 		const answered = readAuthorization(reply, spaces);
@@ -199,7 +184,7 @@ async function exchange(pass: Pass, shared: Iterable<string>): Promise<void> {
 		});
 	} finally {
 		// Access that ended during the pass takes its copies now, and no later.
-		if (ownAccess(db, localDeviceId) !== before) await cleanUpReceivedCopies(db, cleanup);
+		if (spaceRecordsMark(db, localDeviceId) !== before) await cleanUpReceivedCopies(db, cleanup);
 	}
 }
 

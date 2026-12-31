@@ -270,6 +270,28 @@ export function listCachedScopesForDevice(
 	};
 }
 
+/** The active Spaces that this device has a record of. Says nothing about who may have them. */
+export function listActiveSpaceIds(db: Database): string[] {
+	return db
+		.prepare("SELECT scope_id FROM replication_scopes WHERE status = 'active' ORDER BY scope_id")
+		.pluck()
+		.all() as string[];
+}
+
+/** The device's records of its Spaces, as one value that changes when any of them does. */
+export function spaceRecordsMark(db: Database, deviceId: string): string {
+	return JSON.stringify(
+		db
+			.prepare(`SELECT s.scope_id, s.status, s.authority_type, s.membership_epoch, m.status,
+					m.membership_epoch
+				FROM replication_scopes AS s LEFT JOIN scope_memberships AS m
+					ON m.scope_id = s.scope_id AND m.device_id = ?
+				ORDER BY s.scope_id`)
+			.raw()
+			.all(deviceId),
+	);
+}
+
 /** One Space that this device can read now, apart from refusals and local rules. */
 export interface ProvenGrant {
 	scopeId: string;
