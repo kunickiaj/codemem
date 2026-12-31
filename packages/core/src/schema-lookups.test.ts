@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { columnExists, tableExists } from "./schema-lookups.js";
+import { columnExists, rememberingSchemaLookups, tableExists } from "./schema-lookups.js";
 
 type Db = InstanceType<typeof Database>;
 
@@ -160,5 +160,65 @@ describe("schema changes from another connection", () => {
 		expect(insideTransaction).toBe(true);
 		expect(tableExists(viewer, "rolled_back")).toBe(false);
 		expect(tableExists(viewer, "committed")).toBe(true);
+	});
+});
+
+/** How often the connection runs the table lookup while `work` runs. */
+function tableQueries(target: Db, work: () => void): number {
+	let runs = 0;
+	const prepare = target.prepare.bind(target);
+	const spy = vi.spyOn(target, "prepare").mockImplementation((sql: string) => {
+		const statement = prepare(sql);
+		if (sql.includes("sqlite_master")) {
+			const get = statement.get.bind(statement);
+			statement.get = (...args: unknown[]) => {
+				runs++;
+				return get(...args);
+			};
+		}
+		return statement;
+	});
+	work();
+	spy.mockRestore();
+	return runs;
+}
+
+describe("rememberingSchemaLookups", () => {
+	const askTwice = () =>
+		db.transaction(() => {
+			tableExists(db, "notes");
+			tableExists(db, "notes");
+		})();
+
+	it("asks once inside a transaction, and again in the next call", () => {
+		const runs = tableQueries(db, () => {
+			rememberingSchemaLookups(db, askTwice);
+			rememberingSchemaLookups(db, askTwice);
+			askTwice();
+		});
+
+		expect(runs).toBe(4);
+	});
+
+	it("sees a schema change and its rollback inside one call", () => {
+		rememberingSchemaLookups(db, () =>
+			db.transaction(() => {
+				expect(tableExists(db, "draft")).toBe(false);
+				db.exec("SAVEPOINT edit");
+				db.exec("CREATE TABLE draft(id INTEGER PRIMARY KEY)");
+				expect(tableExists(db, "draft")).toBe(true);
+				db.exec("ROLLBACK TO edit");
+				expect(tableExists(db, "draft")).toBe(false);
+			})(),
+		);
+	});
+
+	it("sees a schema change made between two calls", () => {
+		const ask = () => db.transaction(() => columnExists(db, "notes", "body"))();
+
+		expect(rememberingSchemaLookups(db, ask)).toBe(false);
+		db.exec("ALTER TABLE notes ADD COLUMN body TEXT");
+
+		expect(rememberingSchemaLookups(db, ask)).toBe(true);
 	});
 });

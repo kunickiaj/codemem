@@ -10,9 +10,10 @@
  * reads that counter, which takes under a microsecond, and forgets the answers when it has
  * moved.
  *
- * No answers are remembered inside a transaction. A rolled-back schema change puts the counter
- * back, and another connection's change could then bring it to the value the rolled-back
- * answers were stored under.
+ * No answers are kept past a transaction. A rolled-back schema change puts the counter back, and
+ * another connection's change could then bring it to the value the rolled-back answers were
+ * stored under. Inside a transaction, answers are remembered only for the length of one
+ * `rememberingSchemaLookups` call, and still forgotten whenever the counter moves.
  */
 import type { Database, Statement } from "better-sqlite3";
 
@@ -23,6 +24,30 @@ interface SchemaLookups {
 }
 
 const lookupsByConnection = new WeakMap<Database, SchemaLookups>();
+/** Set while `rememberingSchemaLookups` runs: the answers it may use inside a transaction. */
+const lookupsForThisCall = new WeakMap<Database, SchemaLookups>();
+
+function emptyLookups(db: Database): SchemaLookups {
+	return {
+		schemaVersion: -1,
+		readSchemaVersion: db.prepare<[], number>("PRAGMA schema_version").pluck(),
+		answers: new Map(),
+	};
+}
+
+/**
+ * Runs `work`, which must not yield, and asks each table or column question once inside its
+ * transactions. Applying received changes asks the same ones for every change.
+ */
+export function rememberingSchemaLookups<T>(db: Database, work: () => T): T {
+	if (lookupsForThisCall.has(db)) return work();
+	lookupsForThisCall.set(db, emptyLookups(db));
+	try {
+		return work();
+	} finally {
+		lookupsForThisCall.delete(db);
+	}
+}
 
 // Only the compiled query survives a transaction. Each get reads the current snapshot.
 function transactionLookup(sql: string) {
@@ -45,14 +70,10 @@ const columnQuery = transactionLookup("SELECT 1 FROM pragma_table_info(?) WHERE 
 
 /** The answers that hold for the schema as it is now, or null when none may be kept. */
 function currentAnswers(db: Database): Map<string, boolean> | null {
-	if (db.inTransaction) return null;
-	let lookups = lookupsByConnection.get(db);
+	let lookups = db.inTransaction ? lookupsForThisCall.get(db) : lookupsByConnection.get(db);
 	if (!lookups) {
-		lookups = {
-			schemaVersion: -1,
-			readSchemaVersion: db.prepare<[], number>("PRAGMA schema_version").pluck(),
-			answers: new Map(),
-		};
+		if (db.inTransaction) return null;
+		lookups = emptyLookups(db);
 		lookupsByConnection.set(db, lookups);
 	}
 	const schemaVersion = Number(lookups.readSchemaVersion.get());
