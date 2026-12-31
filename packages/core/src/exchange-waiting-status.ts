@@ -9,7 +9,7 @@ import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { printable, type UnappliedReadOptions } from "./unapplied-changes-status.js";
 
 /** Why changes wait, as far as it matters to a person. "retry" is everything that can pass by itself. */
-type Cause = "two_copies" | "unclear_move" | "retry";
+type Cause = "two_copies" | "retry";
 
 /** Changes of one device in one Space that wait for the same cause. */
 export interface WaitingChanges {
@@ -169,7 +169,6 @@ function heldUp(changes: readonly Placed[], source: string): string {
 /** The reason as it holds now: without the copies it was about, the next try can go through. */
 function causeOf({ reason, copies }: Placed): Cause {
 	if (reason === "two_copies" && copies.length > 1) return reason;
-	if (reason === "unclear_move" && copies.length > 0) return reason;
 	return "retry";
 }
 
@@ -192,15 +191,11 @@ function describeCause(
 
 const ONE: Record<Cause, string> = {
 	two_copies: ", because this device has two copies of this memory.",
-	unclear_move:
-		", because this device can't tell which copy it is for. This version can't fix that yet.",
 	retry: ". This device tries again on each sync.",
 };
 
 const SEVERAL: Record<Cause, string> = {
 	two_copies: ", because this device has two copies of each memory.",
-	unclear_move:
-		", because this device can't tell which copies they are for. This version can't fix that yet.",
 	retry: ". This device tries again on each sync.",
 };
 

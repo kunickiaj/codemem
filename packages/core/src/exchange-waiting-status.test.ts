@@ -85,16 +85,6 @@ describe("what waits", () => {
 		expect(read().devices).toMatchObject([{ label: "Waiting for your choice", count: 1 }]);
 	});
 
-	it("says that an unclear move can't be fixed yet, and offers no choice", () => {
-		copies("key", ["old"]);
-		waits({ opType: "reassign_scope", reason: "unclear_move" });
-		expect(waitingLines(read())).toEqual([
-			`An update to "Title of key" from Sam's laptop is waiting, because this device can't tell which copy it is for. This version can't fix that yet.`,
-			`${HELD_UP} Deletions still arrive.`,
-		]);
-		expect(read().devices[0]?.label).toBe("Incomplete");
-	});
-
 	it("says that a change with any other reason is tried again", () => {
 		waits({ reason: "apply_failed" });
 		expect(waitingLines(read())[0]).toBe(
@@ -109,13 +99,13 @@ describe("what waits", () => {
 			waits({ key });
 		}
 		copies("d", ["old"]);
-		waits({ key: "d", reason: "unclear_move" });
+		waits({ key: "d", reason: "apply_failed" });
 		expect(waitingLines(read({ maxTitles: 2 }))).toEqual([
 			"3 changes from Sam's laptop in Work team are waiting, because this device has two copies of each memory.",
 			"  Title of a",
 			"  Title of b",
 			"  and 1 more",
-			`An update to "Title of d" from Sam's laptop is waiting, because this device can't tell which copy it is for. This version can't fix that yet.`,
+			`An update to "Title of d" from Sam's laptop is waiting. This device tries again on each sync.`,
 			`${HELD_UP} Deletions still arrive.`,
 		]);
 		expect(read().devices).toMatchObject([{ label: "Waiting for your choice", count: 4 }]);

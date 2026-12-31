@@ -508,7 +508,7 @@ describe("Devices changes that wait", () => {
 				label: "Work team",
 				changes: [
 					{ cause: "two_copies", count: 3, message: "3 changes wait.", titles: ["One", "Two"] },
-					{ cause: "unclear_move", count: 1, message: "An update waits.", titles: [] },
+					{ cause: "retry", count: 1, message: "An update waits.", titles: [] },
 				],
 				note: HELD_UP,
 			},
