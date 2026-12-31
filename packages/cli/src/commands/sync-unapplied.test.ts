@@ -93,6 +93,7 @@ it("shows a change that was not applied in every output", async () => {
 	expect(list).toContain(`${await listedId()}  Work laptop, Team notes`);
 	expect(list).toContain(`A deletion, first seen ${STAMP}: Release checklist`);
 	expect(list).toContain("codemem sync duplicates --all-spaces");
+	expect(list).toContain("codemem sync duplicates use <id>");
 
 	expect(await doctor()).toContain(SENTENCE);
 	expect(await doctor()).not.toContain("OK: sync looks healthy");
@@ -102,6 +103,18 @@ it("shows a change that was not applied in every output", async () => {
 	expect(text).toContain(SENTENCE);
 	expect(report.sync.unapplied?.devices).toMatchObject([{ name: "Work laptop", open: 1 }]);
 	expect(report.attention.map((item) => item.code)).toContain("sync_unapplied");
+});
+
+it.each([
+	["two_copies", true],
+	["several_copies", true],
+	["copies_not_settled", false],
+	["unreadable", false],
+])("names the command for choosing a copy for %s: %s", async (reason, isNamed) => {
+	const db = connect(dbPath);
+	db.prepare("UPDATE unapplied_changes SET reason = ?").run(reason);
+	db.close();
+	expect((await cli("unapplied")).includes("codemem sync duplicates use <id>")).toBe(isNamed);
 });
 
 it("shows nothing about a Space once access to it has ended", async () => {
@@ -135,6 +148,7 @@ it("shows nothing about a Space once access to it has ended", async () => {
 		expect(output).toContain("1 change was not applied in Spaces not available on this device.");
 		// Doctor's own lines about the pairing still name it. They say nothing about its changes.
 		expect(output).not.toContain("from Work laptop");
+		expect(output).not.toContain("duplicates use");
 	}
 	expect(health).toContain("Sync is incomplete.");
 	expect((JSON.parse(peers) as object[])[0]).not.toHaveProperty("unapplied");

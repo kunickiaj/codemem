@@ -60,6 +60,11 @@ export type CopyChoiceRefusal =
 	| "written_here"
 	| "already_chosen";
 
+export type RefusedCopyChoice =
+	| { status: Exclude<CopyChoiceRefusal, "written_here"> }
+	/** `use_instead` is the copy that was written here, or null when that one can't be chosen either. */
+	| { status: "written_here"; use_instead: number | null };
+
 export interface CopyChoice {
 	keep: ChoosableCopy;
 	/** The copies that the choice sets aside. */
@@ -74,9 +79,7 @@ export interface CopyChoice {
 	shown: string;
 }
 
-export type CopyChoicePreview =
-	| { status: "choice"; choice: CopyChoice }
-	| { status: CopyChoiceRefusal };
+export type CopyChoicePreview = { status: "choice"; choice: CopyChoice } | RefusedCopyChoice;
 
 export function previewCopyChoice(store: MemoryStore, keepId: number): CopyChoicePreview {
 	return store.db.transaction(() => readChoice(store, keepId))();
@@ -92,7 +95,8 @@ function readChoice(store: MemoryStore, keepId: number): CopyChoicePreview {
 	const others = copies.filter(({ id }) => id !== keepId);
 	if (others.length === 0) return { status: "nothing_to_choose" };
 	if (keep.text === null) return { status: "not_in_use" };
-	if (others.some((copy) => copy.written_here)) return { status: "written_here" };
+	if (others.some((copy) => copy.written_here))
+		return { status: "written_here", use_instead: onlyCopyWrittenHere(copies) };
 	if (isChosen(store.db, rows, keepId)) return { status: "already_chosen" };
 	return {
 		status: "choice",
@@ -104,6 +108,11 @@ function readChoice(store: MemoryStore, keepId: number): CopyChoicePreview {
 			shown: fingerprint(store.db, copies, rows),
 		},
 	};
+}
+
+function onlyCopyWrittenHere(copies: readonly ChoosableCopy[]): number | null {
+	const [copy, ...more] = copies.filter(({ written_here }) => written_here);
+	return copy?.text && more.length === 0 ? copy.id : null;
 }
 
 function choosable(copy: StoredMemoryCopy, row: MemoryItem): ChoosableCopy {
@@ -154,7 +163,7 @@ export type CopyChoiceResult =
 	| { status: "chosen"; set_aside: number[]; reads_again: boolean }
 	/** The copies or the access to them are no longer what the person was shown. */
 	| { status: "changed" }
-	| { status: CopyChoiceRefusal };
+	| RefusedCopyChoice;
 
 /**
  * Uses one copy on this device and sets the other readable ones aside. `shown` is what the preview
