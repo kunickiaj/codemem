@@ -2,6 +2,9 @@
  * codemem-b0snw.79: a device can hold one live copy of a peer's memory and a forgotten one in
  * another Space. The author's next change names the live copy's Space, so it can only mean that
  * copy, but it used to reach neither.
+ *
+ * codemem-smjkv: a deletion says less than an edit, because it only removes. It reaches the only copy
+ * in its Space whatever the other copy is.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -320,7 +323,7 @@ it("keeps the live copy's workspace and placement when the edit names the same",
 });
 
 describe.each(Object.entries(HIDDEN_ELSEWHERE))("beside a copy that %s", (_how, hide) => {
-	it.each(directions)("leaves out a change for the live copy in $liveSpace", (spaces) => {
+	it.each(directions)("leaves out an edit for the live copy in $liveSpace", (spaces) => {
 		const arranged = given(hide, [spaces.liveSpace, spaces.forgottenSpace]);
 		// A snapshot can store the hidden copy as a new row.
 		expect(rows()).toHaveLength(2);
@@ -329,7 +332,7 @@ describe.each(Object.entries(HIDDEN_ELSEWHERE))("beside a copy that %s", (_how, 
 		);
 
 		expectNothingChanged(arranged, "upsert");
-		expectNothingChanged(arranged, "delete");
+		expectOnlyLiveDeleted(arranged);
 	});
 });
 
@@ -398,15 +401,7 @@ const EITHER: Case[] = [
 	],
 	["another device's clock is on it", envelope({ clock_device_id: THIRD })],
 	["another device recorded it", envelope({ device_id: THIRD })],
-	["the live copy names another origin", ({ live }) => set(live, `origin_device_id = '${THIRD}'`)],
-	[
-		"the forgotten copy names another origin",
-		({ forgotten }) => set(forgotten, `origin_device_id = '${THIRD}'`),
-	],
 	["the live copy is Only me", ({ live }) => set(live, "visibility = 'private'")],
-	["the forgotten copy was Only me", ({ forgotten }) => set(forgotten, "visibility = 'private'")],
-	["a third copy is stored", () => void addCopy("space-other")],
-	["the forgotten copy names no Space", ({ forgotten }) => set(forgotten, "scope_id = NULL")],
 	["it names no Space", envelope({ scope_id: null })],
 	[
 		"it names Local only, where the live copy is",
@@ -424,6 +419,18 @@ const EITHER: Case[] = [
 		},
 	],
 	["both copies are in one Space", ({ forgotten }) => set(forgotten, `scope_id = '${WORK}'`)],
+];
+
+/** What leaves in doubt how the other copy was hidden, or that both are the same author's. */
+const OTHER_COPY: Case[] = [
+	["the live copy names another origin", ({ live }) => set(live, `origin_device_id = '${THIRD}'`)],
+	[
+		"the forgotten copy names another origin",
+		({ forgotten }) => set(forgotten, `origin_device_id = '${THIRD}'`),
+	],
+	["the forgotten copy was Only me", ({ forgotten }) => set(forgotten, "visibility = 'private'")],
+	["a third copy is stored", () => void addCopy("space-other")],
+	["the forgotten copy names no Space", ({ forgotten }) => set(forgotten, "scope_id = NULL")],
 	[
 		"nothing shows that the other copy was forgotten",
 		() => void store.db.exec("DELETE FROM replication_ops"),
@@ -531,11 +538,26 @@ function expectNothingChanged(
 	expect(recorded(op.op_id)).toBe(false);
 }
 
-it.each([...EITHER, ...EDITS])("an edit changes nothing when %s", (_when, arrange) => {
-	const arranged = given();
-	arrange(arranged);
-	expectNothingChanged(arranged, "upsert");
-});
+/** The deletion names the live copy's Space, so it means that copy whatever else is stored. */
+function expectOnlyLiveDeleted({ live, op }: Given): void {
+	const others = () => rows().filter((stored) => (stored as { id: number }).id !== live);
+	const before = others();
+
+	expect(push({ ...op, op_type: "delete" })).toMatchObject({ applied: 1, errors: [] });
+
+	expect(row(live)).toMatchObject({ active: 0, rev: op.clock_rev, scope_id: op.scope_id });
+	expect(others()).toEqual(before);
+	expect(recorded(op.op_id)).toBe(true);
+}
+
+it.each([...EITHER, ...OTHER_COPY, ...EDITS])(
+	"an edit changes nothing when %s",
+	(_when, arrange) => {
+		const arranged = given();
+		arrange(arranged);
+		expectNothingChanged(arranged, "upsert");
+	},
+);
 
 it("an edit is refused when the memory's key names another author", () => {
 	const arranged = given();
@@ -553,4 +575,74 @@ it.each([...EITHER, ...DELETIONS])("a deletion changes nothing when %s", (_when,
 	const arranged = given();
 	arrange(arranged);
 	expectNothingChanged(arranged, "delete");
+});
+
+it.each(OTHER_COPY)("a deletion removes only the copy in its Space when %s", (_when, arrange) => {
+	const arranged = given();
+	arrange(arranged);
+	expectOnlyLiveDeleted(arranged);
+});
+
+it("a deletion leaves a copy that a move hid as it is, so that it still shows the move", () => {
+	const { live, forgotten, op } = given();
+	set(forgotten, "active = 1, deleted_at = NULL, rev = 9");
+	const move = { side: "old", memory_id: KEY, old_scope_id: WORK, new_scope_id: HOME, revision: 1 };
+	set(live, `active = 0, deleted_at = '${NOW}'`);
+	store.db
+		.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+		.run(JSON.stringify({ clock_device_id: PEER, last_scope_reassignment: move }), live);
+	const hidden = row(live);
+
+	push({ ...op, op_type: "delete" });
+
+	expect(row(live)).toEqual(hidden);
+});
+
+describe("a deletion for a Space with one of two live copies", () => {
+	const twoLive = () => {
+		const arranged = given();
+		set(arranged.forgotten, "active = 1, deleted_at = NULL");
+		return arranged;
+	};
+
+	it("removes a copy that was changed on this device before", () => {
+		const arranged = twoLive();
+		set(
+			arranged.live,
+			"rev = 3, metadata_json = json_set(metadata_json, '$.clock_device_id', 'device-local')",
+		);
+
+		expectOnlyLiveDeleted(arranged);
+	});
+
+	it("keeps a newer copy", () => {
+		const { live, op } = twoLive();
+		set(live, "rev = 9");
+		const before = rows();
+
+		expect(push({ ...op, op_type: "delete" })).toMatchObject({ applied: 0, conflicts: 1 });
+
+		expect(rows()).toEqual(before);
+	});
+
+	it("keeps the copy deleted when it already was", () => {
+		const { live, forgotten, op } = twoLive();
+		store.forget(live);
+		const other = row(forgotten);
+
+		expect(push({ ...op, op_type: "delete" })).toMatchObject({ applied: 1, errors: [] });
+
+		expect(row(live)).toMatchObject({ active: 0, scope_id: WORK });
+		expect(row(forgotten)).toEqual(other);
+	});
+
+	it("stops the author's older text from coming back into that Space", () => {
+		const { op, payload } = twoLive();
+		push({ ...op, op_type: "delete", clock_rev: 6 });
+		const before = rows();
+
+		push({ ...op, op_id: "older edit" }, payload);
+
+		expect(rows()).toEqual(before);
+	});
 });
