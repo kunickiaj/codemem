@@ -47,7 +47,6 @@ export const NOTICE_PAGE_LIMIT = 500;
 export const NOTICE_SCAN_LIMIT = 20_000;
 
 const TWO_COPIES = "two_copies";
-const COPIES_NOT_SETTLED: UnappliedReason = "copies_not_settled";
 const APPLY_FAILED = "apply_failed";
 
 export interface NoticeRequest {
@@ -357,9 +356,8 @@ function applyNotice(
 		},
 	});
 	if (result.errors.length > 0) return wait(APPLY_FAILED);
-	// An old side of a move that was skipped as unclear waits as well. A notice holds up nothing, so
-	// it does so whether or not picking a copy would settle it.
-	if (unapplied) return wait(unapplied === COPIES_NOT_SETTLED ? TWO_COPIES : unapplied);
+	// An old side of a move that was skipped as unclear waits as well.
+	if (unapplied) return wait(unapplied);
 	applied.applied += result.applied;
 	applied.deletedMemoryIds.push(...result.vectorWork.deleteMemoryIds);
 	return "next";
