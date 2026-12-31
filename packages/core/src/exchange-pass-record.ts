@@ -7,6 +7,7 @@ import {
 	type SyncTransferDirection,
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
+import { completeScopePull } from "./sync-transfer-scope-settle.js";
 
 /*
  * Records one pass of the single exchange where status, doctor and Devices already look: the sync
@@ -48,8 +49,9 @@ export interface ExchangePassRecord {
 	 */
 	failure?: unknown;
 	transport: "direct" | "relay";
-	/** The pairing the pass ran under. A pairing that changed since gets no record. */
+	/** The pairing and pinned key the pass ran under. A device that changed either gets no record. */
 	pairingInstanceId: string;
+	pinnedFingerprint: string;
 }
 
 interface Failure {
@@ -92,7 +94,9 @@ function streamFailure(pass: RecordedExchangePass, stream: "in" | "out"): Failur
 	for (const space of pass.spaces) {
 		const found = stuck(space[stream]);
 		if (!found) continue;
-		const error = space.error ?? `exchange_space_${space[stream]}`;
+		// A Space carries one error text. With both directions stuck, it can't be told whose it is.
+		const other = stuck(space[stream === "in" ? "out" : "in"]);
+		const error = (!other && space.error) || `exchange_space_${space[stream]}`;
 		return { ...found, error, space: space.space };
 	}
 	const notices = stuck(pass.notices);
@@ -109,14 +113,53 @@ function judge({ pass, failure }: ExchangePassRecord): Judged | null {
 	if (category)
 		return both({ error: `exchange_pass_${pass.ended}`, category, code: "exchange_failed" });
 	// Out of time before any Space had its turn: nothing was exchanged, and nothing was refused.
-	if (pass.ended === "deadline" && pass.spaces.length === 0) return null;
+	if (pass.ended === "deadline" && pass.spaces.length === 0 && !stuck(pass.notices)) return null;
 	return { receive: streamFailure(pass, "in"), send: streamFailure(pass, "out") };
 }
 
-const pairingStillExists = (db: Database, peerDeviceId: string, instanceId: string): boolean =>
+const pairingStillExists = (
+	db: Database,
+	peerDeviceId: string,
+	{ pairingInstanceId, pinnedFingerprint }: ExchangePassRecord,
+): boolean =>
 	db
-		.prepare("SELECT 1 FROM sync_peers WHERE peer_device_id = ? AND pairing_instance_id = ?")
-		.get(peerDeviceId, instanceId) !== undefined;
+		.prepare(`SELECT 1 FROM sync_peers
+			WHERE peer_device_id = ? AND pairing_instance_id = ? AND pinned_fingerprint = ?`)
+		.get(peerDeviceId, pairingInstanceId, pinnedFingerprint) !== undefined;
+
+/**
+ * A receive error that names a Space stays until that Space has been read to its end: a change can
+ * still wait for a retry after a pass without a failure, and a pass doesn't reach every Space. What
+ * was sent has no such record, so a whole pass without a failure clears it.
+ */
+function recordDirections(
+	db: Database,
+	peerDeviceId: string,
+	judged: Judged,
+	record: ExchangePassRecord,
+): void {
+	const { pass, pairingInstanceId, pinnedFingerprint } = record;
+	// A pass that ran out of time has not retried everything that failed before.
+	const complete = pass?.ended === null;
+	const pairing = { pairingInstanceId, pinnedFingerprint };
+	for (const direction of ["send", "receive"] as const)
+		recordSyncTransferObservation(db, peerDeviceId, direction, {
+			errorCode: judged[direction]?.code,
+			scopeId: judged[direction]?.space,
+			preserveError: !complete,
+			preserveScopedError: direction === "receive",
+			...pairing,
+		});
+	const servedScopeIds = pass?.spaces.map((space) => space.space) ?? [];
+	for (const space of pass?.spaces ?? [])
+		if (space.in === "done")
+			completeScopePull(db, {
+				peerDeviceId,
+				scopeId: space.space,
+				servedScopeIds,
+				...pairing,
+			});
+}
 
 export function recordExchangePass(
 	db: Database,
@@ -125,24 +168,15 @@ export function recordExchangePass(
 ): void {
 	const judged = judge(record);
 	if (!judged) return;
-	const { pass, transport, pairingInstanceId } = record;
-	// A pass that ran out of time has not retried everything that failed before.
-	const complete = pass?.ended === null;
 	db.transaction(() => {
-		if (!pairingStillExists(db, peerDeviceId, pairingInstanceId)) return;
+		if (!pairingStillExists(db, peerDeviceId, record)) return;
 		const failed = judged.receive ?? judged.send;
 		recordSyncAttempt(db, peerDeviceId, {
 			ok: !failed,
 			error: failed?.error,
 			failureCategory: failed?.category,
-			transport,
+			transport: record.transport,
 		});
-		for (const direction of ["send", "receive"] as const)
-			recordSyncTransferObservation(db, peerDeviceId, direction, {
-				errorCode: judged[direction]?.code,
-				scopeId: judged[direction]?.space,
-				preserveError: !complete,
-				pairingInstanceId,
-			});
+		recordDirections(db, peerDeviceId, judged, record);
 	})();
 }

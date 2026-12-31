@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { type RecordedExchangePass, recordExchangePass } from "./exchange-pass-record.js";
 import { outdatedPeers } from "./sync-outdated-peers.js";
-import { readPeerSyncActivity } from "./sync-transfer-activity.js";
+import { readPeerSyncActivity, recordSyncTransferObservation } from "./sync-transfer-activity.js";
 import { initTestSchema } from "./test-utils.js";
 
 let db: Database.Database;
@@ -10,8 +10,10 @@ let db: Database.Database;
 beforeEach(() => {
 	db = new Database(":memory:");
 	initTestSchema(db);
-	db.prepare(`INSERT INTO sync_peers(peer_device_id, name, pairing_instance_id, created_at)
-		VALUES ('peer', 'Laptop', 'first', ?)`).run(new Date().toISOString());
+	db.prepare(`INSERT INTO sync_peers(peer_device_id, name, pairing_instance_id,
+		pinned_fingerprint, created_at) VALUES ('peer', 'Laptop', 'first', 'key-a', ?)`).run(
+		new Date().toISOString(),
+	);
 });
 
 afterEach(() => db.close());
@@ -38,6 +40,7 @@ function record(result: RecordedExchangePass | null, failure?: unknown): void {
 		failure,
 		transport: "direct",
 		pairingInstanceId: "first",
+		pinnedFingerprint: "key-a",
 	});
 }
 
@@ -148,4 +151,51 @@ it("records nothing for a pairing that was started again during the pass", () =>
 	record(pass());
 
 	expect(attempts()).toEqual([]);
+});
+
+it("keeps a change that couldn't be applied while its Space is still waiting", () => {
+	recordSyncTransferObservation(db, "peer", "receive", {
+		errorCode: "apply_failed",
+		scopeId: "space-a",
+	});
+
+	record(pass({ spaces: [space({ in: "waiting" })] }));
+	expect(directions().receive).toBe("apply_failed");
+
+	// A pass that doesn't reach the Space says nothing about it either.
+	record(pass({ spaces: [space({ space: "space-b" })] }));
+	expect(directions().receive).toBe("apply_failed");
+
+	record(pass());
+	expect(directions().receive).toBeNull();
+});
+
+it("clears a refused send once a whole pass went through", () => {
+	record(pass({ spaces: [space({ out: "refused" })] }));
+
+	record(pass());
+
+	expect(directions()).toEqual({ send: null, receive: null });
+});
+
+it("records nothing for a device whose pinned key changed during the pass", () => {
+	db.prepare("UPDATE sync_peers SET pinned_fingerprint = 'key-b'").run();
+
+	record(null, new Error("peer unreachable"));
+
+	expect(attempts()).toEqual([]);
+});
+
+it("records a failed notice exchange when time ran out before any Space", () => {
+	record(pass({ ended: "deadline", notices: "failed", spaces: [] }));
+
+	expect(attempts()).toMatchObject([{ ok: 0, error: "exchange_notices_failed" }]);
+});
+
+it("doesn't give one direction's error text to the other", () => {
+	record(pass({ spaces: [space({ in: "refused", out: "failed", error: "request failed 503" })] }));
+
+	expect(attempts()).toMatchObject([
+		{ ok: 0, error: "exchange_space_refused", failure_category: "scope" },
+	]);
 });
