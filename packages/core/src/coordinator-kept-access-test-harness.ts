@@ -45,7 +45,8 @@ export interface KeptAccessContext extends AudienceContext {
 	kept(): Promise<string[]>;
 	/** How many rows are stored, whether or not they count. */
 	rows(): Promise<number>;
-	save(entries: Entries): Promise<void>;
+	/** `returning` names the devices that lost the Space and get it back. */
+	save(entries: Entries, returning?: readonly string[]): Promise<void>;
 }
 
 const required = <T>(value: T | undefined): T => {
@@ -95,14 +96,15 @@ async function seed(context: AudienceContext, store: CoordinatorStore): Promise<
 		kept: async () =>
 			(await view()).entries.flatMap(({ deviceId, keptFor }) => (keptFor ? [deviceId] : [])),
 		rows: async () => (await db.query("SELECT * FROM coordinator_kept_access")).length,
-		save: async (entries) => {
+		save: async (entries, returning) => {
 			const audiences = required(store.spaceAudiences);
 			const now = await audiences.read(scope);
 			const revision = now.kind === "audience" ? now.revision : 0;
-			const plan = await audiences.preview({ groupId, scopeId, revision, entries });
+			const plan = await audiences.preview({ groupId, scopeId, revision, entries, returning });
 			if (plan.kind === "refused") throw new Error(plan.reason);
 			const reviewed = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
-			const saved = await audiences.commit({ groupId, scopeId, revision, entries, ...reviewed });
+			const edit = { groupId, scopeId, revision, entries, returning };
+			const saved = await audiences.commit({ ...edit, ...reviewed });
 			if (saved.kind === "refused") throw new Error(saved.reason);
 		},
 	};
@@ -412,6 +414,36 @@ function registerChanges(run: KeptAccessRun) {
 	);
 }
 
+/** Saves the Team with the laptop included, also if it had lost the Space, or excluded. */
+export async function editTeam(
+	{ admin, laptop, scope, store }: KeptAccessContext,
+	teamId: string,
+	decision: "included" | "excluded",
+): Promise<void> {
+	const { groupId, scopeId } = scope;
+	const rosters = required(store.teamRosters);
+	const now = await rosters.read({ groupId, teamId });
+	if (now.kind === "refused") throw new Error(now.reason);
+	const { kind: _kind, ...pin } = laptop.entry;
+	const edit = {
+		groupId,
+		teamId,
+		revision: now.revision,
+		contents: {
+			deviceMode: "reviewed_allowlist" as const,
+			memberIdentityIds: [laptop.identityId],
+			deviceChoices: [{ ...pin, decision }],
+		},
+		returning: decision === "included" ? [{ scopeId, deviceId: laptop.deviceId }] : [],
+	};
+	const plan = await rosters.preview(edit);
+	if (plan.kind === "refused") throw new Error(plan.reason);
+	const signedBy = { deviceId: admin.deviceId, publicKey: admin.publicKey };
+	const reviewed = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
+	const saved = await rosters.commit({ ...edit, ...reviewed });
+	if (saved.kind === "refused") throw new Error(saved.reason);
+}
+
 /** Every operation of a store that can end the access, and the device's own entry with it or not. */
 export const ENDINGS: [string, (context: KeptAccessContext) => Promise<unknown>][] = [
 	["a save of the Space", ({ save, admin }) => save([admin.entry])],
@@ -467,25 +499,9 @@ export const ENDINGS: [string, (context: KeptAccessContext) => Promise<unknown>]
 	[
 		"a Team edit",
 		async (context) => {
-			const { admin, laptop, store } = context;
-			const teamId = await context.team(laptop, "reviewed_allowlist");
+			const teamId = await context.team(context.laptop, "reviewed_allowlist");
 			await storeEntry(context, team(teamId));
-			const { kind: _kind, ...pin } = laptop.entry;
-			const edit = {
-				groupId: laptop.groupId,
-				teamId,
-				revision: 1,
-				contents: {
-					deviceMode: "reviewed_allowlist" as const,
-					memberIdentityIds: [laptop.identityId],
-					deviceChoices: [{ ...pin, decision: "excluded" as const }],
-				},
-			};
-			const rosters = required(store.teamRosters);
-			const plan = await rosters.preview(edit);
-			if (plan.kind === "refused") throw new Error(plan.reason);
-			const signedBy = { deviceId: admin.deviceId, publicKey: admin.publicKey };
-			await rosters.commit({ ...edit, digest: plan.digest, adminDevicesUpgraded: true, signedBy });
+			await editTeam(context, teamId, "excluded");
 		},
 	],
 ];

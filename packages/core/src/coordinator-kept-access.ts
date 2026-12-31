@@ -66,12 +66,14 @@ export interface KeptAccessOperations {
 	keep(request: KeepAccessRequest): Promise<KeepAccessResult>;
 	/**
 	 * Waits for a change that can end access, and then deletes the rows whose entry or membership is
-	 * gone. A delete that fails changes nothing about the answer.
+	 * gone. The answer waits at most 2 seconds for the delete and doesn't depend on it, because such
+	 * a row doesn't count any more, even after the device gets access again.
 	 */
 	forgetAfter<T>(change: Promise<T>): Promise<T>;
 }
 
 const UNAVAILABLE: Refused = { kind: "refused", reason: "kept_access_unavailable" };
+const CLEANUP_LIMIT_MS = 2_000;
 const TABLE = `main.${KEPT_ACCESS}`;
 const EVENTS = "main.coordinator_team_membership_events";
 
@@ -188,6 +190,16 @@ const FORGET_ENDED: AuthLinkStatement = {
 	values: [],
 };
 
+/** Waits for work that never rejects, but only until the limit. The work goes on after that. */
+async function waitAtMost(limitMs: number, work: Promise<void>): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const limit = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, limitMs);
+	});
+	await Promise.race([work, limit]);
+	clearTimeout(timer);
+}
+
 type Reader = Pick<AuthLinkBackend, "first">;
 
 /** Whether the table is as migrated. A failed read counts as no, so it can't stop the caller. */
@@ -256,6 +268,13 @@ export function keptAccessOperations(
 		]);
 		return { kind: "view", removals, entries } as { kind: "view" } & KeptAccessView;
 	};
+	const forgetEnded = async (): Promise<void> => {
+		try {
+			if (await isPresent(backend, options)) await backend.batch([FORGET_ENDED]);
+		} catch {
+			// The next change of access tries to delete the rows again.
+		}
+	};
 	return {
 		read,
 		keep: async (request) => {
@@ -280,11 +299,7 @@ export function keptAccessOperations(
 		},
 		forgetAfter: async (change) => {
 			const answer = await change;
-			try {
-				if (await isPresent(backend, options)) await backend.batch([FORGET_ENDED]);
-			} catch {
-				// Such a row doesn't count any more. The next change of access tries to delete it again.
-			}
+			await waitAtMost(CLEANUP_LIMIT_MS, forgetEnded());
 			return answer;
 		},
 	};

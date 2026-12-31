@@ -785,8 +785,9 @@ deletes no row.
 
 A save that takes the entry out deletes the row, right after it is stored. So do the removal or block
 of the device, the removal of its enrollment, a direct revoke, and a Team edit or a removal from a
-Team that ends the device's membership. None of them fails because of the table. The coordinator
-answers after the delete.
+Team that ends the device's membership. None of them fails because of the table. After each of these
+other changes, the coordinator waits at most 2 seconds for the delete and then answers. A row that is
+still there doesn't count, even after the device gets access again.
 
 `GET /v1/admin/groups/<group>/kept-access` returns:
 

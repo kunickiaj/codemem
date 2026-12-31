@@ -2230,17 +2230,14 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	) {
 		this.db = db;
 		this.spaceAudiences = spaceAudienceOperations(createRawD1AuthLinkBackend(db));
-		this.keptAccess = keptAccessOperations(createRawD1AuthLinkBackend(db));
+		const rawBackend = createRawD1AuthLinkBackend(db);
+		this.keptAccess = keptAccessOperations(rawBackend);
 		this.spaceCoordinatorIds = spaceCoordinatorIdOperations(createRawD1AuthLinkBackend(db));
 		this.groupAdoption = groupAdoptionOperations(createRawD1AuthLinkBackend(db));
 		this.teamRosters = teamRosterEditOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
 		const tokenKeys = () => inviteTokenKeys ?? inviteTokenKeysFromEnv(globalThis.process?.env);
-		this.inviteTokens = new InviteTokenStorage(
-			createRawD1AuthLinkBackend(db),
-			tokenKeys,
-			tokenDigest,
-		);
+		this.inviteTokens = new InviteTokenStorage(rawBackend, tokenKeys, tokenDigest);
 		const ledgerBackend: DeviceRemovalBackend = {
 			all: (statement) =>
 				db
