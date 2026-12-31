@@ -10,6 +10,7 @@ import {
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
+	type ExchangeServer,
 	isEarlierDirectNoiseUpgrade,
 	MANAGED_OPERATION_PATH,
 	MANAGED_SNAPSHOT_PATH,
@@ -57,6 +58,8 @@ export interface DirectNoiseGateOptions {
 	readonly storeFactory: () => MemoryStore;
 	readonly keysDir?: string;
 	readonly limits?: Partial<DirectNoiseGateLimits>;
+	/** Answers the single exchange. Nothing outside tests sets it yet. */
+	readonly exchange?: ExchangeServer;
 	/** Disposable, snapshot-only listener. Request targets only select locally approved plans. */
 	readonly managedSnapshot?: {
 		readonly enabled: true;
@@ -435,6 +438,7 @@ export function attachDirectNoiseGate(
 			storeFactory: () => options.storeFactory(),
 			mode: "noise-direct",
 			limiter: admit.limiter,
+			exchange: options.exchange,
 		}),
 	};
 	server.on("upgrade", (request: IncomingMessage, socket: Socket, head: Buffer) => {
