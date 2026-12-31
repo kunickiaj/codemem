@@ -436,11 +436,7 @@ export function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPaylo
  * so the peer accepts the notice by the same rule. It names the placement the
  * move ended, which the old side records. Other moves are unchanged.
  */
-/**
- * The old side of a move out of Local only, as this peer may see it now: unchanged for a member of
- * the new Space, and a cleanup notice for everyone else. Every other change is returned as it is.
- */
-export function outboundOldSideMove(
+function outboundOldSideMove(
 	db: Database,
 	op: ReplicationOp,
 	peerDeviceId: string | null,
@@ -505,7 +501,7 @@ function accessCleanupSendable(
 	return !options.applyScopeFilter || untargetedCleanupReachesPriorRecipient(db, op, peerDeviceId);
 }
 
-function accessCleanupTargetsPeer(op: ReplicationOp, peerDeviceId: string | null): boolean {
+export function accessCleanupTargetsPeer(op: ReplicationOp, peerDeviceId: string | null): boolean {
 	const cleanup = parseAccessCleanupPayload(op);
 	if (!cleanup.cleanup_scope_id) return false;
 	return (
@@ -4951,6 +4947,8 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	 * Without it, the first copy with the memory's key is taken.
 	 */
 	cleanupCopyId?: number;
+	/** Called for a change that is skipped because its copy or its author is unclear. */
+	onUnapplied?: (reason: UnappliedReason) => void;
 	/** Keep incoming requests from resolving failures owned by local cursor retries. */
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: {
@@ -6497,6 +6495,7 @@ function noteUnapplied(
 		path: options.activitySource === "inbound" ? ("push" as const) : ("pull" as const),
 	};
 	noteUnappliedOp(db, source, op, reason);
+	options.onUnapplied?.(reason);
 }
 
 function projectMoveOpPlan(

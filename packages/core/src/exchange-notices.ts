@@ -16,20 +16,23 @@ import {
 	hasExchangeWaiting,
 	noteExchangeWaiting,
 } from "./exchange-waiting.js";
+import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { copyWithPlacementId, storedPlacementId } from "./memory-placement.js";
+import { pinnedKeyBinding } from "./scope-membership-cache-read.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import {
 	ACCESS_CLEANUP_OP_TYPE,
 	type ApplyReplicationOpsOptions,
+	accessCleanupTargetsPeer,
 	applyReplicationOps,
 	DEFAULT_SYNC_SCOPE_ID,
 	filterReplicationOpsForSyncWithStatus,
-	outboundOldSideMove,
 	parseAccessCleanupPayload,
 	parseReassignScopePayload,
 	REASSIGN_SCOPE_OP_TYPE,
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
+import type { UnappliedReason } from "./unapplied-changes.js";
 
 /*
  * The list of cleanup notices that one device sends a peer, apart from the logs of the Spaces. It is
@@ -58,19 +61,24 @@ export interface NoticeRequest {
 
 export type NoticePage =
 	| Exclude<PositionAnswer, { answer: "good" }>
+	/** This device no longer holds the pinned pairing that the request is for. */
+	| { answer: "not_paired" }
 	| { answer: "page"; ops: ReplicationOp[]; position: string; more: boolean };
 
 /**
- * The next notices for a peer, decided from what is stored now. Nothing is recorded as delivered: the
- * peer has a notice once it sends back the position after it. A page that waits before it is sent has
- * to go through `noticesAsSentNow`.
+ * The next notices for a peer. Every send and every retry builds its page here, so that it is decided
+ * from what is stored then: don't keep a page to send later. Nothing is recorded as delivered. The
+ * peer has a notice once it sends back the position after it.
  */
 export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage {
 	const { writer, reader, filterHash } = request;
-	const { limit = NOTICE_PAGE_LIMIT, scanLimit = NOTICE_SCAN_LIMIT } = request;
+	const limit = capped(request.limit, NOTICE_PAGE_LIMIT);
+	const scanLimit = capped(request.scanLimit, NOTICE_SCAN_LIMIT);
 	const pair = { writer, reader };
 	return db
 		.transaction((): NoticePage => {
+			if (!hasPinnedPairing(db, reader.deviceId, writer.pairingInstanceId))
+				return { answer: "not_paired" };
 			let after = readPrunedThrough(db, DEFAULT_SYNC_SCOPE_ID);
 			if (request.position !== null) {
 				const checked = checkNoticePosition(db, { ...pair, filterHash }, request.position);
@@ -93,28 +101,17 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 		.immediate();
 }
 
-/**
- * The notices of a page as they may go to the peer now. The old side of a move goes only to a peer
- * that is shown to be in the new Space at this moment. Every other peer gets the cleanup notice,
- * also one that was in the Space when the page was built.
- */
-export function noticesAsSentNow(
-	db: Database,
-	peerDeviceId: string,
-	ops: readonly ReplicationOp[],
-): ReplicationOp[] {
-	return db
-		.transaction(() =>
-			ops
-				.map((op) => asSentNow(db, op, peerDeviceId))
-				.filter((op) => !holdBack(db, op, peerDeviceId)),
-		)
-		.immediate();
-}
+const capped = (asked: number | undefined, most: number) =>
+	asked !== undefined && Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, most) : most;
 
-function asSentNow(db: Database, op: ReplicationOp, peerDeviceId: string): ReplicationOp {
-	if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return op;
-	return outboundOldSideMove(db, op, peerDeviceId, { applyScopeFilter: true });
+function hasPinnedPairing(db: Database, peerDeviceId: string, pairingInstanceId: string): boolean {
+	const pin = db
+		.prepare(`SELECT public_key, pinned_fingerprint FROM sync_peers
+			WHERE peer_device_id = ? AND pairing_instance_id = ?`)
+		.get(peerDeviceId, pairingInstanceId) as
+		| { public_key: string | null; pinned_fingerprint: string | null }
+		| undefined;
+	return pinnedKeyBinding(pin) !== null;
 }
 
 const cursorOf = (entry: { created_at: string; op_id: string }) =>
@@ -235,6 +232,10 @@ export interface AppliedNotices {
  */
 export function applyNoticePage(db: Database, page: NoticePageToApply): AppliedNotices {
 	const { peerDeviceId } = page.reading;
+	// A longer page, or one with anything else in it, isn't from a writer of this list. Nothing of it
+	// is applied, so the position can't pass a notice that was left out.
+	if (page.ops.length > NOTICE_PAGE_LIMIT || !page.ops.every(isRemovalNotice))
+		throw new Error("exchange_notice_page_invalid");
 	return db
 		.transaction(() => {
 			const applied: Omit<AppliedNotices, "reading"> = {
@@ -242,7 +243,7 @@ export function applyNoticePage(db: Database, page: NoticePageToApply): AppliedN
 				listFull: false,
 				deletedMemoryIds: [],
 			};
-			for (const op of page.ops.filter(isRemovalNotice)) {
+			for (const op of page.ops) {
 				if (applyNotice(db, page, op, applied) === "full") break;
 			}
 			// A Space page that the peer built earlier could bring a removed copy back.
@@ -277,19 +278,27 @@ function applyNotice(
 		opId: op.op_id,
 		opType: op.op_type,
 	} as const;
+	// An applied notice stays applied, whatever copies exist now.
+	if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return "next";
 	// Nothing later for a memory is applied before the change of it that waits.
 	if (hasExchangeWaiting(db, waiting)) return "next";
 	const wait = (reason: string) => {
 		applied.listFull = noteExchangeWaiting(db, { ...waiting, reason }) === "full";
 		return applied.listFull ? "full" : "next";
 	};
-	const target = cleanupTarget(db, op);
+	const target = cleanupTarget(db, op, page.localDeviceId);
 	if (target === TWO_COPIES) return wait(TWO_COPIES);
+	let unapplied: UnappliedReason | null = null;
 	const result = applyReplicationOps(db, [op], page.localDeviceId, page.scanner, {
 		...page.options,
 		cleanupCopyId: target,
+		onUnapplied: (reason) => {
+			unapplied = reason;
+		},
 	});
 	if (result.errors.length > 0) return wait(APPLY_FAILED);
+	// An old side of a move that was skipped as unclear waits as well.
+	if (unapplied) return wait(unapplied);
 	applied.applied += result.applied;
 	applied.deletedMemoryIds.push(...result.vectorWork.deleteMemoryIds);
 	return "next";
@@ -300,10 +309,13 @@ function applyNotice(
  * a placement in the notice's Space. Undefined leaves the choice to the apply, which finds nothing
  * to remove, or the copy that the notice names.
  */
-function cleanupTarget(db: Database, op: ReplicationOp): number | typeof TWO_COPIES | undefined {
-	if (op.op_type !== ACCESS_CLEANUP_OP_TYPE) return undefined;
-	// An applied notice stays applied, whatever copies exist now.
-	if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return undefined;
+function cleanupTarget(
+	db: Database,
+	op: ReplicationOp,
+	localDeviceId: string,
+): number | typeof TWO_COPIES | undefined {
+	if (op.op_type !== ACCESS_CLEANUP_OP_TYPE || !mayRemoveHere(db, op, localDeviceId))
+		return undefined;
 	const { cleanup_scope_id: scopeId, placement_id: placementId } = parseAccessCleanupPayload(op);
 	if (!scopeId) return undefined;
 	const importKey = op.entity_id;
@@ -316,4 +328,11 @@ function cleanupTarget(db: Database, op: ReplicationOp): number | typeof TWO_COP
 			.all(importKey, scopeId) as number[]
 	).filter((id) => storedPlacementId(db, id) === null);
 	return unplaced.length > 1 ? TWO_COPIES : unplaced[0];
+}
+
+/** The apply's checks that don't depend on the copy. A notice that fails one removes nothing. */
+function mayRemoveHere(db: Database, op: ReplicationOp, localDeviceId: string): boolean {
+	if (!accessCleanupTargetsPeer(op, localDeviceId)) return false;
+	const creator = verifiedMemoryCreator(db, op.entity_id);
+	return !creator || creator === (op.clock_device_id || op.device_id);
 }

@@ -5,9 +5,9 @@ import { asExchangeWrite, startExchange } from "./exchange-log.js";
 import {
 	applyNoticePage,
 	NOTICE_PAGE_LIMIT,
+	NOTICE_SCAN_LIMIT,
 	type NoticePage,
 	nextNoticePage,
-	noticesAsSentNow,
 } from "./exchange-notices.js";
 import {
 	ExchangePositionRefusedError,
@@ -25,6 +25,7 @@ import {
 	noteExchangeWaiting,
 } from "./exchange-waiting.js";
 import { storePlacementId } from "./memory-placement.js";
+import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePairingState } from "./pairing-removal.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
@@ -37,7 +38,7 @@ import {
 	recordReplicationOp,
 	recordScopeReassignment,
 } from "./sync-replication.js";
-import { initTestSchema, initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
+import { initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const OWNER = "owner";
@@ -133,7 +134,7 @@ async function readerStore(held: Held[]): Promise<Store> {
 
 beforeEach(async () => {
 	owner = new Database(":memory:");
-	initTestSchema(owner);
+	initTestSchemaWithPeers(owner, [READER]);
 	await addSpaces(owner);
 });
 
@@ -199,7 +200,7 @@ const reading = (stream: ExchangeStream = "notices"): ExchangeReading & { from: 
 };
 
 const request = (position: string | null, limit = NOTICE_PAGE_LIMIT) => ({
-	writer: { deviceId: OWNER, pairingInstanceId: "writer-pairing" },
+	writer: { deviceId: OWNER, pairingInstanceId: readPairingInstanceId(owner, READER) ?? "gone" },
 	reader: { deviceId: READER, pairingInstanceId: "reader-pairing" },
 	position,
 	filterHash: FILTER,
@@ -674,18 +675,29 @@ describe("a page of notices", () => {
 		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
 	});
 
-	it("stores nothing from a change that isn't a removal", () => {
+	it("is refused as a whole when one entry isn't a removal", () => {
 		share(addMemory(owner, { scope: LOCAL_ONLY, key: "memory:new" }), SPACE);
 		const newSide = owner
 			.prepare("SELECT * FROM replication_ops WHERE entity_id = 'memory:new' AND scope_id = ?")
 			.all(SPACE) as ReplicationOp[];
 		const at = reading();
-
-		const result = apply(at, newSide, page(at.from).position);
+		const next = page(at.from);
 
 		expect(newSide).toHaveLength(1);
-		expect(result.applied).toBe(0);
+		expect(() => apply(at, [...next.ops, ...newSide], next.position)).toThrow(
+			"exchange_notice_page_invalid",
+		);
 		expect(copies()).toMatchObject([{ key: KEY }]);
+		expect(stored("SELECT position FROM exchange_positions")).toEqual([{ position: null }]);
+	});
+
+	it("is refused when it holds more than a page may", () => {
+		const at = reading();
+		const next = page(at.from);
+		const many = Array.from({ length: NOTICE_PAGE_LIMIT + 1 }, () => next.ops[0] as ReplicationOp);
+
+		expect(() => apply(at, many, next.position)).toThrow("exchange_notice_page_invalid");
+		expect(stored("SELECT position FROM exchange_positions")).toEqual([{ position: null }]);
 	});
 
 	it("refuses the Space pages that were asked for before it", () => {
@@ -714,12 +726,10 @@ describe("a page of notices", () => {
  * names that Space, so only they may get it.
  */
 describe("a move out of Local only, as it is sent", () => {
-	const revoke = () => {
+	const setMembership = (status: "active" | "revoked") => {
 		owner
-			.prepare(
-				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
-			)
-			.run(SPACE, READER);
+			.prepare("UPDATE scope_memberships SET status = ? WHERE scope_id = ? AND device_id = ?")
+			.run(status, SPACE, READER);
 	};
 	const todaysBytes = () => {
 		const [log] = loadReplicationOpsSince(owner, null, 1000, OWNER, LOCAL_ONLY);
@@ -729,7 +739,7 @@ describe("a move out of Local only, as it is sent", () => {
 		});
 		return JSON.stringify(sent);
 	};
-	const sentBytes = () => JSON.stringify(noticesAsSentNow(owner, READER, page(null).ops));
+	const sentBytes = () => JSON.stringify(page(null).ops);
 
 	it.each([
 		["a member of the new Space", SPACE, "reassign_scope"],
@@ -741,36 +751,26 @@ describe("a move out of Local only, as it is sent", () => {
 		expect(JSON.parse(sentBytes())).toMatchObject([{ op_type: opType }]);
 	});
 
-	it("is the notice for a peer that lost the Space after the page was built", () => {
+	it("is decided again at every send, when access ends and when it returns", () => {
 		share(addMemory(owner, { scope: LOCAL_ONLY }), SPACE);
-		const built = page(null).ops;
-		revoke();
+		const member = sentBytes();
 
-		const sent = JSON.stringify(noticesAsSentNow(owner, READER, built));
+		setMembership("revoked");
+		const lost = sentBytes();
+		expect(lost).toBe(todaysBytes());
+		expect(JSON.parse(lost)).toMatchObject([{ op_type: "access_cleanup" }]);
+		expect(lost).not.toContain(SPACE);
 
-		expect(built).toMatchObject([{ op_type: "reassign_scope" }]);
-		expect(sent).toBe(todaysBytes());
-		expect(JSON.parse(sent)).toMatchObject([{ op_type: "access_cleanup" }]);
-		expect(sent).not.toContain(SPACE);
-		expect(sentBytes()).toBe(todaysBytes());
-	});
-
-	it("isn't sent for a memory that was shared there again after the page was built", () => {
-		cleanup();
-		const built = page(null).ops;
-		addMemory(owner);
-
-		expect(built).toHaveLength(1);
-		expect(noticesAsSentNow(owner, READER, built)).toEqual([]);
-		expect(owner.prepare("SELECT peer_device_id FROM withheld_notices").all()).toHaveLength(1);
+		setMembership("active");
+		expect(sentBytes()).toBe(member);
+		expect(JSON.parse(member)).toMatchObject([{ op_type: "reassign_scope" }]);
 	});
 
 	it("is the notice for a peer whose membership record is gone", () => {
 		share(addMemory(owner, { scope: LOCAL_ONLY }), SPACE);
-		const built = page(null).ops;
 		owner.prepare("DELETE FROM scope_memberships WHERE device_id = ?").run(READER);
 
-		expect(noticesAsSentNow(owner, READER, built)).toMatchObject([{ op_type: "access_cleanup" }]);
+		expect(page(null).ops).toMatchObject([{ op_type: "access_cleanup" }]);
 	});
 
 	/** The case for review: moved out of Local only and moved again before the peer synced. */
@@ -844,5 +844,105 @@ describe("a move out of Local only, as it is sent", () => {
 				expect(copies()).toEqual(today);
 			});
 		});
+	});
+});
+
+describe("a list for a pairing", () => {
+	it.each([
+		["is gone", "DELETE FROM sync_peers WHERE peer_device_id = ?"],
+		[
+			"isn't pinned",
+			"UPDATE sync_peers SET public_key = NULL, pinned_fingerprint = NULL WHERE peer_device_id = ?",
+		],
+		[
+			"was made again",
+			"UPDATE sync_peers SET pairing_instance_id = 'another' WHERE peer_device_id = ?",
+		],
+	])("that %s isn't built, and notes nothing", (_name, change) => {
+		cleanup();
+		addMemory(owner);
+		const before = request(null);
+		owner.prepare(change).run(READER);
+
+		expect(nextNoticePage(owner, before)).toEqual({ answer: "not_paired" });
+		expect(owner.prepare("SELECT 1 FROM withheld_notices").all()).toEqual([]);
+	});
+
+	it("never goes past the page and scan limits", () => {
+		owner.transaction(() => {
+			const insert = owner.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id,
+					op_type, payload_json, clock_rev, clock_updated_at, clock_device_id, device_id,
+					created_at, scope_id)
+				VALUES (?, 'memory_item', ?, 'upsert', '{}', 1, ?, ?, ?, ?, ?)`);
+			for (let n = 0; n < NOTICE_SCAN_LIMIT; n++)
+				insert.run(`filler-${n}`, `memory:${n}`, NOW, OWNER, OWNER, NOW, LOCAL_ONLY);
+		})();
+		cleanup();
+
+		const first = nextNoticePage(owner, { ...request(null), scanLimit: 1e9 });
+		expect(first).toMatchObject({ ops: [], more: true });
+
+		owner.prepare("DELETE FROM replication_ops WHERE op_id LIKE 'filler-%'").run();
+		for (let n = 0; n < NOTICE_PAGE_LIMIT; n++) cleanup(SPACE, { key: `memory:extra-${n}` });
+		expect(page(null, 1e9).ops).toHaveLength(NOTICE_PAGE_LIMIT);
+	});
+});
+
+/** What this device can't apply now waits, and what it would never apply doesn't. */
+describe("a notice and two copies", () => {
+	const twoLocalCopies = () => readerStore([{ scope: LOCAL_ONLY }, { scope: LOCAL_ONLY }]);
+
+	it("waits when it is the old side of a move and either copy could be meant", async () => {
+		share(addMemory(owner, { scope: LOCAL_ONLY }), SPACE);
+		reader = await twoLocalCopies();
+
+		const result = exchange();
+
+		expect(result.applied).toBe(0);
+		expect(stored("SELECT reason FROM exchange_waiting")).toEqual([{ reason: "two_copies" }]);
+		expect(stored("SELECT position FROM exchange_positions")).toEqual([{ position: null }]);
+	});
+
+	it("doesn't wait when the memory was created here", async () => {
+		cleanup(LOCAL_ONLY);
+		reader = await twoLocalCopies();
+		ensureMemorySourceIdentitySchema(reader);
+		reader
+			.prepare("INSERT INTO memory_source_bindings VALUES (?, ?, 'local_creation', ?)")
+			.run(KEY, READER, NOW);
+		const at = reading();
+
+		apply(at, page(at.from).ops, page(at.from).position);
+
+		expect(copies()).toHaveLength(2);
+		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
+	});
+
+	it.each([
+		["for another device", () => cleanup(LOCAL_ONLY, { target: "somebody" })],
+		[
+			"from a device that didn't create the memory",
+			() =>
+				cleanup(LOCAL_ONLY, {
+					key: OWNED.replace(
+						Buffer.from(OWNER).toString("base64url"),
+						Buffer.from("else").toString("base64url"),
+					),
+				}),
+		],
+	])("doesn't wait when it is %s", async (_name, arrange) => {
+		arrange();
+		const key = owner.prepare("SELECT entity_id FROM replication_ops").pluck().get() as string;
+		reader = await readerStore([
+			{ scope: LOCAL_ONLY, key },
+			{ scope: LOCAL_ONLY, key },
+		]);
+		const at = reading();
+		const ops = owner.prepare("SELECT * FROM replication_ops").all() as ReplicationOp[];
+
+		apply(at, ops, page(at.from).position);
+
+		expect(copies()).toHaveLength(2);
+		expect(stored("SELECT 1 FROM exchange_waiting")).toEqual([]);
 	});
 });
