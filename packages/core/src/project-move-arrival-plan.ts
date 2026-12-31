@@ -195,6 +195,15 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 	);
 }
 
+/**
+ * Whether a copy that the arrival lost to stays in its Space, so that no other Space learns of it.
+ * A deletion that loses changes nothing. A removal that isn't known to be one can be part of a
+ * move, which is still followed.
+ */
+function staysAfterLosing({ state }: Incoming, copy: HeldMoveVersion): boolean {
+	return state === "deleted" || (!!copy.hiddenByUser && copy.state === "inactive");
+}
+
 function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: string): MoveOutcome {
 	const wins = incomingWins(facts.incoming, copy);
 	// Its text and Space can be ones that the sender may not change, so the arrival goes beside it.
@@ -212,8 +221,7 @@ function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: strin
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
-	// It stays where it is, so that no other Space learns of it.
-	if (copy.hiddenByUser && copy.state === "inactive")
+	if (staysAfterLosing(facts.incoming, copy))
 		return { action: "none", scopeId: copy.scopeId, copy };
 	const scopeId = facts.authorizeDelete && copy.state !== "live" ? copy.scopeId : boundary;
 	return { action: copy.scopeId === scopeId ? "none" : "move", scopeId, copy };
