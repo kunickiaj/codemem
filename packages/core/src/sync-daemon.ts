@@ -103,6 +103,8 @@ export interface SyncTickResult {
 	skipped?: boolean;
 	/** Another pass held the peer, so this tick did not attempt it. */
 	busy?: true;
+	/** The first copy from the peer. Its errors never block shared saves. */
+	firstContact?: true;
 	reason?: string;
 	error?: string;
 	opsIn?: number;
@@ -423,6 +425,7 @@ export async function syncDaemonTick(
 			opsIn: result.opsIn,
 			opsOut: result.opsOut,
 			...(result.busy && { busy: result.busy }),
+			...(result.firstContact && { firstContact: result.firstContact }),
 		});
 	}
 
@@ -436,7 +439,10 @@ function recordTickOutcome(
 	options: { callbackFailed: boolean },
 ): void {
 	// The reset state stands alone: a generic error would hide its guidance.
-	if (results.some((r) => !r.ok && r.error?.includes("needs_attention"))) {
+	// A first copy that met newly arrived memories wrote nothing, and the next pass merges both.
+	const blocks = (r: SyncTickResult) =>
+		!r.ok && !r.firstContact && r.error?.includes("needs_attention");
+	if (results.some(blocks)) {
 		setSyncDaemonPhase(db, "needs_attention");
 		return;
 	}

@@ -11,10 +11,12 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import * as syncAuth from "./sync-auth.js";
+import { runTickOnce } from "./sync-daemon.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
+import * as orchestration from "./sync-orchestration.js";
 import { syncOnce } from "./sync-pass.js";
 import {
 	applyReplicationOps,
@@ -118,9 +120,9 @@ const memoryPayload = (title: string, spaceId: string, origin: string) =>
 		origin_device_id: origin,
 	});
 
-const captureLocally = (spaceId = SPACE) => {
+const captureLocally = (spaceId = SPACE, title = ARRIVED) => {
 	const sessionId = other.startSession({ cwd: projectPath(spaceId), project: spaceId });
-	other.rememberForUser(sessionId, "discovery", ARRIVED, "Local body");
+	other.rememberForUser(sessionId, "discovery", title, "Local body");
 };
 
 /** Delivers one op from peer B with the sender checks that a pull from B runs. */
@@ -183,34 +185,25 @@ interface PullOptions {
 	beforeLock?: () => void;
 }
 
-/** One pass with peer A on a connection opened for it, as a restarted process would run it. */
-async function pull(options: PullOptions = {}) {
-	const {
-		spaces = [SPACE],
-		baseline = BASELINE,
-		statusSpace,
-		duringSnapshot,
-		beforeLock,
-	} = options;
+interface PeerSaw {
+	pushedTitles: string[];
+	snapshotSpaces: (string | null)[];
+}
+
+/** What peer A answers. It records what it was sent and asked for in `seen`. */
+function peerA(
+	options: Pick<PullOptions, "spaces" | "baseline" | "statusSpace" | "duringSnapshot">,
+	seen: PeerSaw,
+): RequestJsonExecutor {
+	const { spaces = [SPACE], baseline = BASELINE, statusSpace, duringSnapshot } = options;
+	const { pushedTitles, snapshotSpaces } = seen;
 	const boundary = {
 		generation: 1,
 		snapshot_id: SNAPSHOT_ID,
 		baseline_cursor: baseline,
 		retained_floor_cursor: null,
 	};
-	const pushedTitles: string[] = [];
-	const snapshotSpaces: (string | null)[] = [];
-	let atLock: { stored: unknown[]; inTransaction: boolean } | undefined;
-	const db = new Database(dbPath, {
-		// Called before each statement runs. The replacement is the first write after a snapshot.
-		verbose: (sql) => {
-			if (sql !== "BEGIN IMMEDIATE" || !snapshotSpaces.length || atLock || !beforeLock) return;
-			atLock = { stored: [], inTransaction: db.inTransaction };
-			beforeLock();
-			atLock.stored = storedTitles();
-		},
-	});
-	const requestExecutor: RequestJsonExecutor = async (method, url, request) => {
+	return async (method, url, request) => {
 		const { pathname, searchParams } = new URL(url);
 		const spaceId = searchParams.get("scope_id");
 		if (pathname === "/v1/status")
@@ -252,6 +245,30 @@ async function pull(options: PullOptions = {}) {
 			{ ...boundary, scope_id: spaceId, items: [item], has_more: false, next_page_token: null },
 		];
 	};
+}
+
+/** One pass with peer A on a connection opened for it, as a restarted process would run it. */
+async function pull(options: PullOptions = {}) {
+	const {
+		spaces = [SPACE],
+		baseline = BASELINE,
+		statusSpace,
+		duringSnapshot,
+		beforeLock,
+	} = options;
+	const seen: PeerSaw = { pushedTitles: [], snapshotSpaces: [] };
+	const { pushedTitles, snapshotSpaces } = seen;
+	let atLock: { stored: unknown[]; inTransaction: boolean } | undefined;
+	const db = new Database(dbPath, {
+		// Called before each statement runs. The replacement is the first write after a snapshot.
+		verbose: (sql) => {
+			if (sql !== "BEGIN IMMEDIATE" || !snapshotSpaces.length || atLock || !beforeLock) return;
+			atLock = { stored: [], inTransaction: db.inTransaction };
+			beforeLock();
+			atLock.stored = storedTitles();
+		},
+	});
+	const requestExecutor = peerA({ spaces, baseline, statusSpace, duringSnapshot }, seen);
 	try {
 		const result = await syncOnce(db, PEER_A, [BASE_URL], {
 			requestExecutor,
@@ -359,6 +376,50 @@ describe("a memory committed right before the first pull locks the store", () =>
 		expect(first.spaces).toMatchObject([{ scope_id: SPACE, ok: true, opsIn: 1 }]);
 		expect(storedTitles()).toEqual([FROM_A]);
 		expect(storedTitles(OTHER_SPACE)).toEqual([ARRIVED]);
+	});
+});
+
+/** One daemon tick in which peer A answers and peer B has nothing to say. */
+async function daemonTick(duringSpaceSnapshot?: () => void) {
+	const answer = peerA({}, { pushedTitles: [], snapshotSpaces: [] });
+	const requestExecutor: RequestJsonExecutor = async (method, url, request) => {
+		const { pathname, searchParams } = new URL(url);
+		const [status, body] = await answer(method, url, request);
+		if (pathname !== "/v1/snapshot") return [status, body];
+		// The default stream's snapshot comes first. It names no Space and holds nothing here.
+		if (searchParams.get("scope_id") !== SPACE) return [status, { ...body, items: [] }];
+		duringSpaceSnapshot?.();
+		return [status, body];
+	};
+	vi.spyOn(orchestration, "runSyncPass").mockImplementation(async (db, peerDeviceId) =>
+		peerDeviceId === PEER_A
+			? syncOnce(db, PEER_A, [BASE_URL], { requestExecutor, scanner: other.scanner })
+			: { ok: true, opsIn: 0, opsOut: 0, addressErrors: [] },
+	);
+	await runTickOnce(dbPath, join(dir, "keys"));
+}
+
+const daemonPhase = () =>
+	other.db.prepare("SELECT phase FROM sync_daemon_state WHERE id = 1").pluck().get();
+
+describe("a push during the daemon's first copy from a peer", () => {
+	it("blocks no shared save, keeps both, and lets the next pass complete", async () => {
+		// A device with no progress with the peer is making its first copy from it.
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			other.db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER_A);
+
+		await daemonTick(() => void applyFromPeerB());
+
+		const failed = other.db.prepare("SELECT error FROM sync_attempts WHERE ok = 0").pluck().all();
+		expect(failed).toEqual([`scoped sync incomplete: ${SPACE}=${NEEDS_ATTENTION}`]);
+		expect(storedTitles()).toEqual([ARRIVED]);
+		captureLocally(SPACE, "saved after the failed pass");
+		expect(daemonPhase() ?? null).toBeNull();
+
+		await daemonTick();
+
+		expect(progress()).toEqual({ cursor: [BASELINE, null], snapshotId: SNAPSHOT_ID });
+		expect(storedTitles()).toEqual([ARRIVED, FROM_A, "saved after the failed pass"]);
 	});
 });
 
