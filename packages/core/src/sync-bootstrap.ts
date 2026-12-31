@@ -15,6 +15,7 @@ import { and, eq, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import { allSetAsideAt, setAsideCopyIds, setCopyAside } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import { fromJson, toJson } from "./db.js";
 import type { DeviceAnswers } from "./device-answers.js";
@@ -119,6 +120,7 @@ import {
 	type MemoryPayload,
 	moveDiscards,
 	parseMemoryPayload,
+	pickedCopyForText,
 	placeArrivingText,
 	privatePayloadOutsidePersonalScope,
 	releaseCollidingDedupKey,
@@ -820,6 +822,13 @@ interface SnapshotTarget {
 	updated: number[];
 	/** Copies that a merge deleted, whose vectors have to go too. */
 	removed: number[];
+	/** The memories whose copies a replacement keeps, because the text goes to the one picked here. */
+	pickedKeys: Set<string>;
+	/**
+	 * When the copies that an item's new row replaces were set aside, by memory. Null when one of
+	 * them was in use, and then the new row is too.
+	 */
+	replacedSetAside: Map<string, string | null>;
 }
 
 function snapshotTarget(
@@ -854,6 +863,8 @@ function snapshotTarget(
 		deactivated: [],
 		removed: [],
 		updated: [],
+		pickedKeys: new Set(),
+		replacedSetAside: new Map(),
 	};
 }
 
@@ -1241,6 +1252,7 @@ function keysWithUnclearPlacement(
 		const repeated = repeatedItems.has(item.entity_id);
 		if ((stored?.copies ?? 0) < 2 && !repeated) return false;
 		if (!repeated && deletesEveryCopy(target, item)) return false;
+		if (!repeated && goesToPickedCopy(target, item)) return false;
 		if (stored?.placementId) return true;
 		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
 	});
@@ -1260,6 +1272,25 @@ function deletesEveryCopy(target: SnapshotTarget, item: SyncMemorySnapshotItem):
 	if (snapshotDeletionEvidence(db, item, scopeId, payload).kind !== "deleted") return false;
 	const inSpace = eq(schema.memoryItems.scope_id, scopeId);
 	return shouldReplaceExistingSnapshotRows(copiesInSyncScope(d, item.entity_id, inSpace), item);
+}
+
+/**
+ * Whether the item goes to the copy that the person picked here. Then only that copy's placement
+ * counts, whatever the copies that were set aside have.
+ */
+function goesToPickedCopy(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	if (!target.scopeId || item.op_type !== "upsert" || followsOldMove(target, item)) return false;
+	const { op, options, localDeviceId } = asChange(target, item);
+	return pickedCopyForText(target.db, op, options, localDeviceId) !== null;
+}
+
+/** The memories of which a replacement keeps every copy, and updates the picked one in place. */
+function keysForPickedCopies(target: SnapshotTarget, items: SyncMemorySnapshotItem[]): Set<string> {
+	const repeated = repeatedKeys(items);
+	const picked = items.filter(
+		(item) => !repeated.has(item.entity_id) && goesToPickedCopy(target, item),
+	);
+	return new Set(picked.map(({ entity_id }) => entity_id));
 }
 
 /** The memories that a snapshot names more than once. */
@@ -1308,6 +1339,23 @@ function heldKeys(target: SnapshotTarget): Set<string> {
 			.pluck()
 			.all(target.scopeId) as string[],
 	);
+}
+
+/** Notes which copies were set aside or in use in a Space, before a replacement clears it. */
+function noteClearedSetAside({ db, replacedSetAside }: SnapshotTarget, scopeId: string): void {
+	const rows = db
+		.prepare(`SELECT import_key AS key,
+				CASE COUNT(set_aside_at) WHEN COUNT(*) THEN MAX(set_aside_at) END AS at
+			FROM memory_items
+			LEFT JOIN memory_copy_identities ON memory_id = id
+			LEFT JOIN memory_copies_set_aside USING (copy_id)
+			WHERE scope_id = ? AND COALESCE(visibility, '') <> 'private'
+				AND import_key IN (SELECT import_key FROM memory_copies_set_aside
+					JOIN memory_copy_identities USING (copy_id)
+					JOIN memory_items ON id = memory_id)
+			GROUP BY import_key`)
+		.all(scopeId) as Array<{ key: string; at: string | null }>;
+	for (const { key, at } of rows) replacedSetAside.set(key, at);
 }
 
 /**
@@ -1365,6 +1413,8 @@ function applyLegacySnapshotItem(
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
+	if (deletions.length > 0 && target.replacedSetAside.get(item.entity_id) !== null)
+		target.replacedSetAside.set(item.entity_id, allSetAsideAt(target.db, deletions));
 	removeCopies(target, deletions);
 	// A deletion is stored as an empty deleted row, also when the Space holds only a private copy that
 	// stays. Without the row, an older text in a later snapshot would be added to the Space again.
@@ -1435,6 +1485,8 @@ function addSnapshotItem(
 			peer: target.peerDeviceId,
 		});
 	}
+	const setAsideAt = target.replacedSetAside.get(item.entity_id);
+	if (setAsideAt) setCopyAside(target.db, inserted.memoryId, setAsideAt);
 	settleSnapshotCopy(target, item, { ...inserted, scopeId, coversCopy: true });
 	return inserted.embeddable ? 1 : 0;
 }
@@ -1506,9 +1558,11 @@ function removeCopies(target: SnapshotTarget, ids: readonly number[]): void {
 	target.removed.push(...ids);
 }
 
-/** Merges a text into the copy that a change with the same text goes to. */
-function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
-	const { db, peerDeviceId, scopeId, authorCheck } = target;
+/** The change that would bring the item's text. */
+function asChange(
+	{ peerDeviceId, scopeId, authorCheck }: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+) {
 	const op = {
 		...item,
 		op_id: "snapshot",
@@ -1519,12 +1573,18 @@ function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number
 	};
 	const pinnedFingerprint = authorCheck?.sender.fingerprint ?? undefined;
 	const sender = authorCheck ? { peerDeviceId, pinnedFingerprint } : null;
-	const placed = placeArrivingText(
-		db,
+	return {
 		op,
-		{ activityPeerDeviceId: peerDeviceId, inboundScopeValidation: sender },
-		authorCheck?.localDeviceId ?? "",
-	);
+		options: { activityPeerDeviceId: peerDeviceId, inboundScopeValidation: sender },
+		localDeviceId: authorCheck?.localDeviceId ?? "",
+	};
+}
+
+/** Merges a text into the copy that a change with the same text goes to. */
+function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
+	const { db } = target;
+	const { op, options, localDeviceId } = asChange(target, item);
+	const placed = placeArrivingText(db, op, options, localDeviceId);
 	if (placed.kind === "refused") return 0;
 	if (placed.kind === "left_out") {
 		// The snapshot moves the read position past the text, so it never goes unlisted.
@@ -1924,6 +1984,10 @@ function replaceSnapshotItems(
 			embeddableApplied += moved;
 			continue;
 		}
+		if (target.pickedKeys.has(item.entity_id)) {
+			embeddableApplied += mergeText(target, item);
+			continue;
+		}
 		// The reset held back keys covered by a move so we could check for a replay.
 		const existingIds = resetHeldSnapshotCopies(target, item, moved === "ordinary").map(
 			(row) => row.id,
@@ -1970,7 +2034,13 @@ function ordinarySnapshotCopies(
 	ordinary: boolean,
 ): ExistingSnapshotRow[] {
 	const rows = copiesInSyncScope(target.d, item.entity_id, scope);
-	return !ordinary && hasSnapshotMoves(target) ? rows.filter(storedSyncVisibilityAllowed) : rows;
+	const copies =
+		!ordinary && hasSnapshotMoves(target) ? rows.filter(storedSyncVisibilityAllowed) : rows;
+	if (item.op_type !== "upsert" || copies.length < 2) return copies;
+	// A newer text doesn't remove a copy that was set aside, while there is another one to take it.
+	const setAside = setAsideCopyIds(target.db, item.entity_id);
+	const used = copies.filter(({ id }) => !setAside.includes(id));
+	return used.length > 0 ? used : copies;
 }
 
 /**
@@ -2068,10 +2138,12 @@ export function applyBootstrapSnapshot(
 			const moveKeys = hasSnapshotMoves(target)
 				? allowed.map(({ entity_id }) => entity_id)
 				: undefined;
+			target.pickedKeys = keysForPickedCopies(target, allowed);
+			noteClearedSetAside(target, bootstrapScopeId);
 			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId, {
 				moveKeys,
 				receiptKeys,
-				leftOutKeys,
+				leftOutKeys: [...leftOutKeys, ...target.pickedKeys],
 			});
 		}
 
