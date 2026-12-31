@@ -7,6 +7,7 @@ import type { PassRun, StreamOutcome } from "./exchange-pass-space.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
+	forgetExchangePositions,
 	openExchangeStream,
 } from "./exchange-positions.js";
 import { type CallerNoticePage, SERVED_NOTICE_LIMIT } from "./exchange-serve-notices.js";
@@ -128,6 +129,20 @@ function afterSent(
 	return null;
 }
 
+/**
+ * Takes in the peer's list. When the peer can't go on from the position that this device sent, the
+ * position is forgotten and the next request asks from the start.
+ */
+function takeList(run: PassRun, reading: ExchangeReading, value: unknown): StreamOutcome | null {
+	const list = readPeerList(value);
+	if (list === "start_over") {
+		const { peerDeviceId, stream } = reading;
+		forgetExchangePositions(run.db, { peerDeviceId, stream });
+		return null;
+	}
+	return typeof list === "string" ? list : applyList(run, reading, list);
+}
+
 /** Sends one request and takes in its answer. */
 async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 	const { db, link } = run;
@@ -151,9 +166,7 @@ async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 		...(own?.page && { page: wire(own.page) }),
 	});
 	if (reply.answer !== "notices") throw new PassEndedError("protocol");
-	const list = readPeerList(reply.list);
-	if (typeof list === "string") state.theirs = list;
-	else state.theirs = applyList(run, reading, list);
+	state.theirs = takeList(run, reading, reply.list);
 	state.peerRead = readPeerRead(reply.read);
 	if (own?.page) state.mine = afterSent(own, state.peerRead);
 }

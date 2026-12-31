@@ -85,7 +85,8 @@ async function sendInTime(
 		const end = left <= REQUEST_TIMEOUT_MS ? "deadline" : "timeout";
 		signal.addEventListener("abort", () => reject(new PassEndedError(end)), { once: true });
 	});
-	const sent = send(kind, body, signal).catch((error: unknown) => {
+	// A `send` that throws before it returns a promise is a failed send too.
+	const sent = (async () => send(kind, body, signal))().catch((error: unknown) => {
 		throw new SendFailedError(error);
 	});
 	return Promise.race([sent, stopped]);

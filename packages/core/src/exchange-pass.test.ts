@@ -277,6 +277,16 @@ describe("a pass that can't go on", () => {
 			expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
 		},
 	);
+
+	it("ends the same way when `send` throws before it returns anything", async () => {
+		const result = await pass({
+			send: () => {
+				throw new Error("connection_closed");
+			},
+		});
+
+		expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
+	});
 });
 
 describe("what the peer says about the Spaces", () => {
@@ -401,6 +411,20 @@ describe("cleanup notices", () => {
 		expect(titles(caller)).not.toContain("to remove");
 		expect(titles(peer)).not.toContain("to remove");
 		expect(result.deletedMemoryIds).toHaveLength(1);
+	});
+
+	it("are read from the start again when the peer's filter for this device changed", async () => {
+		noticed(caller, "key:first");
+		await pass();
+		peer
+			.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+			.run(toJson(["another"]), CALLER);
+		noticed(caller, "key:second");
+
+		await pass();
+
+		expect(titles(caller)).not.toContain("to remove");
+		expect((await pass()).notices).toBe("done");
 	});
 
 	it("says what was removed before a later request couldn't be sent", async () => {
