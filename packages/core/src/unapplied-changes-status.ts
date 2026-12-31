@@ -368,7 +368,7 @@ function placeOf(row: Row, { copies, visible }: Readable): { spaceId: string | n
 }
 
 /** Text that others chose, without characters that could rewrite a terminal. */
-const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, "");
+export const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, "");
 
 const spaceName = ({ labels }: Readable, spaceId: string) =>
 	printable(labels.get(spaceId) ?? spaceId);

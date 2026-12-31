@@ -1,0 +1,245 @@
+/*
+ * The one view of the changes that wait in the exchange, for every output. Like the record of
+ * changes that were not applied, it checks what this device may see each time it is read. Nothing
+ * that applies, refuses or sends a change may import this.
+ */
+
+import type { Database } from "./db.js";
+import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
+import { printable, type UnappliedReadOptions } from "./unapplied-changes-status.js";
+
+/** Why changes wait, as far as it matters to a person. "retry" is everything that can pass by itself. */
+type Cause = "two_copies" | "unclear_move" | "retry";
+
+/** Changes of one device in one Space that wait for the same cause. */
+export interface WaitingChanges {
+	cause: Cause;
+	count: number;
+	message: string;
+	/** Titles of several changes, up to `maxTitles`. The message itself names a single one. */
+	titles: string[];
+}
+
+export interface WaitingSpace {
+	/** Null for removals of copies that are in more than one Space. */
+	label: string | null;
+	changes: WaitingChanges[];
+	/** What else waits in the Space because of these changes. */
+	note: string | null;
+}
+
+export interface WaitingDevice {
+	peer_device_id: string;
+	name: string;
+	/** Shown where the device would otherwise read as synced. */
+	label: string;
+	count: number;
+	spaces: WaitingSpace[];
+}
+
+export interface WaitingReport {
+	devices: WaitingDevice[];
+	/** Changes that involve a Space this device can't see now. No device's entry reflects them. */
+	hidden: number;
+}
+
+export interface WaitingReadOptions extends UnappliedReadOptions {
+	/** How many titles are listed for changes that wait for the same cause. */
+	maxTitles?: number;
+}
+
+const DEFAULT_MAX_TITLES = 10;
+
+interface Row {
+	peer: string;
+	name: string | null;
+	stream: ExchangeStream;
+	key: string;
+	opType: string;
+	reason: string;
+}
+
+interface Copy {
+	id: number;
+	key: string;
+	space: string;
+	live: 0 | 1;
+}
+
+interface Placed extends Row {
+	spaceId: string | null;
+	copies: readonly Copy[];
+}
+
+export function readWaitingChanges(db: Database, options: WaitingReadOptions): WaitingReport {
+	return db.transaction(() => {
+		const rows = readRows(db);
+		if (rows.length === 0) return { devices: [], hidden: 0 };
+		const copies = Map.groupBy(readCopies(db), ({ key }) => key);
+		const visible = new Set(options.visibleScopeIds());
+		const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
+		const labels = readLabels(db);
+		const devices = [...Map.groupBy(placed, ({ peer }) => peer).values()];
+		return {
+			devices: devices.map((changes) => describeDevice(changes, { labels, options })),
+			hidden: rows.length - placed.length,
+		};
+	})();
+}
+
+/** Without a pairing, nothing reads the change again, so it doesn't wait. */
+const readRows = (db: Database) =>
+	db
+		.prepare(`SELECT waiting.peer_device_id AS peer, peers.name, stream, memory_key AS key,
+				op_type AS opType, reason
+			FROM exchange_waiting AS waiting JOIN sync_peers AS peers USING (peer_device_id)
+			ORDER BY peer, stream, key`)
+		.all() as Row[];
+
+/** Keys have no index of their own, so this reads the memories once for all the rows. */
+const readCopies = (db: Database) =>
+	db
+		.prepare(`SELECT id, import_key AS key, COALESCE(scope_id, '') AS space,
+				COALESCE(active, 1) AS live
+			FROM memory_items WHERE import_key IN (SELECT memory_key FROM exchange_waiting)
+			ORDER BY id`)
+		.all() as Copy[];
+
+const readLabels = (db: Database) =>
+	new Map(
+		db.prepare("SELECT scope_id, label FROM replication_scopes").raw().all() as [
+			string,
+			string | null,
+		][],
+	);
+
+/** Empty when the change involves a Space that is hidden now, or when nothing shows its Space. */
+function place(row: Row, copies: readonly Copy[], visible: ReadonlySet<string>): Placed[] {
+	const spaces = [...new Set(copies.map(({ space }) => space))];
+	if (spaces.some((space) => !visible.has(space))) return [];
+	if (row.stream === "notices") {
+		const [only = null, second] = spaces;
+		return only === null ? [] : [{ ...row, copies, spaceId: second === undefined ? only : null }];
+	}
+	const spaceId = row.stream.slice(spaceStream("").length);
+	return visible.has(spaceId) ? [{ ...row, copies, spaceId }] : [];
+}
+
+interface Context {
+	labels: ReadonlyMap<string, string | null>;
+	options: WaitingReadOptions;
+}
+
+function describeDevice(changes: readonly Placed[], context: Context): WaitingDevice {
+	const [{ peer, name }] = changes as [Placed, ...Placed[]];
+	const from = printable(name || peer);
+	const spaces = [
+		...Map.groupBy(changes, ({ stream, spaceId }) => `${stream}\0${spaceId}`).values(),
+	];
+	const forChoice = changes.some((change) => causeOf(change) === "two_copies");
+	return {
+		peer_device_id: peer,
+		name: from,
+		label: forChoice ? "Waiting for your choice" : "Incomplete",
+		count: changes.length,
+		spaces: spaces.map((inSpace) => describeSpace(inSpace, from, context)),
+	};
+}
+
+function describeSpace(changes: readonly Placed[], from: string, context: Context): WaitingSpace {
+	const [{ spaceId, stream }] = changes as [Placed, ...Placed[]];
+	const label = spaceId === null ? null : printable(context.labels.get(spaceId) || spaceId);
+	const place = label === null ? "" : ` in ${label}`;
+	const causes = [...Map.groupBy(changes, causeOf)];
+	// Notices are read apart from the Spaces, so one that waits holds up nothing.
+	return {
+		label,
+		changes: causes.map(([cause, same]) => describeCause(cause, same, { from, place, context })),
+		note: stream === "notices" ? null : heldUp(changes, `${from}${place}`),
+	};
+}
+
+function heldUp(changes: readonly Placed[], source: string): string {
+	const deletions = changes.some(({ opType }) => opType === "delete")
+		? "Other deletions"
+		: "Deletions";
+	return `Newer updates from ${source} are waiting too. ${deletions} still arrive.`;
+}
+
+/** The reason as it holds now: without the copies it was about, the next try can go through. */
+function causeOf({ reason, copies }: Placed): Cause {
+	if (reason === "two_copies" && copies.length > 1) return reason;
+	if (reason === "unclear_move" && copies.length > 0) return reason;
+	return "retry";
+}
+
+function describeCause(
+	cause: Cause,
+	changes: readonly Placed[],
+	{ from, place, context }: { from: string; place: string; context: Context },
+): WaitingChanges {
+	const [first, second] = changes as [Placed, ...Placed[]];
+	const { titleOf, maxTitles = DEFAULT_MAX_TITLES } = context.options;
+	if (!second) {
+		const what = whatWaits(first, titleFor(first, titleOf));
+		const message = `${what} from ${from} is waiting${ONE[cause]}`;
+		return { cause, count: 1, message, titles: [] };
+	}
+	const titles = changes.slice(0, maxTitles).flatMap((change) => titleFor(change, titleOf) ?? []);
+	const message = `${changes.length} changes from ${from}${place} are waiting${SEVERAL[cause]}`;
+	return { cause, count: changes.length, message, titles };
+}
+
+const ONE: Record<Cause, string> = {
+	two_copies: ", because this device has two copies of this memory.",
+	unclear_move:
+		", because this device can't tell which copy it is for. This version can't fix that yet.",
+	retry: ". This device tries again on each sync.",
+};
+
+const SEVERAL: Record<Cause, string> = {
+	two_copies: ", because this device has two copies of each memory.",
+	unclear_move:
+		", because this device can't tell which copies they are for. This version can't fix that yet.",
+	retry: ". This device tries again on each sync.",
+};
+
+function whatWaits({ opType, stream }: Row, title: string | null): string {
+	const memory = title === null ? "a memory" : `"${title}"`;
+	if (opType === "delete") return `The deletion of ${memory}`;
+	if (stream === "notices") return `The removal of ${memory}`;
+	return `An update to ${memory}`;
+}
+
+/** From a copy in use only, so that the title of a forgotten one isn't shown again. */
+function titleFor({ copies }: Placed, titleOf: WaitingReadOptions["titleOf"]): string | null {
+	for (const { id, live } of copies) {
+		const title = live ? titleOf?.(id) : null;
+		if (title) return printable(title);
+	}
+	return null;
+}
+
+/** The report in words, the same in every output that prints text. */
+export function waitingLines({ devices, hidden }: WaitingReport): string[] {
+	const lines = devices.flatMap(({ spaces }) => spaces.flatMap(spaceLines));
+	return hidden > 0 ? [...lines, hiddenLine(hidden)] : lines;
+}
+
+const spaceLines = ({ changes, note }: WaitingSpace): string[] => [
+	...changes.flatMap(({ message, titles, count }) => [message, ...titleLines(titles, count)]),
+	...(note ? [note] : []),
+];
+
+function titleLines(titles: readonly string[], count: number): string[] {
+	if (titles.length === 0) return [];
+	const more = count - titles.length;
+	return [...titles, ...(more > 0 ? [`and ${more} more`] : [])].map((title) => `  ${title}`);
+}
+
+const hiddenLine = (hidden: number) =>
+	hidden === 1
+		? "1 change is waiting in a Space not available on this device."
+		: `${hidden} changes are waiting in Spaces not available on this device.`;
+
+export const isWaiting = ({ devices, hidden }: WaitingReport) => devices.length > 0 || hidden > 0;

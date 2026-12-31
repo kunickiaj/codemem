@@ -499,6 +499,65 @@ describe("devices with changes that were not applied", () => {
 	});
 });
 
+describe("Devices changes that wait", () => {
+	const HELD_UP = "Newer updates from Sam's laptop in Work team are waiting too.";
+	const several = {
+		label: "Waiting for your choice",
+		spaces: [
+			{
+				label: "Work team",
+				changes: [
+					{ cause: "two_copies", count: 3, message: "3 changes wait.", titles: ["One", "Two"] },
+					{ cause: "unclear_move", count: 1, message: "An update waits.", titles: [] },
+				],
+				note: HELD_UP,
+			},
+		],
+	};
+	const cell = () => document.querySelector(".devices-table-device");
+	const show = (state: "exchange_succeeded" | "needs_attention") => {
+		const evidence = peerEvidence();
+		const { syncHealth } = evidence;
+		const worked = { state: "succeeded" as const };
+		mount(intent(), reconciliation(), {
+			peerSyncMetadata: [
+				{
+					...evidence,
+					waiting: several,
+					syncHealth: {
+						...syncHealth,
+						state,
+						send: { ...syncHealth.send, ...worked },
+						receive: { ...syncHealth.receive, ...worked },
+					},
+				},
+			],
+		});
+		return cell()?.querySelector(".sync-health-state");
+	};
+
+	it("names each change, the ones not listed and what they hold up", () => {
+		const chip = show("exchange_succeeded");
+
+		expect(chip?.textContent).toContain("Sync: Waiting for your choice");
+		expect(chip?.getAttribute("data-state")).toBe("stale");
+		const items = [...(cell()?.querySelectorAll(".devices-waiting-changes li") ?? [])];
+		expect(items.map((item) => item.textContent)).toEqual(["One", "Two", "and 1 more"]);
+		const texts = [...(cell()?.querySelectorAll(".devices-waiting-changes p") ?? [])];
+		expect(texts.map((text) => text.textContent)).toEqual([
+			"3 changes wait.",
+			"An update waits.",
+			HELD_UP,
+		]);
+	});
+
+	it("shows a failed attempt before the changes that wait", () => {
+		const chip = show("needs_attention");
+		expect(chip?.textContent).toContain("Sync: Attempt failed");
+		expect(chip?.getAttribute("data-state")).toBe("needs_attention");
+	});
+});
+
 describe("Devices peer state presentation", () => {
 	it("names a failed latest attempt while preserving both historical direction successes", () => {
 		// Arrange: the peer-level result contains evidence that direction results cannot override.
