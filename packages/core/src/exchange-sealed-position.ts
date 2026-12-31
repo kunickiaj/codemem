@@ -125,6 +125,71 @@ function openPosition(
 	}
 }
 
+/** Where the next page of a snapshot starts. */
+export interface SnapshotCursor {
+	/** The position that the reader goes on from once it has all pages. */
+	mark: string;
+	/** Whether the pages hold the rows of other devices. */
+	others: boolean;
+	/** What the loader of the rows goes on after. Empty for the first page. */
+	cursor: string;
+}
+
+/** A cursor names a memory's key. Padding hides most of its length. */
+const CURSOR_BLOCK = 512;
+
+const boundToSnapshot = (
+	binding: Omit<PositionBinding, "purpose">,
+	logId: string,
+	{ mark, others }: Omit<SnapshotCursor, "cursor">,
+) =>
+	Buffer.concat([
+		boundTo({ ...binding, purpose: "snapshot_page" }),
+		Buffer.from(JSON.stringify([logId, mark, others])),
+	]);
+
+export function sealSnapshotCursor(
+	db: Database,
+	binding: Omit<PositionBinding, "purpose">,
+	{ cursor, ...of }: SnapshotCursor,
+): string {
+	const { sealingKey, logId } = readExchangeLog(db);
+	const bytes = Buffer.from(cursor);
+	const plain = Buffer.alloc(Math.ceil((bytes.length + 4) / CURSOR_BLOCK) * CURSOR_BLOCK);
+	plain.writeUInt32BE(bytes.length);
+	bytes.copy(plain, 4);
+	const nonce = randomBytes(NONCE_BYTES);
+	const cipher = createCipheriv(CIPHER, sealingKey, nonce);
+	cipher.setAAD(boundToSnapshot(binding, logId, of));
+	const sealed = [nonce, cipher.update(plain), cipher.final(), cipher.getAuthTag()];
+	return Buffer.concat(sealed).toString("base64url");
+}
+
+/** The cursor, or null unless this device sealed it for this pair, Space, mark and set of rows. */
+export function openSnapshotCursor(
+	db: Database,
+	binding: Omit<PositionBinding, "purpose">,
+	{ sealed, ...of }: Omit<SnapshotCursor, "cursor"> & { sealed: string },
+): string | null {
+	const log = storedExchangeLog(db);
+	const bytes = Buffer.from(sealed, "base64url");
+	if (!log || bytes.length < NONCE_BYTES + CURSOR_BLOCK + TAG_BYTES) return null;
+	const decipher = createDecipheriv(CIPHER, log.sealingKey, bytes.subarray(0, NONCE_BYTES), {
+		authTagLength: TAG_BYTES,
+	});
+	decipher.setAAD(boundToSnapshot(binding, log.logId, of));
+	decipher.setAuthTag(bytes.subarray(-TAG_BYTES));
+	try {
+		const plain = Buffer.concat([
+			decipher.update(bytes.subarray(NONCE_BYTES, -TAG_BYTES)),
+			decipher.final(),
+		]);
+		return plain.toString("utf8", 4, 4 + plain.readUInt32BE(0));
+	} catch {
+		return null;
+	}
+}
+
 export type PositionAnswer =
 	| { answer: "good"; place: string }
 	/** Nothing changes on either side. It must not start a snapshot. */
