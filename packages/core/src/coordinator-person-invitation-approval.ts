@@ -1,7 +1,7 @@
 /**
  * What an admin's approval of a person invitation may rest on. It is evidence, not permission:
  * the reviewed write has to check it again, along with the admin, the account, the device, the
- * destination and every removal numbered after `issued_after_removal_seq`. Nothing approves yet.
+ * destination and every removal since the invitation was issued.
  */
 import {
 	DESTINATION_ACTIVE,
@@ -21,6 +21,7 @@ export interface PersonApprovalClaim {
 	destination_id: string;
 	coordinator_id: string;
 	intended_email: string;
+	created_at: string;
 	expires_at: string;
 	issued_after_removal_seq: number;
 	issued_after_membership_event_id: number;
@@ -45,7 +46,7 @@ export interface PersonApprovalEvidence {
 }
 
 const EVIDENCE_SQL = `SELECT invitation_id, group_id, destination_kind, destination_id,
- coordinator_id, intended_email, expires_at, issued_after_removal_seq,
+ coordinator_id, intended_email, created_at, expires_at, issued_after_removal_seq,
  issued_after_membership_event_id, issued_destination_revision, claimed_at, claim_issuer,
  claim_subject, claim_email, claim_auth_config_revision, claim_device_id, claim_public_key,
  claim_key_fingerprint, claim_identity_id, claim_display_name, claim_device_display_name

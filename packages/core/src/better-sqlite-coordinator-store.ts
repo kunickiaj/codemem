@@ -399,6 +399,10 @@ import {
 	PERSON_INVITATION_SCHEMA_SQL,
 	SQLITE_PERSON_INVITATION_PRESENT_SQL,
 } from "./coordinator-person-invitation-schema.js";
+import {
+	type PersonTeamApprovalOperations,
+	personTeamApprovalOperations,
+} from "./coordinator-person-invitation-team-approval.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import {
 	PROJECT_INVENTORY_PRESENT,
@@ -1671,6 +1675,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	private readonly schemaBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
 	readonly personInvitations: PersonInvitationOperations;
+	readonly personTeamApprovals: PersonTeamApprovalOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
 	readonly groupAdoption: GroupAdoptionOperations;
 	readonly teamRosters: TeamRosterEditOperations;
@@ -1736,6 +1741,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys, {
 			checkTemp: true,
 		});
+		this.personTeamApprovals = personTeamApprovalOperations(
+			rawAuthBackend,
+			this.personInvitations,
+			{ checkTemp: true },
+		);
 		this.inviteTokens = new InviteTokenStorage(rawAuthBackend, tokenKeys, tokenDigest);
 		const authBackend = withCoordinatorAuthSchema(rawAuthBackend);
 		this.accountChangeBackend = withCoordinatorAuthSchema(rawAuthBackend, { connections: true });

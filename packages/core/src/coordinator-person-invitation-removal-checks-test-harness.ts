@@ -8,6 +8,7 @@ import { personSignInApp } from "./coordinator-person-invitation-app-test-harnes
 import {
 	ACCESS_REMOVED_MESSAGE,
 	REMOVAL_KEY_LIMIT,
+	REMOVAL_KEY_UNVERIFIED_MESSAGE,
 	type RemovalClaimValues,
 	type RemovalKeyIds,
 	readRemovalKeyIds,
@@ -34,9 +35,15 @@ const DEVICE = "device-claimant";
 const LONG_AGO = "2026-01-01T00:00:00.000Z";
 const REMOVED = "access_removed_after_invitation";
 const BLOCKED = "device_removed_or_blocked";
+const UNVERIFIED = "coordinator_removal_key_unverified";
+const MESSAGES: Record<string, string> = {
+	[REMOVED]: ACCESS_REMOVED_MESSAGE,
+	[UNVERIFIED]: REMOVAL_KEY_UNVERIFIED_MESSAGE,
+};
 /** A canonical key ID that isn't the claimed key's. */
 const OTHER_KEY_ID = "b".repeat(64);
 const anotherKey = () => newDevice("another").publicKey;
+const unreadable = () => "ssh-ed25519 AAAA";
 /** The claimed key written with a comment, which names the same key in other text. */
 const respelled = (values: RemovalClaimValues) => `${values.claim_public_key} laptop`;
 
@@ -291,7 +298,7 @@ const REFUSED: [string, string, Change][] = [
 	],
 	[
 		"an active removal with a key ID that isn't canonical",
-		BLOCKED,
+		UNVERIFIED,
 		tombstone({ deviceId: "d", keyId: () => "A".repeat(64), lifted: false }),
 	],
 	[
@@ -301,8 +308,13 @@ const REFUSED: [string, string, Change][] = [
 	],
 	[
 		"an active removal whose key text can't be read",
-		BLOCKED,
-		tombstone({ deviceId: "d", publicKey: () => "ssh-ed25519 AAAA", lifted: false }),
+		UNVERIFIED,
+		tombstone({ deviceId: "d", publicKey: unreadable, lifted: false }),
+	],
+	[
+		"a removal since whose key text can't be read, once lifted",
+		REMOVED,
+		tombstone({ deviceId: "d", publicKey: unreadable, age: -1 }),
 	],
 	[
 		"an active removal of the claimed device, though its key text names another key",
@@ -392,8 +404,16 @@ function registerKeyLookupTests(run: Run) {
 			const values = await issue(setup);
 			await manyRemovals(setup, { name: "earlier", text: `'${anotherKey()}'` });
 			const removal_key_ids = await lookUp(setup, values);
-			await tombstone({ deviceId: "d", publicKey: anotherKey, lifted: false })(setup, values);
+			// The claimed key's own text is a known match, looked up or not.
+			const own = (claim: RemovalClaimValues) => claim.claim_public_key;
+			await tombstone({ deviceId: "e", publicKey: own, age: 3600, lifted: false })(setup, values);
 			expect(await refusal(setup, values, { removal_key_ids })).toEqual({ reason: BLOCKED });
+			await setup.query(`UPDATE coordinator_device_removals SET lifted_at = '${LONG_AGO}',
+			 lifted_by_invite_id = 'invite' WHERE removal_id = 'r-e'`);
+			await tombstone({ deviceId: "d", publicKey: anotherKey, lifted: false })(setup, values);
+			expect(await refusal(setup, values, { removal_key_ids })).toMatchObject({
+				reason: UNVERIFIED,
+			});
 			// A new lookup includes it.
 			expect(await refusal(setup, values)).toBeNull();
 		}));
@@ -404,7 +424,9 @@ function registerKeyLookupTests(run: Run) {
 			const text = anotherKey();
 			await manyRemovals(setup, { text: `'${text}'` });
 			const removal_key_ids = JSON.stringify({ [text]: "another" });
-			expect(await refusal(setup, values, { removal_key_ids })).toEqual({ reason: BLOCKED });
+			expect(await refusal(setup, values, { removal_key_ids })).toMatchObject({
+				reason: UNVERIFIED,
+			});
 		}));
 
 	it.each([
@@ -414,7 +436,7 @@ function registerKeyLookupTests(run: Run) {
 		run(async (setup) => {
 			const values = await issue(setup);
 			await manyRemovals(setup, { text });
-			expect(await refusal(setup, values)).toEqual({ reason: BLOCKED });
+			expect(await refusal(setup, values)).toMatchObject({ reason: UNVERIFIED });
 		}),
 	);
 
@@ -426,7 +448,7 @@ function registerKeyLookupTests(run: Run) {
 			await manyRemovals(setup, { count: REMOVAL_KEY_LIMIT, text });
 			expect(await refusal(setup, values)).toBeNull();
 			await manyRemovals(setup, { name: "over", text: `'${anotherKey()}'` });
-			expect(await refusal(setup, values)).toEqual({ reason: BLOCKED });
+			expect(await refusal(setup, values)).toMatchObject({ reason: UNVERIFIED });
 		}));
 
 	it("counts neither repeated text nor removals that need no lookup toward the limit", () =>
@@ -449,9 +471,8 @@ export function registerPersonRemovalCheckTests(run: Run) {
 		run(async (setup) => {
 			const values = await issue(setup);
 			await change(setup, values);
-			expect(await refusal(setup, values)).toEqual(
-				reason === REMOVED ? { reason, message: ACCESS_REMOVED_MESSAGE } : { reason },
-			);
+			const message = MESSAGES[reason];
+			expect(await refusal(setup, values)).toEqual(message ? { reason, message } : { reason });
 		}),
 	);
 

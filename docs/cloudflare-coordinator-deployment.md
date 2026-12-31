@@ -522,6 +522,45 @@ An older Worker cannot open, cancel, or expire person invitations created by the
 roll back, restore a compatible Worker so it can process cancellation or expiry and clear the stored
 invitation details.
 
+Before enabling Team invitation approval, count active removals with unreadable keys on a private local
+SQLite copy of the backup. An unreadable key on any active removal can prevent approvals across the
+coordinator. The count uses the same key parser as approval, opens the copy read-only, and prints only a
+number. Run it from the repository root with the path to the local copy:
+
+```fish
+pnpm --filter @codemem/core exec tsx -e '
+import Database from "better-sqlite3";
+import { ed25519KeyIdForRevocation } from "./src/coordinator-ed25519-key-id-compat.ts";
+
+async function countUnreadableRemovals() {
+  const path = process.argv[1];
+  if (!path) throw new Error("Pass the path to a local SQLite copy");
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  try {
+    let count = 0;
+    const rows = db.prepare(
+      "SELECT key_id, public_key FROM coordinator_device_removals WHERE lifted_at IS NULL",
+    ).iterate();
+    for (const { key_id, public_key } of rows) {
+      if (typeof key_id === "string" && /^[a-f0-9]{64}$/.test(key_id)) continue;
+      if (typeof public_key !== "string" || public_key.includes("\0")
+        || !(await ed25519KeyIdForRevocation(public_key))) count += 1;
+    }
+    console.log(count);
+  } finally {
+    db.close();
+  }
+}
+
+void countUnreadableRemovals();
+' '/path/to/local-coordinator-copy.sqlite'
+```
+
+If the count is above zero, pause approval rollout and review the active removals. A new person
+invitation does not clear them. The normal controls can lift a removal only through a verified return
+of the affected device. They cannot repair an unreadable key or lift the removal of a device that
+cannot return.
+
 Once `0070` applies, new removal requests to a `0.55.2` Worker return `503 team_member_removal_unavailable`
 when they try to record, preview, or list Team removals. This applies even before anyone is readmitted. If the
 rollout is delayed or you roll back to `0.55.2`, Team removals stay unavailable until a compatible Worker is
