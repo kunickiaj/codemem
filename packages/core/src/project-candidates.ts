@@ -1,6 +1,6 @@
 import type { Database } from "./db.js";
-import { type OwnershipFilterContext, withheldSessionsSql } from "./filters.js";
 import { projectColumnClause } from "./project.js";
+import { sharedRead } from "./shared-reads.js";
 import type { MemoryFilters } from "./types.js";
 
 const MAX_PROJECT_CANDIDATES = 5000;
@@ -15,21 +15,53 @@ const MAX_PROJECT_CANDIDATES = 5000;
 export function projectCandidateIds(
 	db: Database,
 	filters: MemoryFilters | null | undefined,
-	ownership?: OwnershipFilterContext,
 ): number[] | null {
 	if (!filters?.project) return null;
-	const { clause, params } = projectColumnClause("sessions.project", filters.project);
-	if (!clause) return null;
+	const session = projectColumnClause("sessions.project", filters.project);
+	const memory = projectColumnClause("labels.project", filters.project);
+	if (!session.clause) return null;
 	const alias = filters.projectRecallAlias?.label ?? null;
-	const withheld = withheldSessionsSql(ownership);
-	// In a session without a project, or one that is withheld, the project on the memory counts.
-	const ids = db
-		.prepare(`SELECT memory_items.id FROM sessions
+	// The full filter compares the session's project or the memory's own, so one of them matches.
+	// `labels` jumps through the index from one distinct label to the next.
+	const sql = `WITH RECURSIVE labels(project) AS (
+			SELECT MIN(project) FROM memory_items
+			UNION ALL
+			SELECT (SELECT MIN(project) FROM memory_items WHERE project > labels.project)
+			FROM labels WHERE labels.project IS NOT NULL
+		)
+		SELECT memory_items.id FROM sessions
 		CROSS JOIN memory_items ON memory_items.session_id = sessions.id
-		WHERE ${clause} OR sessions.project = ? OR sessions.project IS NULL
-		${withheld ? `OR sessions.id IN (${withheld.sql})` : ""}
-		LIMIT ?`)
-		.pluck()
-		.all(...params, alias, ...(withheld?.params ?? []), MAX_PROJECT_CANDIDATES + 1) as number[];
+		WHERE ${session.clause} OR sessions.project = ?
+		UNION
+		SELECT memory_items.id FROM labels
+		CROSS JOIN memory_items ON memory_items.project = labels.project
+		WHERE ${memory.clause} OR labels.project = ?
+		LIMIT ?`;
+	const params = [...session.params, alias, ...memory.params, alias, MAX_PROJECT_CANDIDATES + 1];
+	const ids = sharedRead(
+		db,
+		{ sql, params },
+		() =>
+			db
+				.prepare(sql)
+				.pluck()
+				.all(...params) as number[],
+	);
 	return ids.length > MAX_PROJECT_CANDIDATES ? null : ids;
+}
+
+/**
+ * A condition for a newest-first read of one Project, or null when there are too many memories. The
+ * `+` keeps the read on its date index, where SQLite tests the ID before it opens the wide row.
+ */
+export function projectCandidateClause(
+	db: Database,
+	filters: MemoryFilters | null | undefined,
+): { clause: string; params: unknown[] } | null {
+	const ids = projectCandidateIds(db, filters);
+	if (!ids) return null;
+	return {
+		clause: "+memory_items.id IN (SELECT value FROM json_each(?))",
+		params: [JSON.stringify(ids)],
+	};
 }
