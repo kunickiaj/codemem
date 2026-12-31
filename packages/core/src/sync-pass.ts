@@ -186,6 +186,8 @@ export interface SyncResult {
 	relaySkipped?: "relay_peer_unsupported" | "relay_backoff";
 	/** Another pass holds this peer, so this one exchanged nothing and says nothing about it. */
 	busy?: true;
+	/** This pass made the first copy from the peer. Its errors never block shared saves. */
+	firstContact?: true;
 	error?: string;
 	failureCategory?: SyncFailureCategory;
 	receiveFailureCode?: SyncTransferErrorCode;
@@ -2585,6 +2587,7 @@ async function finishInitialBootstrap(
 	});
 	return {
 		ok,
+		firstContact: true,
 		address: peer.baseUrl,
 		error,
 		failureCategory,
