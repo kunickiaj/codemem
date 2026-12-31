@@ -686,7 +686,7 @@ function createIngestSession(
 	const observerMaxChars = options.observerMaxChars ?? DEFAULT_OBSERVER_MAX_CHARS;
 	const captureRoutingEnabled =
 		!options.historicalRecovery && process.env.CODEMEM_CAPTURE_ROUTING === "1";
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const now = new Date().toISOString();
 	const historicalSession = options.historicalRecovery
 		? requireHistoricalSession(d, sessionContext, options.historicalRecovery.sessionId)
@@ -1853,7 +1853,7 @@ function endSession(
  * Returns the number of sessions closed.
  */
 export function cleanOrphanSessions(store: MemoryStore, maxAgeHours = 24): number {
-	const d = drizzle(store.db, { schema });
+	const d = drizzle(store.db);
 	const cutoff = new Date(Date.now() - maxAgeHours * 3600_000).toISOString();
 	const result = d
 		.update(schema.sessions)

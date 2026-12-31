@@ -16,11 +16,11 @@ import {
 	buildFilterClausesWithContext,
 	type CheckedReadContext,
 	type OwnershipFilterContext,
+	withSetAsideCopies,
 } from "./filters.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { ownerOf } from "./memory-owner.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
-import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { StoreHandle } from "./search.js";
 import { shownAuthors } from "./shown-memory-author.js";
@@ -114,7 +114,7 @@ const queryWrappers = new WeakMap<Database, ReturnType<typeof drizzle>>();
 function queries(db: Database): ReturnType<typeof drizzle> {
 	let wrapper = queryWrappers.get(db);
 	if (!wrapper) {
-		wrapper = drizzle(db, { schema });
+		wrapper = drizzle(db);
 		queryWrappers.set(db, wrapper);
 	}
 	return wrapper;
@@ -265,15 +265,17 @@ export function readableSessionMemoryIds(
 }
 
 /**
- * The rows {@link getMemory} would return whose key is stored more than once, forgotten ones
- * included. The other row can be one the reader may not see, so a key can come back only once.
+ * The rows {@link getMemory} would return whose key is stored more than once, forgotten ones and
+ * those that the person set aside included. The other row can be one the reader may not see, so a
+ * key can come back only once.
  */
 export function readableRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
 	return inOneSnapshot(reader.db, () => selectRowsStoredTwice(reader));
 }
 
 function selectRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
-	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
+	const context = withSetAsideCopies(reader.ownershipFilterContext());
+	const filterResult = buildFilterClausesWithContext(null, context);
 	const whereSql = buildWhereSql(
 		[
 			`memory_items.import_key IN (SELECT import_key FROM memory_items

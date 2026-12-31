@@ -7,6 +7,7 @@
  * changes nothing in the answer: no count, state or withheld flag shows that there is one.
  */
 
+import { setAsideCopyIds } from "./copies-set-aside.js";
 import { copyRemovedHere, memoryWrittenHere } from "./memory-copy-provenance.js";
 import {
 	ForgetHistoryUncertainError,
@@ -21,6 +22,7 @@ import type { MemoryItem } from "./types.js";
 /**
  * - `live`: in use, and shared where its Space is;
  * - `only_me`: in use, and never shared with other people;
+ * - `set_aside`: the person uses another copy here, so this one isn't shown on this device;
  * - `forgotten`: a person or its author deleted it;
  * - `moved`: a move to another Space left it behind;
  * - `removed_here`: it was removed from this device only;
@@ -29,6 +31,7 @@ import type { MemoryItem } from "./types.js";
 export type MemoryCopyState =
 	| "live"
 	| "only_me"
+	| "set_aside"
 	| "forgotten"
 	| "moved"
 	| "removed_here"
@@ -111,8 +114,10 @@ function copyState(
 	localDeviceId: string,
 	readableCopyIds: readonly number[],
 ): MemoryCopyState {
-	if (row.active === 1 && !row.deleted_at)
+	if (row.active === 1 && !row.deleted_at) {
+		if (setAsideCopyIds(store.db, String(row.import_key)).includes(row.id)) return "set_aside";
 		return storedMemoryReach(row, row.scope_id ?? "").private ? "only_me" : "live";
+	}
 	if (copyRemovedHere(store.db, row.id)) return "removed_here";
 	try {
 		const deleted = isDeletedCopy(store.db, row, localDeviceId, readableCopyIds);

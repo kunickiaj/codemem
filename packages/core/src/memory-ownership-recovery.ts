@@ -94,7 +94,8 @@ function assertRecoverable(store: MemoryStore, rows: Row[]): void {
 	if (device !== store.deviceId || !store.hasCurrentConfiguredIdentity())
 		fail("ownership_identity_changed", 409);
 	const phase = store.db.prepare("SELECT phase FROM sync_daemon_state WHERE id = 1").pluck().get();
-	if (phase === "needs_attention") fail("ownership_sync_reset_pending", 409);
+	if (phase === "needs_attention" || phase === "space_copy_incomplete")
+		fail("ownership_sync_reset_pending", 409);
 	for (const row of rows) {
 		const signals = privacySignals(row);
 		if (signals.includes("unknown")) fail("ownership_privacy_evidence_invalid", 409);

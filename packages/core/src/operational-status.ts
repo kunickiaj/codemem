@@ -172,7 +172,7 @@ function collectSync(
 		// database still reports daemon errors instead of failing the whole
 		// query into the catch below.
 		const phaseExpression = columnExists(db, "sync_daemon_state", "phase")
-			? "CASE WHEN phase = 'needs_attention' THEN 1 ELSE 0 END"
+			? "CASE WHEN phase IN ('needs_attention', 'space_copy_incomplete') THEN 1 ELSE 0 END"
 			: "0";
 		try {
 			const row = db

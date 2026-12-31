@@ -3,6 +3,7 @@ import { exchangeFilterHash, SPACE_PAGE_BYTES } from "./exchange-page.js";
 import { notePassedProjects } from "./exchange-passed.js";
 import { spaceStream } from "./exchange-positions.js";
 import {
+	checkOthersMark,
 	checkSpacePosition,
 	openSnapshotCursor,
 	type PositionAnswer,
@@ -155,7 +156,8 @@ export function nextSnapshotPage(
 ): SnapshotAnswer {
 	const { scopeId, writer, reader, mark, others, keysDir, legacySourceScopes } = request;
 	const filterHash = exchangeFilterHash(db, reader.deviceId);
-	const checked = checkSpacePosition(db, { scopeId, writer, reader, filterHash }, mark);
+	const check = others ? checkOthersMark : checkSpacePosition;
+	const checked = check(db, { scopeId, writer, reader, filterHash }, mark);
 	if (checked.answer !== "good") return checked;
 	const binding = { writer, reader, stream: spaceStream(scopeId) };
 	const opened = openSnapshotCursor(db, binding, { sealed: request.page, mark, others });

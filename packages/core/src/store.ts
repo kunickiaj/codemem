@@ -21,6 +21,7 @@ import {
 	redactCapturedContent,
 } from "./capture-secrets.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import { notSetAsideSql } from "./copies-set-aside.js";
 import {
 	type DatabaseFileIdentity,
 	databaseFileAt,
@@ -42,7 +43,11 @@ import {
 	toJson,
 	toJsonNullable,
 } from "./db.js";
-import { buildFilterBranchesWithContext, type CheckedReadContext } from "./filters.js";
+import {
+	buildFilterBranchesWithContext,
+	type CheckedReadContext,
+	withSetAsideCopies,
+} from "./filters.js";
 import { saveForget } from "./forget-not-saved.js";
 import type { HeldPack } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
@@ -57,7 +62,7 @@ import {
 	rawEventTransaction,
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
-import type { LocalReader } from "./local-read-context.js";
+import { type LocalReader, readableMemoryIds } from "./local-read-context.js";
 import { forgetUnrecordedRevision, memoryWrittenHere } from "./memory-copy-provenance.js";
 import { type MemoryCorrection, memoryCorrection } from "./memory-correction.js";
 import {
@@ -80,6 +85,7 @@ import {
 	cleanStr,
 	deliverableMemoryIds,
 	getMemory,
+	inOneSnapshot,
 	readableRowsStoredTwice,
 	readableSessionMemoryIds,
 	recentMemories,
@@ -508,7 +514,7 @@ export class MemoryStore {
 	/** Lazy Drizzle ORM wrapper — shares the same better-sqlite3 connection. */
 	private _drizzle: ReturnType<typeof drizzle> | null = null;
 	private get d() {
-		if (!this._drizzle) this._drizzle = drizzle(this.db, { schema });
+		if (!this._drizzle) this._drizzle = drizzle(this.db);
 		return this._drizzle;
 	}
 
@@ -978,6 +984,7 @@ export class MemoryStore {
 				   AND scope_id = ?
 				   AND created_at >= ?
 				   AND (dedup_key = ? OR dedup_key IS NULL)
+				   AND ${notSetAsideSql(this.db, "memory_items.id")}
 				 ORDER BY confidence DESC, created_at DESC, id DESC`,
 			)
 			.all(
@@ -1214,13 +1221,22 @@ export class MemoryStore {
 	/**
 	 * Whether a person may forget this copy. That needs the access an edit needs, with one exception:
 	 * while a coordinator refuses this device, a copy that was created here can still be forgotten,
-	 * even when another device changed its text and it isn't shown any more.
+	 * even when another device changed its text and it isn't shown any more. A copy that the person
+	 * set aside isn't shown either, and can be forgotten as before.
 	 */
 	canForgetMemory(memoryId: number): boolean {
-		if (this.getForMutation(memoryId)) return true;
+		if (this.canMutateMemory(memoryId) && this.mayRead(memoryId)) return true;
 		const scopeId = resolveMemoryScopeId(this.db, memoryId);
 		if (scopeId == null || !this.isRefusedSpace(scopeId)) return false;
 		return memoryWrittenHere(this.db, memoryId, this.deviceId);
+	}
+
+	/** Whether this device may read the memory, also when the person set this copy aside. */
+	private mayRead(memoryId: number): boolean {
+		return inOneSnapshot(this.db, () => {
+			const context = withSetAsideCopies(this.ownershipFilterContext());
+			return readableMemoryIds(this.db, context, [memoryId]).has(memoryId);
+		});
 	}
 
 	/** Keep read eligibility and current write authority separate at mutation entrypoints. */

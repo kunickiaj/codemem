@@ -211,17 +211,26 @@ export function refuseSpacePagesInFlight(db: Database, peerDeviceId: string): vo
 
 /**
  * Lets a stream try its waiting changes again. Reading ahead returns to the position, and the
- * entries are built anew on the way, so a later removal can't come before an earlier one.
+ * entries are built anew on the way, so a later removal can't come before an earlier one. While a
+ * start over has rows to read, it does nothing: reading ahead then holds its removals.
  */
 export function goBackToPosition(
 	db: Database,
 	{ peerDeviceId, stream }: { peerDeviceId: string; stream: ExchangeStream },
-): void {
-	db.transaction(() => {
-		clearExchangeWaiting(db, { peerDeviceId, stream });
-		db.prepare(`UPDATE exchange_positions SET look_ahead = NULL, go_back = 0, attempt = attempt + 1
+): boolean {
+	return db
+		.transaction(() => {
+			const startingOver = db
+				.prepare(`SELECT 1 FROM exchange_positions
+				WHERE peer_device_id = ? AND stream = ? AND snapshot_page IS NOT NULL`)
+				.get(peerDeviceId, stream);
+			if (startingOver) return false;
+			clearExchangeWaiting(db, { peerDeviceId, stream });
+			db.prepare(`UPDATE exchange_positions SET look_ahead = NULL, go_back = 0, attempt = attempt + 1
 			WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
-	}).immediate();
+			return true;
+		})
+		.immediate();
 }
 
 /** For a pairing that is deleted. Pairing again starts over. */

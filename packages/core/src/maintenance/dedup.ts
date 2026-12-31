@@ -1,6 +1,7 @@
 /* Near-duplicate memory deactivation.
  */
 
+import { notSetAsideSql } from "../copies-set-aside.js";
 import type { Database } from "../db.js";
 import type { CheckedReadContext } from "../filters.js";
 import { localReadContext, readableMemoryIds } from "../local-read-context.js";
@@ -113,6 +114,12 @@ function planPair(row: DuplicateRow): PlannedPair {
 }
 
 /**
+ * SQL that leaves out a copy that the person set aside. It isn't shown, so it is no reason to hide
+ * another memory, and hiding it too would change nothing here.
+ */
+const shownCopy = notSetAsideSql;
+
+/**
  * Whether a memory is still active and as it was read. Another device's change can win at the same
  * revision by its time, or at the same time by its device ID, which is in the metadata. Redacting a
  * secret in a copy from another device changes only its text.
@@ -124,7 +131,8 @@ function isUnchanged(db: Database, memory: MemoryAsRead): boolean {
 			.prepare(
 				`SELECT 1 FROM memory_items
 				 WHERE id = ? AND active = 1 AND rev IS ? AND updated_at IS ? AND title IS ?
-				   AND confidence IS ? AND metadata_json IS ? AND body_text IS ?`,
+				   AND confidence IS ? AND metadata_json IS ? AND body_text IS ?
+				   AND ${shownCopy(db, "id")}`,
 			)
 			.get(id, rev, updatedAt, title, confidence, metadata, body) !== undefined
 	);
@@ -216,6 +224,8 @@ function dedup(db: Database, opts: DedupNearDuplicatesOptions): DedupNearDuplica
 			   AND a.session_id != b.session_id
 			   AND a.active = 1
 			   AND b.active = 1
+			   AND ${shownCopy(db, "a.id")}
+			   AND ${shownCopy(db, "b.id")}
 			   AND ABS(JULIANDAY(a.created_at) - JULIANDAY(b.created_at)) * 86400 <= ?
 			 ORDER BY a.created_at DESC
 			 ${limitClause}`,

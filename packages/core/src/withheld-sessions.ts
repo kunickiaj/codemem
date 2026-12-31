@@ -4,7 +4,7 @@
  * uses (`retrieval_exposures`) tells which ones they are. Without a stored refusal nothing is withheld.
  */
 import type { Database } from "./db.js";
-import type { CheckedReadContext } from "./filters.js";
+import { type CheckedReadContext, withSetAsideCopies } from "./filters.js";
 import { NO_ACCESS, spaceClassifier } from "./hidden-memories.js";
 import { extractAdapterEvent, projectAdapterToolEvent } from "./ingest-events.js";
 import { localReadContext, readableMemorySql, resolveLocalDeviceId } from "./local-read-context.js";
@@ -86,7 +86,7 @@ function deniedUses(reader: SessionReader, sessions: Sql, { countMoved = false }
 	const context = reader.ownershipFilterContext();
 	const { visibleScopeIds } = context;
 	if (!visibleScopeIds) throw new Error("The context doesn't check Spaces");
-	const readable = readableMemorySql(context, "memory");
+	const readable = readableMemorySql(withSetAsideCopies(context), "memory");
 	const writtenThere = countMoved ? { sql: "0", params: [] } : writtenThereSql(db, context);
 	const waiting = waitingUses(db);
 	return {

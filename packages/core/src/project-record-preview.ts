@@ -35,7 +35,7 @@ import type {
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
-import type { CheckedReadContext } from "./filters.js";
+import { type CheckedReadContext, withSetAsideCopies } from "./filters.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { readableMemorySql } from "./local-read-context.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
@@ -170,7 +170,7 @@ interface PredictedMemory {
 	moves: boolean | null;
 	/** The preview cannot tell whether the memory passes the record's filing check. */
 	filingUnknown: boolean;
-	/** Whether this device may show it. If not, it is never counted, and its author isn't named. */
+	/** Whether this device may read it. If not, it is never counted, and its author isn't named. */
 	readable: boolean;
 	/** Whether sync sends the memory to a Space's members: false for private memories there. */
 	reaches(scopeId: string): boolean;
@@ -471,7 +471,7 @@ function readContext(
 	const oldScopeId = current?.scope_id ?? null;
 	const oldMembers = currentMembers(evidence, oldScopeId);
 	const newMembers = currentMembers(evidence, proposal.scopeId);
-	const readable = reader && readableMemorySql(reader, "m");
+	const readable = reader && readableMemorySql(withSetAsideCopies(reader), "m");
 	const rows = db
 		.prepare(projectMemories(readable?.sql))
 		.all(...(readable?.params ?? []), proposal.projectName) as ProjectMemoryRow[];

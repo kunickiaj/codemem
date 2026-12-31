@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MemoryStore } from "@codemem/core";
 import type { FeedListItem } from "@codemem/core/feed-contract";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -5,6 +8,7 @@ import { recordBinding } from "../../core/src/memory-author-test-fixtures.js";
 import { recordReceivedEvidence } from "../../core/src/received-memory-evidence.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { memoryToolRoutes } from "./routes/memory-tools.js";
+import { countUnlessUnchanged } from "./unchecked-author-count.js";
 
 /* What the Feed is told about who wrote memories from another device. */
 
@@ -142,6 +146,60 @@ it("counts memories without a check on the first page, whatever the Feed is filt
 	expect(await page("/api/observations?view=feed&offset=1")).not.toHaveProperty(
 		"unchecked_authors",
 	);
+});
+
+/** How often `read` counts the unchecked memories of the whole store. */
+async function countsDuring(read: () => Promise<unknown>): Promise<number> {
+	const prepare = vi.spyOn(store.db, "prepare");
+	await read();
+	const counts = prepare.mock.calls.filter(([sql]) => sql.includes("AS summaries")).length;
+	prepare.mockRestore();
+	return counts;
+}
+
+it("counts once for both lists, and again only after a write", async () => {
+	hold();
+	const bothLists = async () => {
+		const observations = await page();
+		const summaries = await page("/api/summaries?view=feed");
+		return [observations.unchecked_authors, summaries.unchecked_authors];
+	};
+	expect(await countsDuring(bothLists)).toBe(1);
+	expect(await countsDuring(bothLists)).toBe(0);
+	const id = hold({ kind: "session_summary" });
+	expect(await countsDuring(bothLists)).toBe(1);
+	expect(await bothLists()).toEqual([1, 1]);
+	vouch(id);
+	expect(await bothLists()).toEqual([1, 0]);
+});
+
+it("counts again after another connection's write", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "codemem-feed-count-"));
+	store.close();
+	store = new MemoryStore(join(dir, "mem.sqlite"));
+	const other = new MemoryStore(join(dir, "mem.sqlite"));
+	try {
+		const id = hold();
+		expect(await page()).toMatchObject({ unchecked_authors: 1 });
+		other.db.prepare("UPDATE memory_items SET active = 0 WHERE id = ?").run(id);
+		expect(await page()).toMatchObject({ unchecked_authors: 0 });
+	} finally {
+		other.close();
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+		store = new MemoryStore(":memory:");
+	}
+});
+
+it("keeps no count of writes that were rolled back", async () => {
+	hold();
+	const { db } = store;
+	db.exec("BEGIN");
+	hold();
+	const query = { sql: "SELECT COUNT(*) AS total, 0 AS summaries FROM memory_items", params: [] };
+	expect(countUnlessUnchanged(db, query).total).toBe(2);
+	db.exec("ROLLBACK");
+	expect(countUnlessUnchanged(db, query).total).toBe(1);
 });
 
 it("shows names as before while the check is off", async () => {

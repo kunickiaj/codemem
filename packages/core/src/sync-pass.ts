@@ -486,7 +486,7 @@ function loadLocalOpsSince(
 	deviceId: string,
 	limit: number,
 ): [ReplicationOp[], string | null] {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const { replicationOps: ops } = schema;
 	let rows: ReplicationOp[];
 	if (cursor) {
@@ -3538,7 +3538,7 @@ function peerPin(
 	db: Database,
 	peerDeviceId: string,
 ): { pinnedFingerprint: string; pendingBootstrapGrantId: string | undefined } {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({
 			pinned_fingerprint: schema.syncPeers.pinned_fingerprint,
@@ -3813,7 +3813,7 @@ export function consecutiveConnectivityFailures(
 	peerDeviceId: string,
 	limit = 10,
 ): number {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const rows = d
 		.select({ ok: schema.syncAttempts.ok, error: schema.syncAttempts.error })
 		.from(schema.syncAttempts)
@@ -3850,7 +3850,7 @@ export function shouldSkipOfflinePeer(db: Database, peerDeviceId: string): boole
 	const backoffS = peerBackoffSeconds(failures);
 	if (backoffS <= 0) return false;
 
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({ started_at: schema.syncAttempts.started_at })
 		.from(schema.syncAttempts)

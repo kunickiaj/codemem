@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { notSetAsideSql } from "./copies-set-aside.js";
 import {
 	assertSchemaReady,
 	connect,
@@ -17,6 +18,7 @@ import {
 	type CheckedReadContext,
 	memoryProjectClause,
 	unreadableMemoriesSql,
+	withSetAsideCopies,
 } from "./filters.js";
 import { normalizeImportMetadata } from "./import-metadata.js";
 import { assertImportedMemoryTimes } from "./import-timestamps.js";
@@ -122,7 +124,7 @@ function cleanString(value: unknown): string | null {
 }
 
 function buildScopeFilter(db: Database, keysDir?: string): ScopeFilter {
-	const context = localReadContext(db, keysDir);
+	const context = withSetAsideCopies(localReadContext(db, keysDir));
 	const { clauses, params } = buildFilterClausesWithContext(null, context);
 	return { context, clauses, params };
 }
@@ -380,6 +382,24 @@ function exportedMemory(db: Database, row: JsonObject): JsonObject {
 	return memory;
 }
 
+/**
+ * Marks the copies that the person set aside here, and puts them last. An import takes the first copy
+ * of a memory in the file, also in releases that don't know the mark, so it takes the one in use.
+ */
+function withSetAsideMark(db: Database, rows: JsonObject[]): JsonObject[] {
+	const shown = db
+		.prepare(`SELECT id FROM memory_items
+			WHERE id IN (SELECT value FROM json_each(?)) AND ${notSetAsideSql(db, "id")}`)
+		.pluck()
+		.all(JSON.stringify(rows.map(({ id }) => id)));
+	const isShown = new Set(shown);
+	const setAside = rows.filter(({ id }) => !isShown.has(id));
+	return [
+		...rows.filter(({ id }) => isShown.has(id)),
+		...setAside.map((row) => ({ ...row, set_aside_on_exporting_device: true })),
+	];
+}
+
 function fetchMemoryRows(
 	db: Database,
 	sessionIds: number[],
@@ -447,10 +467,11 @@ export function readExport(db: Database, opts: ExportOptions): ExportPayload {
 		scopeFilter,
 	);
 
-	const memories = fetchMemoryRows(db, sessionIds, scopeFilter, {
+	const rows = fetchMemoryRows(db, sessionIds, scopeFilter, {
 		includeInactive: opts.includeInactive,
 		project: resolvedProject,
-	}).map((row) => exportedMemory(db, row));
+	});
+	const memories = withSetAsideMark(db, rows).map((row) => exportedMemory(db, row));
 
 	const summaries = fetchBySessionIds(db, "session_summaries", safeIds, "created_at_epoch ASC").map(
 		(row) => parseRowJsonFields(row, ["metadata_json", "files_read", "files_edited"]),
@@ -1272,7 +1293,7 @@ export function importMemories(payload: ExportPayload, opts: ImportOptions = {})
 				dryRun: true,
 			};
 		}
-		const d = drizzle(db, { schema });
+		const d = drizzle(db);
 		const runImport = db.transaction(() => {
 			const deviceId = resolveImportDeviceId(db);
 			validateImportScopes(db, memoriesData, deviceId, opts.remapProject ?? null);

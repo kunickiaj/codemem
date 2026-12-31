@@ -41,6 +41,7 @@ import {
 import * as schema from "./schema.js";
 import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import type { SecretScanner } from "./secret-scanner.js";
+import { MEMORIES_APPEARED_ERROR } from "./sync-bootstrap.js";
 import { advertiseMdns, mdnsEnabled } from "./sync-discovery.js";
 import { DeviceIdentityError, ensureDeviceIdentity } from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
@@ -133,7 +134,7 @@ function tableColumnExists(db: Database, table: string, column: string): boolean
  * Record a successful daemon tick in sync_daemon_state.
  */
 export function setSyncDaemonOk(db: Database, now = new Date().toISOString()): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncDaemonState)
 		.values({ id: 1, last_ok_at: now, phase: null })
 		.onConflictDoUpdate({
@@ -152,7 +153,7 @@ export function setSyncDaemonError(
 	traceback?: string,
 	now = new Date().toISOString(),
 ): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncDaemonState)
 		.values({
 			id: 1,
@@ -246,15 +247,18 @@ function reportSyncDaemonError(
 	}
 }
 
-/** Valid sync daemon phases for the rebootstrap safety gate. */
-export type SyncDaemonPhase = "identity_error" | "needs_attention" | null;
+/**
+ * Valid sync daemon phases. `needs_attention` blocks saves of shared memories and ownership
+ * recovery. `space_copy_incomplete` blocks only the recovery.
+ */
+export type SyncDaemonPhase = "identity_error" | "needs_attention" | "space_copy_incomplete" | null;
 
 /**
  * Get the current sync daemon phase from sync_daemon_state.
  * Returns null when sync is operating normally.
  */
 export function getSyncDaemonPhase(db: Database): SyncDaemonPhase {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	const row = d
 		.select({ phase: schema.syncDaemonState.phase })
 		.from(schema.syncDaemonState)
@@ -262,6 +266,7 @@ export function getSyncDaemonPhase(db: Database): SyncDaemonPhase {
 		.get();
 	const phase = row?.phase;
 	if (phase === "identity_error" || phase === "needs_attention") return phase;
+	if (phase === "space_copy_incomplete") return phase;
 	return null;
 }
 
@@ -269,7 +274,7 @@ export function getSyncDaemonPhase(db: Database): SyncDaemonPhase {
  * Set the sync daemon phase. Pass null to clear.
  */
 export function setSyncDaemonPhase(db: Database, phase: SyncDaemonPhase): void {
-	const d = drizzle(db, { schema });
+	const d = drizzle(db);
 	d.insert(schema.syncDaemonState)
 		.values({ id: 1, phase })
 		.onConflictDoUpdate({
@@ -496,19 +501,41 @@ function tickHealth(results: SyncTickResult[]): DaemonStatus["health"] | null {
 	return nothingShown ? null : (db) => setSyncDaemonOk(db, now);
 }
 
+/** What the failures of a tick hold up until a later one. */
+function attentionPhase(results: SyncTickResult[]): Exclude<SyncDaemonPhase, "identity_error"> {
+	// A first copy from a peer that met newly arrived memories holds up nothing.
+	const errors = results.filter((r) => !r.ok && !r.firstContact).map((r) => r.error ?? "");
+	const blocksSaves = (error: string) =>
+		error.replaceAll(MEMORIES_APPEARED_ERROR, "").includes("needs_attention");
+	if (errors.some(blocksSaves)) return "needs_attention";
+	// Such a copy of one Space, made later, wrote nothing either, and the next pass merges both.
+	const copyStopped = errors.some((error) => error.includes(MEMORIES_APPEARED_ERROR));
+	return copyStopped ? "space_copy_incomplete" : null;
+}
+
+/**
+ * A block on saves may come from a peer that this tick didn't try, so a stopped copy doesn't lift
+ * it.
+ */
+function keepingSaveBlock(db: Database, phase: Exclude<SyncDaemonPhase, null>) {
+	if (phase !== "space_copy_incomplete") return phase;
+	const unwritten = unwrittenStatus.get(db.name)?.phase;
+	const current = unwritten === undefined ? getSyncDaemonPhase(db) : unwritten;
+	return current === "needs_attention" ? current : phase;
+}
+
 /** Records what a finished tick showed about sync. */
 function recordTickOutcome(
 	db: Database,
 	results: SyncTickResult[],
 	options: { callbackFailed: boolean },
 ): void {
-	// The reset state stands alone: a generic error would hide its guidance. It blocks writes
-	// until someone acts, so this write waits.
-	// A first copy that met newly arrived memories wrote nothing, and the next pass merges both.
-	const blocks = (r: SyncTickResult) =>
-		!r.ok && !r.firstContact && r.error?.includes("needs_attention");
-	if (results.some(blocks)) {
-		writeDaemonStatus(db, { phase: "needs_attention", health: undefined }, { wait: true });
+	// The reset state stands alone: a generic error would hide its guidance. It blocks writes or
+	// ownership recovery, so this write waits.
+	const attention = attentionPhase(results);
+	const phase = attention && keepingSaveBlock(db, attention);
+	if (phase) {
+		writeDaemonStatus(db, { phase, health: undefined }, { wait: true });
 		return;
 	}
 	// A callback failure is this tick's health. Only what is still unwritten is tried again.
