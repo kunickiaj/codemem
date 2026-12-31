@@ -2074,8 +2074,9 @@ your agent gets. They stay stored and keep syncing, and other devices aren't aff
 changes the memory, the new text goes to the copy in the same Space. If several are there, it goes to
 the one you use. When the author deletes the memory, every shared copy in that Space is removed, also
 one you don't use. The next sync tries the changes again that `codemem sync unapplied` listed because
-of the two copies. If one of them is a deletion, it can remove the memory from this device. A change that names a Space without a copy, or a deletion for a memory whose Project
-moved, can stay on that list.
+of the two copies. If one of them is a deletion, it can remove the memory from this device. Some changes
+can stay on that list, for example one that names a Space without a copy, or a deletion for a memory
+whose Project moved.
 
 You can't stop using a copy that was written on this device.
 

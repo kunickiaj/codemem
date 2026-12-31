@@ -155,6 +155,20 @@ describe("use", () => {
 		},
 	);
 
+	it("answers the same when a third copy can't be read, also after the choice", async () => {
+		const answers = async () => [
+			await run("use", "1"),
+			await run("use", "1"),
+			await run("--set-aside", "--json").then(({ exitCode }) => exitCode),
+			await run("show", "2"),
+		];
+		const without = await answers();
+		edit(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			import_key, scope_id, visibility) SELECT session_id, kind, 'Secret title', body_text, created_at,
+			updated_at, import_key, 'space-secret', visibility FROM memory_items WHERE id = 1`);
+		expect(await answers()).toEqual(without);
+	});
+
 	it("answers for a copy that can't be read as for an ID that doesn't exist", async () => {
 		const hidden = await run("use", "4");
 		expect(await run("use", "99")).toEqual(hidden);

@@ -109,7 +109,7 @@ function printCopies({ keep, others, better_for_sync }: CopyChoice): void {
 	p.log.message(`This device would use:\n${describe([keep])}`);
 	p.log.message(`It would no longer show:\n${describe(others)}`);
 	p.log.message(
-		"The next sync then tries changes by the author again that it couldn't apply because of these copies. If one of them is a deletion, it can remove the memory from this device.",
+		"The next sync then tries again to apply the author's changes that didn't go through because of these copies. If one of them is a deletion, it can remove the memory from this device.",
 	);
 	if (better_for_sync !== null)
 		p.log.warn(
@@ -186,7 +186,7 @@ function printChosen(
 	p.log.message(`${kept}. To show ${one ? "it" : "one"} here again, run ${undo}.`);
 	if (reads_again)
 		p.log.message(
-			"Changes that waited for this choice are tried again the next time codemem syncs.",
+			"The next sync tries again to apply the changes that are listed because of these copies. Some can stay listed. To see them, run `codemem sync unapplied`.",
 		);
 }
 

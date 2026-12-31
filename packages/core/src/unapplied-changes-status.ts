@@ -561,7 +561,9 @@ function why({ reasons }: Open, one: boolean, name: string): string {
 	const cause = `${causeOf(reasons, one)}.`;
 	const [reason, other] = [...reasons];
 	if (other || !reason || NEXT_CAN_ARRIVE.includes(reason)) return cause;
-	return `${cause} ${reason === "unclear_move" ? goesThrough(one, name) : staysAway(one)}`;
+	if (reason === "unclear_move") return `${cause} ${goesThrough(one, name)}`;
+	// A person can choose a copy. That can settle it, but doesn't always.
+	return `${cause} ${reason === "two_copies" ? `${notByItself(one)}.` : staysAway(one)}`;
 }
 
 function causeOf(reasons: ReadonlySet<UnappliedReason>, one: boolean): string {
@@ -584,8 +586,10 @@ const goesThrough = (one: boolean, name: string) =>
 		? `It goes through once ${name} sends a newer version.`
 		: `They go through once ${name} sends newer versions.`;
 
-const staysAway = (one: boolean) =>
-	`${one ? "It will not arrive by itself" : "They will not arrive by themselves"}, and this version cannot fix that yet.`;
+const notByItself = (one: boolean) =>
+	one ? "It will not arrive by itself" : "They will not arrive by themselves";
+
+const staysAway = (one: boolean) => `${notByItself(one)}, and this version cannot fix that yet.`;
 
 /** Numbered only while every change seen is listed. */
 function neverApplied({ seen, seenMore }: Tally, from = ""): string {
