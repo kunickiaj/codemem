@@ -283,10 +283,10 @@ describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => 
 	});
 });
 
-// A change can't tell the two copies apart, and is listed instead.
-it.each(["a merged snapshot", "a first snapshot"])(
-	"still updates a shared copy beside a later private one when nothing names the creator, in %s",
+it.each(Object.keys(DELIVERIES))(
+	"tells a shared copy from a later private one only in a first snapshot, not in %s",
 	async (delivery) => {
+		const updated = delivery === "a first snapshot" ? 9 : VERSION;
 		const store = await open(SPACE);
 		store.db.exec("UPDATE memory_items SET origin_device_id = NULL");
 		const metadata_json = JSON.stringify({ clock_device_id: SELF });
@@ -294,7 +294,7 @@ it.each(["a merged snapshot", "a first snapshot"])(
 		hold(store.db as Db, ID, { ...own, origin_device_id: null });
 		DELIVERIES[delivery]?.(store, sent(SPACE, 9, "ada", { origin_device_id: null }));
 		expect(rows(store)).toContainEqual(
-			expect.objectContaining({ scope_id: SPACE, active: 1, rev: 9 }),
+			expect.objectContaining({ scope_id: SPACE, active: 1, rev: updated }),
 		);
 	},
 );

@@ -21,6 +21,7 @@ import {
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
+import { besideStoredCopies } from "./stored-copies-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { setSyncDaemonPhase } from "./sync-daemon.js";
 import { syncPassPreflight } from "./sync-pass.js";
@@ -706,7 +707,9 @@ describe.each(BACKFILLS)("while nothing replaces a removed copy, $pass", ({ prep
 			event: "another copy gets a newer version",
 			happen: () =>
 				expect(
-					takeSnapshot(mergeBootstrapSnapshot, SPACE, authorOp({ clock_rev: 2 })),
+					besideStoredCopies(store.db, "alpha", () =>
+						takeSnapshot(mergeBootstrapSnapshot, SPACE, authorOp({ clock_rev: 2 })),
+					),
 				).toMatchObject({ applied: 1 }),
 		},
 	])("still keeps the removal to itself after $event", ({ happen }) => {
@@ -1099,16 +1102,16 @@ describe("a delivery that arrives after the removal", () => {
 		{
 			snapshot: "a merged snapshot",
 			apply: mergeBootstrapSnapshot,
-			localScopes: [REVIEW, "local-default", null],
+			oldScopes: [REVIEW, "local-default", null, SPACE],
 		},
 		{
 			// Sync refuses to replace the review, because no peer shares a scope of this device only.
 			snapshot: "a replacing snapshot",
 			apply: applyBootstrapSnapshot,
-			localScopes: ["local-default", null],
+			oldScopes: ["local-default", null],
 		},
-	])("$snapshot", ({ apply, localScopes }) => {
-		it.each(localScopes)("isn't taken when it is filed in %s", (scopeId) => {
+	])("$snapshot", ({ apply, oldScopes }) => {
+		it.each(oldScopes)("isn't taken when it is filed in %s", (scopeId) => {
 			const before = rowOf(id);
 			let applied = 0;
 			try {
@@ -1120,19 +1123,20 @@ describe("a delivery that arrives after the removal", () => {
 			expect(rowOf(id)).toEqual(before);
 			expect(listed()).toEqual([]);
 		});
+	});
 
-		it("adds the copy of a Space both devices are in beside it", () => {
-			const before = rowOf(id);
+	it("comes beside it in a replacing snapshot of a Space both devices are in", () => {
+		const before = rowOf(id);
 
-			expect(takeSnapshot(apply, SPACE, authorOp())).toMatchObject({ ok: true, applied: 1 });
+		const result = takeSnapshot(applyBootstrapSnapshot, SPACE, authorOp());
 
-			expect(rowOf(id)).toEqual(before);
-			const copies = store.db
-				.prepare("SELECT scope_id FROM memory_items WHERE import_key = 'alpha' AND active = 1")
-				.pluck()
-				.all();
-			expect(copies).toEqual([SPACE]);
-		});
+		expect(result).toMatchObject({ ok: true, applied: 1 });
+		expect(rowOf(id)).toEqual(before);
+		const copies = store.db
+			.prepare("SELECT scope_id FROM memory_items WHERE import_key = 'alpha' AND active = 1")
+			.pluck()
+			.all();
+		expect(copies).toEqual([SPACE]);
 	});
 
 	it.each([

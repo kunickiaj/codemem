@@ -19,6 +19,7 @@ import { PERSON_INVITATION_SEED } from "./coordinator-person-invitation-schema-t
 import {
 	invite,
 	newDevice,
+	removeWithoutCancelling,
 	type Setup,
 } from "./coordinator-person-invitation-sign-in-test-harness.js";
 import type { PersonTeamApprovalRequest } from "./coordinator-person-invitation-team-approval.js";
@@ -217,13 +218,11 @@ const disconnected: Change = async (context) => {
 };
 const removedPerson: Change = async (context) => {
 	await linked(context);
-	await withStore(context.setup, (store) =>
-		store.recordTeamMemberRemoval({
-			groupId: "adopted",
-			teamId: "team-unrostered",
-			identityId: "identity-normal",
-		}),
-	);
+	await removeWithoutCancelling(context.setup, {
+		groupId: "adopted",
+		teamId: "team-unrostered",
+		identityId: "identity-normal",
+	});
 };
 
 /** A removal that was lifted long before the invitation. */

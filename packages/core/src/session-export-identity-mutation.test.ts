@@ -488,15 +488,18 @@ describe("legacy session bootstrap predicates", () => {
 		(hook) => {
 			// Arrange: private, other-scope and keyless rows belong to separate historical sessions.
 			const affected = session();
-			const id = memory(affected, "target");
-			// A merge deletes copies only when several in one Space become one.
-			memory(affected, "target");
+			const first = memory(affected, "target");
+			// A merge deletes copies only when several in one Space become one, and keeps the first.
+			const second = memory(affected, "target");
+			const removed = hook === "merge" ? second : first;
+			// With a copy anywhere else, a merge can't tell which one is meant.
+			const elsewhere = hook === "merge" ? "another" : "target";
 			const privateSession = session();
 			const otherScope = session();
 			const keyless = session();
 			const unoffered = session();
-			memory(privateSession, "target", "work", "private");
-			memory(otherScope, "target", "other");
+			memory(privateSession, elsewhere, "work", "private");
+			memory(otherScope, elsewhere, "other");
 			memory(keyless, null);
 			memory(unoffered, "unoffered");
 			const expected = marker(affected);
@@ -512,7 +515,7 @@ describe("legacy session bootstrap predicates", () => {
 			);
 			// Assert
 			expect(result.ok).toBe(true);
-			expect(db.prepare("SELECT id FROM memory_items WHERE id = ?").get(id)).toBeUndefined();
+			expect(db.prepare("SELECT id FROM memory_items WHERE id = ?").get(removed)).toBeUndefined();
 			expect(marker(affected)).toBe(expected);
 			for (const sid of [privateSession, otherScope, keyless])
 				expect(row(sid).import_key).toBeNull();

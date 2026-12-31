@@ -144,6 +144,7 @@ describe("a Team member removal in a group that manages its Spaces", () => {
 		],
 		truncated: false,
 	};
+	const invitations = { checked: true, cancelled: 0, spaces_open: 0 };
 
 	async function adoptGroup() {
 		const db = new Database(path);
@@ -181,7 +182,7 @@ describe("a Team member removal in a group that manages its Spaces", () => {
 		const previewed = await preview(body);
 		expect(previewed.status).toBe(200);
 		const { digest, ...shown } = await previewed.json();
-		expect(shown).toEqual({ version: 1, access });
+		expect(shown).toEqual({ version: 1, access, invitations });
 		expect(digest).toMatch(/^[a-f0-9]{64}$/u);
 		expect(active()).toBe(1);
 
@@ -195,7 +196,13 @@ describe("a Team member removal in a group that manages its Spaces", () => {
 
 		const created = await post({ ...body, digest });
 		expect(created.status).toBe(201);
-		expect(await created.json()).toEqual({ version: 1, status: "created", removal, access });
+		expect(await created.json()).toEqual({
+			version: 1,
+			status: "created",
+			removal,
+			access,
+			invitations,
+		});
 		expect(active()).toBe(0);
 	});
 

@@ -11,6 +11,7 @@ import { updateCoversCopy } from "./received-memory-evidence.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { memoryItems } from "./schema.js";
 import { personKeptByUpdate } from "./sent-memory-person.js";
+import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import type { MemoryPayload } from "./sync-replication.js";
 import { receivedTagsText } from "./tags.js";
 import type { ReplicationOp } from "./types.js";
@@ -136,6 +137,16 @@ export function indexReceivedCopy(
 		texts(payload.files_modified),
 		texts(payload.concepts),
 	);
+}
+
+/** Removes stored copies whose place a newer version takes. */
+export function deleteStoredCopies(db: Database, memoryIds: readonly number[]): number {
+	if (memoryIds.length === 0) return 0;
+	snapshotSessionExportKeysForMemoryIds(db, memoryIds);
+	const ids = JSON.stringify(memoryIds);
+	return db
+		.prepare("DELETE FROM memory_items WHERE id IN (SELECT value FROM json_each(?))")
+		.run(ids).changes;
 }
 
 /** What a deletion says about itself, and which Space and person it is for. */

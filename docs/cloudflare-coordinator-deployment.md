@@ -402,7 +402,8 @@ names. Add-device invitations, account linking, rejoin, owner enrollment and inv
 the removed identity, so they never lift its removal. A Team invitation that was issued before the removal and
 is still unused also brings the person in under a new identity, and the coordinator cannot tell it apart from an
 invitation for someone else. The Viewer's removal step therefore lists the Team's pending, unexpired and
-unrevoked invitations and lets the admin revoke them in the same step.
+unrevoked invitations and lets the admin revoke them in the same step. In a group whose Spaces the coordinator
+manages, a removal cancels the person's pending invitations from `POST /v1/admin/person-invitations` itself.
 
 `POST /v1/admin/invites/revoke` with the body `{ "group_id", "invite_id" }` revokes a Team invitation that
 nobody has accepted. It answers `200` with `status` `revoked`, or `already_revoked` and the first revocation

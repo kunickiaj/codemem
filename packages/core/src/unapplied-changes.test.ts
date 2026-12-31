@@ -76,8 +76,9 @@ function copy(target: Db, key = KEY, scope = "scope-a", rev = 1): number {
 	);
 }
 
-function twoCopies(target = db, key = KEY, scope = "scope-a"): number[] {
-	return [copy(target, key, scope, 1), copy(target, key, scope, 2)];
+/** Two older copies in one Space would be replaced together, so one is in another Space. */
+function twoCopies(target = db, key = KEY, scopes = ["scope-b", "scope-a"]): number[] {
+	return scopes.map((scope, at) => copy(target, key, scope, at + 1));
 }
 
 function change(opId: string, overrides: Partial<ReplicationOp> = {}): ReplicationOp {
@@ -398,7 +399,7 @@ describe("a batch from a paired device that names a memory with two copies", () 
 	const batch = () => [laneOp("neighbour", "first-op"), laneOp(LANE_KEY, "second-op")];
 
 	it("is refused as before and recorded once, however often it is sent", () => {
-		const ids = twoCopies(db, LANE_KEY, "local-default");
+		const ids = twoCopies(db, LANE_KEY, ["local-default", "local-default"]);
 		const before = state(db);
 
 		const refused = applyCoordinatorFreeOps(db, batch(), lane);
@@ -419,7 +420,7 @@ describe("a batch from a paired device that names a memory with two copies", () 
 	});
 
 	it("records a snapshot page the same way", () => {
-		twoCopies(db, LANE_KEY, "local-default");
+		twoCopies(db, LANE_KEY, ["local-default", "local-default"]);
 
 		const refused = applyCoordinatorFreeSnapshot(db, batch().map(snapshotItem), {
 			...lane,
@@ -432,8 +433,8 @@ describe("a batch from a paired device that names a memory with two copies", () 
 
 	it("answers the same when the record can't be written", () => {
 		const failing = device();
-		twoCopies(db, LANE_KEY, "local-default");
-		twoCopies(failing, LANE_KEY, "local-default");
+		twoCopies(db, LANE_KEY, ["local-default", "local-default"]);
+		twoCopies(failing, LANE_KEY, ["local-default", "local-default"]);
 		failUnappliedRecording(failing);
 		vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -588,7 +589,7 @@ describe("notes past the limit of one pass", () => {
 
 describe("a refused unit", () => {
 	it("is kept apart as a batch, a snapshot page and each later snapshot", () => {
-		twoCopies(db, LANE_KEY, "local-default");
+		twoCopies(db, LANE_KEY, ["local-default", "local-default"]);
 		const batch = [laneOp(LANE_KEY, "first-op")];
 
 		applyCoordinatorFreeOps(db, batch, lane);
@@ -625,7 +626,7 @@ describe("a refused unit", () => {
 
 	it("names only the copies of the memory that a snapshot left out", () => {
 		grantScope("scope-a");
-		const ids = twoCopies();
+		const ids = twoCopies(db, KEY, ["scope-a", "scope-a"]);
 		copy(db, "key:neighbour");
 		storePlacementId(db, ids[0] as number, "0123456789abcdef0123456789abcdef");
 		const items = ["key:neighbour", KEY].map((key) =>

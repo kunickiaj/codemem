@@ -85,13 +85,13 @@ const SELECT_SQL = `SELECT invitation_id, group_id, destination_kind, destinatio
  state, created_at, expires_at, cancelled_at FROM ${TABLE}
  WHERE ${KNOWN_STORAGE_VERSIONS} AND group_id = ?`;
 
-/** Ends pending invitations, keeping nothing about the person. Takes the current time first. */
-const END_SQL = `UPDATE ${TABLE} SET state = 'cancelled', cancelled_at = ?,
+/** Ends pending invitations, keeping nothing about the person. Takes the current time, then the group. */
+export const END_PENDING_SQL = `UPDATE ${TABLE} SET state = 'cancelled', cancelled_at = ?,
  ${PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`).join(", ")}
  WHERE ${KNOWN_STORAGE_VERSIONS} AND group_id = ? AND ${PENDING}`;
-const CANCEL_SQL = `${END_SQL} AND invitation_id = ?`;
+const CANCEL_SQL = `${END_PENDING_SQL} AND invitation_id = ?`;
 /** Runs first in every admin list, create and cancel of a group. */
-const EXPIRE_SQL = `${END_SQL} AND expires_at <= ?`;
+const EXPIRE_SQL = `${END_PENDING_SQL} AND expires_at <= ?`;
 
 const ADOPTED_GROUP = `main.groups g JOIN main.coordinator_group_access a
   ON a.group_id = g.group_id AND a.state = 'adopted' AND g.archived_at IS NULL`;

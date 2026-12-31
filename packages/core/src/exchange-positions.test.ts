@@ -287,8 +287,8 @@ describe("releases before the exchange that delete received copies", () => {
 			"sync-replication.ts: DELETE FROM memory_items": "marks",
 			// `deleteSyncedMemoriesInScope`, for a replacing snapshot. The test below.
 			"sync-bootstrap.ts: return d.delete(schema.memoryItems)": "marks",
-			// `deleteReplacedRows`. The snapshot's item is stored in the same transaction.
-			"sync-bootstrap.ts: .delete(schema.memoryItems)": "replaces",
+			// `deleteStoredCopies`. The arriving version is stored in the same transaction.
+			"received-copy.ts: DELETE FROM memory_items": "replaces",
 			// The creator's notice that this device may not keep the copy.
 			"sync-replication.ts: d.delete(schema.memoryItems)": "valid removal",
 			// `deleteMoveCopy`. Its callers are below.

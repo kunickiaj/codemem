@@ -12,6 +12,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import {
+	type ArrivingVersion,
+	decidedAgainst,
+	deletionRecorded,
+	maybeDeletedBesideOlder,
+	newestOfOlderCopies,
+	rowsNotMeant,
+} from "./arriving-text-copy.js";
 import { coordinatorGap } from "./coordinator-settings.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
@@ -127,6 +135,7 @@ import {
 	requestProjectSpaceRefresh,
 } from "./project-space-send.js";
 import {
+	deleteStoredCopies,
 	deletionFields,
 	indexReceivedCopy,
 	newCopyColumns,
@@ -6098,9 +6107,7 @@ function rejectUnretiredScopeFailures(
 function opTargetsAmbiguousCopies(
 	db: Database,
 	op: ReplicationOp,
-	localDeviceId: string,
-	options: ApplyReplicationOpsOptions,
-	editedCopyId: number | null,
+	{ editedCopyId, kept }: InboundTarget,
 ): boolean {
 	if (editedCopyId !== null) return false;
 	if (op.entity_type !== "memory_item" || op.op_type === ACCESS_CLEANUP_OP_TYPE) return false;
@@ -6108,7 +6115,6 @@ function opTargetsAmbiguousCopies(
 		db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(op.entity_id),
 	);
 	if (copies <= 1) return false;
-	const kept = untouchedCopyIds(db, op, options, localDeviceId);
 	if (oldSideMoveCopyId(db, op, kept) !== null) return false;
 	return copies - kept.length > 1;
 }
@@ -6117,7 +6123,7 @@ function opTargetsAmbiguousCopies(
 function untouchedCopyIds(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	localDeviceId: string,
 ): number[] {
 	const sender = inboundSender(options);
@@ -6125,8 +6131,41 @@ function untouchedCopyIds(
 		? protectedLocalCopyIds(db, op.entity_id, { deviceId: sender, localDeviceId })
 		: [];
 	const kept = [...new Set([...protectedIds, ...unwritableCopyIds(db, op, options)])];
-	return [...kept, ...moveRetiredCopyIds(db, op, kept)];
+	const untouched = [...kept, ...moveRetiredCopyIds(db, op, kept)];
+	if (op.entity_type !== "memory_item" || op.op_type !== "upsert") return untouched;
+	const { skipsLeftBehind = false } = options;
+	const candidates = copyIdsExcept(db, op.entity_id, untouched);
+	return [...untouched, ...rowsNotMeant(db, arrivingVersion(op), candidates, { skipsLeftBehind })];
 }
+
+function copyIdsExcept(db: Database, key: string, kept: readonly number[]): Set<number> {
+	const ids = db.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck().all(key);
+	return new Set((ids as number[]).filter((id) => !kept.includes(id)));
+}
+
+/**
+ * Older copies of a memory in the op's own Space, when the op's text can replace all of them, and
+ * the one that takes it. The author check already compared the sender with the origin of each.
+ */
+function olderCopiesToReplace(
+	db: Database,
+	op: ReplicationOp,
+	kept: readonly number[],
+): { newest: number; others: number[] } | null {
+	if (op.entity_type !== "memory_item" || op.op_type !== "upsert") return null;
+	const copies = copyIdsExcept(db, op.entity_id, kept);
+	if (copies.size < 2 || !parseMemoryPayload(op, []) || lacksText(parsePayload(op.payload_json)))
+		return null;
+	const newest = newestOfOlderCopies(db, arrivingVersion(op), copies);
+	return newest === null ? null : { newest, others: [...copies].filter((id) => id !== newest) };
+}
+
+const arrivingVersion = (op: ReplicationOp): ArrivingVersion => ({
+	key: op.entity_id,
+	scopeId: cleanText(op.scope_id),
+	origin: parsePayload(op.payload_json)?.origin_device_id,
+	clock: opClock(op),
+});
 
 /** The copies an inbound op leaves alone because they sit where its sender left (below). */
 function unwritableCopyIds(
@@ -6663,13 +6702,17 @@ const opWasRecorded = (db: Database, op: ReplicationOp): boolean => loggedOpId(d
 function reasonToLeaveOut(
 	db: Database,
 	op: ReplicationOp,
-	localDeviceId: string,
 	options: CheckedApplyOptions,
-	{ move, editedCopyId }: Pick<InboundTarget, "move" | "editedCopyId">,
+	target: InboundTarget,
 ): UnappliedReason | null {
+	const { move, kept } = target;
 	if (opCreatesContent(op) && !readVersionClock(op)) return "unreadable";
-	const unclear = !move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId);
-	return unclear ? unclearCopyReason(db, op, options, "two_copies") : null;
+	const unclear = !move && opTargetsAmbiguousCopies(db, op, target);
+	const version = !move && op.op_type === "upsert" ? arrivingVersion(op) : null;
+	if (!unclear && !(version && maybeDeletedBesideOlder(db, version, kept))) return null;
+	// No choice between the copies would store a text that a recorded deletion stops.
+	if (version && deletionRecorded(db, version)) return null;
+	return unclearCopyReason(db, op, options, "two_copies");
 }
 
 function skipOwnRetiredOrAppliedOp(
@@ -6677,8 +6720,9 @@ function skipOwnRetiredOrAppliedOp(
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: CheckedApplyOptions,
-	{ move, editedCopyId }: InboundTarget,
+	target: InboundTarget,
 ): boolean {
+	const { move, editedCopyId } = target;
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
@@ -6690,14 +6734,14 @@ function skipOwnRetiredOrAppliedOp(
 		return true;
 	}
 	// Not recorded either: a version that nothing orders, or whose copy is unclear until repaired.
-	const reason = reasonToLeaveOut(db, op, localDeviceId, options, { move, editedCopyId });
+	const reason = reasonToLeaveOut(db, op, options, target);
 	if (reason) {
 		noteUnapplied(db, op, options, reason);
 		return true;
 	}
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
-	if (!move && opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
+	if (!move && opCreatesContent(op) && decidedAgainstOp(db, op, target)) return true;
 	const applied = opWasRecorded(db, op);
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
 	if (!applied && op.op_type === "delete")
@@ -6714,6 +6758,46 @@ function unclearCopyReason(
 ): UnappliedReason {
 	const devices = [inboundSender(options), op.device_id, op.clock_device_id];
 	return reasonForUnclearCopy(db, reason, op, devices);
+}
+
+/** What a text does here: it goes to one stored copy or a new one, or it changes nothing. */
+export type TextPlacement =
+	| { kind: "refused" | "decided" | "add" }
+	| { kind: "left_out"; reason: UnappliedReason }
+	| { kind: "update"; copyId: number; replacedIds: readonly number[] };
+
+/** Finds the copy that a snapshot's text is for, with the rules that a change follows. */
+export function placeArrivingText(
+	db: Database,
+	op: ReplicationOp,
+	source: ApplyReplicationOpsOptions,
+	localDeviceId: string,
+): TextPlacement {
+	const options = { ...source, skipsLeftBehind: true };
+	const refusal = unprovenStaleCopyRefusal(db, op, options);
+	if (refusal) {
+		recordInboundScopeRejections(db, [refusal]);
+		return { kind: "refused" };
+	}
+	const target = targetWithoutMove(db, options, op, options, localDeviceId);
+	const reason = reasonToLeaveOut(db, op, options, target);
+	if (reason) return { kind: "left_out", reason };
+	if (decidedAgainstOp(db, op, target)) return { kind: "decided" };
+	const [found] = copyIdsExcept(db, op.entity_id, target.kept);
+	const copyId = target.editedCopyId ?? found;
+	if (copyId === undefined) return { kind: "add" };
+	return { kind: "update", copyId, replacedIds: target.replacedIds };
+}
+
+/** Whether a recorded deletion or the user's own change to the memory goes against the op's text. */
+function decidedAgainstOp(
+	db: Database,
+	op: ReplicationOp,
+	{ editedCopyId, kept }: InboundTarget,
+): boolean {
+	if (op.op_type !== "upsert") return newerTombstoneSuppresses(db, op);
+	const hasCopy = editedCopyId !== null || copyIdsExcept(db, op.entity_id, kept).size > 0;
+	return decidedAgainst(db, arrivingVersion(op), { hasCopy });
 }
 
 /**
@@ -6962,6 +7046,19 @@ function refuseOrKeepInboundMove(
 	if (!keepInboundMove(db, d, op, target.move, queueVectorDelete)) return false;
 	endSkippedEntry(db, op, options);
 	return true;
+}
+
+/** The copies that a move removes, without those that this device keeps to itself. */
+export function moveDiscards(
+	db: Database,
+	key: string,
+	move: MoveArrivalPlan | null,
+	sender: { deviceId: string; localDeviceId: string } | null,
+): number[] {
+	const ids = move?.discardCopyIds ?? [];
+	if (ids.length === 0 || !sender) return ids;
+	const kept = protectedLocalCopyIds(db, key, sender);
+	return ids.filter((id) => !kept.includes(id));
 }
 
 function keepInboundMove(
@@ -7650,6 +7747,11 @@ type CheckedApplyOptions = ApplyReplicationOpsOptions & {
 	authorCheck?: CheckedBatch;
 	/** The sender isn't the device the exchange started with, so nothing of the batch applies. */
 	senderChanged?: boolean;
+	/**
+	 * Set for a snapshot's text. An inactive copy in another Space with exactly the arriving version
+	 * then doesn't hold it back, also when nothing proves that a move left it there.
+	 */
+	skipsLeftBehind?: boolean;
 };
 
 /**
@@ -8042,10 +8144,12 @@ interface InboundTarget {
 	kept: readonly number[];
 	/**
 	 * The one copy the op changes beside others: next to a copy kept in the legacy review
-	 * (editedSpaceCopyId) or a forgotten one (liveCopyBesideForgottenId), or the only one in the Space
-	 * of the author's deletion (onlyCopyInDeletedSpaceId).
+	 * (editedSpaceCopyId) or a forgotten one (liveCopyBesideForgottenId), the only one in the Space
+	 * of the author's deletion (onlyCopyInDeletedSpaceId), or the newest of several older ones.
 	 */
 	editedCopyId: number | null;
+	/** The other older copies. They are deleted only when the text is written. */
+	replacedIds: readonly number[];
 }
 
 function inboundApplyTarget(
@@ -8056,19 +8160,40 @@ function inboundApplyTarget(
 	localDeviceId: string,
 	receiptPlan?: MoveArrivalPlan,
 ): InboundTarget {
-	const move = inboundApplyMovePlan(db, op, options, receiptPlan);
-	const reviewAccess = () => batchReviewAccess(db, batch, localDeviceId);
-	const target = {
-		move,
-		kept: move ? [] : untouchedCopyIds(db, op, options, localDeviceId),
-		editedCopyId: move
-			? null
-			: (editedSpaceCopyId(db, op, options, reviewAccess) ??
-				liveCopyBesideForgottenId(db, op, options, localDeviceId) ??
-				onlyCopyInDeletedSpaceId(db, op, options)),
+	const plan = inboundApplyMovePlan(db, op, options, receiptPlan);
+	const deviceId = inboundSender(options);
+	const sender = deviceId ? { deviceId, localDeviceId } : null;
+	const move = plan && {
+		...plan,
+		discardCopyIds: moveDiscards(db, op.entity_id, plan, sender),
 	};
+	const target = move
+		? { move, kept: [], editedCopyId: null, replacedIds: [] }
+		: targetWithoutMove(db, batch, op, options, localDeviceId);
 	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;
+}
+
+function targetWithoutMove(
+	db: Database,
+	batch: object,
+	op: ReplicationOp,
+	options: CheckedApplyOptions,
+	localDeviceId: string,
+): InboundTarget {
+	const reviewAccess = () => batchReviewAccess(db, batch, localDeviceId);
+	const kept = untouchedCopyIds(db, op, options, localDeviceId);
+	const editedCopyId =
+		editedSpaceCopyId(db, op, options, reviewAccess) ??
+		liveCopyBesideForgottenId(db, op, options, localDeviceId) ??
+		onlyCopyInDeletedSpaceId(db, op, options);
+	const older = editedCopyId === null ? olderCopiesToReplace(db, op, kept) : null;
+	return {
+		move: null,
+		kept,
+		editedCopyId: editedCopyId ?? older?.newest ?? null,
+		replacedIds: older?.others ?? [],
+	};
 }
 
 function inboundApplyMovePlan(
@@ -8095,13 +8220,27 @@ function newCopyPayload(
 function updatePayload(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	{
+		target,
+		options,
+		opVectorWork,
+	}: {
+		target: InboundTarget;
+		options: ApplyReplicationOpsOptions;
+		opVectorWork: Map<number, "upsert" | "delete">;
+	},
 	errors: string[],
 ): MemoryPayload | null {
 	const payload = readablePayload(db, op, options, errors);
-	if (!payload || !lacksText(parsePayload(op.payload_json))) return payload;
-	noteUnapplied(db, op, options, "without_text");
-	return null;
+	if (!payload) return null;
+	if (lacksText(parsePayload(op.payload_json))) {
+		noteUnapplied(db, op, options, "without_text");
+		return null;
+	}
+	// Nothing refuses the text from here on, so the older copies beside it can go.
+	deleteStoredCopies(db, target.replacedIds);
+	for (const id of target.replacedIds) opVectorWork.set(id, "delete");
+	return payload;
 }
 
 function requireInboundWriteScope(
@@ -8269,7 +8408,7 @@ function applyReplicationOpsInternal(
 						}
 
 						// Update existing row from payload — skip if malformed
-						const payload = updatePayload(db, op, options, result.errors);
+						const payload = updatePayload(db, op, { target, options, opVectorWork }, result.errors);
 						if (!payload) {
 							result.skipped++;
 							continue;

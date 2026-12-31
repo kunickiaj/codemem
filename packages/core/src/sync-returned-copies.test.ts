@@ -28,7 +28,12 @@ import {
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import { besideStoredCopies } from "./stored-copies-test-fixtures.js";
+import {
+	applyBootstrapSnapshot,
+	COPY_UNCLEAR_ERROR,
+	mergeBootstrapSnapshot,
+} from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
@@ -996,7 +1001,7 @@ describe.each(STORES)("a snapshot that %s", (_how, store) => {
 		await refile(OLD);
 		deliver(oldOnly, OLD);
 
-		snapshot(member, OLD, { from: oldOnly, store });
+		besideStoredCopies(member.db, key, () => snapshot(member, OLD, { from: oldOnly, store }));
 
 		expect(live(member)).toEqual([NEW, OLD]);
 		expect(placements(member.db)).toEqual([placement, null]);
@@ -1156,7 +1161,7 @@ describe.each(STORES)("a snapshot with a memory of unclear placement that %s", (
 		const before = stored(oldOnly.db);
 		const items = withOther(snapshotItems(oldOnly, OLD, { id: CREATOR, db: creator.db }));
 
-		expect(snapshot(oldOnly, OLD, { store, items })).toBe("copy_placement_unclear");
+		expect(snapshot(oldOnly, OLD, { store, items })).toBe(COPY_UNCLEAR_ERROR);
 
 		expect(stored(oldOnly.db)).toEqual(before);
 		expect(recordedRefusals(oldOnly.db)).not.toContain(`content unclear_placement ${OLD}`);

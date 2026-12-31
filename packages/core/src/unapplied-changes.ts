@@ -196,6 +196,12 @@ function snapshotItemFields(
 }
 
 /**
+ * What happens to items that a full list has no room for. Either the caller refuses them all, or it
+ * goes on and the peer is marked as having more that isn't listed, in the same transaction.
+ */
+export type WhenListIsFull = "refuse" | "mark";
+
+/**
  * Lists snapshot items in the caller's transaction, before it moves the read position past them.
  * False when one of them can't be listed. Then none is, and the position must stay.
  */
@@ -204,6 +210,7 @@ export function listUnappliedSnapshotItems(
 	{ peerDeviceId, stream, path }: UnappliedSource,
 	items: readonly UnappliedItem[],
 	reason: UnappliedReason,
+	whenFull: WhenListIsFull = "refuse",
 ): boolean {
 	if (!peerDeviceId || !db.inTransaction) return false;
 	const instance = currentPairing(db, peerDeviceId) ?? "";
@@ -211,8 +218,8 @@ export function listUnappliedSnapshotItems(
 	const list = db.transaction(() => {
 		for (const item of items) {
 			const fields = snapshotItemFields(db, item, reason);
-			if (!storeRow(db, { ...fields, peer: peerDeviceId, instance, stream, path }, now))
-				throw new ListFull();
+			const row = { ...fields, peer: peerDeviceId, instance, stream, path };
+			if (!storeRow(db, row, now) && whenFull === "refuse") throw new ListFull();
 		}
 	});
 	try {
@@ -229,6 +236,7 @@ class ListFull extends Error {}
 /** The kinds of change that a live copy in the same Space settles. A move out or a deletion isn't. */
 const ARRIVES: readonly UnappliedKind[] = ["move_new", "content"];
 const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
+	"two_copies",
 	"several_copies",
 	"copies_not_settled",
 	"unclear_move",

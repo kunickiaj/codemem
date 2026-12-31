@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { newId } from "./memory-author-test-fixtures.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
@@ -26,7 +27,7 @@ import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 const NOW = "2026-12-01T10:00:00.000Z";
 const AUTHOR = "device-author";
 const RECEIVER = "device-receiver";
-const KEY = "memory:key";
+const KEY = newId(AUTHOR);
 const SPACE = "space-home";
 const PROJECT = "managed-project:garden";
 

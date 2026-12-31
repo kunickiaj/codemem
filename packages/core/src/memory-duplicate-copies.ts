@@ -1,6 +1,6 @@
 /**
  * Memories this device stores more than one copy of in one scope, now. Sync
- * serves, sends and applies none of their copies while that lasts
+ * serves and sends none of their copies while that lasts
  * (storedCopyWithheld and opTargetsAmbiguousCopies in sync-replication.ts), so
  * `codemem sync duplicates` lists them for someone to remove the extra copies.
  */
