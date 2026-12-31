@@ -154,8 +154,11 @@ function sentHere(): ReplicationOp[] {
 
 const sentInLast = () => sentHere().filter((op) => op.scope_id === LAST);
 
-const applyFromAuthor = (ops: ReplicationOp[]) =>
-	applyReplicationOps(local, ops, LOCAL, undefined, pairedSender(local, AUTHOR));
+const applyFromAuthor = (ops: ReplicationOp[], unappliedStream?: string) =>
+	applyReplicationOps(local, ops, LOCAL, undefined, {
+		...pairedSender(local, AUTHOR),
+		unappliedStream,
+	});
 
 const fromAuthorSnapshot = () => pairedSnapshotSender(local, LOCAL, AUTHOR);
 
@@ -347,6 +350,35 @@ describe("a memory that comes back through a Space this device is not in", () =>
 		// The plain copy takes over the removed one, so there is still one row.
 		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 1 }]);
 		expect(listed()).toEqual([]);
+	});
+
+	it("arrives with the plain copy after the moves were read in the wrong order", async () => {
+		for (const db of [local, author]) {
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				...[MIDDLE, LOCAL, START],
+			);
+			await refreshTestScopeRows(db);
+		}
+		const entries = local.prepare("SELECT reason FROM unapplied_changes").pluck();
+		const memoryId = write(MOVED, FIRST);
+		await pull();
+		move(memoryId, FIRST, MIDDLE);
+		// On its way when the author moves the memory again, and read after that second move.
+		const onItsWay = sentHere().slice(1);
+		move(memoryId, MIDDLE, LAST);
+		applyFromAuthor(sentInLast(), LAST);
+		applyFromAuthor([...onItsWay, ...sentHere().filter((op) => op.scope_id === MIDDLE)]);
+		expect(copies(MOVED)).toEqual([{ scope_id: MIDDLE, active: 0 }]);
+		expect(entries.all()).toEqual(["unclear_move"]);
+
+		expect(backfillReplicationOps(author)).toBe(1);
+		expect(applyFromAuthor(sentInLast().slice(1), LAST)).toMatchObject({ applied: 1, errors: [] });
+		expect(copies(MOVED)).toEqual([
+			{ scope_id: MIDDLE, active: 0 },
+			{ scope_id: LAST, active: 1 },
+		]);
+		expect(entries.all()).toEqual([]);
 	});
 
 	it.each([

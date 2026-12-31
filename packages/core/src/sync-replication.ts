@@ -14,9 +14,12 @@ import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from 
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import {
 	type ArrivingVersion,
+	copyForDeletion,
+	type DeletedCopy,
 	decidedAgainst,
 	deletionRecorded,
 	maybeDeletedBesideOlder,
+	movedIntoItsSpace,
 	newestOfOlderCopies,
 	rowsNotMeant,
 } from "./arriving-text-copy.js";
@@ -6318,7 +6321,10 @@ function moveRetiredCopyIds(db: Database, op: ReplicationOp, kept: readonly numb
 	const retired = candidates.filter((row) => retiredByOldSideMove(row, op.entity_id));
 	if (retired.length < candidates.length) return retired.map((row) => row.id);
 	const source = newSideSourceCopy(op, retired);
-	return source ? retired.filter((row) => row !== source).map((row) => row.id) : [];
+	if (source) return retired.filter((row) => row !== source).map((row) => row.id);
+	// The move's own version can also arrive as an ordinary text in the Space it moved to.
+	const arrived = op.op_type === "upsert" && retired.some((row) => row.rev === op.clock_rev);
+	return arrived && movedIntoItsSpace(db, arrivingVersion(op)) ? retired.map(({ id }) => id) : [];
 }
 
 /**
@@ -6787,6 +6793,32 @@ export function placeArrivingText(
 	const copyId = target.editedCopyId ?? found;
 	if (copyId === undefined) return { kind: "add" };
 	return { kind: "update", copyId, replacedIds: target.replacedIds };
+}
+
+/**
+ * The copy that a deletion in a snapshot is for, when its Space holds no shared text of the memory.
+ * What a change leaves alone stays here too. A copy in another Space is removed only when
+ * `namesDeletion` is set and the sender may write there.
+ */
+export function placeArrivingDeletion(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	{
+		localDeviceId,
+		namesDeletion,
+		shared,
+	}: { localDeviceId: string; namesDeletion: boolean; shared: readonly number[] },
+): DeletedCopy {
+	const sender = inboundSender(options);
+	const mayDeleteIn = (scopeId: string | null) =>
+		namesDeletion &&
+		scopeId !== null &&
+		sender !== null &&
+		!isLocalOnlyScope(db, scopeId) &&
+		senderMayWriteNow(db, sender, scopeId, options);
+	const kept = untouchedCopyIds(db, op, options, localDeviceId);
+	return copyForDeletion(db, arrivingVersion(op), { kept, shared, mayDeleteIn });
 }
 
 /** Whether a recorded deletion or the user's own change to the memory goes against the op's text. */

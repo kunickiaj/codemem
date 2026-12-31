@@ -1,0 +1,26 @@
+{
+	"forgotten": {
+		"entity_id": "memory-source-v1:ZGV2aWNlLWF1dGhvcg:00000000-0000-4000-8000-000000000001",
+		"op_type": "delete",
+		"payload_json": "{\"scope_id\":\"space-named\",\"origin_device_id\":\"device-author\",\"active\":0,\"deleted_at\":\"2026-12-31T17:32:06.402Z\",\"has_deleted_at\":true,\"inactive_kind\":\"deleted\"}",
+		"clock_rev": 3,
+		"clock_updated_at": "2026-12-31T17:32:06.373Z",
+		"clock_device_id": "device-author"
+	},
+	"moved with a deletion and a text": {
+		"entity_id": "memory-source-v1:ZGV2aWNlLWF1dGhvcg:00000000-0000-4000-8000-000000000001",
+		"op_type": "delete",
+		"payload_json": "{\"scope_id\":\"space-named\",\"origin_device_id\":\"device-author\",\"active\":0,\"deleted_at\":\"2026-12-31T17:32:06.451Z\",\"has_deleted_at\":true,\"inactive_kind\":\"retracted\"}",
+		"clock_rev": 3,
+		"clock_updated_at": "2026-12-31T17:32:06.430Z",
+		"clock_device_id": "device-author"
+	},
+	"moved with a move record": {
+		"entity_id": "memory-source-v1:ZGV2aWNlLWF1dGhvcg:00000000-0000-4000-8000-000000000001",
+		"op_type": "delete",
+		"payload_json": "{\"scope_id\":\"space-named\",\"origin_device_id\":\"device-author\",\"active\":0,\"deleted_at\":\"2026-11-28T12:05:00.000Z\",\"has_deleted_at\":true,\"inactive_kind\":\"retracted\",\"metadata_json\":{\"last_scope_reassignment\":{\"operation_id\":\"move-1\",\"memory_id\":\"memory-source-v1:ZGV2aWNlLWF1dGhvcg:00000000-0000-4000-8000-000000000001\",\"revision\":3,\"side\":\"old\",\"old_scope_id\":\"space-named\",\"new_scope_id\":\"space-elsewhere\"}}}",
+		"clock_rev": 3,
+		"clock_updated_at": "2026-11-28T12:05:00.000Z",
+		"clock_device_id": "device-author"
+	}
+}
