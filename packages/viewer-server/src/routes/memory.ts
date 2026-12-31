@@ -40,6 +40,7 @@ import {
 	tryEncodeFeedCursor,
 } from "../feed-cursor.js";
 import { queryInt } from "../helpers.js";
+import { countUnlessUnchanged } from "../unchecked-author-count.js";
 import type { ViewerAuthorityOptions } from "../viewer-authority.js";
 import { localCopyRevisions, registerLocalCopyRemoval } from "./local-copy-removal.js";
 
@@ -837,12 +838,14 @@ const isFirstPage = (paging: MemoryPaging) =>
 function uncheckedAuthors(store: MemoryStore, classification: "observation" | "summary") {
 	const unchecked = uncheckedAuthorCondition(store.db, store.deviceId);
 	if (!unchecked) return {};
-	const { from, where, params } = buildMemoryReadQuery(store, { classification });
-	const count = store.db
-		.prepare(`SELECT COUNT(*) FROM ${from} WHERE ${where} AND ${unchecked.sql}`)
-		.pluck()
-		.get(...params, ...unchecked.params) as number;
-	return { unchecked_authors: count };
+	const { from, where, params } = buildMemoryReadQuery(store, {});
+	// Adding up summaries in one pass costs less than GROUP BY or a count for each list.
+	const { total, summaries } = countUnlessUnchanged(store.db, {
+		sql: `SELECT COUNT(*) AS total, COALESCE(SUM(${summaryLikeSqlPredicate()}), 0) AS summaries
+			FROM ${from} WHERE ${where} AND ${unchecked.sql}`,
+		params: [...params, ...unchecked.params],
+	});
+	return { unchecked_authors: classification === "summary" ? summaries : total - summaries };
 }
 
 function fullContextRevision(context: string): string {
