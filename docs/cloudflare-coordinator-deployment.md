@@ -513,10 +513,11 @@ Migration `0070_gate_team_readmission.sql` prepares for readmitting removed peop
 trigger that refuses deleting a removal record, so that an older coordinator no longer recognizes the removal
 storage. Removal records stay immutable, no rows change, and nothing can readmit anyone yet.
 
-**Apply `0068` through `0070` and deploy the compatible Worker in the same maintenance window.** Pause access
-changes and let in-flight writes finish before applying the migrations. An older Worker can finish a write that
-passed its checks before `0070` applied. Keep access changes paused until every Worker that uses the database
-accepts the new trigger and the deployment serves all traffic.
+**Apply `0068` through `0070` and deploy the compatible Worker in the same maintenance window.** Wait for the
+owner to approve the hosted rollout. Pause access changes and let in-flight writes finish before applying the
+migrations. An older Worker can finish a write that passed its checks before `0070` applied. Keep access
+changes paused until every Worker that uses the database accepts the new trigger and the deployment serves
+all traffic.
 
 An older Worker cannot open, cancel, or expire person invitations created by the upgraded Worker. If you
 roll back, restore a compatible Worker so it can process cancellation or expiry and clear the stored
