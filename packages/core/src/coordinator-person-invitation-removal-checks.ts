@@ -97,10 +97,6 @@ const FORMATTED = [
 	),
 ].join("\n AND ");
 
-/** A removal that isn't clearly older than `createdAt`. */
-const removedSince = (createdAt: string) => `(julianday(d.removed_at) IS NULL
-  OR julianday(d.removed_at) >= julianday(${createdAt}) - ${MARGIN_DAYS})`;
-
 /** More distinct key texts to compute than this, and none of them is computed. */
 export const REMOVAL_KEY_LIMIT = 500;
 
@@ -191,17 +187,45 @@ const NO_ACCESS_ENDED_SINCE = `NOT EXISTS (
 const LOOKED_UP = `SELECT 1 FROM json_each(${KEY_IDS}) k
    WHERE k.key = d.public_key AND ${isKeyId("k.value")}`;
 
-/** The row's key text names a key other than the claimed one. */
-const ANOTHER_KEY = `EXISTS (${LOOKED_UP} AND k.value <> ${value("key_id")})`;
+/** A removal that isn't clearly older than `createdAt`. */
+const removedSince = (createdAt: string) => `(julianday(d.removed_at) IS NULL
+  OR julianday(d.removed_at) >= julianday(${createdAt}) - ${MARGIN_DAYS})`;
+
+/** SQL expressions for one device's ID, canonical key ID and public key. */
+interface DeviceSql {
+	readonly deviceId: string;
+	readonly keyId: string;
+	readonly publicKey: string;
+}
 
 /**
- * Removals that may be of the claimed device or key. One without a canonical key ID counts,
- * whatever device it names, unless its own key text is known to name a different key.
+ * Removals that may be of this device or key. One without a canonical key ID counts, whatever
+ * device it names, unless its own key text is known to name a different key.
  */
-export const CLAIMED_REMOVAL = `SELECT 1 FROM main.coordinator_device_removals d
- WHERE (d.device_id = ${value("claim_device_id")} OR d.key_id = ${value("key_id")}
-  OR d.public_key = ${value("claim_public_key")}
-  OR ((${isKeyId("d.key_id")}) IS NOT 1 AND NOT ${ANOTHER_KEY}))`;
+const removalsOf = ({ deviceId, keyId, publicKey }: DeviceSql) =>
+	`SELECT 1 FROM main.coordinator_device_removals d
+ WHERE (d.device_id = ${deviceId} OR d.key_id = ${keyId}
+  OR d.public_key = ${publicKey}
+  OR ((${isKeyId("d.key_id")}) IS NOT 1 AND NOT EXISTS (${LOOKED_UP} AND k.value <> ${keyId})))`;
+
+/** Removals that may be of the claimed device or key. */
+export const CLAIMED_REMOVAL = removalsOf({
+	deviceId: value("claim_device_id"),
+	keyId: value("key_id"),
+	publicKey: value("claim_public_key"),
+});
+
+/**
+ * No removal since the invitation of any device in `gains`, a list of
+ * `[device ID, key ID, public key]` in `q.j`. For an approval that gives access to more devices
+ * than the claimed one. It needs `created_at` and `removal_key_ids` too.
+ */
+export const NO_GAINED_DEVICE_REMOVED_SINCE = `NOT EXISTS (
+ SELECT 1 FROM json_each(q.j, '$.gains') g WHERE EXISTS (${removalsOf({
+		deviceId: "json_extract(g.value, '$[0]')",
+		keyId: "json_extract(g.value, '$[1]')",
+		publicKey: "json_extract(g.value, '$[2]')",
+ })} AND ${removedSince("json_extract(q.j, '$.created_at')")}))`;
 
 /**
  * An active removal with neither a stored nor a computed key ID may be of any device, so it

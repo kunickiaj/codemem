@@ -18,6 +18,7 @@ import type {
 } from "./coordinator-legacy-team-completion.js";
 import type { ManagedTransferAuthoritySnapshot } from "./coordinator-managed-transfer-permission.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import type { PersonSpaceApprovalOperations } from "./coordinator-person-invitation-space-approval.js";
 import type { PersonTeamApprovalOperations } from "./coordinator-person-invitation-team-approval.js";
 import type {
 	CoordinatorListProjectSpaceChangesInput,
@@ -615,6 +616,7 @@ export interface CoordinatorStore
 	readonly teamRosters?: TeamRosterEditOperations;
 	/** Approves a linked person's Team invitation. Nothing routes here yet. */
 	readonly personTeamApprovals?: PersonTeamApprovalOperations;
+	readonly personSpaceApprovals?: PersonSpaceApprovalOperations;
 	previewOrPrepareSourceAttachment?(
 		request: SourceAttachmentApprovalRequest,
 		proof: { deviceId: string; keyId: string },

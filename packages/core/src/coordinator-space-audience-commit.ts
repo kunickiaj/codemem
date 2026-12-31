@@ -112,7 +112,7 @@ interface Write {
 	readonly entries: string;
 }
 
-function audienceStatements(write: Write): AuthLinkStatement[] {
+export function audienceStatements(write: Write): AuthLinkStatement[] {
 	const { plan, commitId, signedBy, now, entries } = write;
 	const denials = {
 		sql: `INSERT INTO main.coordinator_space_device_denials

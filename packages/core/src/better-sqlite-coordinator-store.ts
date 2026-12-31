@@ -406,6 +406,10 @@ import {
 	SQLITE_PERSON_INVITATION_PRESENT_SQL,
 } from "./coordinator-person-invitation-schema.js";
 import {
+	type PersonSpaceApprovalOperations,
+	personSpaceApprovalOperations,
+} from "./coordinator-person-invitation-space-approval.js";
+import {
 	type PersonTeamApprovalOperations,
 	personTeamApprovalOperations,
 } from "./coordinator-person-invitation-team-approval.js";
@@ -1711,6 +1715,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	readonly keptAccess: KeptAccessOperations;
 	readonly personInvitations: PersonInvitationOperations;
 	readonly personTeamApprovals: PersonTeamApprovalOperations;
+	readonly personSpaceApprovals: PersonSpaceApprovalOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
 	readonly groupAdoption: GroupAdoptionOperations;
 	readonly teamRosters: TeamRosterEditOperations;
@@ -1779,6 +1784,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			checkTemp: true,
 		});
 		this.personTeamApprovals = personTeamApprovalOperations(
+			rawAuthBackend,
+			this.personInvitations,
+			{ checkTemp: true },
+		);
+		this.personSpaceApprovals = personSpaceApprovalOperations(
 			rawAuthBackend,
 			this.personInvitations,
 			{ checkTemp: true },
