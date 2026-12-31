@@ -698,6 +698,6 @@ describe("every caller of the replacing snapshot keeps a memory the snapshot lea
 		});
 
 		// A new caller needs a case above that shows it keeps the Space's memories.
-		expect(calls).toEqual(["core/sync-pass.ts: 3", "cli/commands/sync-bootstrap.ts: 1"]);
+		expect(calls).toEqual(["core/sync-pass.ts: 3"]);
 	});
 });

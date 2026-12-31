@@ -2033,7 +2033,11 @@ export {
 } from "./sync-auth.js";
 export { DEFAULT_TIME_WINDOW_S } from "./sync-auth-constants.js";
 export type { BootstrapOptions, BootstrapResult } from "./sync-bootstrap.js";
-export { applyBootstrapSnapshot, fetchAllSnapshotPages } from "./sync-bootstrap.js";
+export {
+	applyBootstrapSnapshot,
+	COPY_UNCLEAR_ERROR,
+	fetchAllSnapshotPages,
+} from "./sync-bootstrap.js";
 export type { SyncCapability, SyncFeature } from "./sync-capability.js";
 export {
 	LOCAL_SYNC_CAPABILITY,
@@ -2129,16 +2133,20 @@ export {
 	syncStaleAfterMs,
 } from "./sync-outdated-peers.js";
 export type {
+	MergeFromPeerOptions,
+	PeerSpaceMerge,
 	SyncAttemptFailureCategory,
 	SyncFailureCategory,
 	SyncPassOptions,
 	SyncResult,
 } from "./sync-pass.js";
 export {
+	capabilityHeader as syncStatusHeaders,
 	changesHeldBack,
 	consecutiveConnectivityFailures,
 	cursorAdvances,
 	isConnectivityError,
+	mergeSpacesFromPeer,
 	peerBackoffSeconds,
 	peerPairingChanged,
 	shouldSkipOfflinePeer,

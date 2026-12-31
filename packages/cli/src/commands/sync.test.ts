@@ -464,7 +464,7 @@ describe("formatSyncAttempt", () => {
 		expect(names).toEqual(["remove", "confirm", "approve-key"]);
 	});
 
-	it("signs bootstrap status and snapshot requests for the selected peer", async () => {
+	it("signs the bootstrap status request and asks a peer without Spaces for no snapshot", async () => {
 		const tmpDbDir = mkdtempSync(join(tmpdir(), "sync-bootstrap-auth-test-"));
 		const dbPath = join(tmpDbDir, "mem.sqlite");
 		const keysDir = join(tmpDbDir, "keys");
@@ -496,37 +496,15 @@ describe("formatSyncAttempt", () => {
 					"X-Codemem-Recipient": "peer-bootstrap",
 					"X-Codemem-Signature": expect.stringMatching(/^v3:/),
 				});
-				if (url.pathname === "/v1/status") {
-					return new Response(JSON.stringify(BOOTSTRAP_STATUS), { status: 200 });
-				}
-				return new Response(
-					JSON.stringify({
-						generation: 1,
-						snapshot_id: "snapshot-1",
-						baseline_cursor: null,
-						items: [],
-						next_page_token: null,
-						has_more: false,
-					}),
-					{ status: 200 },
-				);
+				return new Response(JSON.stringify(BOOTSTRAP_STATUS), { status: 200 });
 			}) as typeof fetch;
 
 			await syncCommand.parseAsync(
-				[
-					"bootstrap",
-					"peer-bootstrap",
-					"--db-path",
-					dbPath,
-					"--keys-dir",
-					keysDir,
-					"--force",
-					"--json",
-				],
+				["bootstrap", "peer-bootstrap", "--db-path", dbPath, "--keys-dir", keysDir, "--json"],
 				{ from: "user" },
 			);
 
-			expect(requestedPaths).toEqual(["/v1/status", "/v1/snapshot"]);
+			expect(requestedPaths).toEqual(["/v1/status"]);
 		} finally {
 			globalThis.fetch = previousFetch;
 			logSpy.mockRestore();

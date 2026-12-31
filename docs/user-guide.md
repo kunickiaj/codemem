@@ -2031,9 +2031,16 @@ Sync between devices that you paired without a coordinator is not affected.
   than once in any Spaces. For each copy it shows the row ID, the title, the Space, whether the copy
   is in use, forgotten, Only me or left behind by a move, and whether this device wrote it. Compare
   copies with `codemem memory show <id>`. The command only lists copies.
-- `codemem sync bootstrap <peer-device-id>` bootstraps sync state from a peer's snapshot.
-  If the pairing with that device changes in the meantime, the command applies no snapshot, keeps its
-  sync positions unchanged and asks you to run it again.
+- `codemem sync bootstrap <peer-device-id>` copies that device's memories again and merges them with
+  yours, one Space at a time. It covers the Spaces that the device offers and this device may
+  receive. A newer version or deletion from that device applies. Nothing is removed only because the
+  device doesn't have it, and a memory you hid stays hidden. A memory with the same version on both
+  devices is not overwritten, so the command doesn't repair a damaged copy. It doesn't change what
+  sync has read, so later changes and notices still arrive. If a sync brings a removal notice while a
+  Space is being copied, the command fetches that Space again, up to three times, and doesn't store
+  what a notice removed, even when the other device still sends it. If notices keep
+  arriving, or the pairing changes, it stops and asks you to run it again. Memories that it already
+  merged stay.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
   coordinator advertises a different key, relay pauses for that group and sync stays direct until
   you check the new key with the coordinator operator and run

@@ -1,13 +1,12 @@
 import * as p from "@clack/prompts";
 import {
-	applyBootstrapSnapshot,
 	buildBaseUrl,
 	buildDirectPeerAuthHeaders,
 	DeviceIdentityError,
 	ensureDeviceIdentity,
-	fetchAllSnapshotPages,
-	hasUnsyncedSharedMemoryChanges,
 	MemoryStore,
+	mergeSpacesFromPeer,
+	type PeerSpaceMerge,
 	peerPairingChanged,
 	peerTransportBlocker,
 	peerTransportExecutor,
@@ -16,6 +15,7 @@ import {
 	resolveDbPath,
 	schema,
 	syncProtocolMismatch,
+	syncStatusHeaders,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { eq } from "drizzle-orm";
@@ -34,7 +34,7 @@ export interface SyncBootstrapOptions {
 	json?: boolean;
 }
 
-type Boundary = { generation: number; snapshot_id: string; baseline_cursor: string | null };
+type Status = Record<string, unknown>;
 type AddressResult = { address: string; result: string };
 type Peer = typeof schema.syncPeers.$inferSelect;
 
@@ -44,14 +44,14 @@ interface BootstrapContext {
 	peerDeviceId: string;
 	deviceId: string;
 	keysDir: string | undefined;
-	/** The pairing that this run started with, checked again when the snapshot is stored. */
+	/** The pairing that this run started with, checked again when a page is stored. */
 	pairing: Parameters<typeof peerPairingChanged>[1];
 	/** One executor for the status and every snapshot page, so status-first holds. */
 	execute: RequestJsonExecutor;
 }
 
 const PAIRING_CHANGED =
-	"The pairing with this device changed during the copy, so nothing was copied. Run the command again.";
+	"The pairing with this device changed during the copy, so the copy stopped. Run the command again.";
 
 function reportError(opts: SyncBootstrapOptions, code: string, message: string, exitCode = 1) {
 	if (opts.json) {
@@ -93,34 +93,14 @@ function peerKeyReady(store: MemoryStore, peer: Peer, opts: SyncBootstrapOptions
 	return false;
 }
 
-function localStateIsClean(store: MemoryStore, opts: SyncBootstrapOptions): boolean {
-	if (opts.force) return true;
-	const dirty = hasUnsyncedSharedMemoryChanges(store.db);
-	if (!dirty.dirty) return true;
-	const message = `${dirty.count} unsynced shared memory change(s) would be lost. Use --force to override.`;
-	reportError(opts, "local_unsynced_changes", message);
-	return false;
-}
-
-function resetBoundary(payload: Record<string, unknown>): Boundary | null {
-	const reset = payload.sync_reset as Record<string, unknown> | undefined;
-	if (!reset || typeof reset.generation !== "number" || typeof reset.snapshot_id !== "string")
-		return null;
-	return {
-		generation: reset.generation,
-		snapshot_id: reset.snapshot_id,
-		baseline_cursor: typeof reset.baseline_cursor === "string" ? reset.baseline_cursor : null,
-	};
-}
-
-/** Asks one address for its status. Returns the reset boundary or why the address failed. */
+/** Asks one address for its status. Returns the status or why the address failed. */
 async function statusAt(
 	context: BootstrapContext,
 	peer: Peer,
 	baseUrl: string,
-): Promise<Boundary | string> {
+): Promise<Status | string> {
 	const statusUrl = `${baseUrl}/v1/status`;
-	const headers = buildDirectPeerAuthHeaders({
+	const signed = buildDirectPeerAuthHeaders({
 		deviceId: context.deviceId,
 		recipientId: context.peerDeviceId,
 		dbPath: context.store.dbPath,
@@ -130,6 +110,8 @@ async function statusAt(
 		bootstrapGrantId: context.opts.bootstrapGrant,
 		keysDir: context.keysDir,
 	});
+	// Without these the peer lists no Spaces.
+	const headers = { ...signed, ...syncStatusHeaders() };
 	try {
 		const [code, payload] = await context.execute("GET", statusUrl, {
 			operation: "status",
@@ -137,13 +119,13 @@ async function statusAt(
 		});
 		if (code !== 200 || !payload) return `status ${code}`;
 		if (payload.fingerprint !== peer.pinned_fingerprint) return "fingerprint mismatch";
-		return syncProtocolMismatch(payload) ?? resetBoundary(payload) ?? "missing sync_reset boundary";
+		return syncProtocolMismatch(payload) ?? payload;
 	} catch (err) {
 		return err instanceof Error ? err.message : String(err);
 	}
 }
 
-async function findBoundary(context: BootstrapContext, peer: Peer, addresses: string[]) {
+async function findStatus(context: BootstrapContext, peer: Peer, addresses: string[]) {
 	const addressResults: AddressResult[] = [];
 	for (const address of addresses) {
 		const baseUrl = buildBaseUrl(address);
@@ -154,16 +136,16 @@ async function findBoundary(context: BootstrapContext, peer: Peer, addresses: st
 			continue;
 		}
 		addressResults.push({ address: baseUrl, result: "ok" });
-		return { boundary: outcome, baseUrl, addressResults };
+		return { status: outcome, baseUrl, addressResults };
 	}
-	return { boundary: null, baseUrl: "", addressResults };
+	return { status: null, baseUrl: "", addressResults };
 }
 
 function reportUnreachable(opts: SyncBootstrapOptions, addressResults: AddressResult[]) {
 	const summary = addressResults.map((r) => `${r.address}: ${r.result}`).join("; ");
 	const detail = summary
-		? `no reachable peer with valid reset boundary. Tried: ${summary}`
-		: "peer unreachable or missing reset boundary";
+		? `Couldn't reach the peer. Tried: ${summary}`
+		: "Couldn't reach the peer.";
 	if (opts.json) {
 		console.log(JSON.stringify({ ok: false, error: detail, addresses: addressResults }));
 	} else {
@@ -172,63 +154,95 @@ function reportUnreachable(opts: SyncBootstrapOptions, addressResults: AddressRe
 	process.exitCode = 1;
 }
 
-function reportApplied(
-	opts: SyncBootstrapOptions,
-	result: ReturnType<typeof applyBootstrapSnapshot>,
-) {
+const SKIPPED_TEXT = {
+	not_available: (peer: string) => `skipped. This device can't copy it from ${peer} now.`,
+	sync_ran: () => "not copied completely. A sync kept removing memories while copying.",
+	failed: (peer: string) => `not copied completely. The copy from ${peer} failed.`,
+} as const;
+
+function spaceLine(space: PeerSpaceMerge, peer: string): string {
+	const counts = `${space.applied} added or updated, ${space.removed} removed`;
+	if (!space.skipped) return `${space.label}: ${counts}`;
+	const text = SKIPPED_TEXT[space.skipped](peer);
+	const detail = space.detail ? ` (${space.detail})` : "";
+	const reason = `${space.label}: ${text}${detail}`;
+	return space.applied || space.removed ? `${reason} Before that: ${counts}.` : reason;
+}
+
+/** A Space this device can't copy from the peer is no failure: running again wouldn't help. */
+const canRetry = (space: PeerSpaceMerge) =>
+	space.skipped === "sync_ran" || space.skipped === "failed";
+
+function totals(spaces: PeerSpaceMerge[]) {
+	return {
+		applied: spaces.reduce((sum, space) => sum + space.applied, 0),
+		deleted: spaces.reduce((sum, space) => sum + space.removed, 0),
+		merged: spaces.filter((space) => !space.skipped).length,
+		unfinished: spaces.filter(canRetry).length,
+	};
+}
+
+function summaryText(spaces: PeerSpaceMerge[], peer: string, peerDeviceId: string): string {
+	if (!spaces.length)
+		return `${peer} has no Space to copy from here. To sync now, run "codemem sync once --peer ${peerDeviceId}".`;
+	const { applied, deleted, merged, unfinished } = totals(spaces);
+	if (unfinished)
+		return `${unfinished} of ${spaces.length} Spaces weren't copied completely. Run the command again.`;
+	const counts = `${applied} added or updated, ${deleted} removed`;
+	return `Done. ${counts} in ${merged} ${merged === 1 ? "Space" : "Spaces"}.`;
+}
+
+function reportMerged(context: BootstrapContext, peer: string, spaces: PeerSpaceMerge[]) {
+	const { opts, peerDeviceId } = context;
+	const { applied, deleted, unfinished } = totals(spaces);
+	const summary = summaryText(spaces, peer, peerDeviceId);
+	if (unfinished) process.exitCode = 1;
 	if (opts.json) {
-		const { ok, applied, deleted } = result;
-		console.log(JSON.stringify({ ok, applied, deleted, error: result.error ?? null }));
-	} else {
-		if (result.ok) {
-			p.log.success(`Applied ${result.applied} memories (removed ${result.deleted} stale).`);
-		} else {
-			p.log.error(result.error || "Bootstrap apply failed.");
-		}
-		p.outro(result.ok ? "Bootstrap complete" : "Bootstrap failed");
+		const error = unfinished ? summary : null;
+		console.log(JSON.stringify({ ok: !unfinished, applied, deleted, error, spaces }));
+		return;
 	}
-	if (!result.ok) process.exitCode = 1;
+	for (const space of spaces) p.log.step(spaceLine(space, peer));
+	p.outro(summary);
 }
 
 async function copyFromPeer(
 	context: BootstrapContext,
 	peer: Peer,
-	boundary: Boundary,
+	statusPayload: Status,
 	baseUrl: string,
 ) {
 	const { opts, store, peerDeviceId } = context;
+	const name = peer.name || peerDeviceId;
 	if (!opts.json) {
 		p.intro("codemem sync bootstrap");
-		p.log.step(`Bootstrapping from ${peer.name || peerDeviceId}...`);
+		p.log.info(
+			`Merging ${name}'s memories into this device. Nothing is removed because ${name} lacks it. Newer changes and deletions from ${name} apply.`,
+		);
 	}
-	const resetInfo = {
-		...boundary,
-		retained_floor_cursor: null,
-		reset_required: true as const,
-		reason: "initial_bootstrap" as const,
-	};
-	const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, context.deviceId, {
+	const { spaces, refused } = await mergeSpacesFromPeer(store.db, {
+		peerDeviceId,
+		deviceId: context.deviceId,
+		baseUrl,
+		statusPayload,
+		requestExecutor: context.execute,
 		keysDir: context.keysDir,
 		dbPath: store.dbPath,
+		scanner: store.scanner,
 		bootstrapGrantId: opts.bootstrapGrant,
-		recipientId: peerDeviceId,
 		pageSize: Math.max(1, Number.parseInt(opts.pageSize, 10) || 2000),
-		requestExecutor: context.execute,
+		pinnedFingerprint: context.pairing.pinnedFingerprint,
+		pairingInstanceId: context.pairing.pairingInstanceId,
 	});
-	reportApplied(
-		opts,
-		applyBootstrapSnapshot(store.db, peerDeviceId, items, resetInfo, store.scanner, {
-			authorCheck: {
-				localDeviceId: context.deviceId,
-				sender: {
-					deviceId: peerDeviceId,
-					fingerprint: context.pairing.pinnedFingerprint,
-					pairingInstanceId: context.pairing.pairingInstanceId,
-				},
-			},
-			refusal: () => (peerPairingChanged(store.db, context.pairing) ? PAIRING_CHANGED : null),
-		}),
-	);
+	if (refused) {
+		reportError(opts, "peer_refused", refused);
+		return;
+	}
+	if (peerPairingChanged(store.db, context.pairing)) {
+		reportError(opts, "bootstrap_failed", PAIRING_CHANGED);
+		return;
+	}
+	reportMerged(context, name, spaces);
 }
 
 /**
@@ -265,7 +279,6 @@ async function bootstrapStore(
 			] as const,
 	)();
 	if (!peer || !peerKeyReady(store, peer, opts)) return;
-	if (!localStateIsClean(store, opts)) return;
 	const pairing = {
 		peerDeviceId,
 		pinnedFingerprint: String(peer.pinned_fingerprint),
@@ -281,12 +294,12 @@ async function bootstrapStore(
 	}
 	const execute = bootstrapExecutor(store, { peerDeviceId, deviceId }, opts);
 	const context = { store, opts, peerDeviceId, deviceId, keysDir, pairing, execute };
-	const found = await findBoundary(context, peer, addresses);
-	if (!found.boundary || !found.baseUrl) {
+	const found = await findStatus(context, peer, addresses);
+	if (!found.status || !found.baseUrl) {
 		reportUnreachable(opts, found.addressResults);
 		return;
 	}
-	await copyFromPeer(context, peer, found.boundary, found.baseUrl);
+	await copyFromPeer(context, peer, found.status, found.baseUrl);
 }
 
 export async function runSyncBootstrap(
@@ -313,12 +326,13 @@ export async function runSyncBootstrap(
 export function buildSyncBootstrapCommand(): Command {
 	const command = new Command("bootstrap")
 		.configureHelp(helpStyle)
-		.description("Copy existing memories from a peer")
+		.description("Copy a peer's memories again and merge them with yours")
 		.argument("[peer-device-id]", "peer device ID to bootstrap from")
 		.option("--bootstrap-grant <grant-id>", "bootstrap grant id for seed-authorized bootstrap")
 		.option("--page-size <n>", "items per snapshot page (default: 2000)", "2000")
 		.option("--keys-dir <path>", "keys directory")
-		.option("--force", "skip dirty-local-state safety check");
+		// Accepted so that existing scripts keep working.
+		.addOption(new Option("--force", "no longer needed").hideHelp());
 	addDbOption(command);
 	addJsonOption(command);
 	// Hidden alias for backwards compat

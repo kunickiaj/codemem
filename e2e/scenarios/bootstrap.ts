@@ -72,8 +72,6 @@ function bootstrapPeer(
 	service: string,
 	peerDeviceId: string,
 	artifactName: string,
-	force = false,
-	allowFailure = false,
 ) {
 	const args = [
 		...CLI_PREFIX,
@@ -87,19 +85,7 @@ function bootstrapPeer(
 		"/keys",
 		"--json",
 	];
-	if (force) args.push("--force");
-	return ctx.compose.exec(service, args, artifactName, 300_000, allowFailure);
-}
-
-function unsyncedCount(ctx: ScenarioContext, service: string, artifactName: string): number {
-	const result = ctx.compose.exec(
-		service,
-		["pnpm", "exec", "tsx", "--conditions", "source", "e2e/scripts/unsynced-count.ts"],
-		artifactName,
-		60_000,
-	);
-	assertStatus(result.status, 0, `failed to count unsynced shared memories on ${service}`);
-	return parseJson<{ count: number }>(result.stdout, artifactName).count;
+	return ctx.compose.exec(service, args, artifactName, 300_000, true);
 }
 
 function addSharedMemory(ctx: ScenarioContext, service: string, artifactName: string) {
@@ -124,7 +110,7 @@ function addSharedMemory(ctx: ScenarioContext, service: string, artifactName: st
 export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Bootstrap scenario: seed peer-a with fixture-large, leave empty peer-c with a finished share of its fixture Projects, let peer-c's sync pull each Project's boundary snapshot, then validate dirty-local bootstrap refusal.",
+		"Bootstrap scenario: seed peer-a with fixture-large, leave empty peer-c with a finished share of its fixture Projects, let peer-c's sync pull each Project's boundary snapshot, then run bootstrap and check that it keeps a memory only peer-c has.",
 	);
 
 	ctx.compose.down("00-compose-down-pre", true);
@@ -266,42 +252,32 @@ export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> 
 		"peer-c has not finished its first pull of every shared Project boundary",
 	);
 
-	// Stop peer-c's sync service so nothing changes its rows between the counts.
+	// Stop peer-c's sync service so no pass runs while the command copies.
 	const stopped = ctx.compose.restart("peer-c", "24-stop-peer-c-service");
 	assertStatus(stopped.status, 0, "failed to stop peer-c's sync service");
-	const unsyncedBefore = unsyncedCount(ctx, "peer-c", "24-unsynced-before");
 	addSharedMemory(ctx, "peer-c", "24-add-local-shared-memory");
-	const unsyncedAfter = unsyncedCount(ctx, "peer-c", "24-unsynced-after");
-	assert(
-		unsyncedAfter === unsyncedBefore + 1,
-		`expected one more unsynced shared memory after the local change, got ${unsyncedBefore} -> ${unsyncedAfter}`,
+	const merge = bootstrapPeer(ctx, "peer-c", peerAIdentity.device_id, "25-bootstrap-merge");
+	assertStatus(merge.status, 0, "bootstrap did not merge into peer-c");
+	const merged = parseJson<{
+		ok: boolean;
+		deleted: number;
+		spaces: { scopeId: string; skipped?: string }[];
+	}>(merge.stdout, "bootstrap merge");
+	assert(merged.ok && merged.deleted === 0, `unexpected bootstrap result: ${merge.stdout}`);
+	const mergedProjects = merged.spaces.filter(
+		(space) => space.scopeId.startsWith("managed-project:") && !space.skipped,
 	);
-	const refusalResult = bootstrapPeer(
-		ctx,
-		"peer-c",
-		peerAIdentity.device_id,
-		"25-bootstrap-refusal",
-		false,
-		true,
-	);
-	assert(refusalResult.status !== 0, "expected bootstrap refusal to exit non-zero");
-	// CLI JSON errors are {error, message} (docs/cli-design-conventions.md).
-	const parsedRefusal = parseJson<Record<string, unknown>>(refusalResult.stdout, "bootstrap refusal");
-	assert(
-		Object.keys(parsedRefusal).toSorted().join(",") === "error,message" &&
-			typeof parsedRefusal.message === "string" &&
-			parsedRefusal.message.length > 0,
-		`unexpected bootstrap refusal shape: ${refusalResult.stdout}`,
-	);
-	assert(parsedRefusal.error === "local_unsynced_changes", `unexpected refusal error: ${String(parsedRefusal.error)}`);
+	assert(mergedProjects.length === 8, `expected 8 merged Projects, got ${merge.stdout}`);
+	const kept = fetchFixtureSummary(ctx, "peer-c", "26-peer-c-local-summary", "bootstrap local marker");
+	assert(kept.shared_count === 1, "bootstrap removed a memory that only peer-c has");
 
 	ctx.compose.copyFromContainer(
 		"peer-c:/data/mem.sqlite",
 		`${ctx.artifactsDir}/db/peer-c-after-bootstrap.sqlite`,
-		"26-copy-peer-c-db",
+		"27-copy-peer-c-db",
 	);
 
 	if (!ctx.keepStackOnFailure) {
-		ctx.compose.down("27-compose-down-post");
+		ctx.compose.down("28-compose-down-post");
 	}
 }

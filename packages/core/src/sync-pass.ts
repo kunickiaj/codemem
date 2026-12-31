@@ -9,6 +9,7 @@
 import { and, desc, eq, gt, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { MAX_PEER_ADDRESSES, mergeAddresses } from "./address-utils.js";
+import { readCoordinatorSyncConfig } from "./coordinator-runtime.js";
 import type { Database } from "./db.js";
 import { ensureAdditiveSchemaCompatibility } from "./db.js";
 import {
@@ -35,10 +36,14 @@ import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
-import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
+import { refreshProjectSpacesForSync, rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import { cleanUpReceivedCopies, deleteCopiesWithoutAccess } from "./received-copy-cleanup.js";
 import type { RelayFailureReason } from "./relay-failure-reason.js";
 import { releaseChannelForVersion } from "./release-discovery.js";
+import {
+	coordinatorPeersWhileRemoved,
+	REMOVED_FROM_SHARING_REASON,
+} from "./removed-device-peers.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import * as schema from "./schema.js";
 import { type PinnedKeyBinding, pinnedKeyBinding } from "./scope-membership-cache-read.js";
@@ -50,6 +55,7 @@ import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
 	type BootstrapResult,
+	COPY_UNCLEAR_ERROR,
 	fetchAllSnapshotPages,
 	fetchSnapshotPage,
 	hasLocalRowsInScope,
@@ -394,7 +400,7 @@ function isValidIncrementalOpsResponse(payload: Record<string, unknown> | null):
 	return true;
 }
 
-function capabilityHeader(): Record<string, string> {
+export function capabilityHeader(): Record<string, string> {
 	// Advertisement only, and unsigned. This build no longer reads a peer's, but
 	// released 0.52.0 peers treat a device without it as too old for scoped sync.
 	return {
@@ -1057,6 +1063,15 @@ interface ScopedSnapshotAccess {
 	pairingInstanceId?: string | null;
 	deviceAnswers?: DeviceAnswers;
 	legacySourceScopeIds?: ReadonlySet<string>;
+	/** Set for a copy that runs outside a sync pass: see `lastReceivedCleanup`. */
+	cleanupAtStart?: number;
+	/**
+	 * Set for a copy that runs outside a sync pass: the last cleanup notice received before the
+	 * command began. What a later notice removes isn't stored again: see `withoutRemovedSince`.
+	 */
+	noticesAtStart?: number;
+	/** For a Space copy: whether the peer counts as removed from sharing by now. */
+	peerRemoved?: () => boolean;
 }
 
 /** True when the peer's pairing was deleted and created again since the exchange began. */
@@ -1124,7 +1139,13 @@ function scopedSnapshotApplication(
 				}
 			: undefined,
 		deviceAnswers: access.deviceAnswers,
-		refusal: () => scopedSnapshotAccessFailure(db, access),
+		refusal: () =>
+			scopedSnapshotAccessFailure(db, access) ??
+			(access.peerRemoved?.() ? REMOVED_FROM_SHARING_REASON : null) ??
+			(access.cleanupAtStart !== undefined &&
+			access.cleanupAtStart !== lastReceivedCleanup(db, access.localDeviceId)
+				? CLEANUP_ARRIVED
+				: null),
 	};
 }
 
@@ -1176,17 +1197,20 @@ function mergeScopeSnapshot(
 		recordsReadSinceArrival,
 		finalPage = true,
 		pagedMerge = false,
-	}: RecordsRead & { finalPage?: boolean; pagedMerge?: boolean },
+		keepPosition = false,
+	}: RecordsRead & { finalPage?: boolean; pagedMerge?: boolean; keepPosition?: boolean },
 ) {
+	const offered = withoutRemovedSince(db, access, items);
 	const application = {
 		...scopedSnapshotApplication(db, access),
 		recordsReadSinceArrival,
 		// Only the last page moves the cursor to the snapshot's baseline and queues vectors.
 		...(!finalPage && { cursorPolicy: "preserve" as const, vectorCatchUp: "defer" as const }),
 		...(finalPage && pagedMerge && { vectorCatchUp: "full" as const }),
+		...(keepPosition && { cursorPolicy: "preserve" as const }),
 	};
 	return pausedOnRefusal(
-		mergeBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
+		mergeBootstrapSnapshot(db, access.peerDeviceId, offered, resetInfo, scanner, application),
 		access.scopeId,
 	);
 }
@@ -1197,27 +1221,34 @@ function mergeScopeSnapshot(
  * outlasts one pass continues from there on the next one. Only the last page moves the cursor.
  * A Space that carries moved rows from older devices still applies the whole snapshot at once,
  * because their receipts are checked against the complete download.
+ *
+ * With `keepPosition` it starts at the first page and saves neither a page nor a cursor, so
+ * what sync has read or still has to read is left as it is.
  */
 async function mergeScopeSnapshotPages(
 	db: Database,
 	options: ScopedPeerPullOptions,
 	access: ScopedSnapshotAccess,
 	resetInfo: SyncResetRequired,
-): Promise<{ ok: boolean; applied: number }> {
+	{ keepPosition = false }: { keepPosition?: boolean } = {},
+): Promise<{ ok: boolean; applied: number; error?: string }> {
 	const { baseUrl, deviceId, scanner, validateCurrentAuthorization: validate } = options;
 	const bootstrapOptions = scopedBootstrapOptions(options);
 	if (access.legacySourceScopeIds?.size) {
 		const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
 		return applyWithCurrentRecords(db, options, (records) => {
 			validate?.();
-			return mergeScopeSnapshot(db, access, items, resetInfo, scanner, records);
+			return mergeScopeSnapshot(db, access, items, resetInfo, scanner, {
+				...records,
+				keepPosition,
+			});
 		});
 	}
 	const fetchPage = (token: string | null) =>
 		fetchSnapshotPage(baseUrl, resetInfo, deviceId, bootstrapOptions, token);
 	const peer = access.peerDeviceId;
 	const scopeId = resetInfo.scope_id ?? "";
-	let token = readSnapshotResume(db, peer, resetInfo)?.pageToken ?? null;
+	let token = keepPosition ? null : (readSnapshotResume(db, peer, resetInfo)?.pageToken ?? null);
 	let applied = 0;
 	const reads: RecordReads = { left: MAX_RECORD_READS_PER_MERGE };
 	for (;;) {
@@ -1232,18 +1263,19 @@ async function mergeScopeSnapshotPages(
 					...records,
 					finalPage,
 					pagedMerge: true,
+					keepPosition,
 				});
 			},
 			reads,
 		);
-		if (!result.ok) return { ok: false, applied };
+		if (!result.ok) return { ok: false, applied, error: result.error };
 		applied += result.applied;
 		if (page.nextPageToken === null) {
-			clearSnapshotResume(db, peer, scopeId);
+			if (!keepPosition) clearSnapshotResume(db, peer, scopeId);
 			return { ok: true, applied };
 		}
 		token = page.nextPageToken;
-		saveSnapshotResume(db, peer, resetInfo, token, access.deviceAnswers);
+		if (!keepPosition) saveSnapshotResume(db, peer, resetInfo, token, access.deviceAnswers);
 	}
 }
 
@@ -1342,6 +1374,9 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	/** Set by a caller that read progress before the pull. Otherwise the pull reads it at its start. */
 	deviceAnswers?: DeviceAnswers;
 	sourceDeviceId?: string;
+	/** Set by `codemem sync bootstrap`, which takes a page size and a grant from the person. */
+	snapshotPageSize?: number;
+	bootstrapGrantId?: string;
 	validateCurrentAuthorization?: () => void;
 	heldPulls?: HeldPullWaits;
 	/** Filled by a pull: whether the peer answered, how far it looked, and where its log ends. */
@@ -1514,7 +1549,8 @@ function scopedBootstrapOptions(options: ScopedPeerPullOptions) {
 		keysDir: options.keysDir,
 		dbPath: options.dbPath,
 		recipientId: options.peerDeviceId,
-		pageSize: BOOTSTRAP_PAGE_SIZE,
+		pageSize: options.snapshotPageSize ?? BOOTSTRAP_PAGE_SIZE,
+		bootstrapGrantId: options.bootstrapGrantId,
 		timeoutS: BOOTSTRAP_REQUEST_TIMEOUT_S,
 		sourceDeviceId: options.sourceDeviceId,
 	};
@@ -3838,4 +3874,199 @@ export function shouldSkipOfflinePeer(db: Database, peerDeviceId: string): boole
 	} catch {
 		return false;
 	}
+}
+
+/** What merging one Space from a peer did. */
+export interface PeerSpaceMerge {
+	scopeId: string;
+	label: string;
+	/** Memories this device now has, or has a changed copy of. */
+	applied: number;
+	/** Memories the peer's deletions removed here. */
+	removed: number;
+	/**
+	 * Set when the Space was not merged completely. `not_available` says no more than sync
+	 * status does about why this device can't copy it. `sync_ran` and `failed` can be retried.
+	 */
+	skipped?: "not_available" | "sync_ran" | "failed";
+	/** What went wrong, when the copy `failed`. */
+	detail?: string;
+}
+
+export interface MergeFromPeerOptions {
+	peerDeviceId: string;
+	deviceId: string;
+	baseUrl: string;
+	/** The peer's status, already checked against its pinned fingerprint. */
+	statusPayload: Record<string, unknown>;
+	requestExecutor: RequestJsonExecutor;
+	keysDir?: string;
+	dbPath?: string;
+	scanner?: SecretScanner;
+	pageSize?: number;
+	bootstrapGrantId?: string;
+	/** The pairing the run started with. A page is refused when it has changed. */
+	pinnedFingerprint: string;
+	pairingInstanceId: string | null | undefined;
+}
+
+const CLEANUP_ARRIVED = "cleanup_arrived_during_copy";
+/** How often the command fetches a Space again by itself after a cleanup notice arrived. */
+const MAX_REFETCHES = 3;
+
+/**
+ * The newest cleanup notice this device received. A page fetched before a notice can still hold
+ * the memory the notice removed, and storing it would bring the copy back for good. There is no
+ * lock between processes, so a page is only stored while no notice arrived since its fetch began.
+ * Newer versions and deletions need no such check, because the merge compares versions.
+ */
+function lastReceivedCleanup(db: Database, localDeviceId: string): number {
+	const row = db
+		.prepare("SELECT MAX(rowid) FROM replication_ops WHERE op_type = ? AND device_id IS NOT ?")
+		.pluck()
+		.get(ACCESS_CLEANUP_OP_TYPE, localDeviceId);
+	return Number(row ?? 0);
+}
+
+/**
+ * The page without the memories that a cleanup notice removed from the Space since the command
+ * began. The peer can still hold such a memory, because it syncs with the author on its own, so
+ * fetching again doesn't show that it is gone. The notice is read before the write, and a notice
+ * that arrives in between refuses the write (`cleanupAtStart`).
+ */
+function withoutRemovedSince(
+	db: Database,
+	{ noticesAtStart, scopeId, localDeviceId }: ScopedSnapshotAccess,
+	items: SyncMemorySnapshotItem[],
+): SyncMemorySnapshotItem[] {
+	if (noticesAtStart === undefined) return items;
+	const rows = db
+		.prepare(
+			`SELECT entity_id FROM replication_ops WHERE rowid > ? AND op_type = ?
+			 AND device_id IS NOT ? AND json_extract(payload_json, '$.cleanup_scope_id') = ?`,
+		)
+		.pluck()
+		.all(noticesAtStart, ACCESS_CLEANUP_OP_TYPE, localDeviceId, scopeId) as string[];
+	const removed = new Set(rows);
+	return items.filter((item) => item.op_type !== "upsert" || !removed.has(item.entity_id));
+}
+
+/** The memories of a Space that can be read here, each with its version. */
+function liveMemories(db: Database, scopeId: string): Map<string, string> {
+	const rows = db
+		.prepare(
+			`SELECT import_key, rev || '|' || updated_at AS version FROM memory_items
+			 WHERE scope_id = ? AND import_key IS NOT NULL AND active = 1 AND deleted_at IS NULL`,
+		)
+		.all(scopeId) as { import_key: string; version: string }[];
+	return new Map(rows.map((row) => [row.import_key, row.version]));
+}
+
+function changedMemories(before: Map<string, string>, after: Map<string, string>) {
+	let applied = 0;
+	for (const [key, version] of after) if (before.get(key) !== version) applied++;
+	let removed = 0;
+	for (const key of before.keys()) if (!after.has(key)) removed++;
+	return { applied, removed };
+}
+
+/** One fetch of the Space. Says why it did not finish. */
+async function attemptSpaceMerge(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	noticesAtStart: number,
+): Promise<Pick<PeerSpaceMerge, "skipped" | "detail"> & { cleanupArrived?: boolean }> {
+	const scopeId = options.scope.scope_id;
+	const access: ScopedSnapshotAccess = {
+		...scopedSnapshotAccess(options),
+		cleanupAtStart: lastReceivedCleanup(db, options.deviceId),
+		noticesAtStart,
+		// Another process can record the removal while a page is on its way.
+		peerRemoved: () => isRemovedFromSharing(db, access.peerDeviceId),
+	};
+	if (legacySourceTransportScopes(db)?.has(scopeId) || scopedSnapshotAccessFailure(db, access))
+		return { skipped: "not_available" };
+	const reset: SyncResetRequired = {
+		...options.scope.sync_reset,
+		scope_id: scopeId,
+		reset_required: true,
+		reason: "initial_bootstrap",
+	};
+	try {
+		const merge = await mergeScopeSnapshotPages(db, options, access, reset, {
+			keepPosition: true,
+		});
+		if (merge.ok) return {};
+		if (merge.error === CLEANUP_ARRIVED) return { skipped: "sync_ran", cleanupArrived: true };
+		// This says what the user can do about it, and is this device's own text.
+		if (merge.error === COPY_UNCLEAR_ERROR)
+			return { skipped: "failed", detail: COPY_UNCLEAR_ERROR };
+		return { skipped: "not_available" };
+	} catch (error) {
+		// Access that ended during the fetch says no more than access that had already ended.
+		if (error instanceof TransferPausedError || scopedSnapshotAccessFailure(db, access))
+			return { skipped: "not_available" };
+		return { skipped: "failed", detail: copyFailureDetail(error) };
+	}
+}
+
+/** Without the error's own text, which can hold whatever the peer put in its reply. */
+function copyFailureDetail(error: unknown): string {
+	const { message = "", code } = (error ?? {}) as { message?: string; code?: unknown };
+	if (message.startsWith("snapshot fetch failed")) return "snapshot fetch failed";
+	return typeof code === "string" && /^SQLITE_[A-Z_]+$/.test(code) ? code : "unexpected error";
+}
+
+const isRemovedFromSharing = (db: Database, peerDeviceId: string) =>
+	coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId);
+
+async function mergeSpaceFromPeer(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	noticesAtStart: number,
+): Promise<PeerSpaceMerge> {
+	const { scope } = options;
+	const scopeId = scope.scope_id;
+	const before = liveMemories(db, scopeId);
+	let outcome = await attemptSpaceMerge(db, options, noticesAtStart);
+	for (let refetch = 0; outcome.cleanupArrived && refetch < MAX_REFETCHES; refetch++)
+		outcome = await attemptSpaceMerge(db, options, noticesAtStart);
+	const { skipped, detail } = outcome;
+	const label = scope.label?.trim() || scopeId;
+	// Pages stored before a failure are counted: they stay.
+	const changed = changedMemories(before, liveMemories(db, scopeId));
+	return { scopeId, label, ...changed, skipped, detail };
+}
+
+/**
+ * Merges the peer's snapshot of every Space it offers this device, for `codemem sync bootstrap`.
+ * Nothing is deleted because a snapshot lacks it, and no sync position moves. The exchange's
+ * start over replaces this (codemem-5od6i.4.23).
+ */
+export async function mergeSpacesFromPeer(
+	db: Database,
+	options: MergeFromPeerOptions,
+): Promise<{ spaces: PeerSpaceMerge[]; refused?: string }> {
+	const { peerDeviceId, keysDir, dbPath } = options;
+	await refreshProjectSpacesForSync(db, { keysDir, dbPath });
+	if (isRemovedFromSharing(db, peerDeviceId))
+		return { spaces: [], refused: REMOVED_FROM_SHARING_REASON };
+	// A sync stops at a status without one, so this does too.
+	if (!parsePeerResetBoundary(options.statusPayload))
+		return { spaces: [], refused: "peer status missing sync_reset boundary" };
+	const noticesAtStart = lastReceivedCleanup(db, options.deviceId);
+	const spaces: PeerSpaceMerge[] = [];
+	for (const scope of parseAuthorizedScopes(options.statusPayload.authorized_scopes)) {
+		// A peer still advertises a Project this device left; sync doesn't pull it either.
+		if (isProjectScopeWithdrawn(db, scope.scope_id)) continue;
+		const pull = {
+			...options,
+			scope,
+			limit: options.pageSize ?? BOOTSTRAP_PAGE_SIZE,
+			snapshotPageSize: options.pageSize,
+			deviceAnswers: readDeviceAnswers(db),
+		};
+		spaces.push(await mergeSpaceFromPeer(db, pull, noticesAtStart));
+	}
+	return { spaces };
 }
