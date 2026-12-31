@@ -29,6 +29,8 @@ import type { SyncMemorySnapshotItem } from "./types.js";
 /** How many times in a day one device may start over in one Space. */
 export const STARTS_PER_DAY = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How far a clock may be set back and the starts made before still count. */
+const CLOCK_CORRECTION_MS = 5 * 60 * 1000;
 export const SNAPSHOT_PAGE_ITEMS = 100;
 /** The most rows that one page looks at, so that asking for a page again can't cost more. */
 export const SNAPSHOT_SCAN_ROWS = 2_000;
@@ -43,9 +45,9 @@ export interface StartOverRequest {
 }
 
 /**
- * Counts one start, unless the device used up its starts for the Space. A time ahead of the clock
- * counts from now on: setting the clock back forgets no start, and keeps no device out for longer
- * than a day.
+ * Counts one start, unless the device used up its starts for the Space. A small correction of the
+ * clock forgets no start. A time further ahead than that doesn't count, so a clock that jumped
+ * can't keep a device out for much longer than a day. A refusal writes nothing.
  */
 function takeStart(
 	db: Database,
@@ -59,19 +61,18 @@ function takeStart(
 					WHERE peer_device_id = ? AND stream = ? AND role = 'writer'`)
 				.pluck()
 				.get(...of) as string | undefined;
-			const recent = (JSON.parse(stored ?? "[]") as string[])
-				.map((time) => Math.min(Date.parse(time), now.getTime()))
-				.filter((time) => now.getTime() - time < DAY_MS);
-			const allowed = recent.length < STARTS_PER_DAY;
-			if (allowed) recent.push(now.getTime());
-			// Also a refusal stores the times, so that one ahead of the clock starts to age.
+			const recent = (JSON.parse(stored ?? "[]") as string[]).filter((time) => {
+				const age = now.getTime() - Date.parse(time);
+				return age >= -CLOCK_CORRECTION_MS && age < DAY_MS;
+			});
+			if (recent.length >= STARTS_PER_DAY) return false;
 			db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
 				VALUES (?, ?, 'writer', ?)
 				ON CONFLICT DO UPDATE SET started_at = excluded.started_at`).run(
 				...of,
-				JSON.stringify(recent.map((time) => new Date(time).toISOString())),
+				JSON.stringify([...recent, now.toISOString()]),
 			);
-			return allowed;
+			return true;
 		})
 		.immediate();
 }

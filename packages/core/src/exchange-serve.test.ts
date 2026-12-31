@@ -826,12 +826,16 @@ describe("starting over: how often", () => {
 		expect(answers(5, "2027-01-01T00:00:00.000Z").at(-1)).toBe("later");
 		expect(answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["later"]);
 		expect(answers(1, "2027-01-02T00:00:00.000Z")).toEqual(["start"]);
-		expect(answers(3, "2027-01-02T00:00:00.000Z").at(-1)).toBe("start");
-		expect(answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["later"]);
-		// Far back: they still count, and a day later by that clock they don't.
-		expect(answers(1, "2020-01-01T00:00:00.000Z")).toEqual(["later"]);
-		expect(answers(1, "2020-01-02T00:00:00.000Z")).toEqual(["start"]);
-		// Far ahead.
+		// Far back, then far ahead.
+		expect(answers(1, "2020-01-01T00:00:00.000Z")).toEqual(["start"]);
 		expect(answers(1, "2040-01-01T00:00:00.000Z")).toEqual(["start"]);
+	});
+
+	it("counts the starts after a small correction of the clock, and writes nothing to refuse", () => {
+		expect(answers(4, "2027-01-01T00:00:00.000Z").at(-1)).toBe("start");
+		const written = changes();
+		expect(answers(3, "2026-12-31T23:59:00.000Z")).toEqual(["later", "later", "later"]);
+		expect(answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["later"]);
+		expect(changes()).toBe(written);
 	});
 });
