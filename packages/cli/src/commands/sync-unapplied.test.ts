@@ -93,6 +93,7 @@ it("shows a change that was not applied in every output", async () => {
 	expect(list).toContain(`${await listedId()}  Work laptop, Team notes`);
 	expect(list).toContain(`A deletion, first seen ${STAMP}: Release checklist`);
 	expect(list).toContain("codemem sync duplicates --all-spaces");
+	expect(list).toContain("codemem sync duplicates use <id>");
 
 	expect(await doctor()).toContain(SENTENCE);
 	expect(await doctor()).not.toContain("OK: sync looks healthy");

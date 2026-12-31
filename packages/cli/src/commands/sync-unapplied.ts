@@ -71,6 +71,7 @@ function printReport(report: UnappliedReport, waiting: WaitingReport): void {
 	for (const entry of report.entries) for (const line of entryLines(entry)) console.log(line);
 	console.log("");
 	console.log("To see the copies on this device, run `codemem sync duplicates --all-spaces`.");
+	console.log("To use only one of them here, run `codemem sync duplicates use <id>`.");
 	if (report.entries.length > 0)
 		console.log("To mark a change as seen, run `codemem sync unapplied --dismiss <id>`.");
 	for (const hint of unlistedHints(report)) console.log(hint);
