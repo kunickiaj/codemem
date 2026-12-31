@@ -168,14 +168,20 @@ const readingAhead = (db: Database, { peerDeviceId, stream }: ExchangeReading) =
 /**
  * Stores a page of rows and where the next one starts, in one transaction. When storing the rows
  * fails, the page is asked for again. `apply` must not start a transaction of its own that commits.
+ * `mark` is the answer's, when it has one. A `wait` with a mark is saved the same way, with its
+ * page as `next` and nothing to apply.
  */
 export function saveRowsPage(
 	db: Database,
 	reading: ExchangeReading,
-	{ step, next }: { step: { others: boolean; mark: string }; next: string | null },
+	{
+		step,
+		next,
+		mark = step.mark,
+	}: { step: { others: boolean; mark: string }; next: string | null; mark?: string },
 	apply: () => void,
 ): ExchangeReading {
-	const { others, mark } = step;
+	const { others } = step;
 	const column = others ? "snapshotOthersPage" : "snapshotPage";
 	const to: Partial<ExchangeProgress> = { [column]: next === null ? null : pending(mark, next) };
 	// The peer's own rows are all in, so the log goes on from the mark. A relay pass can read it.
