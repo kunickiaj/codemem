@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { asExchangeWrite } from "./exchange-log.js";
 import { signManagedOperationPage, verifyManagedOperationPage } from "./managed-operation-page.js";
 import {
 	applyManagedTransferTransaction,
@@ -182,20 +183,22 @@ function prepareCursorFinalization(
 	if (!current || current.last_applied_cursor !== window.afterCursor)
 		throw new TransferPausedError(scopeId);
 	return () => {
-		const changed = db
-			.prepare(`UPDATE replication_cursors_v2
-			SET last_applied_cursor=?, updated_at=?
-			WHERE peer_device_id=? AND scope_id=? AND last_applied_cursor IS ?
-			AND EXISTS (SELECT 1 FROM sync_peers WHERE peer_device_id=? AND pairing_instance_id=?)`)
-			.run(
-				window.throughCursor,
-				new Date().toISOString(),
-				sender.deviceId,
-				scopeId,
-				window.afterCursor,
-				sender.deviceId,
-				pairingInstanceId,
-			);
+		const changed = asExchangeWrite(db, () =>
+			db
+				.prepare(`UPDATE replication_cursors_v2
+				SET last_applied_cursor=?, updated_at=?
+				WHERE peer_device_id=? AND scope_id=? AND last_applied_cursor IS ?
+				AND EXISTS (SELECT 1 FROM sync_peers WHERE peer_device_id=? AND pairing_instance_id=?)`)
+				.run(
+					window.throughCursor,
+					new Date().toISOString(),
+					sender.deviceId,
+					scopeId,
+					window.afterCursor,
+					sender.deviceId,
+					pairingInstanceId,
+				),
+		);
 		if (changed.changes !== 1) throw new TransferPausedError(scopeId);
 	};
 }

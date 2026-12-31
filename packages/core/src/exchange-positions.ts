@@ -6,6 +6,7 @@ import { addExchangeTriggers } from "./exchange-schema.js";
 import { clearExchangeWaiting, deleteExchangeWaiting } from "./exchange-waiting.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { RETURNED_PROJECTS_SQL } from "./project-space-returns.js";
+import { tableExists } from "./schema-lookups.js";
 
 /*
  * How far this device has read each peer's log. A position is a sealed value that only the peer can
@@ -215,6 +216,7 @@ export function forgetExchangePositions(
 	of: { peerDeviceId: string; stream?: ExchangeStream } | { stream: ExchangeStream },
 ): void {
 	const { peerDeviceId = null, stream = null } = { peerDeviceId: null, stream: null, ...of };
+	if (!tableExists(db, "exchange_positions")) return;
 	db.transaction(() => {
 		db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
 			WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(

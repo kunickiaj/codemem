@@ -3,12 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-	countDeletedCopies,
-	countDeviceAnswer,
-	countProjectResume,
-	readDeviceAnswers,
-} from "./device-answers.js";
+import { countProjectResume, readDeviceAnswers } from "./device-answers.js";
 import {
 	asExchangeWrite,
 	mustStartOverWithEveryPeer,
@@ -31,12 +26,7 @@ import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePairingState } from "./pairing-removal.js";
 import { upsertCachedScopeMemberships } from "./scope-membership-cache.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
-import {
-	clearReplicationCursorLastApplied,
-	reconcileStalePeerReceivedRows,
-	setReplicationCursor,
-	setSyncResetState,
-} from "./sync-replication.js";
+import { reconcileStalePeerReceivedRows } from "./sync-replication.js";
 import {
 	initTestSchemaWithPeers,
 	insertTestPeer,
@@ -97,17 +87,51 @@ const save = (reading: ExchangeReading, position: string) => savePage(reading, {
 
 const refused = (run: () => unknown) => expect(run).toThrow(ExchangePositionRefusedError);
 
+/*
+ * The writes of releases without the exchange, which don't say that they are their own.
+ */
+const earlier = {
+	stores(position: string, peerDeviceId = PEER, space = SPACE, on = db) {
+		on.prepare(`INSERT INTO replication_cursors_v2 (peer_device_id, scope_id, last_applied_cursor,
+				updated_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT DO UPDATE SET last_applied_cursor = excluded.last_applied_cursor`).run(
+			peerDeviceId,
+			space,
+			position,
+			NOW,
+		);
+	},
+	clears(peerDeviceId = PEER) {
+		db.prepare(`UPDATE replication_cursors_v2 SET last_applied_cursor = NULL
+			WHERE peer_device_id = ? AND scope_id = ?`).run(peerDeviceId, SPACE);
+	},
+	movesLogEnd(floor: string | null) {
+		db.prepare(`INSERT INTO sync_reset_state_v2 (scope_id, generation, snapshot_id,
+				retained_floor_cursor, updated_at) VALUES (?, 1, 'snapshot', ?, ?)
+			ON CONFLICT DO UPDATE SET retained_floor_cursor = excluded.retained_floor_cursor`).run(
+			SPACE,
+			floor,
+			NOW,
+		);
+	},
+	answers() {
+		db.prepare(`INSERT INTO authorship_recovery (peer_device_id, pairing_instance_id, scope_id,
+				cause, next_page, requested_at) VALUES ('', '', '', 'key_approved', '1', ?)
+			ON CONFLICT DO UPDATE SET next_page = CAST(next_page AS INTEGER) + 1`).run(NOW);
+	},
+};
+
 /** What releases without the exchange do to their own positions in ordinary passes. */
 function todaysSync(peerDeviceId = PEER): void {
-	setReplicationCursor(db, peerDeviceId, { lastApplied: OLDER }, SPACE);
-	setSyncResetState(db, { retained_floor_cursor: null }, SPACE);
-	countDeviceAnswer(db, "approve_key");
+	earlier.stores(OLDER, peerDeviceId);
+	earlier.movesLogEnd(null);
+	earlier.answers();
 }
 
 describe("a store that synced without the exchange", () => {
 	it("goes on at the earlier position when the exchange first runs, although the triggers were there", () => {
 		todaysSync();
-		clearReplicationCursorLastApplied(db, OTHER, SPACE);
+		earlier.clears(OTHER);
 		todaysSync();
 
 		startExchange(db);
@@ -159,20 +183,18 @@ describe("a store that synced without the exchange", () => {
 describe("a write by an earlier codemem after the exchange ran", () => {
 	const row = "peer_device_id, scope_id, updated_at";
 	const writes: Record<string, () => unknown> = {
-		"stores a position": () => setReplicationCursor(db, PEER, { lastApplied: "p" }, "space-new"),
-		"stores the same position": () => setReplicationCursor(db, PEER, { lastApplied: OLDER }, SPACE),
-		"clears a position": () => clearReplicationCursorLastApplied(db, PEER, SPACE),
+		"stores a position": () => earlier.stores("p", PEER, "space-new"),
+		"stores the same position": () => earlier.stores(OLDER),
+		"clears a position": () => earlier.clears(),
 		"replaces a position": () =>
 			db.exec(
 				`INSERT OR REPLACE INTO replication_cursors_v2 (${row}) VALUES ('${PEER}', '${SPACE}', 'now')`,
 			),
-		unpairs: () =>
-			removePairingState(db, { reason: "disconnect", localDeviceId: LOCAL, deviceIds: [PEER] }),
-		"moves the end of its log": () => setSyncResetState(db, { retained_floor_cursor: "f" }, SPACE),
+		unpairs: () => db.exec(`DELETE FROM replication_cursors_v2 WHERE peer_device_id = '${PEER}'`),
+		"moves the end of its log": () => earlier.movesLogEnd("f"),
 		"deletes the end of its log": () => db.exec("DELETE FROM sync_reset_state_v2"),
-		"stores an answer about a device": () => countDeviceAnswer(db, "own_device" as never),
-		"resumes a stopped Project": () => countProjectResume(db),
-		"deletes copies of a lost Space": () => countDeletedCopies(db),
+		"answers about a device, resumes a Project or deletes copies of a lost Space": () =>
+			earlier.answers(),
 	};
 
 	it.each(Object.entries(writes))("is noticed when it %s", (_name, write) => {
@@ -205,7 +227,7 @@ describe("a write by an earlier codemem after the exchange ran", () => {
 		startExchange(db);
 		asExchangeWrite(db, () => todaysSync());
 		const other = new Database(path());
-		setReplicationCursor(other, PEER, { lastApplied: OLDER }, SPACE);
+		earlier.stores(OLDER, PEER, SPACE, other);
 		other.close();
 		expect(mustStartOverWithEveryPeer(db)).toBe(true);
 	});
@@ -237,7 +259,7 @@ describe("a write by an earlier codemem after the exchange ran", () => {
 		refused(() => save(reading, "sealed-1"));
 		startOverWithEveryPeer(db);
 		expect(mustStartOverWithEveryPeer(db)).toBe(false);
-		clearReplicationCursorLastApplied(db, PEER, SPACE);
+		earlier.clears();
 		todaysSync();
 		expect(mustStartOverWithEveryPeer(db)).toBe(true);
 	});
@@ -319,7 +341,7 @@ describe("releases before the exchange that delete received copies", () => {
 		expect(found.sort()).toEqual(Object.keys(known).sort());
 	});
 
-	it("are noticed when a snapshot from one peer replaces a Space", () => {
+	it("are counted when a snapshot from one peer replaces a Space", () => {
 		received();
 		startExchange(db);
 
@@ -341,7 +363,7 @@ describe("releases before the exchange that delete received copies", () => {
 		);
 
 		expect(copies()).toBe(0);
-		expect(mustStartOverWithEveryPeer(db)).toBe(true);
+		expect(mustStartOverWithEveryPeer(db)).toBe(false);
 	});
 });
 
@@ -545,21 +567,28 @@ it("is used by nothing but its schema step, unpairing, Project records, status a
 				readFileSync(join(packages, file), "utf8"),
 			),
 		);
+	// Besides the exchange's own schema, unpairing and status: the writers of the earlier positions
+	// say that a write is this codemem's own, and forget the exchange's positions with the ones they
+	// clear. The relay runtime and the dispatcher carry the exchange. Nothing outside tests gives
+	// them a handler.
 	expect(users.sort()).toEqual([
 		// A person's choice between copies lets waiting changes be tried again.
 		"core/src/copy-choice.ts",
+		"core/src/db.ts",
+		"core/src/device-answers.ts",
 		// Carries the exchange over relay. Nothing outside tests gives it a handler.
 		"core/src/internal/relay-runtime.ts",
+		"core/src/managed-incremental-transfer.ts",
 		"core/src/operational-status.ts",
 		"core/src/pairing-removal.ts",
 		// Starts a Space over when a Project comes back to it.
 		"core/src/project-space-cache.ts",
 		// Lets a change that was passed and listed be tried again after such a choice.
 		"core/src/read-again-after-answer.ts",
+		"core/src/replication-cursor-orphan-cleanup.ts",
 		"core/src/schema-migrations.ts",
-		// Only forgets positions, after lost access.
+		"core/src/sync-bootstrap.ts",
 		"core/src/sync-replication.ts",
-		// Carries the exchange over either connection, in the same way.
 		"viewer-server/src/sync-channel-dispatch.ts",
 	]);
 });

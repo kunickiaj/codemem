@@ -3,6 +3,7 @@ import { saveCoordinatorFreeSnapshot } from "./coordinator-free-snapshot-state.j
 import type { Database } from "./db.js";
 import { countDeviceAnswer } from "./device-answers.js";
 import type { DeviceQuestion } from "./device-questions.js";
+import { asExchangeWrite } from "./exchange-log.js";
 import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
@@ -73,32 +74,46 @@ export function forgetSpacePosition(db: Database, deviceId: string, scopeId: str
 
 /** The devices from which this device has read any of this Space. */
 export function devicesReadInSpace(db: Database, scopeId: string): string[] {
-	const devices = positionTables(db).map(
-		(table) => `SELECT peer_device_id FROM ${table} WHERE scope_id = @scopeId`,
-	);
-	return db.prepare(devices.join(" UNION ")).pluck().all({ scopeId }) as string[];
+	return db
+		.prepare(`SELECT DISTINCT peer_device_id FROM (${positionsSql(db)}) WHERE scope_id = @scopeId`)
+		.pluck()
+		.all({ scopeId }) as string[];
 }
 
-/** A snapshot that is half read has a position before the Space has one. */
-const positionTables = (db: Database): string[] =>
-	["replication_cursors_v2", "sync_snapshot_resume", "sync_channel_progress"].filter((table) =>
-		tableExists(db, table),
-	);
+/**
+ * The devices and Spaces that have a position. A snapshot that is half read has one before the Space
+ * does, and a device that only ever used the exchange has one there alone.
+ */
+function positionsSql(db: Database): string {
+	const earlier = ["replication_cursors_v2", "sync_snapshot_resume", "sync_channel_progress"]
+		.filter((table) => tableExists(db, table))
+		.map((table) => `SELECT peer_device_id, scope_id FROM ${table}`);
+	const exchange = tableExists(db, "exchange_positions")
+		? [
+				`SELECT peer_device_id, substr(stream, 7) AS scope_id FROM exchange_positions
+				WHERE stream LIKE 'space:%'`,
+			]
+		: [];
+	return [...earlier, ...exchange].join(" UNION ALL ");
+}
 
 function readSpaces(db: Database, deviceId: string): string[] {
-	const spaces = positionTables(db).map(
-		(table) => `SELECT scope_id FROM ${table} WHERE peer_device_id = @deviceId`,
-	);
 	return db
-		.prepare(`SELECT scope_id FROM (${spaces.join(" UNION ")}) WHERE scope_id <> @without`)
+		.prepare(`SELECT DISTINCT scope_id FROM (${positionsSql(db)})
+			WHERE peer_device_id = @deviceId AND scope_id <> @without`)
 		.pluck()
 		.all({ deviceId, without: COORDINATOR_FREE_CURSOR_SCOPE }) as string[];
 }
 
 /** Without a coordinator, the same rows also hold what this device has sent. That stays. */
 function forgetCoordinatorFreePosition(db: Database, deviceId: string): void {
-	db.prepare(`UPDATE replication_cursors_v2 SET last_applied_cursor = NULL
-		WHERE peer_device_id = ? AND scope_id = ?`).run(deviceId, COORDINATOR_FREE_CURSOR_SCOPE);
+	// A pair without a coordinator has no positions of the exchange.
+	asExchangeWrite(db, () =>
+		db
+			.prepare(`UPDATE replication_cursors_v2 SET last_applied_cursor = NULL
+				WHERE peer_device_id = ? AND scope_id = ?`)
+			.run(deviceId, COORDINATOR_FREE_CURSOR_SCOPE),
+	);
 	if (tableExists(db, "coordinator_free_snapshot_progress"))
 		saveCoordinatorFreeSnapshot(db, deviceId, "pull", null);
 }
