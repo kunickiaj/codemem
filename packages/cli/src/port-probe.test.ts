@@ -41,4 +41,12 @@ describe("isPortOpen", () => {
 		expect(await reach(["10.0.0.1", "10.0.0.2"])).toBe(true);
 		expect(await reach(["10.0.0.1"])).toBe(false);
 	});
+
+	it("gives up in time when the name can't be looked up again", async () => {
+		const stalled = isPortOpen("peer", 7337, {
+			connect: async () => "self",
+			resolve: () => new Promise<string[]>(() => {}),
+		});
+		expect(await stalled).toBe(false);
+	});
 });

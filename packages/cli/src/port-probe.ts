@@ -1,6 +1,9 @@
 import { lookup } from "node:dns/promises";
 import net from "node:net";
 
+/** How long one probe may take, name lookups and further addresses included. */
+const PROBE_MS = 300;
+
 /** `self` is a connection that reached only its own socket. */
 export type Reach = "open" | "closed" | "self";
 
@@ -23,7 +26,7 @@ export function connectOnce(
 			socket.destroy();
 			resolve(reach);
 		};
-		socket.setTimeout(300);
+		socket.setTimeout(PROBE_MS);
 		socket.once("connect", () => {
 			const self =
 				socket.localPort === socket.remotePort && socket.localAddress === socket.remoteAddress;
@@ -47,10 +50,25 @@ export async function isPortOpen(
 	port: number,
 	{ connect = connectOnce, resolve = addressesOf } = {},
 ): Promise<boolean> {
+	const started = performance.now();
 	const first = await connect(host, port);
 	if (first !== "self") return first === "open";
 	// The connection to itself ended Node's walk through the name's addresses, so try each here.
-	const addresses = await resolve(host);
-	const reached = await Promise.all(addresses.map((address) => connect(address, port)));
-	return reached.includes("open");
+	const others = resolve(host)
+		.then((addresses) => Promise.all(addresses.map((address) => connect(address, port))))
+		.then((reached) => reached.includes("open"));
+	return falseAfter(others, PROBE_MS - (performance.now() - started));
+}
+
+/** The answer, or false when it isn't there in time. */
+async function falseAfter(answer: Promise<boolean>, ms: number): Promise<boolean> {
+	let timer: NodeJS.Timeout | undefined;
+	const late = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), Math.max(ms, 0));
+	});
+	try {
+		return await Promise.race([answer, late]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
