@@ -306,12 +306,20 @@ function hasOwnerChanged(
 	return !now.has(identityId) || !isWithin([...now], reviewed);
 }
 
+interface TakeOutInput extends OwnEntriesInput {
+	readonly reviewed: OwnEntries;
+	readonly decisions: readonly OwnEntryDecision[];
+	/** Called for each Space whose save the coordinator confirmed, with the revision before that. */
+	readonly onSaved?: (scopeId: string, revision: number) => void;
+}
+
 /** Takes the devices out, unless that would now do more than the admin has reviewed. */
 async function takeOut(
 	context: SpaceAccessContext,
 	{ groupId, identityId }: OwnEntriesInput,
 	reviewed: OwnEntriesInSpace,
 	removeDeviceIds: readonly string[],
+	onSaved?: TakeOutInput["onSaved"],
 ): Promise<string | null> {
 	const { scopeId } = reviewed;
 	try {
@@ -340,6 +348,8 @@ async function takeOut(
 			{ adminDevicesUpgraded: false },
 			{ checkAgain },
 		);
+		if (outcome?.state === "saved" && !outcome.withoutAnswer)
+			onSaved?.(scopeId, space.edit.revision);
 		return outcome ? problemOfOutcome(outcome) : "save_failed";
 	} catch (error) {
 		return problemOf(error);
@@ -358,12 +368,9 @@ function problemOfOutcome(outcome: SpaceSaveOutcome): string | null {
  */
 export async function takeOutOwnEntries(
 	context: SpaceAccessContext,
-	input: OwnEntriesInput & {
-		readonly reviewed: OwnEntries;
-		readonly decisions: readonly OwnEntryDecision[];
-	},
+	input: TakeOutInput,
 ): Promise<OwnEntriesResult> {
-	const { reviewed, decisions } = input;
+	const { reviewed, decisions, onSaved } = input;
 	const problems = new Map<string, string | null>();
 	const pick = (wanted: OwnEntryDecision["decision"]): SpaceDevice[] =>
 		decisions
@@ -379,7 +386,7 @@ export async function takeOutOwnEntries(
 		const ids = chosen.flatMap(({ scopeId, deviceId }) =>
 			scopeId === space.scopeId ? [deviceId] : [],
 		);
-		problems.set(space.scopeId, await takeOut(context, input, space, ids));
+		problems.set(space.scopeId, await takeOut(context, input, space, ids, onSaved));
 		context.target.work?.finishSpace();
 	}
 	const after = await readAgain(context, input, chosen);

@@ -59,6 +59,7 @@ afterEach(() => {
 
 interface Preview {
 	expectedDigest: string;
+	keepReview?: string;
 	ownEntries: { spaces: { scopeId: string; devices: { deviceId: string }[] }[] };
 }
 
@@ -90,8 +91,8 @@ async function reviewed(keepIn: readonly string[] = []) {
 			decision: keepIn.includes(scopeId) ? "keep" : "take_out",
 		})),
 	);
-	const { expectedDigest } = preview;
-	return { expectedDigest, revokeInvitationIds: [], ownEntryDecisions };
+	const { expectedDigest, keepReview } = preview;
+	return { expectedDigest, revokeInvitationIds: [], ownEntryDecisions, keepReview };
 }
 
 it("takes the person's devices out of the Spaces as decided", async () => {
@@ -104,6 +105,7 @@ it("takes the person's devices out of the Spaces as decided", async () => {
 		body: {
 			state: "removed",
 			ownEntries: { checked: true, kept: [{ scopeId: "family", deviceId: "laptop" }] },
+			stillListed: [],
 		},
 	});
 	expect(entries()).toEqual([
@@ -128,6 +130,21 @@ it("changes nothing without one well-formed decision for each entry", async () =
 		expect(answer).toEqual({ status: 400, body: { error: "invalid_input" } });
 	}
 	expect(entries()).toEqual(before);
+});
+
+it("says what is still listed when the review of a kept entry isn't sent back", async () => {
+	const { keepReview, ...commit } = await reviewed(["family"]);
+	expect(keepReview).toEqual(expect.any(String));
+	const outcome = {
+		status: 200,
+		body: { state: "removed", stillListed: [{ scopeId: "family", deviceId: "laptop" }] },
+	};
+	expect(await post("commit", commit)).toMatchObject(outcome);
+	// One that can't be used doesn't stop the removal either.
+	for (const unusable of [7, null, "x".repeat(2_000_001)]) {
+		const again = await reviewed(["family"]);
+		expect(await post("commit", { ...again, keepReview: unusable })).toMatchObject(outcome);
+	}
 });
 
 it("says that no access is left when a finished removal is reviewed again", async () => {

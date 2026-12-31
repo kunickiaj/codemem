@@ -180,7 +180,7 @@ export type Fields = Record<string, unknown>;
 
 class InvalidAnswer extends Error {}
 
-function invalid(): never {
+export function invalid(): never {
 	throw new InvalidAnswer();
 }
 

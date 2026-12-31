@@ -18,12 +18,14 @@ import {
 } from "./coordinator-team-member-removal-admin-client.js";
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 import type { Database } from "./db.js";
+import { rememberKept, reviewForKeeping, spaceDeviceKey } from "./kept-access-client.js";
 import {
 	decisionsMatch,
 	type OwnEntries,
 	type OwnEntriesResult,
 	type OwnEntryDecision,
 	readPersonAccess,
+	type SpaceDevice,
 	takeOutOwnEntries,
 } from "./own-space-entries.js";
 import { recipientPolicyDigest } from "./recipient-policy-identifiers.js";
@@ -89,6 +91,11 @@ export interface TeamMemberRemovalPreview {
 	ownEntries?: OwnEntries;
 	/** What the coordinator ends when it records the removal. Only in such a group. */
 	teamAccess?: TeamAccess;
+	/**
+	 * Pass it back with the decisions, so that the coordinator can remember the entries that the
+	 * admin keeps. Left out when it can't.
+	 */
+	keepReview?: string;
 	expectedDigest: string;
 }
 
@@ -131,6 +138,8 @@ export type TeamMemberRemovalCommitResult =
 			appliedHere: boolean;
 			/** Only in a group whose Spaces the coordinator manages. Null when nobody could check. */
 			ownEntries?: OwnEntriesResult | null;
+			/** Kept entries that the coordinator didn't remember. They're still listed as left. */
+			stillListed?: readonly SpaceDevice[];
 			/** What the coordinator says it ended. Null when that couldn't be read. */
 			teamAccess?: EndedTeamAccess | null;
 	  };
@@ -247,6 +256,7 @@ interface FoundAccess {
 	readonly shown: SpacesAccess;
 	/** The coordinator's name for everything that the removal ends, when it gives one. */
 	readonly digest: string | null;
+	readonly keepReview: string | null;
 }
 
 /** The group's Spaces as this device can change them, or null when it can't sign requests. */
@@ -257,12 +267,15 @@ function spaceAccess(db: Database, context: TeamMemberRemovalContext): SpaceAcce
 	return { db, target: { remoteUrl, adminSecret, device: { deviceId, ...signer }, work } };
 }
 
+/** A commit builds the preview again to compare it. It doesn't ask for what only an admin needs. */
+type PreviewContext = TeamMemberRemovalContext & { readonly isCommit?: boolean };
+
 /** Null in a group that isn't adopted, as far as this device can tell. */
 async function findSpacesAccess(
 	db: Database,
 	input: { teamId: string; identityId: string },
 	{ link, alreadyRemoved }: Subject,
-	context: TeamMemberRemovalContext,
+	context: PreviewContext,
 ): Promise<FoundAccess | null | NoPreview> {
 	const { remoteUrl: coordinatorUrl, adminSecret, work } = context.coordinator;
 	const { groupId } = link;
@@ -279,9 +292,12 @@ async function findSpacesAccess(
 		const { entries: ownEntries, audiences, enrolled } = found;
 		const teamAccess = teamAccessOf(ending.access, audiences, enrolled, input);
 		const left = [ownEntries.spaces.length, teamAccess.ended, teamAccess.sharedDirectly.length];
-		return alreadyRemoved && left.every((count) => count === 0)
-			? NOTHING_LEFT
-			: { shown: { ownEntries, teamAccess }, digest: ending.digest };
+		if (alreadyRemoved && left.every((count) => count === 0)) return NOTHING_LEFT;
+		const person = { groupId, identityId: input.identityId };
+		const keepReview = context.isCommit
+			? null
+			: await reviewForKeeping(access.target, person, ownEntries);
+		return { shown: { ownEntries, teamAccess }, digest: ending.digest, keepReview };
 	} catch (error) {
 		return unlessLimited(error, "coordinator_unavailable");
 	}
@@ -310,7 +326,7 @@ interface BuiltPreview {
 async function buildPreview(
 	db: Database,
 	input: { teamId: string; identityId: string },
-	context: TeamMemberRemovalContext,
+	context: PreviewContext,
 ): Promise<BuiltPreview | NoPreview> {
 	const before = readSubject(db, input, context);
 	if (typeof before === "string") return before;
@@ -358,6 +374,7 @@ async function buildPreview(
 			pendingInvitations: pending,
 			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
 			...access?.shown,
+			...(access?.keepReview ? { keepReview: access.keepReview } : {}),
 			expectedDigest,
 		},
 	};
@@ -469,7 +486,12 @@ export async function revokePendingTeamInvitations(
 async function endOwnEntries(
 	db: Database,
 	input: { teamId: string; identityId: string; ownEntryDecisions?: readonly OwnEntryDecision[] },
-	recorded: { preview: TeamMemberRemovalPreview; subject: Subject; groupAdopted: boolean },
+	recorded: {
+		preview: TeamMemberRemovalPreview;
+		subject: Subject;
+		groupAdopted: boolean;
+		savedFrom: Map<string, number>;
+	},
 	context: TeamMemberRemovalContext,
 ): Promise<OwnEntriesResult | null | undefined> {
 	const { ownEntries: reviewed } = recorded.preview;
@@ -478,7 +500,10 @@ async function endOwnEntries(
 	if (reviewed && access) {
 		const { teamId, identityId, ownEntryDecisions: decisions = [] } = input;
 		await refreshTeamRosters(access, groupId, [teamId]);
-		return takeOutOwnEntries(access, { groupId, teamId, identityId, reviewed, decisions });
+		const person = { groupId, teamId, identityId };
+		const onSaved = (scopeId: string, revision: number) =>
+			void recorded.savedFrom.set(scopeId, revision);
+		return takeOutOwnEntries(access, { ...person, reviewed, decisions, onSaved });
 	}
 	if (!recorded.groupAdopted) return undefined;
 	// The preview couldn't tell that the group is adopted. The next one has to.
@@ -487,6 +512,31 @@ async function endOwnEntries(
 		groupId,
 	});
 	return null;
+}
+
+/** Last, because a Space that is saved afterwards could end the access that the answer is about. */
+async function rememberKeptEntries(
+	db: Database,
+	{ identityId, keepReview: review }: { identityId: string; keepReview?: string },
+	done: {
+		subject: Subject;
+		removal: CoordinatorTeamMemberRemoval;
+		ownEntries: OwnEntriesResult | null;
+		teamAccess: EndedTeamAccess | null;
+		savedFrom: ReadonlyMap<string, number>;
+	},
+	context: TeamMemberRemovalContext,
+): Promise<readonly SpaceDevice[]> {
+	// The removal can also end access that the admin kept. Nothing lists that.
+	const lost = new Set(done.teamAccess?.lost.map(spaceDeviceKey));
+	const kept = (done.ownEntries?.kept ?? []).filter((entry) => !lost.has(spaceDeviceKey(entry)));
+	const access = spaceAccess(db, context);
+	if (!access || kept.length === 0) return kept;
+	const { groupId } = done.subject.link;
+	const { savedFrom } = done;
+	const { removal_seq: removalSeq } = done.removal;
+	const person = { groupId, identityId, removalSeq };
+	return rememberKept(access.target, { ...person, review, kept, savedFrom });
 }
 
 /** This device's records changed while the removal waited for the coordinator's limit. */
@@ -536,10 +586,12 @@ export async function commitTeamMemberRemoval(
 		revokeInvitationIds: readonly string[];
 		/** One for each device in each Space of the preview's `ownEntries`. */
 		ownEntryDecisions?: readonly OwnEntryDecision[];
+		/** The preview's `keepReview`. Without it, every kept entry is still listed. */
+		keepReview?: string;
 	},
 	context: TeamMemberRemovalContext,
 ): Promise<TeamMemberRemovalCommitResult> {
-	const built = await buildPreview(db, input, context);
+	const built = await buildPreview(db, input, { ...context, isCommit: true });
 	if (typeof built === "string") return rejectPreview(built);
 	const { preview, subject } = built;
 	if (preview.expectedDigest !== input.expectedDigest) return reject("removal_preview_stale");
@@ -561,11 +613,16 @@ export async function commitTeamMemberRemoval(
 	const appliedHere = applyHere(db, subject.link, removal, context);
 	// Before the entries, which can take minutes: the person could use one to join again.
 	const invitations = await revokeChosen(context, subject.link.groupId, chosen);
-	const ownEntries = await endOwnEntries(db, input, { preview, subject, groupAdopted }, context);
+	const savedFrom = new Map<string, number>();
+	const recorded = { preview, subject, groupAdopted, savedFrom };
+	const ownEntries = await endOwnEntries(db, input, recorded, context);
 	const state = ownEntries === undefined || ownEntries?.complete ? "removed" : "incomplete";
 	const result = { state, removal, invitations, appliedHere } as const;
 	if (ownEntries === undefined) return result;
-	return { ...result, ownEntries, teamAccess: access && endedTeamAccess(access) };
+	const teamAccess = access && endedTeamAccess(access);
+	const done = { subject, removal, ownEntries, teamAccess, savedFrom };
+	const stillListed = await rememberKeptEntries(db, input, done, context);
+	return { ...result, ownEntries, stillListed, teamAccess };
 }
 
 const endedTeamAccess = (access: TeamRemovalAccess): EndedTeamAccess => ({

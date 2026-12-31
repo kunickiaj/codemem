@@ -19,6 +19,7 @@ import {
 import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
 import type { CoordinatorSyncConfig } from "./coordinator-runtime.js";
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
+import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import type {
 	CoordinatorEnrollment,
 	CoordinatorScope,
@@ -26,6 +27,7 @@ import type {
 } from "./coordinator-store-contract.js";
 import { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 import type { Database } from "./db.js";
+import { coordinatorReadKeptAccessAction, spaceDeviceKey } from "./kept-access-client.js";
 import { devicesOfRemovedPeople, type RemovedPersonsDevice } from "./removed-people-devices.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import type { ScopeRefusalReason } from "./scope-refusal.js";
@@ -153,18 +155,44 @@ interface SpaceList {
 	readonly shared: ReadonlyMap<string, AccessSource> | null;
 }
 
+/** The coordinator, for requests that this device signs. */
+function signedTarget(db: Database, { remoteUrl, adminSecret }: Admin): AccessAdminTarget {
+	const deviceId = String(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get());
+	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+	const device = { deviceId, dbPath: db.name, ...(keysDir ? { keysDir } : {}) };
+	return { remoteUrl: buildBaseUrl(remoteUrl), adminSecret, device };
+}
+
+/**
+ * The entries that an admin kept after the person's latest removal, by Space and device, with the
+ * person. Nothing is kept unless the coordinator's whole answer can be read.
+ */
+async function readKept(
+	db: Database,
+	admin: Admin,
+	groupId: string,
+): Promise<ReadonlyMap<string, string>> {
+	try {
+		const { entries } = await coordinatorReadKeptAccessAction(signedTarget(db, admin), groupId);
+		return new Map(
+			entries.flatMap((entry) =>
+				entry.keptFor === null ? [] : [[spaceDeviceKey(entry), entry.keptFor]],
+			),
+		);
+	} catch {
+		return new Map();
+	}
+}
+
 /** Whom the Space lists. Null when this device can't read it. */
 async function readSpaceList(
 	db: Database,
-	{ remoteUrl, adminSecret }: Admin,
+	admin: Admin,
 	space: { groupId: string; scopeId: string },
 	enrolled: readonly CoordinatorEnrollment[],
 ): Promise<SpaceList | null> {
 	try {
-		const deviceId = String(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get());
-		const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
-		const device = { deviceId, dbPath: db.name, ...(keysDir ? { keysDir } : {}) };
-		const target = { remoteUrl: buildBaseUrl(remoteUrl), adminSecret, device };
+		const target = signedTarget(db, admin);
 		const { entries } = await coordinatorReadSpaceAudienceAction(target, space);
 		const own = entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
 		const from = { groupId: space.groupId, entries };
@@ -202,31 +230,49 @@ interface GroupCheck {
 	readonly isCertain: boolean;
 }
 
+interface SpaceFindings {
+	readonly scopeId: string;
+	readonly spaceLabel: string;
+	readonly listed: Awaited<ReturnType<typeof refusedInSpace>>;
+	readonly list: SpaceList | null;
+}
+
+const hasOwnLeft = ({ listed, list }: SpaceFindings) =>
+	listed.some(({ deviceId, isLeft }) => isLeft && list?.own.has(deviceId));
+
 async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<GroupCheck> {
 	const devices = await readDevices(db, admin, groupId);
 	const paired = db.prepare("SELECT name FROM sync_peers WHERE peer_device_id = ?").pluck();
 	const nameOf = (deviceId: string) =>
 		printable(String(paired.get(deviceId) || devices.on.get(deviceId) || deviceId));
-	const entries: RefusedAccess[] = [];
-	let isCertain = true;
+	const found: SpaceFindings[] = [];
 	for (const space of await coordinatorListScopesAction({ ...admin, groupId, requireList: true })) {
 		const { scope_id: scopeId, label } = space;
 		const listed = await refusedInSpace(db, admin, space, devices);
 		if (listed.length === 0) continue;
+		const list = await readSpaceList(db, admin, { groupId, scopeId }, devices.enrolled);
+		found.push({ scopeId, spaceLabel: printable(label), listed, list });
+	}
+	// Read after the removals and the memberships, so the coordinator's answer covers them.
+	const kept = found.some(hasOwnLeft) ? await readKept(db, admin, groupId) : null;
+	const entries: RefusedAccess[] = [];
+	for (const { scopeId, spaceLabel, listed, list } of found) {
 		const where = { groupId, scopeId };
-		const list = await readSpaceList(db, admin, where, devices.enrolled);
 		// Access through a person or a Team isn't left over. An unread list can't rule it out.
 		const isOwn = (deviceId: string) => list?.own.has(deviceId) ?? true;
-		if (!list && listed.some(({ isLeft }) => isLeft)) isCertain = false;
-		const spaceLabel = printable(label);
+		const isKept = (deviceId: string) => {
+			const person = devices.ofRemovedPeople.get(deviceId)?.identityId;
+			return !!list && !!person && kept?.get(spaceDeviceKey({ scopeId, deviceId })) === person;
+		};
 		for (const { deviceId, isLeft, reason: refused } of listed) {
-			const reason = isLeft && isOwn(deviceId) ? "person_removed" : refused;
+			const reason = isLeft && isOwn(deviceId) && !isKept(deviceId) ? "person_removed" : refused;
 			if (!reason) continue;
 			const deviceName = nameOf(deviceId);
 			const how = howToEnd(db, { ...where, deviceId }, list);
 			entries.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
 		}
 	}
+	const isCertain = !found.some(({ listed, list }) => !list && listed.some(({ isLeft }) => isLeft));
 	return { entries, isCertain };
 }
 

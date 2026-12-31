@@ -186,6 +186,12 @@ export const keptText = ({ kept }: OwnEntriesResult, spaces: Names) =>
 		"\n",
 	);
 
+export const stillListedText = (entries: readonly SpaceDevice[], spaces: Names) =>
+	[
+		"The coordinator couldn't save that you kept this access, so codemem sync doctor still lists it:",
+		...entries.map((entry) => entryLine(entry, spaces)),
+	].join("\n");
+
 const CHECK_ACCESS = "Check each Space with: codemem coordinator domain access";
 
 /** What the removal ended through the Team, and which devices lost access although they were kept. */

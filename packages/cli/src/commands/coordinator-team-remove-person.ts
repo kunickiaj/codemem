@@ -40,6 +40,7 @@ import {
 	personName,
 	removalPreviewText,
 	spaceName,
+	stillListedText,
 	teamAccessText,
 } from "./team-removal-text.js";
 import { waitingWork } from "./waiting-work.js";
@@ -163,6 +164,8 @@ function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
 	const { ownEntries = null, teamAccess } = result;
 	const kept = ownEntries?.kept ?? [];
 	if (ownEntries && kept.length > 0) p.log.info(keptText(ownEntries, labels), say);
+	const { stillListed = [] } = result;
+	if (stillListed.length > 0) p.log.warn(stillListedText(stillListed, labels), say);
 	if (teamAccess !== undefined) p.log.info(teamAccessText(teamAccess, kept, labels), say);
 	if (result.state === "removed") {
 		p.log.success(`${personName(preview)} is removed.`, say);
@@ -196,6 +199,7 @@ async function remove(request: Request, preview: TeamMemberRemovalPreview): Prom
 			expectedDigest: preview.expectedDigest,
 			revokeInvitationIds: isRevoking ? invitations : [],
 			ownEntryDecisions,
+			keepReview: preview.keepReview,
 		},
 		context,
 	);

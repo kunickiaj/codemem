@@ -31,6 +31,8 @@ export interface AccessAdminTarget {
 
 const READ_TIMEOUT_S = 10;
 const WRITE_TIMEOUT_S = 30;
+/** Not a success. A caller may take what a partial answer leaves out for something that isn't there. */
+const PARTIAL_CONTENT = 206;
 /**
  * A Team's preview lists each device once for each Space that names the Team, and again for each
  * other Team that has to review it. The coordinator doesn't limit the size of an answer.
@@ -244,7 +246,7 @@ async function sendSigned(
 	}
 
 	// A success has to carry this request's nonce. A refusal needs none, but not another one.
-	const succeeded = status >= 200 && status < 300;
+	const succeeded = status >= 200 && status < 300 && status !== PARTIAL_CONTENT;
 	const nonce = payload?.request_nonce;
 	if (nonce !== signed["X-Opencode-Nonce"] && (succeeded || nonce !== undefined))
 		throw new CoordinatorAccessEditError(status, "coordinator_response_invalid", {

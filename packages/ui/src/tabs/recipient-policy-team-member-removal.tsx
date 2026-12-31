@@ -218,7 +218,7 @@ async function commitReviewed(
 	{ preview, choices, revoke }: ReviewState,
 	follow: Follow,
 ): Promise<DoneState> {
-	const { identityId, expectedDigest, ownEntries } = preview;
+	const { identityId, expectedDigest, keepReview, ownEntries } = preview;
 	const result = await commit(
 		{
 			teamId,
@@ -226,6 +226,7 @@ async function commitReviewed(
 			expectedDigest,
 			revokeInvitationIds: [...revoke],
 			...(ownEntries ? { ownEntryDecisions: decisionsFor(ownEntries, choices) ?? [] } : {}),
+			...(keepReview ? { keepReview } : {}),
 		},
 		follow,
 	);
@@ -629,7 +630,11 @@ function DoneStep({
 					</p>
 				) : null}
 				{left && step.reviewed.ownEntries ? (
-					<OwnEntriesOutcome result={left} reviewed={step.reviewed.ownEntries} />
+					<OwnEntriesOutcome
+						result={left}
+						reviewed={step.reviewed.ownEntries}
+						stillListed={step.result.stillListed ?? []}
+					/>
 				) : null}
 				{step.result.teamAccess !== undefined && step.reviewed.teamAccess ? (
 					<TeamAccessOutcome

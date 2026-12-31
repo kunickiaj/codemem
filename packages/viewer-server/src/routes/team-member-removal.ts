@@ -62,6 +62,8 @@ function previewBody(body: unknown): { identityId: string } | null {
 }
 
 const MAX_OWN_ENTRY_DECISIONS = 2000;
+/** Room for the state of that many entries. */
+const MAX_KEEP_REVIEW_LENGTH = 2_000_000;
 
 /** One for each device in each Space of the preview's `ownEntries`. Core checks that they match. */
 function ownEntryDecisions(value: unknown): OwnEntryDecision[] | null {
@@ -75,15 +77,20 @@ function ownEntryDecisions(value: unknown): OwnEntryDecision[] | null {
 	return decisions.includes(null) ? null : (decisions as OwnEntryDecision[]);
 }
 
+/** The preview's own text. Without a usable one, the removal goes on and what is kept is still listed. */
+const isKeepReview = (value: unknown): value is string =>
+	typeof value === "string" && value.length <= MAX_KEEP_REVIEW_LENGTH;
+
 function commitBody(body: unknown): {
 	identityId: string;
 	expectedDigest: string;
 	revokeInvitationIds: string[];
 	ownEntryDecisions: OwnEntryDecision[];
+	keepReview?: string;
 } | null {
 	const data = body as Body | null;
 	if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-	const { ownEntryDecisions: decided = [], ...rest } = data;
+	const { ownEntryDecisions: decided = [], keepReview, ...rest } = data;
 	const decisions = ownEntryDecisions(decided);
 	if (!decisions) return null;
 	const keys = Object.keys(rest).toSorted();
@@ -93,7 +100,13 @@ function commitBody(body: unknown): {
 		return null;
 	if (!Array.isArray(revokeInvitationIds) || revokeInvitationIds.length > 200) return null;
 	if (!revokeInvitationIds.every(isId)) return null;
-	return { identityId, expectedDigest, revokeInvitationIds, ownEntryDecisions: decisions };
+	const reviewed = {
+		identityId,
+		expectedDigest,
+		revokeInvitationIds,
+		ownEntryDecisions: decisions,
+	};
+	return isKeepReview(keepReview) ? { ...reviewed, keepReview } : reviewed;
 }
 
 function revokeBody(body: unknown): string[] | null {

@@ -222,9 +222,10 @@ so sharing goes on until an admin ends the access:
 For the removed people, the list takes their devices from the coordinator's removals and ownership
 records. It has each of these devices that the Space lists on its own, unless access was given again
 after the person's last removal. So every admin device shows the same ones. An admin device adds
-those that only its own records give to a removed person. Access that an admin chose to keep is
-listed too, and can stay. When this device can't read who a Space lists, it shows every device of a
-removed person with access there and also says that it couldn't check the group. A device is missing when neither the coordinator nor this device knows
+those that only its own records give to a removed person. It leaves out
+[access that an admin kept](#remember-what-an-admin-kept). When this device can't read who a Space
+lists, it shows every device of a removed person with access there and also says that it couldn't
+check the group. A device is missing when neither the coordinator nor this device knows
 whose it is.
 
 On an admin device of an adopted group, a check lists each such device and Space. The
@@ -805,7 +806,14 @@ confirmed that, the admin device sends the revision that this save made. `stored
 that count as kept. Both requests are signed by an enrolled device and need the admin secret. They
 answer `503 kept_access_unavailable` when the table or the history of removals isn't as migrated.
 
-`coordinator-kept-access.ts` holds these rules.
+When the answer can't be stored, the removal still succeeds. Its result names those entries in
+`stillListed`, unless the coordinator says that the device has no access through them any more. When
+the list can't read the whole answer of the `GET`, it leaves nothing out.
+
+An entry that was kept before the coordinator had migration 0071 is listed until an admin runs
+`codemem coordinator team remove-person <team> <person> --keep-space <scope-id>` again.
+
+`coordinator-kept-access.ts` holds these rules, and `kept-access-client.ts` sends the requests.
 
 ## Turn a device on in an adopted group
 
