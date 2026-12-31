@@ -142,6 +142,26 @@ function withDeletionRights(
 	});
 }
 
+/**
+ * Whether a deletion changes no copy but is still recorded, as it is when no copy is stored.
+ * Otherwise the version that it deleted could arrive later and be stored beside a newer copy.
+ */
+function isOnlyRecorded(
+	item: MoveArrival,
+	held: readonly HeldMoveVersion[],
+	outcome: MoveOutcome,
+	creator: string | null,
+): boolean {
+	if (!creator || item.state !== "deleted" || outcome.action !== "none" || outcome.unclear)
+		return false;
+	// The caller records this one with the copy, which proves its creator.
+	if (outcome.copy?.origin === creator) return false;
+	return (
+		item.origin === creator ||
+		held.some((copy) => copy.deleteAuthorized && copy.origin === item.origin)
+	);
+}
+
 /** Whether no other copy of the memory is stored than this one, or these two live ones of a move. */
 function isOnlyCopyOrOneMove(
 	db: Database,
@@ -254,10 +274,10 @@ function planStoredMove(
 		writtenTo: outcome.action === "ordinary" ? item.scopeId : outcome.scopeId,
 	});
 	if (byNamedDevice) return storedOutcome(item, withoutVersion(item, outcome, byNamedDevice));
-	const written = unlessDeleted(db, incoming, outcome, {
-		durableDeletion,
-		alsoDeletedBy: deleters ?? [],
-	});
+	if (deletion && isOnlyRecorded(item, held, outcome, creator))
+		return storedOutcome(item, { action: "apply", scopeId: item.scopeId });
+	const rights = { durableDeletion, alsoDeletedBy: deleters ?? [] };
+	const written = unlessDeleted(db, incoming, outcome, rights);
 	return unlessTextMissing(item, storedOutcome(item, written));
 }
 

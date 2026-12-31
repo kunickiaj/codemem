@@ -720,6 +720,64 @@ it.each([
 	expect(live()).toEqual([]);
 });
 
+describe.each(PATHS)(
+	"a deletion that is older than the member's copy, then in %s",
+	(_path, arrives) => {
+		const deletions = [
+			[CREATOR, SOURCE],
+			[CREATOR, MOVED_TO],
+			[MEMBER, SOURCE],
+		] as const;
+
+		it.each(deletions)(
+			"keeps the version that %s deleted in %s from coming back",
+			async (writer, scopeId) => {
+				await moveProject();
+				holdCopy(SOURCE, 4, { origin: MEMBER });
+				const before = rows();
+				deletionArrives(scopeId, 3, writer);
+				expect(rows()).toEqual(before);
+
+				arrives(MOVED_TO, 3, { origin: MEMBER });
+				expect(live()).toEqual([[SOURCE, 4]]);
+			},
+		);
+
+		it("keeps the creator's version from coming back", async () => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			deletionArrives(SOURCE, 3);
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([[SOURCE, 4]]);
+
+			arrives(MOVED_TO, 5);
+			expect(live()).toEqual([
+				[MOVED_TO, 5],
+				[SOURCE, 4],
+			]);
+		});
+
+		it("stores the creator's version after only the member deleted theirs", async () => {
+			await moveProject();
+			holdCopy(SOURCE, 4, { origin: MEMBER });
+			deletionArrives(SOURCE, 3, MEMBER);
+			arrives(MOVED_TO, 3);
+			expect(live()).toEqual([
+				[MOVED_TO, 3],
+				[SOURCE, 4],
+			]);
+		});
+	},
+);
+
+it("records the creator's older deletion as proven when their own copy stays", async () => {
+	await moveProject();
+	holdCopy(SOURCE, 4);
+	deletionArrives(SOURCE, 3);
+	expect(live()).toEqual([[SOURCE, 4]]);
+	expect(db.prepare("SELECT verified FROM memory_tombstones").pluck().all()).toEqual([1]);
+});
+
 describe("a removal without a text", () => {
 	const withoutText = (op: ReplicationOp): ReplicationOp => {
 		const cut = { ...JSON.parse(op.payload_json ?? "{}"), title: undefined, body_text: undefined };
