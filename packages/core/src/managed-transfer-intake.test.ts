@@ -429,18 +429,22 @@ it.each([
 	expect(receivedCopies()).toEqual([]);
 });
 
-/** Two stored copies of the memory an operation names, so it has no clear target. */
+/** An older and a newer copy of the memory an operation names, so it has no clear target. */
 function storeTwice(key: string) {
 	const session = insertTestSession(db);
-	for (const title of ["First", "Second"])
+	for (const [title, rev] of [
+		["First", 0],
+		["Second", 2],
+	])
 		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
 			import_key, rev, visibility, scope_id, origin_device_id, metadata_json)
-			VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 0, 'shared', ?, ?, '{}')`).run(
+			VALUES (?, 'discovery', ?, 'body', ?, ?, ?, ?, 'shared', ?, ?, '{}')`).run(
 			session,
 			title,
 			stamp,
 			stamp,
 			key,
+			rev,
 			scopeId,
 			senderId,
 		);

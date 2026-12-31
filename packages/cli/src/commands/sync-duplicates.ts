@@ -78,7 +78,7 @@ function printSameScope(store: MemoryStore, json: boolean | undefined): void {
 			`  ${group.scope_id ?? "(no scope)"}: memories ${group.memory_ids.map((id) => `#${id}`).join(", ")}`,
 	);
 	p.log.warn(
-		`${duplicates.length} memories are stored more than once in a scope. Sync sends and applies none of their copies until all but one are removed:\n${lines.join("\n")}`,
+		`${duplicates.length} memories are stored more than once in a scope. Sync sends none of their copies until only one is left. A newer version from another device can replace them:\n${lines.join("\n")}`,
 	);
 }
 

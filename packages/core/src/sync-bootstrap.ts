@@ -11,7 +11,7 @@
  *    bump generation
  */
 
-import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
@@ -74,6 +74,7 @@ import {
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
 import {
+	deleteStoredCopies,
 	deletionFields,
 	indexReceivedCopy,
 	newCopyColumns,
@@ -116,7 +117,9 @@ import {
 	keepWriterStatement,
 	type LegacySourceInboundWindow,
 	type MemoryPayload,
+	moveDiscards,
 	parseMemoryPayload,
+	placeArrivingText,
 	privatePayloadOutsidePersonalScope,
 	releaseCollidingDedupKey,
 	repeatsHeldMemory,
@@ -143,6 +146,8 @@ import {
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
+	type UnappliedReason,
+	type WhenListIsFull,
 } from "./unapplied-changes.js";
 import { reasonForUnclearCopy } from "./unapplied-outcome.js";
 import {
@@ -197,6 +202,8 @@ export interface BootstrapApplicationOptions {
 	 * a peer that changed since, isn't applied.
 	 */
 	authorCheck?: AuthorCheckContext;
+	/** For a memory that is left out while the list of those has no room. Refuses by default. */
+	whenListIsFull?: WhenListIsFull;
 	/** The answers about devices that the pass started with. The position moves only with these. */
 	deviceAnswers?: DeviceAnswers;
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
@@ -207,6 +214,12 @@ export interface BootstrapApplicationOptions {
 
 type AuthorCheckContext = Parameters<typeof authorDecisions>[1];
 
+/** The user reads this when a memory can neither be placed nor listed as left out. */
+export const COPY_UNCLEAR_ERROR =
+	"This device can't tell which stored copy of a memory a new version is for, and couldn't add it to " +
+	"the list of unapplied changes. So it applied nothing from the other device this time. To see the " +
+	"copies, run `codemem sync duplicates --all-spaces`. Don't use forget to remove one of them, " +
+	"because that can delete the memory on other devices too.";
 export const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during_bootstrap";
 
 /** The same as for a peer whose pairing changed during the exchange. */
@@ -783,6 +796,7 @@ interface SnapshotTarget {
 	legacySourceScopes?: ReadonlySet<string>;
 	verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
 	authorCheck?: AuthorCheckContext;
+	whenListIsFull?: WhenListIsFull;
 	/** Decides about one item on what is stored now. Set while the author check is on. */
 	decideAuthor?: (item: SyncMemorySnapshotItem) => AuthorDecision;
 	/** Who vouches for each item that passed the author check. */
@@ -824,6 +838,7 @@ function snapshotTarget(
 		legacySourceScopes: legacySourceTransportScopes(db, options?.legacySourceInbound?.scopeIds),
 		verifiedSender: options?.legacySourceInbound?.verifiedSender,
 		authorCheck: options?.authorCheck,
+		whenListIsFull: options?.whenListIsFull,
 		vouched: new Map(),
 		refusedWhileWriting: false,
 		refusals,
@@ -1145,9 +1160,25 @@ function isCreatorsVersion(target: SnapshotTarget, item: SyncMemorySnapshotItem)
 const itemPlacementId = (item: SyncMemorySnapshotItem) =>
 	namedPlacementId(parseSnapshotPayload(item));
 
-function snapshotSource({ peerDeviceId, scopeId }: SnapshotTarget) {
+function snapshotSource({
+	peerDeviceId,
+	scopeId,
+}: Pick<SnapshotTarget, "peerDeviceId" | "scopeId">) {
 	return { peerDeviceId, stream: scopeId ?? "", path: "snapshot" as const };
 }
+
+const listLeftOut = (
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+	reason: UnappliedReason,
+) =>
+	listUnappliedSnapshotItems(
+		target.db,
+		snapshotSource(target),
+		items,
+		reason,
+		target.whenListIsFull,
+	);
 
 /**
  * Leaves out the memories for which a snapshot can't tell which copy keeps a placement, and returns
@@ -1170,8 +1201,8 @@ function withoutUnclearPlacements<T extends CheckedSnapshotItems>(
 	// Every item of such a memory, because each of them is left out.
 	const unclear = checked.eligible.filter(({ entity_id }) => leftOut.has(entity_id));
 	const { db, result } = target;
-	if (!listUnappliedSnapshotItems(db, snapshotSource(target), unclear, "unclear_placement")) {
-		result.error = "copy_placement_unclear";
+	if (!listLeftOut(target, unclear, "unclear_placement")) {
+		result.error = COPY_UNCLEAR_ERROR;
 		noteRefusedSnapshot(db, snapshotSource(target), resetInfo, firstKey);
 		return null;
 	}
@@ -1276,6 +1307,26 @@ function heldKeys(target: SnapshotTarget): Set<string> {
 	);
 }
 
+/**
+ * Whether an old move between Spaces decides about the item: one with a record, or a transfer that
+ * hasn't finished. A change's rules could undo the first and would pause the second.
+ */
+function followsOldMove(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	const { d, scopeId, legacyMoves, legacySourceScopes } = target;
+	if (!scopeId) return false;
+	if (!hasSnapshotMoves(target) && legacyMoves.links(item, scopeId)) return true;
+	if (!legacySourceScopes?.size) return false;
+	const copies = d
+		.select({ scopeId: schema.memoryItems.scope_id })
+		.from(schema.memoryItems)
+		.where(eq(schema.memoryItems.import_key, item.entity_id))
+		.all();
+	return copies.some(
+		(copy) =>
+			copy.scopeId !== null && copy.scopeId !== scopeId && legacySourceScopes.has(copy.scopeId),
+	);
+}
+
 function legacyMovePlan(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
 	return target.scopeId && !hasSnapshotMoves(target)
 		? target.legacyMoves.decide(item, target.scopeId)
@@ -1311,7 +1362,7 @@ function applyLegacySnapshotItem(
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
-	target.result.deleted += deleteReplacedRows(target.db, deletions);
+	target.result.deleted += deleteStoredCopies(target.db, deletions);
 	// A deletion is stored as an empty deleted row, also when the Space holds only a private copy that
 	// stays. Without the row, an older text in a later snapshot would be added to the Space again.
 	return addSnapshotItem(target, item, plan?.kind === "replace" ? plan.originDeviceId : null);
@@ -1415,6 +1466,7 @@ function mergeOrdinarySnapshotItem(
 	scope: SQL | undefined,
 	ordinary: boolean,
 ): number {
+	if (item.op_type === "upsert" && !followsOldMove(target, item)) return mergeText(target, item);
 	const stored = ordinarySnapshotCopies(target, item, scope, ordinary);
 	if (!shouldReplaceExistingSnapshotRows(stored, item)) {
 		endSkippedEntry(target, item);
@@ -1437,6 +1489,56 @@ function mergeOrdinarySnapshotItem(
 	}
 	const ids = stored.map((row) => row.id);
 	return applyLegacySnapshotItem(target, item, stored.length > 0, ids);
+}
+
+/** Undoes a merge that would leave out a text without listing it. */
+class TextNotListed extends Error {
+	constructor(readonly key: string) {
+		super(COPY_UNCLEAR_ERROR);
+	}
+}
+
+/** Merges a text into the copy that a change with the same text goes to. */
+function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
+	const { db, peerDeviceId, scopeId, authorCheck } = target;
+	const op = {
+		...item,
+		op_id: "snapshot",
+		entity_type: "memory_item",
+		device_id: item.clock_device_id,
+		created_at: item.clock_updated_at,
+		scope_id: scopeId,
+	};
+	const pinnedFingerprint = authorCheck?.sender.fingerprint ?? undefined;
+	const sender = authorCheck ? { peerDeviceId, pinnedFingerprint } : null;
+	const placed = placeArrivingText(
+		db,
+		op,
+		{ activityPeerDeviceId: peerDeviceId, inboundScopeValidation: sender },
+		authorCheck?.localDeviceId ?? "",
+	);
+	if (placed.kind === "refused") return 0;
+	if (placed.kind === "left_out") {
+		// The snapshot moves the read position past the text, so it never goes unlisted.
+		if (!listLeftOut(target, [item], placed.reason)) throw new TextNotListed(item.entity_id);
+		return 0;
+	}
+	if (placed.kind === "add") {
+		requireSnapshotCopyWrites(target, []);
+		return addSnapshotItem(target, item, null);
+	}
+	const copy = placed.kind === "update" ? snapshotCopy(target, placed.copyId) : undefined;
+	if (placed.kind !== "update" || !copy || !shouldReplaceExistingSnapshotRows([copy], item)) {
+		endSkippedEntry(target, item);
+		return 0;
+	}
+	if (lacksText(parseSnapshotPayload(item))) {
+		noteUnappliedSnapshotItem(db, snapshotSource(target), item, "without_text");
+		return 0;
+	}
+	requireSnapshotCopyWrites(target, [copy.id, ...placed.replacedIds]);
+	target.result.deleted += deleteStoredCopies(db, placed.replacedIds);
+	return updateSnapshotCopy(target, item, copy);
 }
 
 /**
@@ -1698,7 +1800,11 @@ function applyPlannedSnapshotMove(
 		shared,
 	}: { payload: Record<string, unknown>; origin: string | null; shared: boolean },
 ): number {
-	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
+	const discards = moveDiscards(target.db, item.entity_id, plan, {
+		deviceId: target.peerDeviceId,
+		localDeviceId: target.authorCheck?.localDeviceId ?? "",
+	});
+	target.result.deleted += discardSnapshotMoveCopies(target.db, discards);
 	if (plan.action === "none") {
 		const reason = plan.withoutText ? "without_text" : unclearReason(target, item, plan);
 		if (reason) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item, reason);
@@ -1784,15 +1890,6 @@ function describeMoveSnapshot(
 }
 
 /** Removes rows a snapshot item is about to replace. Returns how many were removed. */
-function deleteReplacedRows(db: Database, memoryIds: number[]): number {
-	if (memoryIds.length === 0) return 0;
-	snapshotSessionExportKeysForMemoryIds(db, memoryIds);
-	return drizzle(db, { schema })
-		.delete(schema.memoryItems)
-		.where(inArray(schema.memoryItems.id, memoryIds))
-		.run().changes;
-}
-
 function clearScopedAckedCursor(db: Database, peerDeviceId: string, scopeId: string): void {
 	drizzle(db, { schema })
 		.update(schema.replicationCursorsV2)
@@ -2069,6 +2166,28 @@ function advanceMergedSnapshotBoundary(
 	);
 }
 
+/** Runs a merge. One that would leave out a text without listing it changes nothing. */
+function runMerge(
+	db: Database,
+	merge: {
+		source: Pick<SnapshotTarget, "peerDeviceId" | "scopeId">;
+		resetInfo: SyncResetRequired;
+		result: BootstrapResult;
+	},
+	apply: () => void,
+): BootstrapResult {
+	return recordingUnapplied(db, () => {
+		try {
+			apply();
+			return merge.result;
+		} catch (error) {
+			if (!(error instanceof TextNotListed)) throw error;
+			noteRefusedSnapshot(db, snapshotSource(merge.source), merge.resetInfo, error.key);
+			return { ...newBootstrapResult(), error: error.message };
+		}
+	});
+}
+
 /**
  * Additively merge a peer snapshot into an already-populated scope.
  *
@@ -2142,9 +2261,8 @@ export function mergeBootstrapSnapshot(
 		finishSnapshot(target, embeddableApplied, options);
 	});
 	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
-	recordingUnapplied(db, () => recorded.immediate());
-
-	return result;
+	const source = { peerDeviceId, scopeId: bootstrapScopeId };
+	return runMerge(db, { source, resetInfo, result }, () => recorded.immediate());
 }
 
 /** Queuing restarts the vector scan, so a page-by-page merge does it only once. */

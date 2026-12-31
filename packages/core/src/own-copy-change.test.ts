@@ -67,16 +67,15 @@ describe.each(["upsert", "delete"] as const)(
 			});
 			expect(merge(BOUNDARY, item(5, SELF, claimed, sent))).toMatchObject({ applied: 1 });
 		});
-		const older = () =>
-			item(3, MIA, text(MIA, { created_at: "2026-12-01", metadata_json: {}, title: "Older" }));
+		const older = { key: HERS, clock: [3, "2026-12-03T00:00:00.000Z", MIA] } as const;
 
 		it("doesn't keep an older version out when it arrived like that", () => {
-			expect(merge(SPACE, older())).toMatchObject({ applied: 1 });
+			expect(olderThanPrivateOrMovedCopy(db, older)).toBe(false);
 		});
 
 		it("does once it was changed here", () => {
 			db.exec("UPDATE memory_items SET rev = 6, title = 'Changed here'");
-			expect(merge(SPACE, older())).toMatchObject({ applied: 0 });
+			expect(olderThanPrivateOrMovedCopy(db, older)).toBe(true);
 		});
 	},
 );

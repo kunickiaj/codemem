@@ -1,0 +1,433 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	BOUNDARY,
+	change,
+	type Db,
+	FINGERPRINT,
+	hold,
+	idFrom,
+	MIA,
+	openCheckedStore,
+	pairingOf,
+	receive,
+	SELF,
+	SPACE,
+	TOM,
+	text,
+} from "./memory-author-check-test-fixtures.js";
+import { recordCopyRemovedHere } from "./memory-copy-provenance.js";
+import { storePlacementId } from "./memory-placement.js";
+import { COPY_UNCLEAR_ERROR, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import type { SyncMemorySnapshotItem } from "./types.js";
+import { recordingUnappliedWithin, type WhenListIsFull } from "./unapplied-changes.js";
+
+/*
+ * Mia's text arrives in SPACE at revision 5, as a change or in a snapshot. Both have to pick the
+ * same stored copy for it, or leave it out for the same reason.
+ */
+
+const HERS = idFrom(MIA);
+const OLD_KEY = "memory-without-a-creator";
+const LOCAL_ONLY = "local-default";
+const deletedAt = (rev: number) => ({ project_move_delete_clock: [rev, at(rev), MIA] });
+const MOVED_AWAY = { project_move_retraction_clock: [6, "2026-12-06T00:00:00.000Z", MIA] };
+const at = (rev: number) => `2026-12-0${rev}T00:00:00.000Z`;
+
+let db: Db;
+beforeEach(async () => {
+	db = await openCheckedStore();
+});
+afterEach(() => db.close());
+
+interface Held {
+	scopeId?: string;
+	rev?: number;
+	state?: "live" | "deleted" | "blank";
+	visibility?: string;
+	writer?: string;
+	metadata?: object;
+}
+
+function store(
+	key: string,
+	{ scopeId = SPACE, rev = 3, state = "live", writer = MIA, ...row }: Held,
+) {
+	const inactive = state === "live" ? {} : { active: 0, deleted_at: at(rev) };
+	return hold(db, key, {
+		scope_id: scopeId,
+		rev,
+		updated_at: at(rev),
+		visibility: row.visibility ?? "shared",
+		origin_device_id: MIA,
+		metadata_json: JSON.stringify({ clock_device_id: writer, ...row.metadata }),
+		...inactive,
+		...(state === "blank" ? { title: "", body_text: "" } : {}),
+	});
+}
+
+interface Sent {
+	writer?: string;
+	fields?: object;
+}
+
+const version = (key: string, { writer = MIA, fields }: Sent) =>
+	change(MIA, key, {
+		clock_device_id: writer,
+		payload: text(MIA, { deleted_at: null, ...fields }),
+	});
+
+function asChange(key: string, sent: Sent = {}) {
+	receive(db, MIA, [version(key, sent)]);
+}
+
+function mergeText(key: string, sent: Sent = {}, whenListIsFull?: WhenListIsFull) {
+	const arriving = version(key, sent);
+	const { entity_id, payload_json, clock_rev, clock_updated_at, clock_device_id } = arriving;
+	const clock = { clock_rev, clock_updated_at, clock_device_id };
+	const item: SyncMemorySnapshotItem = { entity_id, op_type: "upsert", payload_json, ...clock };
+	const reset = {
+		...{ reset_required: true as const, reason: "stale_cursor" as const, scope_id: SPACE },
+		...{ generation: 1, snapshot_id: "s", baseline_cursor: "2026|op", retained_floor_cursor: null },
+	};
+	const sender = { deviceId: MIA, fingerprint: FINGERPRINT, pairingInstanceId: pairingOf(db, MIA) };
+	const authorCheck = { localDeviceId: SELF, sender };
+	return mergeBootstrapSnapshot(db, MIA, [item], reset, undefined, { authorCheck, whenListIsFull });
+}
+
+function asSnapshot(key: string, sent: Sent = {}) {
+	expect(mergeText(key, sent).ok).toBe(true);
+}
+
+/** Space, revision and state of every row. The arriving text is the one at revision 5. */
+const stored = () =>
+	db
+		.prepare(`SELECT scope_id || ' ' || rev || iif(active, '', ' off') FROM memory_items
+			ORDER BY scope_id, rev, active`)
+		.pluck()
+		.all();
+const reasons = () => db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+const refused = () => db.prepare("SELECT reason FROM sync_scope_rejections").pluck().all();
+
+function recordDeletion(key: string, rev: number, { by = MIA, person = false, scopeId = SPACE }) {
+	const clock = [rev, at(rev), by];
+	db.prepare(`INSERT INTO memory_tombstones(import_key, scope_id, author_device_id, clock_rev,
+			clock_updated_at, clock_device_id, verified, person_delete_clock)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?)`).run(
+		...[key, scopeId, by, ...clock, person ? JSON.stringify(clock) : null],
+	);
+}
+
+describe.each([
+	["a change", asChange],
+	["a snapshot", asSnapshot],
+])("a text that arrives in %s", (_, arrive) => {
+	it.each<[string, Held[], string[]]>([
+		["takes an older copy along from another Space", [{ scopeId: BOUNDARY }], [`${SPACE} 5`]],
+		["leaves a newer copy in another Space", [{ scopeId: BOUNDARY, rev: 6 }], [`${BOUNDARY} 6`]],
+		["replaces an older private copy", [{ visibility: "private" }], [`${SPACE} 5`]],
+		["replaces two older copies in its Space together", [{}, { rev: 4 }], [`${SPACE} 5`]],
+		[
+			"ignores a row without text in another Space",
+			[{}, { scopeId: BOUNDARY, rev: 4, state: "blank" }],
+			[`${BOUNDARY} 4 off`, `${SPACE} 5`],
+		],
+		[
+			"ignores what it left behind in another Space itself",
+			[{ scopeId: BOUNDARY, rev: 5, state: "deleted" }],
+			[`${BOUNDARY} 5 off`, `${SPACE} 5`],
+		],
+		[
+			"doesn't bring back its own version, deleted in its Space",
+			[{ rev: 5, state: "deleted" }],
+			[`${SPACE} 5 off`],
+		],
+		[
+			"doesn't bring back its own version, deleted in another Space",
+			[{ scopeId: BOUNDARY, rev: 5, state: "deleted", metadata: deletedAt(5) }],
+			[`${BOUNDARY} 5 off`],
+		],
+		[
+			"isn't stored again beside its own version in another Space",
+			[{ scopeId: BOUNDARY, rev: 5 }],
+			[`${BOUNDARY} 5`],
+		],
+		[
+			"takes the row without text that is in its Space",
+			[{ scopeId: BOUNDARY, state: "blank" }, { state: "blank" }],
+			[`${BOUNDARY} 3 off`, `${SPACE} 5`],
+		],
+		[
+			"goes past a newer row without text that a move left in another Space",
+			[{}, { scopeId: BOUNDARY, rev: 6, state: "blank", metadata: MOVED_AWAY }],
+			[`${BOUNDARY} 6 off`, `${SPACE} 5`],
+		],
+	])("%s", (_name, copies, expected) => {
+		for (const copy of copies) store(HERS, copy);
+		arrive(HERS);
+		expect(stored()).toEqual(expected);
+		expect(reasons()).toEqual([]);
+	});
+
+	it("keeps the newest of the copies that it replaces together", () => {
+		store(HERS, {});
+		const newest = store(HERS, { rev: 4 });
+		arrive(HERS);
+		expect(db.prepare("SELECT id FROM memory_items").pluck().all()).toEqual([newest]);
+	});
+
+	it.each<[string, Held[]]>([
+		["are in two Spaces", [{}, { scopeId: BOUNDARY }]],
+		["are both in another Space", [{ scopeId: BOUNDARY }, { scopeId: BOUNDARY }]],
+		["include a newer one", [{}, { rev: 6 }]],
+	])("waits when two copies %s", (_name, copies) => {
+		for (const copy of copies) store(HERS, copy);
+		const before = stored();
+		arrive(HERS);
+		expect(stored()).toEqual(before);
+		expect(reasons()).toEqual(["two_copies"]);
+	});
+
+	it.each([
+		[5, [`${BOUNDARY} 5 off`, `${SPACE} 5`]],
+		[6, [`${BOUNDARY} 6 off`, `${SPACE} 3`]],
+	])(
+		"is stopped if older than a row without text at revision %i that gives no reason",
+		(rev, expected) => {
+			store(HERS, {});
+			store(HERS, { scopeId: BOUNDARY, rev, state: "blank" });
+			arrive(HERS);
+			expect(stored()).toEqual(expected);
+		},
+	);
+
+	it("is stored when it comes again after one of two copies is gone, and isn't listed any more", () => {
+		store(HERS, {});
+		const extra = store(HERS, { scopeId: BOUNDARY });
+		arrive(HERS);
+		const listed = db.prepare("SELECT stream, reason, copy_ids FROM unapplied_changes").all();
+		expect(listed).toEqual([
+			{ stream: SPACE, reason: "two_copies", copy_ids: expect.stringContaining(String(extra)) },
+		]);
+
+		db.prepare("DELETE FROM memory_items WHERE id = ?").run(extra);
+		arrive(HERS);
+
+		expect(stored()).toEqual([`${SPACE} 5`]);
+		expect(reasons()).toEqual([]);
+	});
+
+	it.each([
+		["says that it isn't deleted", {}],
+		["doesn't say whether it is deleted", { deleted_at: undefined }],
+	])("keeps the live one of two older copies when it %s", (_, fields) => {
+		const live = store(HERS, { rev: 3 });
+		store(HERS, { rev: 4, state: "deleted" });
+		arrive(HERS, { fields });
+		expect(stored()).toEqual([`${SPACE} 5`]);
+		expect(db.prepare("SELECT id FROM memory_items").pluck().all()).toEqual([live]);
+	});
+
+	it("replaces no copies without a text", () => {
+		for (const rev of [3, 4]) store(HERS, { rev });
+		arrive(HERS, { fields: { body_text: undefined } });
+		expect(stored()).toEqual([`${SPACE} 3`, `${SPACE} 4`]);
+	});
+});
+
+describe.each([
+	["a change", asChange],
+	["a snapshot", asSnapshot],
+])("what was decided here about a text that arrives in %s", (_, arrive) => {
+	it("doesn't undo that the user removed the same version here", () => {
+		const id = store(HERS, { scopeId: BOUNDARY, rev: 5, state: "deleted" });
+		db.transaction(() => recordCopyRemovedHere(db, id))();
+		arrive(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 5 off`]);
+	});
+
+	it.each([
+		[4, [`${BOUNDARY} 4 off`, `${SPACE} 5`]],
+		[5, [`${SPACE} 3`, `${BOUNDARY} 5 off`].sort()],
+		[6, [`${SPACE} 3`, `${BOUNDARY} 6 off`].sort()],
+	])("goes by a deletion in a row without text at revision %i", (rev, expected) => {
+		store(HERS, {});
+		store(HERS, { scopeId: BOUNDARY, rev, state: "blank", metadata: deletedAt(rev) });
+		arrive(HERS);
+		expect(stored()).toEqual(expected);
+	});
+
+	describe("from a sender who isn't in the copy's Space", () => {
+		beforeEach(async () => {
+			db.close();
+			db = await openCheckedStore({ miaIsIn: [SPACE] });
+		});
+
+		it("is refused when the ID doesn't show that the sender created the memory", () => {
+			store(OLD_KEY, { scopeId: BOUNDARY });
+			arrive(OLD_KEY);
+			expect(stored()).toEqual([`${BOUNDARY} 3`]);
+			expect(refused()).toEqual(["sender_not_member"]);
+		});
+
+		it("is stored beside the copy when the sender created the memory", () => {
+			store(HERS, { scopeId: BOUNDARY });
+			arrive(HERS);
+			expect(stored()).toEqual([`${BOUNDARY} 3`, `${SPACE} 5`]);
+		});
+
+		it.each([
+			[4, [`${BOUNDARY} 4`, `${SPACE} 5`]],
+			[6, [`${BOUNDARY} 6`]],
+		])("compares with revision %i that the user made private here", (rev, expected) => {
+			store(HERS, { scopeId: BOUNDARY, rev, visibility: "private", writer: SELF });
+			arrive(HERS);
+			expect(stored()).toEqual(expected);
+		});
+	});
+
+	it("replaces an older copy beside a newer one that the user made private here", async () => {
+		db.close();
+		db = await openCheckedStore({ miaIsIn: [SPACE] });
+		store(HERS, {});
+		store(HERS, { scopeId: BOUNDARY, rev: 6, visibility: "private", writer: SELF });
+		arrive(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 6`, `${SPACE} 5`]);
+	});
+
+	it("isn't listed for two possible copies when a recorded deletion stops it anyway", () => {
+		store(HERS, {});
+		store(HERS, { scopeId: BOUNDARY });
+		recordDeletion(HERS, 6, { by: MIA });
+		arrive(HERS);
+		expect(stored()).toEqual([`${BOUNDARY} 3`, `${SPACE} 3`]);
+		expect(reasons()).toEqual([]);
+	});
+
+	it("is compared with a deletion by the person who wrote the text", () => {
+		recordDeletion(HERS, 6, { by: TOM });
+		arrive(HERS, { writer: TOM });
+		expect(stored()).toEqual([]);
+	});
+
+	it.each([
+		["another device's deletion, when the ID names no creator", OLD_KEY, { by: TOM }, 0],
+		["a deletion by the sender", HERS, { by: MIA }, 0],
+		["a deletion by someone who isn't the creator", HERS, { by: TOM }, 1],
+	])("is compared with %s", (_name, key, deletion, copies) => {
+		recordDeletion(key, 6, deletion);
+		arrive(key);
+		expect(stored()).toHaveLength(copies);
+	});
+});
+
+describe.each([
+	["copies in two Spaces", () => store(HERS, { scopeId: BOUNDARY })],
+	[
+		"a copy with a placement",
+		() => storePlacementId(db, store(HERS, {}), "11111111-1111-4111-8111-111111111111"),
+	],
+])("a snapshot that leaves out a text for %s while the list is full", (_, storeSecond) => {
+	const position = () => db.prepare("SELECT * FROM replication_cursors_v2").all();
+	const marked = () =>
+		db.prepare("SELECT peer_device_id FROM unapplied_change_marks WHERE since IS NOT NULL").pluck();
+
+	beforeEach(() => {
+		store(HERS, {});
+		storeSecond();
+		db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+			INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream, change_token, kind,
+				reason, path, copy_ids, first_seen_at, last_seen_at)
+			SELECT ?, '', '', i, 'content', 'unreadable', 'pull', '[]', '', '' FROM n`).run(MIA);
+	});
+
+	it("is refused and keeps its read position", () => {
+		const [copies, before] = [stored(), position()];
+		expect(mergeText(HERS)).toMatchObject({ ok: false, error: COPY_UNCLEAR_ERROR });
+		expect([stored(), position()]).toEqual([copies, before]);
+	});
+
+	it("goes on and says that more isn't listed when the caller asks for that", () => {
+		const [copies, before] = [stored(), position()];
+		expect(mergeText(HERS, {}, "mark").ok).toBe(true);
+		expect(stored()).toEqual(copies);
+		expect(position()).not.toEqual(before);
+		expect(marked().all()).toEqual([MIA]);
+	});
+
+	it("is refused when that can't be recorded either", () => {
+		const before = position();
+		db.exec("DROP TABLE unapplied_change_marks");
+		expect(mergeText(HERS, {}, "mark").ok).toBe(false);
+		expect(position()).toEqual(before);
+	});
+});
+
+it("waits as a change when one of two copies in its Space has a placement", () => {
+	store(HERS, {});
+	storePlacementId(db, store(HERS, {}), "11111111-1111-4111-8111-111111111111");
+	asChange(HERS);
+	expect(stored()).toEqual([`${SPACE} 3`, `${SPACE} 3`]);
+	expect(reasons()).toEqual(["two_copies"]);
+});
+
+interface Situation {
+	rows: Held[];
+	deletedBy?: string;
+	person?: boolean;
+}
+
+function situations(): Record<string, Situation[]> {
+	const one = [SPACE, BOUNDARY, LOCAL_ONLY].flatMap((scopeId) =>
+		(["live", "deleted", "blank"] as const).flatMap((state) =>
+			[3, 5, 6].flatMap((rev) =>
+				["shared", "private"].flatMap((visibility) =>
+					[MIA, SELF].map((writer): Held => ({ scopeId, state, rev, visibility, writer })),
+				),
+			),
+		),
+	);
+	const simple = one.filter(
+		(row) => row.writer === MIA && row.visibility === "shared" && row.scopeId !== LOCAL_ONLY,
+	);
+	const two = simple.flatMap((first, i) => simple.slice(i).map((second) => [first, second]));
+	const deletions = [MIA, TOM].flatMap((deletedBy) =>
+		[true, false].flatMap((person) =>
+			[[], ...simple.map((row) => [row])].map((rows) => ({ rows, deletedBy, person })),
+		),
+	);
+	return {
+		"at most one row": [[], ...one.map((row) => [row])].map((rows) => ({ rows })),
+		"two rows": two.map((rows) => ({ rows })),
+		"a recorded deletion": deletions,
+	};
+}
+
+const comparisons = Object.entries(situations()).flatMap(([name, compared]) =>
+	[HERS, OLD_KEY].flatMap((key) =>
+		[[SPACE, BOUNDARY], [SPACE]].map((miaIsIn) => ({ name, compared, key, miaIsIn })),
+	),
+);
+
+it.each(comparisons)(
+	"ends the same as a change and in a snapshot, with $name for $key, from a sender in $miaIsIn",
+	async ({ compared, key, miaIsIn }) => {
+		db.close();
+		db = await openCheckedStore({ miaIsIn });
+		const different: unknown[] = [];
+		for (const { rows, deletedBy, person } of compared) {
+			const [first, second] = [asChange, asSnapshot].map((arrive) => {
+				db.exec("SAVEPOINT situation");
+				for (const row of rows) store(key, row);
+				if (deletedBy) recordDeletion(key, 5, { by: deletedBy, person });
+				// Lists what is left out, which otherwise waits for the end of the savepoint.
+				recordingUnappliedWithin(db, () => arrive(key), { isWaiting: () => false });
+				const result = { stored: stored(), reasons: reasons(), refused: refused() };
+				db.exec("ROLLBACK TO situation; RELEASE situation");
+				return result;
+			});
+			if (JSON.stringify(first) !== JSON.stringify(second))
+				different.push({ rows, deletedBy, person, first, second });
+		}
+		expect(different).toEqual([]);
+	},
+);
