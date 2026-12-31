@@ -138,7 +138,7 @@ import { requestReplicationBackfillRecheck } from "./replication-backfill-state.
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import { isReservedSpaceId, LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
 import * as schema from "./schema.js";
-import { tableExists } from "./schema-lookups.js";
+import { rememberingSchemaLookups, tableExists } from "./schema-lookups.js";
 import {
 	isRefusedApartFromTeamRemoval,
 	isScopeDeviceAdmissionRefused,
@@ -7417,8 +7417,10 @@ export function applyReplicationOps(
 	// Authorization answers hold for one apply. A caller can pass the same options again later.
 	if (validation) unwritableScopeAnswers.delete(validation);
 	try {
-		return recordingUnapplied(db, () =>
-			applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+		return rememberingSchemaLookups(db, () =>
+			recordingUnapplied(db, () =>
+				applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+			),
 		);
 	} finally {
 		if (validation) unwritableScopeAnswers.delete(validation);
