@@ -8,10 +8,13 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordCopyRemovedHere } from "./memory-copy-provenance.js";
-import { storeTombstone } from "./memory-tombstones.js";
+import { retainedMemoryTombstones, storeTombstone } from "./memory-tombstones.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import type { MoveClock } from "./project-move-arrival-plan.js";
-import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
+import {
+	recordDeletionBeforeRemoval,
+	retainPersonMoveDelete,
+} from "./project-move-deletion-evidence.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
@@ -484,6 +487,24 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 			record(MOVED_TO, rev);
 			arrives(MOVED_TO, 3);
 			expect(live()).toEqual([[SOURCE, 4]]);
+		});
+
+		it.each([
+			{ also: "nothing else", key: KEY, stays: false },
+			{ also: "the creator's recorded deletion", key: KEY, stays: true },
+			{ also: "nothing else, for an older key", key: OLD_KEY, stays: false },
+			{ also: "a recorded deletion, for an older key", key: OLD_KEY, stays: true },
+		])("beside the record of a dropped row and $also, stays: $stays", async ({ key, stays }) => {
+			await moveProject();
+			holdCopy(MOVED_TO, 5, { key });
+			db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?").run(at(5));
+			for (const { id } of rows()) recordDeletionBeforeRemoval(db, id);
+			db.exec("DELETE FROM memory_items");
+			expect(retainedMemoryTombstones(db, key, MOVED_TO)).toHaveLength(1);
+			if (stays) recordDeletion(MOVED_TO, 4, { key });
+			holdCopy(SOURCE, 4, { key });
+			arrives(MOVED_TO, 3, { key });
+			expect(live()).toEqual([[stays ? SOURCE : MOVED_TO, 4]]);
 		});
 
 		it("leaves it where it is when its own Space has a deletion of that version", async () => {

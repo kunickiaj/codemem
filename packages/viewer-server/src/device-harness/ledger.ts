@@ -74,6 +74,10 @@ interface Memory {
 	twiceOn: Record<string, string | null>;
 	/** The devices that held two copies when this version was written or forgotten. */
 	changedWhileTwice: string[];
+	/** The Space of the copy that each other device was seen with, until the copy is gone. */
+	heldIn: Record<string, string>;
+	/** The Space that the Project left when a device dropped its copy, while the author's stayed. */
+	droppedFrom: Record<string, string>;
 }
 
 /** Which Space each Project is in, and who is in each Space. */
@@ -295,6 +299,8 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 		duringOutage: !ledger.coordinatorReachable,
 		twiceOn: before?.twiceOn ?? {},
 		changedWhileTwice: Object.keys(before?.twiceOn ?? {}),
+		heldIn: {},
+		droppedFrom: {},
 	};
 }
 
@@ -391,8 +397,33 @@ function noteFiltered(ledger: Ledger, title: string, seen: Observation): void {
 }
 
 /**
- * Notes what later checks compare with: which devices know that a memory was forgotten, and what a
- * device held when its second copy was planted or it was filtered.
+ * Notes which devices dropped a copy that the author's device kept in the same Space, while the
+ * Project was recorded in another one. A copy that is gone for any other reason isn't noted.
+ */
+function noteDropped(ledger: Ledger, title: string, seen: Observation): void {
+	const memory = ledger.memories[title];
+	if (!memory) return;
+	const kept = liveCopies(seen, memory.author, title)[0]?.space;
+	for (const device of Object.keys(seen.devices)) {
+		if (device === memory.author) continue;
+		const space = liveCopies(seen, device, title)[0]?.space;
+		const left = memory.heldIn[device];
+		if (space) {
+			memory.heldIn[device] = space;
+			delete memory.droppedFrom[device];
+		} else if (left) {
+			if (left !== ledger.records[memory.project]) memory.droppedFrom[device] = left;
+			delete memory.heldIn[device];
+		}
+	}
+	// Once the author's device moves its copy, it sends the memory again.
+	for (const [device, space] of Object.entries(memory.droppedFrom))
+		if (kept && kept !== space) delete memory.droppedFrom[device];
+}
+
+/**
+ * Notes what later checks compare with: which devices know that a memory was forgotten, which ones
+ * dropped a copy, and what a device held when its second copy was planted or it was filtered.
  */
 export function noteSeen(ledger: Ledger, seen: Observation): void {
 	const { devices } = seen;
@@ -400,6 +431,7 @@ export function noteSeen(ledger: Ledger, seen: Observation): void {
 		memory.key = devices[memory.author]?.memories[title]?.key ?? memory.key;
 		notePlanted(memory, title, seen);
 		noteFiltered(ledger, title, seen);
+		noteDropped(ledger, title, seen);
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
@@ -584,6 +616,16 @@ export const KNOWN_BUGS: Record<string, { name: string; explains: Check }> = {
 				changedWhileTwice
 					.filter((device) => !(device in twiceOn))
 					.map((device) => `${device} differs on ${title}`),
+			),
+	},
+	// The devices still run the sync of 0.55. The 0.56 exchange closes it (project-returns.test.ts).
+	"codemem-5od6i.4.102": {
+		name: "copy-missing-after-its-project-came-back",
+		explains: (ledger) =>
+			memoriesOf(ledger).flatMap(([title, { droppedFrom, project }]) =>
+				Object.entries(droppedFrom)
+					.filter(([, space]) => space === ledger.records[project])
+					.map(([device]) => `${device} differs on ${title}`),
 			),
 	},
 };

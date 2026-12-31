@@ -521,7 +521,7 @@ it("adds its tables to an existing store once, and gives the log one lasting ide
 });
 
 /** Sync still uses only its earlier positions, and no route serves the exchange. */
-it("is used by nothing but its schema step, unpairing, status and tests", () => {
+it("is used by nothing but its schema step, unpairing, Project records, status and tests", () => {
 	const packages = join(import.meta.dirname, "../..");
 	const users = readdirSync(packages)
 		.map((name) => join(name, "src"))
@@ -545,7 +545,9 @@ it("is used by nothing but its schema step, unpairing, status and tests", () => 
 		"core/src/internal/relay-runtime.ts",
 		"core/src/operational-status.ts",
 		"core/src/pairing-removal.ts",
-		// The same, for a change that was passed and listed.
+		// Starts a Space over when a Project comes back to it.
+		"core/src/project-space-cache.ts",
+		// Lets a change that was passed and listed be tried again after such a choice.
 		"core/src/read-again-after-answer.ts",
 		"core/src/schema-migrations.ts",
 		// Carries the exchange over either connection, in the same way.

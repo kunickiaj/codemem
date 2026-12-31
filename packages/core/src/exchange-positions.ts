@@ -5,6 +5,7 @@ import { EXCHANGE_POSITIONS_COUNT_SQL } from "./exchange-log.js";
 import { addExchangeTriggers } from "./exchange-schema.js";
 import { clearExchangeWaiting, deleteExchangeWaiting } from "./exchange-waiting.js";
 import { pairingStillExists } from "./pairing-instance.js";
+import { RETURNED_PROJECTS_SQL } from "./project-space-returns.js";
 
 /*
  * How far this device has read each peer's log. A position is a sealed value that only the peer can
@@ -68,7 +69,8 @@ export class ExchangePositionRefusedError extends Error {
 /**
  * Where reading a stream goes on. It starts over when the pairing is another one, the peer has
  * another log, or this device's own filter for the peer has changed. Every stream has its row before
- * anything is asked for, so forgetting positions also refuses the first page.
+ * anything is asked for, so forgetting positions also refuses the first page. The first contact
+ * doesn't go on from an earlier release's position in a Space that a Project came back to.
  */
 export function openExchangeStream(
 	db: Database,
@@ -90,7 +92,8 @@ export function openExchangeStream(
 				.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
 					writer_log_id, accept_filter_hash, continues_older)
 				SELECT @peerDeviceId, @stream, @pairingInstanceId, @writerLogId, @acceptFilterHash,
-					older_positions_count FROM exchange_log WHERE true
+					older_positions_count AND NOT EXISTS (SELECT 1 FROM (${RETURNED_PROJECTS_SQL})
+						WHERE 'space:' || scope_id = @stream) FROM exchange_log WHERE true
 				ON CONFLICT DO UPDATE SET ${FORGET_SQL}, pairing_instance_id = @pairingInstanceId,
 					writer_log_id = @writerLogId, accept_filter_hash = @acceptFilterHash
 				WHERE pairing_instance_id <> @pairingInstanceId OR writer_log_id <> @writerLogId

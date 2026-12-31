@@ -98,6 +98,7 @@ Checked instead after `settle` while no device reaches the coordinator:
 ## Known failures
 
 - `codemem-b0snw.77`: an edit that a device receives while it holds two copies of the memory doesn't arrive after one copy is removed. The next edit does. "An edit to a memory stored twice" ends in it.
+- `codemem-5od6i.4.102`: a device that dropped its copies when a Project left a Space doesn't get them back when the Project returns, if the author's device reads both changes in one pass. "A Project that comes back while its author is away" ends in it. The devices in this test still use the sync of 0.55. The 0.56 exchange reads the Space again.
 
 When a sequence reaches a filed bug, add the bug to `KNOWN_BUGS` in `ledger.ts` with the differences it explains. The report marks a run that ends in one as masked. A run fails when it shows any difference that the bug doesn't explain. Give a fixed sequence the Bead's ID as `reaches`, so that it fails once the bug is fixed.
 

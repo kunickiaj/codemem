@@ -1,5 +1,7 @@
+import { notSetAsideSql } from "./copies-set-aside.js";
 import { type Database, fromJson } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
+import { blankPlaceholderSql } from "./memory-author-schema.js";
 import { copyRemovedHere } from "./memory-copy-provenance.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { storeTombstone } from "./memory-tombstones.js";
@@ -135,23 +137,41 @@ interface RemovedRow {
 	active: number | null;
 	deleted_at: string | null;
 	metadata_json: string | null;
+	/** Whether the row has no text, as after a deletion of a memory that was never here. */
+	blank: number;
 }
 
-/** Filed before the device named in a removed row's clock, so that no read by device finds it. */
-export const REMOVED_ROW_AUTHOR = "removed-row:";
+/**
+ * Filed before the device named in a removed row's clock, so that no read by device finds it.
+ * 0.54.0 to 0.55.3 wrote `removed-row:`, also when another copy was still shown. Those records
+ * refuse nothing, because they don't say which it was.
+ */
+export const REMOVED_ROW_AUTHOR = "dropped-row:";
+
+/** Whether this device shows a copy of the memory in the Space. A copy that was set aside isn't. */
+const isShownInSpace = (db: Database, key: string, scopeId: string): boolean =>
+	db
+		.prepare(`SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ? AND active = 1
+			AND deleted_at IS NULL AND ${notSetAsideSql(db, "memory_items.id")}`)
+		.get(key, scopeId) !== undefined;
 
 /**
- * Call before removing another writer's row: keeps the deletion that only the row may hold. The
- * record is for a reader of every deletion of a memory. It is not filed as the device's own,
- * because a row's clock can name a device that never sent the deletion, so by itself it refuses
- * nothing. A copy removed from this device only, or left behind by a move, is no deletion.
- * Neither is one that was hidden here and has no deletion time.
+ * Call before removing another writer's row: keeps the deletion that only the row may hold. While
+ * the row was here, it refused text of the memory in its Space that wasn't newer, and the record
+ * goes on doing that (snapshot-recorded-deletion.ts). It does nothing else: it isn't sent and
+ * removes no copy, and it isn't filed as the device's own deletion, because a row's clock can name a
+ * device that never sent one.
+ *
+ * Nothing is recorded while another copy is shown in the Space, because its text has to be able to
+ * come back. So call this for every row that goes before the first one is removed. A copy removed
+ * from this device only, or left behind by a move, is no deletion. Neither is one that was hidden
+ * here and has no deletion time.
  */
 export function recordDeletionBeforeRemoval(db: Database, memoryId: number): void {
 	if (!tableExists(db, "memory_tombstones")) return;
 	const row = db
-		.prepare(`SELECT import_key, scope_id, rev, updated_at, active, deleted_at, metadata_json
-			FROM memory_items WHERE id = ?`)
+		.prepare(`SELECT import_key, scope_id, rev, updated_at, active, deleted_at, metadata_json,
+			${blankPlaceholderSql("memory_items")} AS blank FROM memory_items WHERE id = ?`)
 		.get(memoryId) as RemovedRow | undefined;
 	if (!row?.import_key || !row.scope_id) return;
 	if (row.active !== 0 || !row.deleted_at) return;
@@ -161,6 +181,7 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 	if (typeof author !== "string" || !author) return;
 	const key = row.import_key;
 	const scopeId = row.scope_id;
+	if (isShownInSpace(db, key, scopeId)) return;
 	const clock: MoveClock = [Number(row.rev ?? 0), row.updated_at, author];
 	const request = { source: "row", key, scopeId, origin: author, clock, metadata } as const;
 	if (projectMoveDeletionEvidence(db, request).kind === "retracted") return;
@@ -175,7 +196,8 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 			clock_rev: clock[0],
 			clock_updated_at: clock[1],
 			clock_device_id: clock[2],
-			verified: false,
+			// The limit for unproven deletions counts those that may be of a memory that was never here.
+			verified: row.blank === 0,
 		},
 		{ replaceClock: !held || compareVersions(clock, held.clock) > 0 },
 	);

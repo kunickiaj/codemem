@@ -509,10 +509,11 @@ function unlessDeleted(
 	if (outcome.action === "move" && outcome.copy) {
 		const { copy, scopeId } = outcome;
 		const { origin, clock } = copy;
+		const version = { key, scopeId, origin, clock, writer: clock[2], alsoDeletedBy };
 		const isDeleted =
 			copy.state === "live" &&
 			((durableDeletion && !isLaterVersion(clock, durableDeletion.clock)) ||
-				deletedBeforeVersion(db, { key, scopeId, origin, clock, writer: clock[2], alsoDeletedBy }));
+				deletedBeforeVersion(db, { ...version, isStored: true }));
 		return copy.namesOther || isDeleted ? { action: "none", scopeId: copy.scopeId, copy } : outcome;
 	}
 	if (outcome.action !== "apply" && outcome.action !== "both") return outcome;
