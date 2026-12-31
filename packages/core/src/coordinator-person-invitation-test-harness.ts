@@ -2,6 +2,7 @@
 import { expect, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import type { InviteTokenKeyInput } from "./coordinator-invite-token-seal.js";
+import { coordinatorListPersonInvitationsAction } from "./coordinator-person-invitation-admin-client.js";
 import {
 	type PersonSignInStore,
 	personSignInApp,
@@ -62,6 +63,22 @@ async function harness({ storeFactory, query }: Setup) {
 				...fields,
 			}),
 		list: (search = "version=1&group_id=adopted") => send(`${base}?${search}`),
+		listThroughClient: async () => {
+			const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+				if (typeof url !== "string") throw new Error("Expected the invitation list URL");
+				expect(init).toMatchObject({ method: "GET", redirect: "error" });
+				// Route the request in process without changing the client's redirect policy.
+				return app.request(url, { method: init?.method, headers: init?.headers });
+			});
+			try {
+				return await coordinatorListPersonInvitationsAction(
+					{ remoteUrl: SIGN_IN_ORIGIN, adminSecret: secret },
+					{ groupId: "adopted" },
+				);
+			} finally {
+				transport.mockRestore();
+			}
+		},
 		act: (action: "copy" | "cancel", invitationId: string, fields: object = {}) =>
 			send(`${base}/${action}`, {
 				version: 1,
@@ -343,6 +360,39 @@ async function checkApproved(t: Harness, query: Query) {
 		status: 409,
 		body: { error: "invitation_approved" },
 	});
+	return approvedId;
+}
+
+/** The existing list route keeps its wire states, including how it reports expiry. */
+async function checkListStates(t: Harness, query: Query) {
+	const live = { expires_at: at(120_000) };
+	const invited = (await t.create(live)).body.invitation.invitation_id;
+	const claimed = (await claim(t, query, live)).id;
+	const approved = await checkApproved(t, query);
+	const cancelled = (await t.create()).body.invitation.invitation_id;
+	expect((await t.act("cancel", cancelled)).status).toBe(200);
+	const expiredOpen = (await t.create()).body.invitation.invitation_id;
+	const expiredClaim = (await claim(t, query)).id;
+
+	vi.setSystemTime(new Date(at(60_000)));
+	const items = await t.listThroughClient();
+	const expected = [
+		[invited, "invited", "person@example.test", null],
+		[claimed, "claimed", "person@example.test", null],
+		[approved, "approved", null, null],
+		[cancelled, "cancelled", null, NOW],
+		[expiredOpen, "cancelled", null, at(60_000)],
+		[expiredClaim, "cancelled", null, at(60_000)],
+	];
+	expect(items).toEqual(
+		expect.arrayContaining(
+			expected.map(([invitation_id, state, intended_email, cancelled_at]) =>
+				expect.objectContaining({ invitation_id, state, intended_email, cancelled_at }),
+			),
+		),
+	);
+	await expectCancelled(query, expiredOpen, null);
+	await expectCancelled(query, expiredClaim, NOW);
 }
 
 /** Without the browser sign-in, no link is issued or copied, and no request names an origin. */
@@ -394,7 +444,7 @@ export async function checkPersonInvitations(setup: Setup) {
 		await checkCancelledClaim(t, query);
 		await checkExpired(t, query);
 		await checkUnsealable(t, query);
-		await checkApproved(t, query);
 		await checkDestinations(t, query);
+		await checkListStates(t, query);
 	});
 }
