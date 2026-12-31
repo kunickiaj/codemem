@@ -731,9 +731,11 @@ it("is read only by status output", () => {
 			.map((file) => relative(packages, file))
 			.sort();
 
-	// The package's exports, the status collector, the view of changes that wait, and the tables' two
-	// owners.
+	// The package's exports, the status collector, the view of changes that wait, what Devices offers a
+	// choice for, and the tables' two owners.
+	expect(using(/copy-choice-offers\.js/)).toEqual(["core/src/index.ts"]);
 	expect(using(/unapplied-changes-status\.js/)).toEqual([
+		"core/src/copy-choice-offers.ts",
 		"core/src/exchange-waiting-status.ts",
 		"core/src/index.ts",
 		"core/src/operational-status.ts",

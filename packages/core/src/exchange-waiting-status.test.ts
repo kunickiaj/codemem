@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setCopyAside } from "./copies-set-aside.js";
 import type { ExchangeStream } from "./exchange-positions.js";
 import { noteExchangeWaiting } from "./exchange-waiting.js";
 import { isWaiting, readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
@@ -122,6 +123,7 @@ describe("what waits", () => {
 		]);
 		// Picking a copy settles an update or a deletion, not a removal outside the Spaces.
 		expect(read().devices[0]?.label).toBe("Incomplete");
+		expect(read().devices[0]?.spaces[0]?.changes[0]?.choices).toEqual([]);
 	});
 
 	it.each([
@@ -163,6 +165,39 @@ describe("what waits", () => {
 			`The removal of "Title of a" from Sam's laptop ${why}`,
 			`The removal of "Title of b" from Sam's laptop ${why} ${ENDED}`,
 		]);
+	});
+});
+
+describe("a choice between copies", () => {
+	it("names a copy in use of each memory that a person can choose for", () => {
+		for (const key of ["a", "b", "c"]) {
+			copies(key, ["work", "old"]);
+			waits({ key });
+		}
+		copies("d", ["old"]);
+		waits({ key: "d", reason: "apply_failed" });
+		db.prepare("UPDATE memory_items SET active = 0 WHERE id = 1").run();
+
+		const [device] = read({ maxTitles: 2 }).devices;
+		expect(device?.spaces[0]?.changes.map(({ choices }) => choices)).toEqual([
+			[
+				{ memory_id: 2, title: "Title of a" },
+				{ memory_id: 3, title: "Title of b" },
+			],
+			[],
+		]);
+	});
+
+	it("no longer asks for a choice once one copy was picked", () => {
+		copies("key", ["work", "old", "work"]);
+		waits();
+		setCopyAside(db, 2, STAMP);
+		expect(read().devices[0]?.label).toBe("Waiting for your choice");
+		setCopyAside(db, 3, STAMP);
+		expect(read().devices[0]?.label).toBe("Incomplete");
+		expect(waitingLines(read())[0]).toBe(
+			`An update to "Title of key" from Sam's laptop is waiting. This device tries again on each sync.`,
+		);
 	});
 
 	it("asks for a choice when an update waits beside a removal", () => {

@@ -622,19 +622,28 @@ export {
 } from "./coordinator-url-policy.js";
 export {
 	type ChoosableCopy,
+	type CopiesToCompare,
 	type CopyChoice,
 	type CopyChoicePreview,
 	type CopyChoiceRefusal,
 	type CopyChoiceResult,
 	type CopyText,
+	type CopyWithAnswer,
 	chooseCopy,
+	compareCopies,
 	listSetAsideCopies,
+	newestSetAsideCopies,
 	previewCopyChoice,
 	type RefusedCopyChoice,
 	type SetAsideCopy,
 	type ShowCopyResult,
 	showCopyAgain,
 } from "./copy-choice.js";
+export {
+	type DeviceCopyChoices,
+	readDeviceCopyChoices,
+	SETTLED_BY_COPY_CHOICE,
+} from "./copy-choice-offers.js";
 export type { Database } from "./db.js";
 export {
 	assertSchemaReady,
@@ -1208,7 +1217,7 @@ export {
 	isDerivedFactRow,
 	readArtifactClass,
 } from "./memory-quality.js";
-export { inOneSnapshot, withoutDedupKey } from "./memory-reads.js";
+export { inOneSnapshot, readOtherCopies, withoutDedupKey } from "./memory-reads.js";
 export { probeRequiredNativeRuntime } from "./native-runtime.js";
 export type { ObserverAuthMaterial } from "./observer-auth.js";
 export {

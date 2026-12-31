@@ -85,11 +85,60 @@ export function previewCopyChoice(store: MemoryStore, keepId: number): CopyChoic
 	return store.db.transaction(() => readChoice(store, keepId))();
 }
 
-function readChoice(store: MemoryStore, keepId: number): CopyChoicePreview {
-	const rows = readableCopiesOf(store, keepId);
+interface ReadableCopies {
+	rows: readonly MemoryItem[];
+	copies: readonly ChoosableCopy[];
+}
+
+function readCopies(store: MemoryStore, memoryId: number): ReadableCopies {
+	const rows = readableCopiesOf(store, memoryId);
 	const copies = describeCopies(store, rows).map((copy, index) =>
 		choosable(copy, rows[index] as MemoryItem),
 	);
+	return { rows, copies };
+}
+
+/** A copy with what choosing it would answer. `choice` stands for one that can be chosen. */
+export interface CopyWithAnswer extends ChoosableCopy {
+	answer: "choice" | CopyChoiceRefusal;
+	better_for_sync: number | null;
+}
+
+export type CopiesToCompare =
+	| { status: "copies"; copies: CopyWithAnswer[]; texts_differ: boolean; shown: string }
+	| { status: "not_found" | "nothing_to_choose" };
+
+/**
+ * Every copy of a memory with the answer that `previewCopyChoice` gives for it, for a view where a
+ * person compares them first. `shown` fits whichever of them is then chosen.
+ */
+export function compareCopies(store: MemoryStore, memoryId: number): CopiesToCompare {
+	return store.db.transaction((): CopiesToCompare => {
+		const read = readCopies(store, memoryId);
+		if (read.copies.length === 0) return { status: "not_found" };
+		if (read.copies.length === 1) return { status: "nothing_to_choose" };
+		const texts = read.copies.flatMap(({ text }) => text ?? []);
+		return {
+			status: "copies",
+			copies: read.copies.map((copy) => {
+				const answer = choiceOf(store, read, copy.id);
+				const better = answer.status === "choice" ? answer.choice.better_for_sync : null;
+				return { ...copy, answer: answer.status, better_for_sync: better };
+			}),
+			texts_differ: texts.some((text) => !sameText(text, texts[0] ?? null)),
+			shown: fingerprint(store.db, read.copies, read.rows),
+		};
+	})();
+}
+
+const readChoice = (store: MemoryStore, keepId: number): CopyChoicePreview =>
+	choiceOf(store, readCopies(store, keepId), keepId);
+
+function choiceOf(
+	store: MemoryStore,
+	{ rows, copies }: ReadableCopies,
+	keepId: number,
+): CopyChoicePreview {
 	const keep = copies.find(({ id }) => id === keepId);
 	if (!keep) return { status: "not_found" };
 	const others = copies.filter(({ id }) => id !== keepId);
@@ -216,11 +265,24 @@ export interface SetAsideCopy extends StoredMemoryCopy {
 
 /** The copies that this device doesn't show because a person uses another one. */
 export function listSetAsideCopies(store: MemoryStore): SetAsideCopy[] {
-	return store.db.transaction(() =>
-		readableSetAsideRows(store)
-			.filter((row) => row.active === 1 && !row.deleted_at)
-			.flatMap((row) => describeSetAside(store, row)),
-	)();
+	return newestSetAsideCopies(store, Number.POSITIVE_INFINITY).copies;
+}
+
+/** The same copies, latest choice first and up to `limit`, with how many there are in all. */
+export function newestSetAsideCopies(
+	store: MemoryStore,
+	limit: number,
+): { copies: SetAsideCopy[]; total: number } {
+	return store.db.transaction(() => {
+		const rows = readableSetAsideRows(store).filter((row) => row.active === 1 && !row.deleted_at);
+		const at = new Map(rows.map(({ id }) => [id, copySetAsideAt(store.db, id) ?? ""]));
+		const newest = rows.toSorted(
+			(one, other) =>
+				(at.get(other.id) ?? "").localeCompare(at.get(one.id) ?? "") || one.id - other.id,
+		);
+		const copies = newest.slice(0, limit).flatMap((row) => describeSetAside(store, row));
+		return { copies, total: rows.length };
+	})();
 }
 
 function describeSetAside(store: MemoryStore, row: MemoryItem): SetAsideCopy[] {

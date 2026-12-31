@@ -110,7 +110,7 @@ function prepare(
 		.immediate();
 }
 
-function isSqliteBusy(error: unknown): boolean {
+export function isSqliteBusy(error: unknown): boolean {
 	const code = error instanceof Error && "code" in error ? String(error.code) : "";
 	return code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED");
 }

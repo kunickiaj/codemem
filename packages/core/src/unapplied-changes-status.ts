@@ -158,6 +158,23 @@ export function readUnappliedChanges(
 	})();
 }
 
+/** For each open change left out for one of these reasons, its device and the copies it is about. */
+export function readCopiesOfOpenChanges(
+	db: Database,
+	{
+		visibleScopeIds,
+		reasons,
+	}: Pick<UnappliedReadOptions, "visibleScopeIds"> & { reasons: readonly UnappliedReason[] },
+): Array<{ peer: string; ids: number[] }> {
+	const rows = readRows(db).filter((row) => !row.dismissed_at && reasons.includes(row.reason));
+	if (rows.length === 0) return [];
+	const context = readContext(db, rows, visibleScopeIds());
+	return rows
+		.filter((row) => context.peers.get(row.peer_device_id)?.pairing === row.pairing_instance)
+		.filter((row) => placeOf(row, context) !== null)
+		.map((row) => ({ peer: row.peer_device_id, ids: storedIds(row.copy_ids) }));
+}
+
 /**
  * Adds each device's "more changes" warning to it. A device whose changes are all in hidden
  * Spaces isn't named by its warning either, which then counts with the hidden ones.

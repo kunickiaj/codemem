@@ -50,6 +50,18 @@ export function setAsideCopyIds(db: Database, importKey: string): number[] {
 		.all(importKey) as number[];
 }
 
+/** Which of these copies were set aside, with one read for all of them. */
+export function setAsideAmong(db: Database, memoryIds: readonly number[]): Set<number> {
+	if (memoryIds.length === 0 || !keepsSetAsideCopies(db)) return new Set();
+	const ids = db
+		.prepare(`SELECT memory_id FROM memory_copies_set_aside
+			JOIN memory_copy_identities USING (copy_id)
+			WHERE memory_id IN (SELECT value FROM json_each(?))`)
+		.pluck()
+		.all(JSON.stringify(memoryIds)) as number[];
+	return new Set(ids);
+}
+
 /**
  * Whether the person already picked the copy to use, so that at most one is left that wasn't set
  * aside. Copies in `untouched` don't count, because the change that asks leaves them alone.

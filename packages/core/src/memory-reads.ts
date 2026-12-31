@@ -11,7 +11,7 @@
 
 import { and, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { notSetAsideSql } from "./copies-set-aside.js";
+import { notSetAsideSql, setAsideAmong } from "./copies-set-aside.js";
 import { type Database, fromJson } from "./db.js";
 import {
 	buildFilterClausesWithContext,
@@ -292,6 +292,55 @@ export function readableCopiesOf(reader: FilteredQuerySource, memoryId: number):
 	);
 	return rows.some(({ id }) => id === memoryId) ? rows : [];
 }
+
+export interface OtherCopies {
+	/** The same for every copy of the memory. */
+	key: string;
+	/** Whether another copy could be used: it is in use, or the person set it aside. */
+	usable: boolean;
+	/** Whether more than one copy still counts, so that no copy was picked. */
+	undecided: boolean;
+}
+
+/**
+ * Which of these memories the reader can read another copy of. One lookup in the index of the keys
+ * serves them all. Copies are read only for a memory that is stored more than once.
+ */
+export function readOtherCopies(
+	reader: FilteredQuerySource,
+	memoryIds: readonly number[],
+): Map<number, OtherCopies> {
+	return inOneSnapshot(reader.db, () => {
+		const keys = reader.db
+			.prepare(`SELECT import_key FROM memory_items WHERE import_key IN (
+				SELECT import_key FROM memory_items WHERE id IN (SELECT value FROM json_each(?)))
+				GROUP BY import_key HAVING COUNT(*) > 1`)
+			.pluck()
+			.all(JSON.stringify(memoryIds)) as string[];
+		if (keys.length === 0) return new Map();
+		const condition = "memory_items.import_key IN (SELECT value FROM json_each(?))";
+		const copies = rowsWithSetAside(reader, condition, [JSON.stringify(keys)]);
+		const asked = new Set(memoryIds);
+		const setAside = setAsideAmong(
+			reader.db,
+			copies.map(({ id }) => id),
+		);
+		return new Map(
+			[...Map.groupBy(copies, ({ import_key }) => import_key).values()]
+				.filter((ofOne) => ofOne.length > 1)
+				.flatMap((ofOne) => {
+					const key = String(ofOne[0]?.import_key);
+					const undecided = ofOne.filter(({ id }) => !setAside.has(id)).length > 1;
+					const isUsable = (id: number) => ofOne.some((other) => other.id !== id && isInUse(other));
+					return ofOne
+						.filter(({ id }) => asked.has(id))
+						.map(({ id }): [number, OtherCopies] => [id, { key, usable: isUsable(id), undecided }]);
+				}),
+		);
+	});
+}
+
+const isInUse = ({ active, deleted_at }: MemoryItem) => active === 1 && !deleted_at;
 
 /** The readable copies that the person set aside, also when no other copy is left. */
 export function readableSetAsideRows(reader: FilteredQuerySource): MemoryItem[] {

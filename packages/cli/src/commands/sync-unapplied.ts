@@ -8,6 +8,7 @@ import {
 	readUnappliedChanges,
 	readWaitingChanges,
 	resolveDbPath,
+	SETTLED_BY_COPY_CHOICE,
 	type UnappliedEntry,
 	type UnappliedReport,
 	unappliedLines,
@@ -40,9 +41,6 @@ const KIND_TEXT: Record<string, string> = {
 	snapshot: "A full copy of a Space",
 };
 
-/** Entries of other kinds stay listed, whichever copy a person uses. */
-const CHOICE_CAN_SETTLE: ReadonlyArray<UnappliedEntry["reason"]> = ["two_copies", "several_copies"];
-
 const readOptions = (store: MemoryStore) => ({
 	visibleScopeIds: () => store.visibleScopeIds(),
 	titleOf: (memoryId: number) => store.get(memoryId)?.title ?? null,
@@ -74,7 +72,7 @@ function printReport(report: UnappliedReport, waiting: WaitingReport): void {
 	for (const entry of report.entries) for (const line of entryLines(entry)) console.log(line);
 	console.log("");
 	console.log("To see the copies on this device, run `codemem sync duplicates --all-spaces`.");
-	if (report.entries.some(({ reason }) => CHOICE_CAN_SETTLE.includes(reason)))
+	if (report.entries.some(({ reason }) => SETTLED_BY_COPY_CHOICE.includes(reason)))
 		console.log("To use only one of them here, run `codemem sync duplicates use <id>`.");
 	if (report.entries.length > 0)
 		console.log("To mark a change as seen, run `codemem sync unapplied --dismiss <id>`.");

@@ -42,6 +42,7 @@ import {
 import { queryInt } from "../helpers.js";
 import { countUnlessUnchanged } from "../unchecked-author-count.js";
 import type { ViewerAuthorityOptions } from "../viewer-authority.js";
+import { memoriesWithOtherCopies } from "./copy-choice.js";
 import { localCopyRevisions, registerLocalCopyRemoval } from "./local-copy-removal.js";
 
 type StoreFactory = () => MemoryStore;
@@ -810,22 +811,26 @@ function handleMemoryListRequest(
 	};
 	const paging = parseMemoryPaging(c, store, readOptions);
 	if (!paging) return c.json({ error: "invalid_cursor" }, 400);
+	const isFeed = c.req.query("view") === "feed";
 	// One snapshot, so a session's fields are judged by the access that its memories were read with.
-	const { result, hasMore } = store.db.transaction(() => {
+	const { result, hasMore, copies } = store.db.transaction(() => {
 		const items = queryMemoryPage(store, { ...readOptions, limit, paging });
 		const page = items.slice(0, limit);
 		attachSessionFields(store, page);
 		attachAuthorChecks(store, page);
-		return { result: page, hasMore: items.length > limit };
+		const copies = isFeed ? memoriesWithOtherCopies(store, page, options.authority) : null;
+		return { result: page, hasMore: items.length > limit, copies };
 	})();
 	const pagination = memoryPagePagination({ paging, limit, hasMore, items: result });
 	if (pagination === null) return c.json({ error: "cursor_unavailable" }, 409);
 	attachResolvedIdentityFields(store, result);
 	return c.json({
-		items:
-			c.req.query("view") === "feed"
-				? feedResponseItems(result, q, localCopyRevisions(store, options.authority))
-				: result,
+		items: copies
+			? feedResponseItems(result, q, {
+					localCopyRevision: localCopyRevisions(store, options.authority),
+					copies,
+				})
+			: result,
 		pagination,
 		...(isFirstPage(paging) ? uncheckedAuthors(store, options.classification) : {}),
 	});
@@ -856,7 +861,10 @@ function fullContextRevision(context: string): string {
 function feedResponseItems(
 	items: Record<string, unknown>[],
 	query: string | undefined,
-	localCopyRevision: ReturnType<typeof localCopyRevisions>,
+	{
+		localCopyRevision,
+		copies,
+	}: { localCopyRevision: ReturnType<typeof localCopyRevisions>; copies: ReadonlySet<number> },
 ) {
 	return items.map((item) => {
 		const context = feedFullContextText(item);
@@ -865,6 +873,7 @@ function feedResponseItems(
 			query,
 			contextRevision: context === null ? "" : fullContextRevision(context),
 			localCopyRevision: localCopyRevision(item),
+			hasOtherCopies: copies.has(Number(item.id)),
 		});
 	});
 }

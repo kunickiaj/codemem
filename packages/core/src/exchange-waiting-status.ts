@@ -4,6 +4,7 @@
  * that applies, refuses or sends a change may import this.
  */
 
+import { setAsideAmong } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { storedPlacementId } from "./memory-placement.js";
@@ -24,6 +25,14 @@ export interface WaitingChanges {
 	message: string;
 	/** Titles of several changes, up to `maxTitles`. The message itself names a single one. */
 	titles: string[];
+	/** The memories that a person can choose a copy of, up to `maxTitles`. Empty for other causes. */
+	choices: NamedCopy[];
+}
+
+/** A copy in use, with its title. */
+export interface NamedCopy {
+	memory_id: number;
+	title: string;
 }
 
 export interface WaitingSpace {
@@ -97,6 +106,7 @@ interface Copy {
 	space: string;
 	live: 0 | 1;
 	placementId: string | null;
+	setAside: boolean;
 }
 
 interface Placed extends Row {
@@ -137,7 +147,15 @@ const readCopies = (db: Database): Copy[] => {
 			FROM memory_items WHERE import_key IN (SELECT memory_key FROM exchange_waiting)
 			ORDER BY id`)
 		.all() as Omit<Copy, "placementId">[];
-	return copies.map((copy) => ({ ...copy, placementId: storedPlacementId(db, copy.id) }));
+	const setAside = setAsideAmong(
+		db,
+		copies.map(({ id }) => id),
+	);
+	return copies.map((copy) => ({
+		...copy,
+		placementId: storedPlacementId(db, copy.id),
+		setAside: setAside.has(copy.id),
+	}));
 };
 
 /** Empty when the change involves a Space that is hidden now, or when nothing shows its Space. */
@@ -211,7 +229,9 @@ const accessEnded = ({ opType }: Placed): boolean => opType === ACCESS_CLEANUP_O
 
 /** A removal is for a copy without a placement in one Space. The row doesn't say in which one. */
 function couldMeanSeveral({ opType, copies }: Placed): boolean {
-	if (opType !== ACCESS_CLEANUP_OP_TYPE) return copies.length > 1;
+	// Once a person picked a copy, the next try can go through.
+	if (opType !== ACCESS_CLEANUP_OP_TYPE)
+		return copies.filter(({ setAside }) => !setAside).length > 1;
 	const spaces = copies.filter(({ placementId }) => placementId === null).map(({ space }) => space);
 	return new Set(spaces).size < spaces.length;
 }
@@ -225,14 +245,18 @@ function describeAlike(
 	const cause = causeOf(first);
 	const why = whyWaiting(cause, { one: !second, ended: accessEnded(first) });
 	const { titleOf, maxTitles = DEFAULT_MAX_TITLES } = context.options;
+	const choices =
+		cause === "two_copies" && first.stream !== "notices"
+			? changes.slice(0, maxTitles).flatMap((change) => namedCopy(change, titleOf) ?? [])
+			: [];
 	if (!second) {
 		const what = whatWaits(first, titleFor(first, titleOf));
 		const message = `${what} from ${from} is waiting${why}`;
-		return { cause, count: 1, message, titles: [] };
+		return { cause, count: 1, message, titles: [], choices };
 	}
 	const titles = changes.slice(0, maxTitles).flatMap((change) => titleFor(change, titleOf) ?? []);
 	const message = `${changes.length} changes from ${from}${place} are waiting${why}`;
-	return { cause, count: changes.length, message, titles };
+	return { cause, count: changes.length, message, titles, choices };
 }
 
 /**
@@ -255,13 +279,16 @@ function whatWaits({ opType, stream }: Row, title: string | null): string {
 }
 
 /** From a copy in use only, so that the title of a forgotten one isn't shown again. */
-function titleFor({ copies }: Placed, titleOf: WaitingReadOptions["titleOf"]): string | null {
+function namedCopy({ copies }: Placed, titleOf: WaitingReadOptions["titleOf"]): NamedCopy | null {
 	for (const { id, live } of copies) {
 		const title = live ? titleOf?.(id) : null;
-		if (title) return printable(title);
+		if (title) return { memory_id: id, title: printable(title) };
 	}
 	return null;
 }
+
+const titleFor = (change: Placed, titleOf: WaitingReadOptions["titleOf"]): string | null =>
+	namedCopy(change, titleOf)?.title ?? null;
 
 /** The report in words, the same in every output that prints text. */
 export function waitingLines({ devices, hidden }: WaitingReport): string[] {

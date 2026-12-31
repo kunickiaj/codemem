@@ -8,6 +8,8 @@ export type FeedProjectionInfo = {
 	full_context: { revision: string } | null;
 	/** Present only when this Viewer can remove the copy from this device. Names the version shown. */
 	local_copy_removal?: { revision: string };
+	/** Present only when this Viewer can change which copy of the memory this device uses. */
+	other_copies?: true;
 };
 
 /**
@@ -281,6 +283,7 @@ export function projectFeedItem(options: {
 	query?: string;
 	contextRevision: string;
 	localCopyRevision?: string;
+	hasOtherCopies?: boolean;
 }): FeedListItem {
 	const { item } = options;
 	const model = searchModel(item);
@@ -305,6 +308,7 @@ export function projectFeedItem(options: {
 			...(options.localCopyRevision
 				? { local_copy_removal: { revision: options.localCopyRevision } }
 				: {}),
+			...(options.hasOtherCopies ? { other_copies: true as const } : {}),
 		},
 	};
 }
