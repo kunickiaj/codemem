@@ -111,19 +111,34 @@ export function openExchangeStream(
 
 /**
  * How far this device has read a stream of the peer's, for the peer to build its next page from.
- * It only reads. There is no position while this device has to start over.
+ * It only reads. There is no position while this device has to start over. A stream that was never
+ * opened gets the attempt number that it will start with.
  */
 export function readPositionForPeer(
 	db: Database,
 	of: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
-): { position: string | null; attempt: number } {
+): { position: string | null; lookAhead: string | null; attempt: number } {
 	const saved = db
 		.prepare(`SELECT CASE WHEN ${EXCHANGE_POSITIONS_COUNT_SQL} THEN position END AS position,
+				CASE WHEN ${EXCHANGE_POSITIONS_COUNT_SQL} THEN look_ahead END AS lookAhead,
 				attempt FROM exchange_positions
 			WHERE peer_device_id = @peerDeviceId AND stream = @stream
 				AND pairing_instance_id = @pairingInstanceId`)
-		.get(of) as { position: string | null; attempt: number } | undefined;
-	return saved ?? { position: null, attempt: 0 };
+		.get(of) as { position: string | null; lookAhead: string | null; attempt: number } | undefined;
+	return saved ?? { position: null, lookAhead: null, attempt: 1 };
+}
+
+/** The attempt number of every Space of the peer's that this device has read. */
+export function readSpaceAttempts(
+	db: Database,
+	of: Pick<ExchangeReading, "peerDeviceId" | "pairingInstanceId">,
+): { space: string; attempt: number }[] {
+	return db
+		.prepare(`SELECT substr(stream, 7) AS space, attempt FROM exchange_positions
+			WHERE peer_device_id = @peerDeviceId AND pairing_instance_id = @pairingInstanceId
+				AND stream LIKE 'space:%'
+			ORDER BY stream`)
+		.all(of) as { space: string; attempt: number }[];
 }
 
 /**

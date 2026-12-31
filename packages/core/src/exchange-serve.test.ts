@@ -237,7 +237,7 @@ describe("who is answered", () => {
 	});
 
 	it("answers `unsupported` for a kind of request that it doesn't know", () => {
-		for (const kind of ["snapshot", "notices", "write", "constructor"])
+		for (const kind of ["snapshot", "write", "constructor"])
 			expect(serve()(peer, kind, encode({}))).toEqual({
 				status: 200,
 				body: { answer: "unsupported" },
@@ -273,6 +273,45 @@ describe("request size", () => {
 	});
 });
 
+describe("how much one peer can ask", () => {
+	const ask = (server: ReturnType<typeof serve>) =>
+		server(peer, "authorize", encode({ spaces: [SPACE] }));
+	const later = { status: 200, body: { answer: "later" } };
+
+	it("says `later` while four answers wait to be sent, until their connections end", () => {
+		const server = serve();
+		const unsent = [1, 2, 3, 4].map(() => ask(server));
+		const before = changes();
+		expect(ask(server)).toEqual(later);
+		expect(changes()).toBe(before);
+		for (const answer of unsent) answer.release?.();
+		expect(ask(server).body).toHaveProperty("spaces");
+	});
+
+	it("frees a slot when its request times out", () => {
+		let time = 0;
+		const server = serve({ now: () => time });
+		for (let i = 0; i < 4; i++) ask(server);
+		time = 59_999;
+		expect(ask(server)).toEqual(later);
+		time = 60_000;
+		expect(ask(server).body).toHaveProperty("spaces");
+	});
+
+	it("frees a slot after a request that failed", () => {
+		const from = fromStart();
+		memory("too-large", "x".repeat(17 * 1024 * 1024));
+		const server = serve();
+		for (let i = 0; i < 5; i++) expect(read(from, server).status).toBe(409);
+	});
+
+	it("answers 120 requests a minute", () => {
+		const server = serve();
+		for (let i = 0; i < 120; i++) ask(server).release?.();
+		expect(ask(server)).toEqual(later);
+	});
+});
+
 describe("authorize", () => {
 	const authorize = (spaces: unknown, server = serve()) =>
 		server(peer, "authorize", encode({ spaces }));
@@ -283,9 +322,9 @@ describe("authorize", () => {
 		const answer = authorize([SPACE, CLOSED, "space-unknown"], server);
 		expect(answer.body).toEqual({
 			log_id: expect.any(String),
-			supports: ["authorize", "read"],
+			supports: ["authorize", "read", "notices"],
 			spaces: [
-				{ space: SPACE, answer: "ready", position: null, attempt: 0 },
+				{ space: SPACE, answer: "ready", position: null, attempt: 1 },
 				{ space: CLOSED, answer: "no" },
 				{ space: "space-unknown", answer: "no" },
 			],
@@ -307,10 +346,10 @@ describe("authorize", () => {
 	it("refuses a list that is too long, names a Space twice or isn't a list", () => {
 		const many = Array.from({ length: 501 }, (_, i) => `space-${i}`);
 		for (const spaces of [many, [SPACE, SPACE], [""], [1], SPACE, undefined])
-			expect(authorize(spaces)).toEqual({ status: 400, body: { error: "invalid_request" } });
+			expect(authorize(spaces)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
 		expect(authorize(many.slice(1)).status).toBe(200);
 		expect(serve()(peer, "authorize", new TextEncoder().encode("{")).status).toBe(400);
-		expect(serve()(peer, "authorize", new Uint8Array(128 * 1024 + 1))).toEqual({
+		expect(serve()(peer, "authorize", new Uint8Array(128 * 1024 + 1))).toMatchObject({
 			status: 413,
 			body: { error: "payload_too_large" },
 		});
@@ -490,7 +529,7 @@ describe("read: where the reader goes on", () => {
 			{ pairing_instance_id: undefined },
 			{ removals_only: "yes" },
 		])
-			expect(read(extra)).toEqual({ status: 400, body: { error: "invalid_request" } });
+			expect(read(extra)).toMatchObject({ status: 400, body: { error: "invalid_request" } });
 	});
 });
 

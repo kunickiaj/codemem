@@ -534,7 +534,7 @@ it("is used by nothing but its schema step, unpairing and tests", () => {
 		.filter((file) => /\.tsx?$/.test(file) && !/\.test\.|test-fixtures/.test(file))
 		.filter((file) => !file.startsWith("core/src/exchange-"))
 		.filter((file) =>
-			/\/exchange-(log|notices|page|positions|schema|sealed-position|serve|waiting)\.js"|\/v3\/exchange|exchange_(log|positions|waiting)|withheld_notices/.test(
+			/\/exchange-(limits|log|notices|page|positions|schema|sealed-position|serve|serve-notices|waiting)\.js"|\/v3\/exchange|exchange_(log|positions|waiting)|withheld_notices/.test(
 				readFileSync(join(packages, file), "utf8"),
 			),
 		);

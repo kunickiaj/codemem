@@ -196,7 +196,7 @@ function scanLocalOnlyLog(
  * Whether a change only removes, and a cleanup names the Space it removes from. A reader takes
  * nothing else from this list.
  */
-function isRemovalNotice(op: ReplicationOp): boolean {
+export function isRemovalNotice(op: ReplicationOp): boolean {
 	if (op.entity_type !== "memory_item") return false;
 	try {
 		if (op.op_type === ACCESS_CLEANUP_OP_TYPE)
