@@ -1,5 +1,5 @@
 import type { Database } from "./db.js";
-import { failureDecision } from "./exchange-apply.js";
+import { failureDecision, takenFromPeer } from "./exchange-apply.js";
 import { countExchangeFailure, forgetPassedFailures } from "./exchange-failures.js";
 import { ExchangePositionRefusedError, type ExchangeReading } from "./exchange-positions.js";
 import { saveRowsPage } from "./exchange-start-reading.js";
@@ -16,12 +16,13 @@ import { noteUnappliedSnapshotItem, recordingUnappliedWithin } from "./unapplied
 /*
  * Stores a page of the rows that a peer sent for a start over, together with where the next page
  * starts. The rows are merged: a copy that the peer doesn't send stays. What may be stored is
- * decided by the same code as today's snapshot. A row that keeps failing is listed and passed, as a
- * change is. Nothing outside tests calls this yet.
+ * decided by the same code as today's snapshot, after this device's own filter for the peer. A row
+ * that keeps failing is listed and passed, as a change is. Nothing outside tests calls this yet.
  */
 
 export interface RowsPageToApply {
 	reading: ExchangeReading;
+	localDeviceId: string;
 	step: { others: boolean; mark: string };
 	/** The peer's `snapshot_page` answer. */
 	answer: { items: SyncMemorySnapshotItem[]; next: string | null; mark?: string };
@@ -52,12 +53,38 @@ const boundaryOf = ({ stream }: ExchangeReading, mark: string): SyncResetRequire
 	retained_floor_cursor: null,
 });
 
-/** What the failure counts know a row by. */
-const asChange = (item: SyncMemorySnapshotItem): ReplicationOp =>
-	({
-		...item,
-		op_id: `snapshot:${item.entity_id}:${item.clock_rev}:${item.clock_device_id}`,
-	}) as ReplicationOp;
+const spaceOf = ({ stream }: ExchangeReading) => stream.slice("space:".length);
+
+/** The row as a change, which is what this device's filter and the failure counts read. */
+const asChange = (scopeId: string, item: SyncMemorySnapshotItem): ReplicationOp => ({
+	...item,
+	op_id: `snapshot:${item.entity_id}:${item.clock_rev}:${item.clock_device_id}`,
+	entity_type: "memory_item",
+	scope_id: scopeId,
+	device_id: item.clock_device_id,
+	created_at: item.clock_updated_at,
+});
+
+/**
+ * The rows that this device's own filter takes, asked as for a change of a page. A row that it
+ * refuses is passed: it isn't stored, listed or counted, and a copy stored here stays as it is.
+ */
+function receivable(
+	db: Database,
+	input: RowsPageToApply,
+	items: SyncMemorySnapshotItem[],
+): SyncMemorySnapshotItem[] {
+	const rows = new Map(
+		items.map((item) => {
+			const change = asChange(spaceOf(input.reading), item);
+			// A deletion row carries less than a memory, so it is asked as a change writes it: with no
+			// content, which takes the Project of the copy stored here.
+			const asked = item.op_type === "delete" ? { ...change, payload_json: null } : change;
+			return [asked, item];
+		}),
+	);
+	return takenFromPeer(db, input, [...rows.keys()]).flatMap((op) => rows.get(op) ?? []);
+}
 
 /** The rows that are left to merge, and what to merge them with. */
 interface Merging {
@@ -75,8 +102,8 @@ function isRowFailure(error: unknown): boolean {
 
 /** True when the row failed often enough to be listed and passed. */
 function givenUp({ db, input: { reading } }: Merging, item: SyncMemorySnapshotItem): boolean {
-	if (!countExchangeFailure(db, reading, asChange(item), Date.now())) return false;
-	const stream = reading.stream.slice("space:".length);
+	const stream = spaceOf(reading);
+	if (!countExchangeFailure(db, reading, asChange(stream, item), Date.now())) return false;
 	const source = { peerDeviceId: reading.peerDeviceId, stream, path: "snapshot" as const };
 	noteUnappliedSnapshotItem(db, source, item, "failed_repeatedly");
 	return true;
@@ -117,9 +144,10 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 	let stopped: string | null = null;
 	const merge = () => {
 		// A removal that waits for a person was read before this row, so the row would undo it.
-		const items = answer.items.filter(
+		const unheld = answer.items.filter(
 			({ entity_id }) => !hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: entity_id }),
 		);
+		const items = receivable(db, input, unheld);
 		const boundary = boundaryOf(reading, step.mark);
 		const settings = {
 			...options,
@@ -132,7 +160,10 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		applied = result.applied;
 		if (!result.ok) stopped = result.error ?? "snapshot_not_applied";
 		// The page is passed, so none of its rows is asked for again.
-		else forgetPassedFailures(db, reading, answer.items.map(asChange));
+		else {
+			const passed = answer.items.map((item) => asChange(spaceOf(reading), item));
+			forgetPassedFailures(db, reading, passed);
+		}
 		return result.ok;
 	};
 	const saved = saveRowsPage(db, reading, { step, next, mark }, () =>
