@@ -2118,6 +2118,8 @@ export {
 	isOutdatedPeerError,
 	LATEST_PEER_ATTEMPT_ERROR_SQL,
 	mayNeedUpdateMessage,
+	noteCurrentPeerVersion,
+	noteOlderPeerVersion,
 	outdatedPeerMessage,
 	outdatedPeers,
 	peerUpdateAdvice,

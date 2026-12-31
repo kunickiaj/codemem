@@ -30,6 +30,7 @@ import {
 } from "./memory-author-schema.js";
 import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
+import { addOlderVersionSchema } from "./older-version-schema.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
 import { repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
@@ -1376,6 +1377,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "exchange_starts",
 		// Earlier releases ignore the table.
 		up: (db) => addExchangeStartsSchema(db),
+	},
+	{
+		id: 56,
+		name: "older_version_seen",
+		// Earlier releases ignore the column and the triggers.
+		up: (db) => addOlderVersionSchema(db),
 	},
 ];
 

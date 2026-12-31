@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { tableExists } from "./db.js";
+import { columnExists } from "./schema-lookups.js";
 import { readPeerTransportPolicy } from "./sync-transport-policy.js";
 
 /**
@@ -11,6 +12,27 @@ const EARLIER_PEER_ANSWER = /noise_rejected: peer refused the encrypted connecti
 
 export function isOutdatedPeerError(error: unknown): boolean {
 	return typeof error === "string" && EARLIER_PEER_ANSWER.test(error);
+}
+
+/*
+ * A device that dials this one with an earlier protocol leaves no attempt here, and one that only
+ * this side can't dial would never be named. So the listener notes it on the pairing, once the
+ * device has signed the upgrade with its pinned key.
+ */
+
+/** The paired device has proven its key and speaks an earlier protocol. */
+export function noteOlderPeerVersion(db: Database, peerDeviceId: string): void {
+	db.prepare(`UPDATE sync_peers SET older_version_seen_at = ?
+		WHERE peer_device_id = ? AND older_version_seen_at IS NULL`).run(
+		new Date().toISOString(),
+		peerDeviceId,
+	);
+}
+
+/** The paired device connected here with the current protocol. */
+export function noteCurrentPeerVersion(db: Database, peerDeviceId: string): void {
+	db.prepare(`UPDATE sync_peers SET older_version_seen_at = NULL
+		WHERE peer_device_id = ? AND older_version_seen_at IS NOT NULL`).run(peerDeviceId);
 }
 
 /** SQL for the error of one peer's latest attempt, for a query over `sync_peers AS p`. */
@@ -28,12 +50,18 @@ export function outdatedPeers(db: Database): OutdatedPeer[] {
 	if (!tableExists(db, "sync_peers") || !tableExists(db, "sync_attempts")) return [];
 	const rows = db
 		.prepare(
-			`SELECT p.peer_device_id, p.name, ${LATEST_PEER_ATTEMPT_ERROR_SQL} AS error
+			`SELECT p.peer_device_id, p.name, ${LATEST_PEER_ATTEMPT_ERROR_SQL} AS error,
+				${olderVersionSql(db)} AS seen
 			FROM sync_peers AS p ORDER BY p.name, p.peer_device_id`,
 		)
-		.all() as Array<{ peer_device_id: string; name: string | null; error: string | null }>;
+		.all() as Array<{
+		peer_device_id: string;
+		name: string | null;
+		error: string | null;
+		seen: string | null;
+	}>;
 	return rows
-		.filter((row) => isOutdatedPeerError(row.error))
+		.filter((row) => row.seen !== null || isOutdatedPeerError(row.error))
 		.map((row) => ({
 			peer_device_id: row.peer_device_id,
 			label: (row.name?.trim() || row.peer_device_id).replace(
@@ -42,6 +70,16 @@ export function outdatedPeers(db: Database): OutdatedPeer[] {
 			),
 		}));
 }
+
+/** A store that a read-only command opens may not have the column yet. */
+const olderVersionSql = (db: Database): string =>
+	columnExists(db, "sync_peers", "older_version_seen_at") ? "p.older_version_seen_at" : "NULL";
+
+const dialedWithEarlierProtocol = (db: Database, peerDeviceId: string): boolean =>
+	db
+		.prepare(`SELECT ${olderVersionSql(db)} FROM sync_peers AS p WHERE p.peer_device_id = ?`)
+		.pluck()
+		.get(peerDeviceId) != null;
 
 export function outdatedPeerMessage(label: string): string {
 	return `${label} runs a version of codemem that can't sync with this one. Update codemem on it.`;
@@ -71,6 +109,7 @@ export function peerUpdateAdvice(
 	options: { staleAfterMs: number; now?: number },
 ): PeerUpdateAdvice | null {
 	if (!tableExists(db, "sync_attempts")) return null;
+	if (dialedWithEarlierProtocol(db, peerDeviceId)) return "needs_update";
 	const latest = (where: string) =>
 		db
 			.prepare(

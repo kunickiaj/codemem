@@ -14,7 +14,12 @@ import * as channelPass from "./sync-channel-pass.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
-import { outdatedPeers } from "./sync-outdated-peers.js";
+import {
+	noteCurrentPeerVersion,
+	noteOlderPeerVersion,
+	outdatedPeers,
+	peerUpdateAdvice,
+} from "./sync-outdated-peers.js";
 import * as syncPass from "./sync-pass.js";
 import * as spaceRequest from "./sync-scope-protocol.js";
 import { initTestSchema } from "./test-utils.js";
@@ -179,4 +184,66 @@ it("doesn't name a peer that is only unreachable", async () => {
 	await runSyncPass(db, "peer", { keysDir });
 
 	expect(outdatedPeers(db)).toEqual([]);
+});
+
+/** An attempt of our own towards the device. */
+function attempt(ok: 0 | 1, error: string | null = null): void {
+	db.prepare(`INSERT INTO sync_attempts(peer_device_id, started_at, finished_at, ok, ops_in,
+		ops_out, error) VALUES ('peer', ?, ?, ?, 0, 0, ?)`).run(
+		new Date().toISOString(),
+		new Date().toISOString(),
+		ok,
+		error,
+	);
+}
+
+const advice = () => peerUpdateAdvice(db, "peer", { staleAfterMs: 60_000 });
+
+it("keeps naming a device that dialed with an earlier protocol while it can't be reached", () => {
+	noteOlderPeerVersion(db, "peer");
+	attempt(0, "all addresses failed: peer unreachable (connect ECONNREFUSED)");
+
+	expect(outdatedPeers(db)).toEqual(NAMED);
+	expect(advice()).toBe("needs_update");
+});
+
+it("doesn't name a device that is only offline", () => {
+	attempt(0, "all addresses failed: peer unreachable (connect ECONNREFUSED)");
+
+	expect(outdatedPeers(db)).toEqual([]);
+});
+
+it.each([
+	["an attempt succeeds", () => attempt(1)],
+	["the device connects here with the current protocol", () => noteCurrentPeerVersion(db, "peer")],
+	[
+		"the device is paired again with another key",
+		() => db.prepare("UPDATE sync_peers SET pinned_fingerprint = 'another'").run(),
+	],
+	[
+		"the pairing starts over",
+		() => db.prepare("UPDATE sync_peers SET pairing_instance_id = 'b'").run(),
+	],
+])("stops naming it once %s", (_when, happens) => {
+	noteOlderPeerVersion(db, "peer");
+
+	happens();
+
+	expect(outdatedPeers(db)).toEqual([]);
+});
+
+it("keeps the name when the pairing is saved again unchanged", () => {
+	noteOlderPeerVersion(db, "peer");
+
+	db.prepare(`UPDATE sync_peers SET pinned_fingerprint = pinned_fingerprint,
+		public_key = public_key, name = name`).run();
+
+	expect(outdatedPeers(db)).toEqual(NAMED);
+});
+
+it("notes nothing for a device that isn't paired", () => {
+	noteOlderPeerVersion(db, "stranger");
+
+	expect(outdatedPeers(db)).toEqual([]);
+	expect(db.prepare("SELECT count(*) FROM sync_peers").pluck().get()).toBe(1);
 });

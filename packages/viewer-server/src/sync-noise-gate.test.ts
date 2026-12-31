@@ -8,6 +8,7 @@ import {
 	buildDirectPeerAuthHeaders,
 	fingerprintPublicKey,
 	loadPrivateKey,
+	outdatedPeers,
 	readPeerTransportPolicy,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
@@ -286,7 +287,13 @@ it("answers a device's signed earlier upgrade 426, and keeps no nonce, stream sl
 	expect(warn).toHaveBeenCalledWith(expect.stringContaining(f.peerDeviceId));
 	expect(nonceCount(f)).toBe(0);
 	expect(readPeerTransportPolicy(f.store.db, f.peerDeviceId)).toBe("legacy_plaintext");
-	expect((await send(f.port, (await upgradeRequest(f)).raw)).status).toBe(101);
+	// Status and Devices name it from here on, until it connects with the current protocol.
+	expect(outdatedPeers(f.store.db).map((peer) => peer.peer_device_id)).toEqual([f.peerDeviceId]);
+	const current = await upgradeRequest(f);
+	const { status, socket } = await send(f.port, current.raw);
+	expect(status).toBe(101);
+	expect((await exchange(f, current, socket))[0]).toBe(200);
+	expect(outdatedPeers(f.store.db)).toEqual([]);
 });
 
 it.each([
@@ -321,6 +328,7 @@ it.each([
 		expect(answer.rest.toString()).toBe('{"error":"unauthorized"}');
 		expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("earlier sync protocol"));
 		expect(nonceCount(f)).toBe(0);
+		expect(outdatedPeers(f.store.db)).toEqual([]);
 	},
 );
 

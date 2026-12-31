@@ -1,7 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fingerprintPublicKey, MemoryStore, mayNeedUpdateMessage } from "@codemem/core";
+import {
+	fingerprintPublicKey,
+	MemoryStore,
+	mayNeedUpdateMessage,
+	noteOlderPeerVersion,
+} from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 
@@ -193,6 +198,13 @@ it("names a peer that needs an update from its latest attempt, with no error on 
 		has_error: true,
 		direct_sync_refusal: "peer_outdated",
 	});
+});
+
+it("names a peer that dialed with an earlier protocol, also while it can't be reached", async () => {
+	const f = fixture();
+	noteOlderPeerVersion(f.store.db, peerId);
+
+	expect(await f.status()).toMatchObject({ direct_sync_refusal: "peer_outdated" });
 });
 
 // The doctor's own test expects the same sentence for the same stored state.

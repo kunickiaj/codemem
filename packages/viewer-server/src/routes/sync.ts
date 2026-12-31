@@ -4667,7 +4667,7 @@ function peerUpdateHintFields(store: MemoryStore, peerId: string) {
 
 /** The refusal code names no address, so it is shown with diagnostics hidden. */
 function peerRefusalFields(row: Record<string, unknown>) {
-	if (isOutdatedPeerError(row.latest_attempt_error))
+	if (row.older_version_seen_at || isOutdatedPeerError(row.latest_attempt_error))
 		return { direct_sync_refusal: "peer_outdated", has_error: true };
 	return {
 		direct_sync_refusal: directSyncRefusalCode(row.last_error),
@@ -5561,7 +5561,7 @@ function readViewerBinding(dbPath: string): { host: string; port: number } | nul
 
 const PEERS_QUERY = `
 	SELECT p.peer_device_id, p.name, p.pinned_fingerprint, p.public_key, p.addresses_json,
-	       p.last_seen_at, p.last_sync_at, p.last_error,
+	       p.last_seen_at, p.last_sync_at, p.last_error, p.older_version_seen_at,
 	       ${LATEST_PEER_ATTEMPT_ERROR_SQL} AS latest_attempt_error,
 	       CASE WHEN p.explicit_pairing_fingerprint = p.pinned_fingerprint
 	            THEN p.explicit_pairing_saved_at END AS pairing_saved_at,
