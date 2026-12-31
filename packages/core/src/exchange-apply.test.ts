@@ -1503,24 +1503,55 @@ const filter = (include: string[], exclude: string[]) =>
 		.run(toJson(include), toJson(exclude), OWNER);
 
 /** How the peer's changes since the start reach the reader. */
+/** How a memory's move to another Space reaches the reader, as a change and as a row. */
 const WAYS = [
-	["as changes", async () => void (await apply())],
+	[
+		"as changes",
+		async () => void (await apply()),
+		async (id: number) => {
+			recordScopeReassignment(owner, {
+				operationId: "move",
+				memoryId: id,
+				oldScopeId: SPACE,
+				newScopeId: OTHER_SPACE,
+				deviceId: OWNER,
+			});
+			await apply();
+		},
+	],
 	[
 		"as the rows of a start over",
 		async () => {
 			begin();
 			await removals();
-			console.log(
-				"P2",
-				JSON.stringify(reader.prepare("SELECT title, active FROM memory_items").all()),
-				JSON.stringify(
-					rowsPage().answer.items.map((i) => [i.op_type, i.payload_json?.slice(0, 900)]),
-				),
-			);
+			expect(rows().stopped).toBeNull();
+		},
+		// The row is written after the removals are read, so that only the rows show the move.
+		async (id: number) => {
+			begin();
+			await removals();
+			markMovedOut(id);
 			expect(rows().stopped).toBeNull();
 		},
 	],
 ] as const;
+
+/** Leaves the owner's memory as a received move does: inactive in the Space, saying where it went. */
+function markMovedOut(id: number): void {
+	const key = owner.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id);
+	const moved = {
+		operation_id: "move",
+		memory_id: key,
+		revision: 2,
+		side: "old",
+		old_scope_id: SPACE,
+		new_scope_id: OTHER_SPACE,
+	};
+	owner
+		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 2, metadata_json = ?
+			WHERE id = ?`)
+		.run(NOW, toJson({ clock_device_id: OWNER, last_scope_reassignment: moved }), id);
+}
 
 /** [case, Projects included, excluded, whether the memory is taken]. Its Project is `garden`. */
 const FILTERS = [
@@ -1531,7 +1562,7 @@ const FILTERS = [
 	["another Project excluded", [], ["orchard"], true],
 ] as const;
 
-describe.each(WAYS)("this device's filter for the peer, %s", (_way, receive) => {
+describe.each(WAYS)("this device's filter for the peer, %s", (_way, receive, receiveMove) => {
 	it.each(FILTERS)(
 		"takes a memory only when it may, with %s",
 		async (_case, include, exclude, taken) => {
@@ -1560,6 +1591,16 @@ describe.each(WAYS)("this device's filter for the peer, %s", (_way, receive) => 
 			expect(listed()).toEqual([]);
 		},
 	);
+
+	it.each(FILTERS)("takes a move out of the Space, with %s", async (_case, include, exclude) => {
+		const moved = written("moved");
+		await apply();
+		filter([...include], [...exclude]);
+
+		await receiveMove(moved.id);
+
+		expect(titles()).not.toContain("moved");
+	});
 
 	it("leaves out a private memory", async () => {
 		const id = addMemory(owner, "key:private", "private");

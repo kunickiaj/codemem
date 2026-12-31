@@ -1,9 +1,10 @@
-import type { Database } from "./db.js";
+import { type Database, fromJson } from "./db.js";
 import { failureDecision, takenFromPeer } from "./exchange-apply.js";
 import { countExchangeFailure, forgetPassedFailures } from "./exchange-failures.js";
 import { ExchangePositionRefusedError, type ExchangeReading } from "./exchange-positions.js";
 import { saveRowsPage } from "./exchange-start-reading.js";
 import { hasExchangeWaiting } from "./exchange-waiting.js";
+import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import {
 	type BootstrapApplicationOptions,
@@ -65,6 +66,21 @@ const asChange = (scopeId: string, item: SyncMemorySnapshotItem): ReplicationOp 
 	created_at: item.clock_updated_at,
 });
 
+/** Whether the row is the old side of a move, which a change page takes without asking the filter. */
+function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotItem): boolean {
+	if (item.op_type !== "delete") return false;
+	const payload = fromJson(item.payload_json) as { metadata_json?: Record<string, unknown> };
+	const evidence = projectMoveDeletionEvidence(db, {
+		source: "snapshot",
+		key: item.entity_id,
+		scopeId,
+		origin: null,
+		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
+		metadata: payload.metadata_json ?? {},
+	});
+	return evidence.kind === "retracted" && evidence.marker !== undefined;
+}
+
 /**
  * The rows that this device's own filter takes, asked as for a change of a page. A row that it
  * refuses is passed: it isn't stored, listed or counted, and a copy stored here stays as it is.
@@ -74,16 +90,20 @@ function receivable(
 	input: RowsPageToApply,
 	items: SyncMemorySnapshotItem[],
 ): SyncMemorySnapshotItem[] {
+	const scopeId = spaceOf(input.reading);
+	const moved = new Set(items.filter((item) => isMoveOldSide(db, scopeId, item)));
 	const rows = new Map(
 		items.map((item) => {
-			const change = asChange(spaceOf(input.reading), item);
+			const change = asChange(scopeId, item);
 			// A deletion row carries less than a memory, so it is asked as a change writes it: with no
 			// content, which takes the Project of the copy stored here.
 			const asked = item.op_type === "delete" ? { ...change, payload_json: null } : change;
 			return [asked, item];
 		}),
 	);
-	return takenFromPeer(db, input, [...rows.keys()]).flatMap((op) => rows.get(op) ?? []);
+	const asked = [...rows].filter(([, item]) => !moved.has(item)).map(([change]) => change);
+	const taken = new Set(takenFromPeer(db, input, asked).map((op) => rows.get(op)));
+	return items.filter((item) => moved.has(item) || taken.has(item));
 }
 
 /** The rows that are left to merge, and what to merge them with. */
