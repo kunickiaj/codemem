@@ -28,6 +28,10 @@ export type UnappliedReason =
 	| "author_not_checked"
 	/** The change's own fields couldn't be read. */
 	| "unreadable"
+	/** It would change a copy in a Space that this device doesn't share with the sender. */
+	| "copy_in_unshared_space"
+	/** Applying it failed again and again. */
+	| "failed_repeatedly"
 	/** It came without its title or text, for a memory whose Project moved to another Space. */
 	| "without_text";
 type UnappliedKind = "content" | "deletion" | "move_old" | "move_new" | "batch" | "snapshot";
@@ -79,6 +83,8 @@ interface Frame {
 	 * Dropped or kept like the list they overflow.
 	 */
 	overflowed: { pending: Map<string, string>; refused: Map<string, string> };
+	/** A change that can't be noted throws, instead of being warned about. */
+	strict?: boolean;
 }
 
 const MAX_PER_PASS = 1_000;
@@ -111,6 +117,33 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
 			frames.delete(db);
 			store(db, frame);
 		}
+	}
+}
+
+/**
+ * For a caller that moves a read position past what it lists. Runs `work` and stores what it noted
+ * in the caller's transaction, so the position is never saved without the list. It throws when a
+ * change can't be noted or stored. A full list is no such failure: the peer is then marked as having
+ * more that isn't listed. A change noted for a reason that `isWaiting` names isn't listed, because
+ * the caller keeps it as one that waits.
+ */
+export function recordingUnappliedWithin<T>(
+	db: Database,
+	work: () => T,
+	{ isWaiting }: { isWaiting: (reason: UnappliedReason) => boolean },
+): T {
+	if (!db.inTransaction) throw new Error("unapplied_transaction_required");
+	const outer = frames.get(db);
+	const frame: Frame = { ...emptyFrame(), strict: true };
+	frames.set(db, frame);
+	try {
+		const result = work();
+		const pending = frame.pending.filter(({ reason }) => !isWaiting(reason));
+		storeFrame(db, { ...frame, pending });
+		return result;
+	} finally {
+		if (outer) frames.set(db, outer);
+		else frames.delete(db);
 	}
 }
 
@@ -203,6 +236,9 @@ const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
 	"author_not_checked",
 	"unreadable",
 	"without_text",
+	"failed_repeatedly",
+	// It arrives after the other copy is gone and the Space is read again.
+	"copy_in_unshared_space",
 ];
 
 /**
@@ -413,6 +449,7 @@ function note(
 			path,
 		});
 	} catch (error) {
+		if (frame.strict) throw error;
 		warn(error);
 	}
 }
@@ -518,20 +555,28 @@ function copyIds(db: Database, keys: readonly string[]): number[] {
 		.sort((one, other) => one - other);
 }
 
-function store(db: Database, { pending, refused, overflowed }: Frame): void {
-	const observations = [...refused, ...pending];
+function storeFrame(db: Database, { pending, refused, overflowed }: Frame): void {
+	const now = new Date().toISOString();
+	// A full list doesn't hold a read position back, so the result of `storeRow` isn't used. It marks
+	// the peer as having more that isn't listed, in the caller's transaction, so a person sees that
+	// something is missing. Holding the position would let a full list stop all later content from one
+	// peer, or from every peer, until someone cleared it. A change that no choice can settle must not
+	// hold up what comes after it.
+	for (const observation of [...refused, ...pending]) storeRow(db, observation, now);
 	const unlisted = new Map([...overflowed.refused, ...overflowed.pending]);
-	if (observations.length === 0 && unlisted.size === 0) return;
+	for (const [peer, instance] of unlisted) markPeer(db, { peer, instance }, now);
+}
+
+function store(db: Database, frame: Frame): void {
+	const { pending, refused, overflowed } = frame;
+	const noted = pending.length + refused.length;
+	if (noted + overflowed.pending.size + overflowed.refused.size === 0) return;
 	// An outer transaction that did not wrap itself could still roll back what was noted.
 	if (db.inTransaction) {
 		warn({ code: "open_transaction" });
 		return;
 	}
-	const write = db.transaction(() => {
-		const now = new Date().toISOString();
-		for (const observation of observations) storeRow(db, observation, now);
-		for (const [peer, instance] of unlisted) markPeer(db, { peer, instance }, now);
-	});
+	const write = db.transaction(() => storeFrame(db, frame));
 	try {
 		// Waiting for another writer would delay the sync reply or pass that is still to come.
 		withoutBusyWait(db, () => write.immediate());
