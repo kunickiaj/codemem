@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { type Database, fromJson } from "./db.js";
+import { notePassedProjects } from "./exchange-passed.js";
 import { spaceStream } from "./exchange-positions.js";
 import {
 	acceptsOlderPosition,
@@ -120,6 +121,8 @@ interface Building extends SpacePageContent {
 	full: boolean;
 	/** Whether the last entry that was covered went into the page. */
 	sent: boolean;
+	/** Projects of covered entries that the records don't put in the Space. */
+	passed: Set<string>;
 }
 
 type Seal = (purpose: PagePosition["kind"], place: string) => string;
@@ -154,16 +157,20 @@ function addWindow(
 	{ entries, seal }: { entries: ReplicationOp[]; seal: Seal },
 ): void {
 	const held = new Set<string>();
+	const passed = new Map<string, string>();
 	const [allowed] = filterReplicationOpsForSyncWithStatus(db, entries, request.reader.deviceId, {
 		localDeviceId: request.writer.deviceId,
 		supportsReassignScope: true,
 		keysDir: request.keysDir,
 		onProjectMoveHeld: (op) => held.add(op.op_id),
+		onProjectPassed: (op, project) => passed.set(op.op_id, project),
 	});
 	const sendable = new Map(allowed.map((op) => [op.op_id, op]));
 	for (const entry of entries) {
 		if (held.has(entry.op_id)) holdPosition(page, seal);
 		if (!addEntry(page, entry, sendable.get(entry.op_id))) return;
+		const project = passed.get(entry.op_id);
+		if (project !== undefined) page.passed.add(project);
 		if (page.sent && page.ops.length % SPACE_SEAL_EVERY === 0) markPlace(page, seal);
 	}
 }
@@ -213,6 +220,7 @@ export function nextSpacePage(db: Database, request: SpacePageRequest): SpacePag
 		scanned: 0,
 		full: false,
 		sent: false,
+		passed: new Set(),
 	};
 	const deadline = now() + SPACE_PAGE_MS;
 	let entries: ReplicationOp[];
@@ -221,6 +229,8 @@ export function nextSpacePage(db: Database, request: SpacePageRequest): SpacePag
 		addWindow(db, request, page, { entries, seal });
 	} while (entries.length && !page.full && page.scanned < SPACE_SCAN_LIMIT && now() < deadline);
 	markPlace(page, seal);
+	// Before a position past them goes out. When this fails, none does.
+	notePassedProjects(db, scopeId, page.passed);
 	const { ops, positions, heldBack } = page;
 	const more = page.full || logAfter(page.place, 1).length > 0;
 	return { answer: "page", ops, positions, more, heldBack };

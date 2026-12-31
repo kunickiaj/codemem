@@ -77,6 +77,23 @@ export function addExchangeWaitingSchema(db: Database): void {
 	`);
 }
 
+/**
+ * Adds the list of Projects whose changes were passed over. Running it again changes nothing.
+ * Earlier releases ignore it.
+ */
+export function addExchangePassedSchema(db: Database): void {
+	db.exec(`
+		-- A Project that the records didn't put in the Space when its changes were passed over.
+		CREATE TABLE IF NOT EXISTS passed_projects (
+			scope_id TEXT NOT NULL,
+			project TEXT NOT NULL,
+			-- The last memory that was written to the log again, or 0.
+			written_through INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (scope_id, project)
+		) STRICT, WITHOUT ROWID;
+	`);
+}
+
 /** Adds the two tables and the triggers. Running it again changes nothing. */
 export function addExchangeSchema(db: Database): void {
 	db.exec(`

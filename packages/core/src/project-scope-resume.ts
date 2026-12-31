@@ -30,12 +30,21 @@ export interface ResumeProjectScopeSyncResult {
 }
 
 /**
- * Memories in the scope whose stored revision this device wrote. Conflict
+ * Whether this device wrote the memory's stored revision. Conflict
  * resolution records the winning revision's device as `clock_device_id`; a
  * logged op can't stand in for it, because a losing remote op is logged too.
  * A memory with no recorded clock counts when this device created it, the same
  * fallback `recordReplicationOp` uses.
  */
+export function lastChangedHere(
+	row: { metadata_json: string | null; origin_device_id: string | null },
+	deviceId: string,
+): boolean {
+	const writer = clockDeviceIdFromMetadataJson(row.metadata_json).trim();
+	return (writer || row.origin_device_id) === deviceId;
+}
+
+/** Memories in the scope whose stored revision this device wrote. */
 function memoriesLastChangedHere(
 	db: Database,
 	scopeId: string,
@@ -53,10 +62,7 @@ function memoriesLastChangedHere(
 		origin_device_id: string | null;
 	}>;
 	return rows
-		.filter((row) => {
-			const writer = clockDeviceIdFromMetadataJson(row.metadata_json).trim();
-			return (writer || row.origin_device_id) === deviceId;
-		})
+		.filter((row) => lastChangedHere(row, deviceId))
 		.map(({ id, active }) => ({ id, active }));
 }
 

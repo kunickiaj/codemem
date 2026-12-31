@@ -193,7 +193,7 @@ function readCopyEvidence(db: Database, memoryId: number): CopyEvidence | undefi
 export type CopyProjects = Pick<CopyEvidence, "memory_project" | "session_project">;
 
 /** Every Project name the copy can be sent under. */
-function copyProjectNames(row: CopyProjects): string[] {
+export function copyProjectNames(row: CopyProjects): string[] {
 	return [...new Set([clean(row.memory_project), clean(row.session_project)])].filter(
 		(name): name is string => name !== null,
 	);
@@ -230,6 +230,22 @@ export function copyAwaitsFirstRecord(
 		(name) => rules.recordFor(name)?.scopeId !== scopeId,
 	);
 	return missing.length > 0 && !missing.some((name) => rules.everRecorded(name));
+}
+
+/**
+ * A Project name of the copy that the confirmed records don't put in its Space, or null when they put
+ * every name there.
+ */
+export function projectOutsideSpace(
+	db: Database,
+	rules: ProjectSpaceRules | null,
+	copy: { memoryId: number; scopeId: string | null },
+): string | null {
+	if (!followsProjectRecords(rules, copy.scopeId) || !rules.confirmed) return null;
+	const row = readCopyEvidence(db, copy.memoryId);
+	if (!row) return null;
+	const scopeId = copy.scopeId?.trim();
+	return copyProjectNames(row).find((name) => rules.recordFor(name)?.scopeId !== scopeId) ?? null;
 }
 
 /**

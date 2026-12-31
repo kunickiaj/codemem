@@ -44,6 +44,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 	],
 	"stores, moves or sends copies, by the rules for sending": [
 		"core/src/coordinator-free-lane.ts",
+		"core/src/exchange-passed.ts",
 		"core/src/legacy-source-cutoff.ts",
 		"core/src/local-copy-removal.ts",
 		"core/src/local-origin-claim.ts",

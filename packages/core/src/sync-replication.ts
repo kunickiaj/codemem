@@ -124,6 +124,7 @@ import {
 	PROJECT_SPACE_RECHECK_ERROR,
 	PROJECT_SPACE_UNCONFIRMED_ERROR,
 	type ProjectSpaceRules,
+	projectOutsideSpace,
 	requestProjectSpaceRefresh,
 } from "./project-space-send.js";
 import {
@@ -3123,6 +3124,11 @@ export interface FilterReplicationOpsForSyncOptions {
 	applyScopeFilter?: boolean;
 	supportsReassignScope?: boolean;
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
+	/**
+	 * A change that is passed over because the records don't put its Project in the Space. The name is
+	 * for this device only.
+	 */
+	onProjectPassed?: (op: ReplicationOp, project: string) => void;
 	/** Internal opt-in. Passing no selection preserves the ordinary outbound decision. */
 	legacySourceCutoff?: LegacySourceCutoffSelection;
 	/** Serve local-default to sync without a coordinator, under its rules, and nothing else. */
@@ -3315,7 +3321,11 @@ function sentAsDeletion(row: Pick<MemoryItemRow, "active" | "deleted_at">): bool
 	return Boolean(row.deleted_at) || row.active === 0;
 }
 
-type OutboundRefusal = { projectMoveHeld?: boolean } & Pick<FilterReplicationSkipped, "reason"> &
+/** `passedProject` never goes to a peer. */
+type OutboundRefusal = { projectMoveHeld?: boolean; passedProject?: string } & Pick<
+	FilterReplicationSkipped,
+	"reason"
+> &
 	Partial<Omit<FilterReplicationSkipped, "reason" | "skipped_count">>;
 
 /**
@@ -3379,21 +3389,26 @@ function projectSpaceCopyRefusal(
 	if (copy.payload.deleted_at || Number(copy.payload.active ?? 1) === 0) return null;
 	const refusal = copySendRefusal(db, projectSpaces, copy);
 	if (!refusal) return null;
+	const projectMoveHeld =
+		refusal === "unconfirmed" || copyAwaitsFirstRecord(db, projectSpaces, copy);
+	const passed = projectMoveHeld ? null : projectOutsideSpace(db, projectSpaces, copy);
 	return {
 		reason: "scope_filter",
 		scope_id: copy.scopeId,
-		projectMoveHeld: refusal === "unconfirmed" || copyAwaitsFirstRecord(db, projectSpaces, copy),
+		projectMoveHeld,
+		...(passed === null ? {} : { passedProject: passed }),
 	};
 }
 
 function recordOutboundRefusal(
 	skipped: Parameters<typeof addSkipped>[0],
 	op: ReplicationOp,
-	{ projectMoveHeld, ...refusal }: OutboundRefusal,
+	{ projectMoveHeld, passedProject, ...refusal }: OutboundRefusal,
 	cursor: string | null,
 	options: FilterReplicationOpsForSyncOptions,
 ): void {
 	if (projectMoveHeld) options.onProjectMoveHeld?.(op, cursor);
+	if (passedProject !== undefined) options.onProjectPassed?.(op, passedProject);
 	addSkipped(skipped, op, refusal);
 }
 
