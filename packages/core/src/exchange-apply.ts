@@ -28,9 +28,11 @@ import {
 } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import {
+	ACCESS_CLEANUP_OP_TYPE,
 	type ApplyReplicationOpsOptions,
 	type ApplyResult,
 	applyReplicationOps,
+	filterReceivedOps,
 	type InboundScopeRejection,
 } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
@@ -99,11 +101,21 @@ export interface SpacePageToApply {
 	startingOver?: boolean;
 	/** A clock in milliseconds, for the batch size. */
 	now?: () => number;
+	/** Asked in every transaction. When it says no, the rest of the page is neither applied nor passed. */
+	admit?: () => boolean;
+	/** Filled as each batch is stored, for a caller that needs it also when the page ends in an error. */
+	vectorWork?: VectorWork;
+}
+
+/** The memories whose vectors have to be made, and those whose vectors have to go. */
+export interface VectorWork {
+	upsertMemoryIds: number[];
+	deletedMemoryIds: number[];
 }
 
 /** Why a page stopped before its end. Nothing behind that change was stored. */
 export type PageStop =
-	/** The receiving rules refused the whole batch, or the Space's Project is withdrawn here. */
+	/** This device no longer takes the page, as when access or the Space's Project ended here. */
 	| "refused"
 	/** No more changes can be noted as waiting, so reading must not go past this one. */
 	| "list_full"
@@ -156,7 +168,9 @@ const waitingKey = ({ peerDeviceId, stream }: ExchangeReading, op: ReplicationOp
 /** Refuses a page that no writer of this Space's log builds, before any of it is applied. */
 function checkPage({ reading, page: { ops, positions } }: SpacePageToApply): void {
 	const { peerDeviceId } = reading;
+	// A cleanup notice removes from the Space that its payload names. It has its own request.
 	const own = (op: ReplicationOp) =>
+		op.op_type !== ACCESS_CLEANUP_OP_TYPE &&
 		op.device_id === peerDeviceId &&
 		op.clock_device_id === peerDeviceId &&
 		op.scope_id === spaceOf(reading);
@@ -394,6 +408,22 @@ function applyOpen(db: Database, applying: Applying, open: ReplicationOp[]): voi
 	}
 }
 
+/**
+ * The changes that this device's own filter takes, as for a push. What it refuses is refused for
+ * good, so it is decided and the position passes it.
+ */
+function receivable(db: Database, applying: Applying, ops: ReplicationOp[]): ReplicationOp[] {
+	const { reading, localDeviceId } = applying.input;
+	const { allowed } = filterReceivedOps(db, ops, {
+		peerDeviceId: reading.peerDeviceId,
+		localDeviceId,
+		supportsReassignScope: true,
+	});
+	const taken = new Set(allowed);
+	for (const op of ops) if (!taken.has(op)) settle(db, applying, op, { waits: null });
+	return allowed;
+}
+
 /** Leaves the changes that are held back, and applies the others. */
 function applyPart(db: Database, applying: Applying, ops: ReplicationOp[]): void {
 	const { input, result, indexOf } = applying;
@@ -402,11 +432,8 @@ function applyPart(db: Database, applying: Applying, ops: ReplicationOp[]): void
 		const reason = readExchangeWaiting(db, waitingKey(input.reading, op))?.reason;
 		if (holds(input, reason)) result.unsettled = Math.min(result.unsettled, indexOf(op));
 	}
-	applyOpen(
-		db,
-		applying,
-		ops.filter((op) => !held.has(op)),
-	);
+	const open = ops.filter((op) => !held.has(op));
+	applyOpen(db, applying, receivable(db, applying, open));
 }
 
 /** What the batch's places change. A `position` place counts only in front of an unsettled change. */
@@ -474,6 +501,10 @@ function applyBatch(db: Database, run: PageRun, batch: Batch): BatchResult {
 		// Withdrawn since the page was asked for. Its changes are neither applied nor passed.
 		if (isProjectScopeWithdrawn(db, spaceOf(run.reading))) {
 			refuse(db, { input, result, indexOf: () => batch.from }, changes[0] as ReplicationOp);
+			return result;
+		}
+		if (input.admit && !input.admit()) {
+			stop(result, "refused", batch.from);
 			return result;
 		}
 		for (const part of distinctMemories(changes)) {
@@ -578,13 +609,14 @@ export async function applySpacePage(
 ): Promise<AppliedSpacePage> {
 	checkPage(input);
 	const { page, pace, now = () => performance.now() } = input;
+	const work = input.vectorWork ?? { upsertMemoryIds: [], deletedMemoryIds: [] };
 	const run: PageRun = {
 		input,
 		reading: input.reading,
 		unsettled: page.ops.length,
 		applied: 0,
-		upsertMemoryIds: [],
-		deletedMemoryIds: [],
+		upsertMemoryIds: work.upsertMemoryIds,
+		deletedMemoryIds: work.deletedMemoryIds,
 		stopped: null,
 	};
 	let from = 0;

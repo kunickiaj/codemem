@@ -67,7 +67,7 @@ const pairing = (store: Store, of: string) => readPairingInstanceId(store, of) ?
 const serve = () =>
 	createExchangeServer({ db, localDeviceId: LOCAL, localPublicKey: CANONICAL_PUBLIC_KEY });
 
-function send(extra: Record<string, unknown> = {}): ExchangeAnswer {
+async function send(extra: Record<string, unknown> = {}): Promise<ExchangeAnswer> {
 	const body = { pairing_instance_id: pairing(caller, LOCAL), ...extra };
 	return serve()(peer, "notices", new TextEncoder().encode(JSON.stringify(body)));
 }
@@ -91,13 +91,13 @@ const activeCopies = () =>
 	db.prepare("SELECT COUNT(*) FROM memory_items WHERE active = 1").pluck().get();
 
 describe("the caller's page", () => {
-	it("is applied, and the answer says how far it was read", () => {
+	it("is applied, and the answer says how far it was read", async () => {
 		copy();
 		cleanup(caller, PEER, LOCAL);
-		expect(result(send()).read).toEqual({ position: null, from: null, attempt: 1 });
+		expect(result(await send()).read).toEqual({ position: null, from: null, attempt: 1 });
 		const page = callerPage();
 
-		const answer = send({ page });
+		const answer = await send({ page });
 
 		expect(activeCopies()).toBe(0);
 		expect(answer.deletedMemoryIds).toHaveLength(1);
@@ -109,43 +109,43 @@ describe("the caller's page", () => {
 		expect(answer.body).not.toHaveProperty("deletedMemoryIds");
 	});
 
-	it("gets the same answer whether a copy existed", () => {
+	it("gets the same answer whether a copy existed", async () => {
 		cleanup(caller, PEER, LOCAL);
 		const page = callerPage();
-		const answered = () => {
-			const { list, ...rest } = result(send({ page }));
+		const answered = async () => {
+			const { list, ...rest } = result(await send({ page }));
 			return JSON.stringify([rest, list.answer === "page" && list.ops]);
 		};
-		const without = answered();
+		const without = await answered();
 		db.prepare("DELETE FROM exchange_positions").run();
 		db.prepare("DELETE FROM replication_ops").run();
 		copy();
-		expect(answered()).toBe(without);
+		expect(await answered()).toBe(without);
 		expect(activeCopies()).toBe(0);
 	});
 
-	it("is left unread when it was built from somewhere else", () => {
+	it("is left unread when it was built from somewhere else", async () => {
 		copy();
 		cleanup(caller, PEER, LOCAL);
 		for (const page of [callerPage(null, 2), { ...callerPage(), from: callerPage().position }]) {
-			expect(result(send({ page })).read).toEqual({ position: null, from: null, attempt: 1 });
+			expect(result(await send({ page })).read).toEqual({ position: null, from: null, attempt: 1 });
 			expect(activeCopies()).toBe(1);
 		}
 	});
 
-	it("changes nothing for a late page, also from another log", () => {
+	it("changes nothing for a late page, also from another log", async () => {
 		cleanup(caller, PEER, LOCAL);
-		send({ page: callerPage() });
+		await send({ page: callerPage() });
 		const saved = () => db.prepare("SELECT * FROM exchange_positions").all();
 		const before = saved();
 
-		const late = send({ page: { ...callerPage(), attempt: 7, log_id: "another-log" } });
+		const late = await send({ page: { ...callerPage(), attempt: 7, log_id: "another-log" } });
 
 		expect(saved()).toEqual(before);
 		expect(result(late).read).toMatchObject({ attempt: 1 });
 	});
 
-	it("shows that a notice waits, and goes on behind it", () => {
+	it("shows that a notice waits, and goes on behind it", async () => {
 		copy(KEY, "0b6f3c1a-2d4e-4f8a-9b1c-7d5e3a2f1c01");
 		copy(KEY);
 		db.prepare("UPDATE memory_items SET origin_device_id = 'other' WHERE id = 1").run();
@@ -153,17 +153,17 @@ describe("the caller's page", () => {
 		cleanup(caller, PEER, LOCAL);
 		const page = callerPage();
 
-		expect(result(send({ page })).read).toEqual({
+		expect(result(await send({ page })).read).toEqual({
 			position: null,
 			from: page.position,
 			attempt: 1,
 		});
 		expect(activeCopies()).toBe(2);
 		const next = callerPage(page.position);
-		expect(result(send({ page: next })).read).toMatchObject({ position: null });
+		expect(result(await send({ page: next })).read).toMatchObject({ position: null });
 	});
 
-	it("raises the attempt number of the Spaces that were read from the caller", () => {
+	it("raises the attempt number of the Spaces that were read from the caller", async () => {
 		startExchange(db);
 		openExchangeStream(
 			db,
@@ -171,11 +171,13 @@ describe("the caller's page", () => {
 			{ writerLogId: "log", acceptFilterHash: FILTER },
 		);
 		cleanup(caller, PEER, LOCAL);
-		expect(result(send()).attempts).toEqual([{ space: SPACE, attempt: 1 }]);
-		expect(result(send({ page: callerPage() })).attempts).toEqual([{ space: SPACE, attempt: 2 }]);
+		expect(result(await send()).attempts).toEqual([{ space: SPACE, attempt: 1 }]);
+		expect(result(await send({ page: callerPage() })).attempts).toEqual([
+			{ space: SPACE, attempt: 2 },
+		]);
 	});
 
-	it("may hold 100 removals of the caller's own, and nothing else", () => {
+	it("may hold 100 removals of the caller's own, and nothing else", async () => {
 		copy();
 		cleanup(caller, PEER, LOCAL);
 		const page = callerPage();
@@ -187,7 +189,7 @@ describe("the caller's page", () => {
 			[{ ...notice, clock_device_id: "dev-other" }],
 			[{ op_id: "partial" }],
 		])
-			expect(send({ page: { ...page, ops } })).toMatchObject({
+			expect(await send({ page: { ...page, ops } })).toMatchObject({
 				status: 400,
 				body: { error: "invalid_request" },
 			});
@@ -196,10 +198,10 @@ describe("the caller's page", () => {
 });
 
 describe("this device's own list", () => {
-	it("holds back a notice for a memory that is shared again before the answer is written", () => {
+	it("holds back a notice for a memory that is shared again before the answer is written", async () => {
 		cleanup(db, LOCAL, PEER);
 		cleanup(db, LOCAL, PEER, "memory:two");
-		const answer = send();
+		const answer = await send();
 		const [first] = (result(answer).list as Extract<NoticePage, { answer: "page" }>).ops;
 		expect(answer.recheck?.()).toBeNull();
 
@@ -211,12 +213,12 @@ describe("this device's own list", () => {
 		expect(list.ops.map((op) => op.entity_id)).toEqual(["memory:two"]);
 		// The sharing ends again, and the reader goes on from the position it got.
 		db.prepare("UPDATE memory_items SET active = 0").run();
-		const later = result(send({ position: list.position })).list;
+		const later = result(await send({ position: list.position })).list;
 		expect(later).toMatchObject({ answer: "page" });
 		expect((later as typeof list).ops.map((op) => op.op_id)).toContain(first?.op_id);
 	});
 
-	it("keeps a held-back move out of Local only, which goes out as a cleanup", () => {
+	it("keeps a held-back move out of Local only, which goes out as a cleanup", async () => {
 		copy();
 		db.prepare("UPDATE memory_items SET scope_id = 'local-default', origin_device_id = ?").run(
 			LOCAL,
@@ -233,7 +235,7 @@ describe("this device's own list", () => {
 		db.prepare(
 			"UPDATE replication_ops SET payload_json = json_remove(payload_json, '$.placement_id')",
 		).run();
-		const answer = send();
+		const answer = await send();
 		const [notice] = (result(answer).list as Extract<NoticePage, { answer: "page" }>).ops;
 		expect(notice).toMatchObject({ op_type: "access_cleanup" });
 		expect(notice?.op_id).toContain(`:cleanup:${PEER}`);
@@ -245,29 +247,29 @@ describe("this device's own list", () => {
 		expect(list.ops).toEqual([]);
 		db.prepare("UPDATE memory_items SET active = 0").run();
 
-		const later = result(send({ position: list.position })).list as typeof list;
+		const later = result(await send({ position: list.position })).list as typeof list;
 		expect(later.ops.map((op) => op.op_id)).toEqual([notice?.op_id]);
 	});
 
-	it("is sent after the caller's position, without a shared Space", () => {
+	it("is sent after the caller's position, without a shared Space", async () => {
 		cleanup(db, LOCAL, PEER);
-		const first = result(send()).list as Extract<NoticePage, { answer: "page" }>;
+		const first = result(await send()).list as Extract<NoticePage, { answer: "page" }>;
 		expect(first).toMatchObject({ answer: "page", more: false });
 		expect(first.ops).toHaveLength(1);
-		const again = result(send({ position: first.position })).list;
+		const again = result(await send({ position: first.position })).list;
 		expect(again).toMatchObject({ answer: "page", ops: [] });
 	});
 
-	it("doesn't keep the caller's page from being applied when its position is bad", () => {
+	it("doesn't keep the caller's page from being applied when its position is bad", async () => {
 		copy();
 		cleanup(caller, PEER, LOCAL);
-		const answer = send({ position: "nothing this device sealed", page: callerPage() });
+		const answer = await send({ position: "nothing this device sealed", page: callerPage() });
 		expect(result(answer).list).toEqual({ answer: "bad_position" });
 		expect(activeCopies()).toBe(0);
 	});
 
-	it("isn't sent once the pairing is gone", () => {
-		const answer = send();
+	it("isn't sent once the pairing is gone", async () => {
+		const answer = await send();
 		expect(answer.recheck?.()).toBeNull();
 		db.prepare("DELETE FROM sync_peers").run();
 		expect(answer.recheck?.()?.status).toBe(401);

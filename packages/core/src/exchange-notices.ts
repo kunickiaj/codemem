@@ -45,6 +45,8 @@ import type { UnappliedReason } from "./unapplied-changes.js";
 /** The most notices on a page, and the most log entries that one request looks through. */
 export const NOTICE_PAGE_LIMIT = 500;
 export const NOTICE_SCAN_LIMIT = 20_000;
+/** The most bytes of notices on a page, so that a request with one fits the channel. */
+export const NOTICE_PAGE_BYTES = 768 * 1024;
 
 const TWO_COPIES = "two_copies";
 const APPLY_FAILED = "apply_failed";
@@ -102,19 +104,36 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 					heldAfter ??= cursorBefore ?? after;
 				},
 			});
-			const ops = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
-			const dropped = placeBeforeDropped(scanned.ops, after, request.unsent ?? [], ops);
+			const goes = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
+			const ops = goes.slice(0, fitting(goes));
+			const dropped = placeBeforeDropped(scanned.ops, after, request.unsent ?? [], goes);
 			const held = earlierPlace(heldAfter, dropped);
+			// The next page starts in front of the first notice that had no room on this one.
+			const cut = placeBeforeDropped(scanned.ops, after, goes.slice(ops.length), ops);
 			const binding = { ...pair, purpose: "position", stream: "notices" } as const;
 			return {
 				answer: "page",
 				ops,
-				position: sealPosition(db, binding, { place: held ?? scanned.place, filterHash }),
+				position: sealPosition(db, binding, {
+					place: earlierPlace(held, cut) ?? scanned.place,
+					filterHash,
+				}),
 				// Nothing further is reached until the hold ends, so the reader isn't to ask again at once.
-				more: held === null && scanned.more,
+				more: held === null && (cut !== null || scanned.more),
 			};
 		})
 		.immediate();
+}
+
+/** How many of the notices fit a page. At least one goes, so that the list moves on. */
+function fitting(notices: readonly ReplicationOp[]): number {
+	let bytes = 0;
+	const over = notices.findIndex((op) => {
+		bytes += Buffer.byteLength(JSON.stringify(op));
+		return bytes > NOTICE_PAGE_BYTES;
+	});
+	if (over < 0) return notices.length;
+	return Math.max(1, over);
 }
 
 /** The place in front of the first notice of `unsent` that isn't among those that may go now. */
