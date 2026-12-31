@@ -96,6 +96,7 @@ describe("use", () => {
 		expect(shownAt).toHaveLength(2);
 		expect(shownAt[0]).toContain("Local only: in use; not written on this device; last changed");
 		expect(shownAt[0]).not.toContain("Line two");
+		expect(shownAt[0]).toContain("it can remove the memory from this device");
 		expect(shownAt[1]).toMatch(/Run the script[\s\S]*Line one[\s\S]*Line two/);
 		expect(result.output).toContain("This device now uses only #1.");
 		expect(result.output).toContain("codemem sync duplicates show 2");

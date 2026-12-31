@@ -108,6 +108,9 @@ const describe = (copies: readonly ChoosableCopy[]): string =>
 function printCopies({ keep, others, better_for_sync }: CopyChoice): void {
 	p.log.message(`This device would use:\n${describe([keep])}`);
 	p.log.message(`It would no longer show:\n${describe(others)}`);
+	p.log.message(
+		"The next sync then tries changes by the author again that it couldn't apply because of these copies. If one of them is a deletion, it can remove the memory from this device.",
+	);
 	if (better_for_sync !== null)
 		p.log.warn(
 			`The device that wrote this memory sends its changes for #${better_for_sync}. If you stop using that copy, this device may not apply them.`,
