@@ -11,6 +11,7 @@
 
 import { and, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { notSetAsideSql } from "./copies-set-aside.js";
 import { type Database, fromJson } from "./db.js";
 import {
 	buildFilterClausesWithContext,
@@ -271,19 +272,50 @@ export function readableSessionMemoryIds(
  * key can come back only once.
  */
 export function readableRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
-	return inOneSnapshot(reader.db, () => selectRowsStoredTwice(reader));
+	return selectWithSetAside(
+		reader,
+		`memory_items.import_key IN (SELECT import_key FROM memory_items
+			WHERE import_key IS NOT NULL GROUP BY import_key HAVING COUNT(*) > 1)`,
+	);
 }
 
-function selectRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
+/**
+ * The readable copies of the memory that this row is a copy of, the row included. Empty when the
+ * reader may not read that row, as for a row that doesn't exist.
+ */
+export function readableCopiesOf(reader: FilteredQuerySource, memoryId: number): MemoryItem[] {
+	const rows = selectWithSetAside(
+		reader,
+		`(memory_items.id = ? OR memory_items.import_key =
+			(SELECT import_key FROM memory_items WHERE id = ?))`,
+		[memoryId, memoryId],
+	);
+	return rows.some(({ id }) => id === memoryId) ? rows : [];
+}
+
+/** The readable copies that the person set aside, also when no other copy is left. */
+export function readableSetAsideRows(reader: FilteredQuerySource): MemoryItem[] {
+	return selectWithSetAside(reader, `NOT (${notSetAsideSql(reader.db, "memory_items.id")})`);
+}
+
+function selectWithSetAside(
+	reader: FilteredQuerySource,
+	condition: string,
+	params: unknown[] = [],
+): MemoryItem[] {
+	return inOneSnapshot(reader.db, () => rowsWithSetAside(reader, condition, params));
+}
+
+function rowsWithSetAside(
+	reader: FilteredQuerySource,
+	condition: string,
+	params: unknown[],
+): MemoryItem[] {
 	const context = withSetAsideCopies(reader.ownershipFilterContext());
 	const filterResult = buildFilterClausesWithContext(null, context);
 	const whereSql = buildWhereSql(
-		[
-			`memory_items.import_key IN (SELECT import_key FROM memory_items
-				WHERE import_key IS NOT NULL GROUP BY import_key HAVING COUNT(*) > 1)`,
-			...filterResult.clauses,
-		],
-		filterResult.params,
+		[condition, ...filterResult.clauses],
+		[...params, ...filterResult.params],
 	);
 	return queries(reader.db).all<MemoryItem>(
 		sql`SELECT memory_items.* FROM memory_items WHERE ${whereSql} ORDER BY memory_items.id`,

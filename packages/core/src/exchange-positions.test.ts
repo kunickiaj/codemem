@@ -539,10 +539,14 @@ it("is used by nothing but its schema step, unpairing, status and tests", () => 
 			),
 		);
 	expect(users.sort()).toEqual([
+		// A person's choice between copies lets waiting changes be tried again.
+		"core/src/copy-choice.ts",
 		// Carries the exchange over relay. Nothing outside tests gives it a handler.
 		"core/src/internal/relay-runtime.ts",
 		"core/src/operational-status.ts",
 		"core/src/pairing-removal.ts",
+		// The same, for a change that was passed and listed.
+		"core/src/read-again-after-answer.ts",
 		"core/src/schema-migrations.ts",
 		// Carries the exchange over either connection, in the same way.
 		"viewer-server/src/sync-channel-dispatch.ts",

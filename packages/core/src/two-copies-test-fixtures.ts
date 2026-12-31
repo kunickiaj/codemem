@@ -40,8 +40,8 @@ export const KEY = `memory-source-v1:${Buffer.from(AUTHOR).toString("base64url")
 export const at = (rev: number) => `2026-11-28T12:0${rev}:00.000Z`;
 
 /** A store of a device that shares the three Spaces with the three others. */
-export async function openSharingStore(): Promise<Db> {
-	const db = new Database(":memory:");
+export async function openSharingStore(path = ":memory:"): Promise<Db> {
+	const db = new Database(path);
 	initTestSchemaWithPeers(db, SENDERS);
 	recordTestLocalIdentity(db, LOCAL);
 	for (const device of [AUTHOR, OWN]) confirmedOwnSender({ db, actorId: `local:${LOCAL}` }, device);
