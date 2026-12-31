@@ -8,7 +8,11 @@ import type { Database } from "./db.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { storedPlacementId } from "./memory-placement.js";
 import { ACCESS_CLEANUP_OP_TYPE } from "./sync-replication.js";
-import { printable, type UnappliedReadOptions } from "./unapplied-changes-status.js";
+import {
+	printable,
+	readSpaceLabels,
+	type UnappliedReadOptions,
+} from "./unapplied-changes-status.js";
 
 /** Why changes wait, as far as it matters to a person. "retry" is everything that can pass by itself. */
 type Cause = "two_copies" | "retry";
@@ -81,7 +85,7 @@ export function readWaitingChanges(db: Database, options: WaitingReadOptions): W
 		const copies = Map.groupBy(readCopies(db), ({ key }) => key);
 		const visible = new Set(options.visibleScopeIds());
 		const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
-		const labels = readLabels(db);
+		const labels = readSpaceLabels(db);
 		const devices = [...Map.groupBy(placed, ({ peer }) => peer).values()];
 		return {
 			devices: devices.map((changes) => describeDevice(changes, { labels, options })),
@@ -110,14 +114,6 @@ const readCopies = (db: Database): Copy[] => {
 	return copies.map((copy) => ({ ...copy, placementId: storedPlacementId(db, copy.id) }));
 };
 
-const readLabels = (db: Database) =>
-	new Map(
-		db.prepare("SELECT scope_id, label FROM replication_scopes").raw().all() as [
-			string,
-			string | null,
-		][],
-	);
-
 /** Empty when the change involves a Space that is hidden now, or when nothing shows its Space. */
 function place(row: Row, copies: readonly Copy[], visible: ReadonlySet<string>): Placed[] {
 	const spaces = [...new Set(copies.map(({ space }) => space))];
@@ -131,7 +127,7 @@ function place(row: Row, copies: readonly Copy[], visible: ReadonlySet<string>):
 }
 
 interface Context {
-	labels: ReadonlyMap<string, string | null>;
+	labels: ReadonlyMap<string, string>;
 	options: WaitingReadOptions;
 }
 
