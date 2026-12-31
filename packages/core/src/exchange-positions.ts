@@ -2,6 +2,7 @@ import type { Database } from "./db.js";
 import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
 import { EXCHANGE_POSITIONS_COUNT_SQL } from "./exchange-log.js";
 import { addExchangeTriggers } from "./exchange-schema.js";
+import { clearExchangeWaiting, deleteExchangeWaiting } from "./exchange-waiting.js";
 import { pairingStillExists } from "./pairing-instance.js";
 
 /*
@@ -84,14 +85,17 @@ export function openExchangeStream(
 					.get(...pairing.params)
 			)
 				throw new ExchangePositionRefusedError();
-			db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+			const { changes } = db
+				.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
 					writer_log_id, accept_filter_hash, continues_older)
 				SELECT @peerDeviceId, @stream, @pairingInstanceId, @writerLogId, @acceptFilterHash,
 					older_positions_count FROM exchange_log WHERE true
 				ON CONFLICT DO UPDATE SET ${FORGET_SQL}, pairing_instance_id = @pairingInstanceId,
 					writer_log_id = @writerLogId, accept_filter_hash = @acceptFilterHash
 				WHERE pairing_instance_id <> @pairingInstanceId OR writer_log_id <> @writerLogId
-					OR accept_filter_hash <> @acceptFilterHash`).run(values);
+					OR accept_filter_hash <> @acceptFilterHash`)
+				.run(values);
+			if (changes) clearExchangeWaiting(db, stream);
 			return db
 				.prepare(`SELECT attempt, saved_pages AS savedPages, position, snapshot_page AS snapshotPage,
 						snapshot_others_page AS snapshotOthersPage, look_ahead AS lookAhead,
@@ -149,16 +153,44 @@ export function forgetExchangePositions(
 	of: { peerDeviceId: string; stream?: ExchangeStream } | { stream: ExchangeStream },
 ): void {
 	const { peerDeviceId = null, stream = null } = { peerDeviceId: null, stream: null, ...of };
-	db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
-		WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
-		peerDeviceId,
-		stream,
-	);
+	db.transaction(() => {
+		db.prepare(`UPDATE exchange_positions SET ${FORGET_SQL}
+			WHERE peer_device_id = COALESCE(?, peer_device_id) AND stream = COALESCE(?, stream)`).run(
+			peerDeviceId,
+			stream,
+		);
+		clearExchangeWaiting(db, { peerDeviceId, stream });
+	})();
+}
+
+/**
+ * Refuses the Space pages that were asked for before, and keeps what was read. For applied cleanup
+ * notices: a page that the peer built earlier must not bring a copy back.
+ */
+export function refuseSpacePagesInFlight(db: Database, peerDeviceId: string): void {
+	db.prepare(`UPDATE exchange_positions SET attempt = attempt + 1
+		WHERE peer_device_id = ? AND stream LIKE 'space:%'`).run(peerDeviceId);
+}
+
+/**
+ * Lets a stream try its waiting changes again. Reading ahead returns to the position, and the
+ * entries are built anew on the way, so a later removal can't come before an earlier one.
+ */
+export function goBackToPosition(
+	db: Database,
+	{ peerDeviceId, stream }: { peerDeviceId: string; stream: ExchangeStream },
+): void {
+	db.transaction(() => {
+		clearExchangeWaiting(db, { peerDeviceId, stream });
+		db.prepare(`UPDATE exchange_positions SET look_ahead = NULL, attempt = attempt + 1
+			WHERE peer_device_id = ? AND stream = ?`).run(peerDeviceId, stream);
+	}).immediate();
 }
 
 /** For a pairing that is deleted. Pairing again starts over. */
 export function deleteExchangePositions(db: Database, peerDeviceId: string): void {
 	db.prepare("DELETE FROM exchange_positions WHERE peer_device_id = ?").run(peerDeviceId);
+	deleteExchangeWaiting(db, peerDeviceId);
 }
 
 /**
@@ -168,6 +200,7 @@ export function deleteExchangePositions(db: Database, peerDeviceId: string): voi
 export function startOverWithEveryPeer(db: Database): void {
 	db.transaction(() => {
 		addExchangeTriggers(db);
+		clearExchangeWaiting(db, {});
 		db.exec(`UPDATE exchange_positions SET ${FORGET_SQL};
 			UPDATE exchange_log SET older_wrote_at = NULL, older_positions_count = 0;`);
 	}).immediate();

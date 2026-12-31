@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { Database } from "./db.js";
 import { readExchangeLog, storedExchangeLog } from "./exchange-log.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
+import { DEFAULT_SYNC_SCOPE_ID } from "./sync-replication.js";
 
 /*
  * The writer of a log gives each reader a position that only the writer can open. An open one would
@@ -116,6 +117,25 @@ export function checkSpacePosition(
 	sealed: unknown,
 ): PositionAnswer {
 	const binding = { ...pair, purpose: "position", stream: spaceStream(scopeId) } as const;
+	return checkLogPosition(db, { binding, scopeId, filterHash }, sealed);
+}
+
+/** The same for a position in the list of cleanup notices, which is part of the Local-only log. */
+export function checkNoticePosition(
+	db: Database,
+	{ filterHash, ...pair }: Omit<PositionBinding, "purpose" | "stream"> & { filterHash: string },
+	sealed: unknown,
+): PositionAnswer {
+	const binding = { ...pair, purpose: "position", stream: "notices" } as const;
+	return checkLogPosition(db, { binding, scopeId: DEFAULT_SYNC_SCOPE_ID, filterHash }, sealed);
+}
+
+function checkLogPosition(
+	db: Database,
+	log: { binding: PositionBinding; scopeId: string; filterHash: string },
+	sealed: unknown,
+): PositionAnswer {
+	const { binding, scopeId, filterHash } = log;
 	const opened = openPosition(db, binding, sealed);
 	if (!opened) return { answer: "bad_position" };
 	const { place } = opened;
@@ -136,7 +156,7 @@ export function acceptsOlderPosition(db: Database, scopeId: string, cursor: stri
 }
 
 /** The last entry that was pruned from this Space's log, or empty. It only reads. */
-function readPrunedThrough(db: Database, scopeId: string): string {
+export function readPrunedThrough(db: Database, scopeId: string): string {
 	const floor = db
 		.prepare("SELECT retained_floor_cursor FROM sync_reset_state_v2 WHERE scope_id = ?")
 		.pluck()

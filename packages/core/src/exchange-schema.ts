@@ -47,6 +47,36 @@ export const EXCHANGE_TRIGGERS_PRESENT_SQL = `(SELECT COUNT(*) FROM sqlite_maste
 	WHERE type = 'trigger' AND name IN (${TRIGGERS.map(({ name }) => `'${name}'`).join(", ")}))
 	= ${TRIGGERS.length}`;
 
+/**
+ * Adds the tables for changes and cleanup notices that wait. Running it again changes nothing.
+ * Earlier releases ignore them.
+ */
+export function addExchangeWaitingSchema(db: Database): void {
+	db.exec(`
+		-- One row per memory of a stream, for its first change that can't be applied yet. A row is
+		-- never a permission: the change is fetched and checked again.
+		CREATE TABLE IF NOT EXISTS exchange_waiting (
+			peer_device_id TEXT NOT NULL,
+			stream TEXT NOT NULL,
+			memory_key TEXT NOT NULL,
+			op_id TEXT NOT NULL,
+			op_type TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			tried_at TEXT NOT NULL,
+			PRIMARY KEY (peer_device_id, stream, memory_key)
+		) STRICT, WITHOUT ROWID;
+		-- Notices that this device doesn't send, because it shares the memory in that Space again.
+		CREATE TABLE IF NOT EXISTS withheld_notices (
+			peer_device_id TEXT NOT NULL,
+			op_id TEXT NOT NULL,
+			memory_key TEXT NOT NULL,
+			scope_id TEXT NOT NULL,
+			withheld_at TEXT NOT NULL,
+			PRIMARY KEY (peer_device_id, op_id)
+		) STRICT, WITHOUT ROWID;
+	`);
+}
+
 /** Adds the two tables and the triggers. Running it again changes nothing. */
 export function addExchangeSchema(db: Database): void {
 	db.exec(`

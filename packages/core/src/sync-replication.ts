@@ -501,7 +501,7 @@ function accessCleanupSendable(
 	return !options.applyScopeFilter || untargetedCleanupReachesPriorRecipient(db, op, peerDeviceId);
 }
 
-function accessCleanupTargetsPeer(op: ReplicationOp, peerDeviceId: string | null): boolean {
+export function accessCleanupTargetsPeer(op: ReplicationOp, peerDeviceId: string | null): boolean {
 	const cleanup = parseAccessCleanupPayload(op);
 	if (!cleanup.cleanup_scope_id) return false;
 	return (
@@ -4942,6 +4942,13 @@ export interface InboundScopeValidationOptions {
 export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	/** Authenticated transport peer, for durable applied-mutation accounting. */
 	activityPeerDeviceId?: string;
+	/**
+	 * The copy that a cleanup notice without a matching placement means (exchange-notices.ts).
+	 * Without it, the first copy with the memory's key is taken.
+	 */
+	cleanupCopyId?: number;
+	/** Called for a change that is skipped because its copy or its author is unclear. */
+	onUnapplied?: (reason: UnappliedReason) => void;
 	/** Keep incoming requests from resolving failures owned by local cursor retries. */
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: {
@@ -6488,6 +6495,7 @@ function noteUnapplied(
 		path: options.activitySource === "inbound" ? ("push" as const) : ("pull" as const),
 	};
 	noteUnappliedOp(db, source, op, reason);
+	options.onUnapplied?.(reason);
 }
 
 function projectMoveOpPlan(
@@ -7264,6 +7272,7 @@ function applyAccessCleanupForLocalDevice(
 	// A notice for another device says nothing about this device's copy, whoever sent it here.
 	if (!accessCleanupTargetsPeer(op, context.localDeviceId)) return false;
 	const named = copyNamedByCreator(db, op, cleanup, inboundSender(context.options));
+	const copyId = named ?? context.options.cleanupCopyId ?? null;
 	const existing = d
 		.select({
 			id: schema.memoryItems.id,
@@ -7272,9 +7281,9 @@ function applyAccessCleanupForLocalDevice(
 		})
 		.from(schema.memoryItems)
 		.where(
-			named === null
+			copyId === null
 				? eq(schema.memoryItems.import_key, op.entity_id)
-				: eq(schema.memoryItems.id, named),
+				: eq(schema.memoryItems.id, copyId),
 		)
 		.limit(1)
 		.get();
