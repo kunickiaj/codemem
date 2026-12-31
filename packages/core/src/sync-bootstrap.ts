@@ -1970,9 +1970,7 @@ export function applyBootstrapSnapshot(
 			resetInfo.scope_id,
 		);
 
-		queueVectorBackfillForSyncBootstrap(db, { embeddableTotal: embeddableApplied });
-
-		finishSnapshotActivity(db, peerDeviceId, result, options);
+		finishSnapshot(target, embeddableApplied, options);
 	});
 	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
 	return runReplacement(db, () => recorded.immediate(), result);
@@ -2120,9 +2118,7 @@ export function mergeBootstrapSnapshot(
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);
 
-		followUpChangedCopies(target);
-		queueMergedSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
-		finishSnapshotActivity(db, peerDeviceId, result, options);
+		finishSnapshot(target, embeddableApplied, options);
 	});
 	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
 	recordingUnapplied(db, () => recorded.immediate());
@@ -2131,7 +2127,7 @@ export function mergeBootstrapSnapshot(
 }
 
 /** Queuing restarts the vector scan, so a page-by-page merge does it only once. */
-function queueMergedSnapshotVectors(
+function queueSnapshotVectors(
 	db: Database,
 	embeddableApplied: number,
 	mode: BootstrapApplicationOptions["vectorCatchUp"],
@@ -2159,12 +2155,18 @@ function recordSnapshotReceipt(
 	recordSyncTransferReceipts(db, peerDeviceId, "receive", [id], { kind: "snapshot" });
 }
 
-function finishSnapshotActivity(
-	db: Database,
-	peerDeviceId: string,
-	result: BootstrapResult,
+/**
+ * Ends a snapshot, in the transaction that applied it. Only this sets `ok`, so no kind of snapshot
+ * can skip the follow-up of the copies that it changed where they are.
+ */
+function finishSnapshot(
+	target: SnapshotTarget,
+	embeddableApplied: number,
 	options?: BootstrapApplicationOptions,
 ): void {
+	const { db, peerDeviceId, result } = target;
+	followUpChangedCopies(target);
+	queueSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
 	recordSyncTransferObservation(db, peerDeviceId, "receive", options?.activityOptions);
 	options?.onApplied?.();
 	result.ok = true;
