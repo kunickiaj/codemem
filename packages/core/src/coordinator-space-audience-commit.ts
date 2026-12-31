@@ -17,6 +17,7 @@ import {
 import { entryRow } from "./coordinator-space-audience-read.js";
 import { AUDIENCE_ACTOR_TYPE, membershipStatements } from "./coordinator-space-membership-write.js";
 import {
+	cancelledBySave,
 	type SpaceSaveCancellation,
 	type SpaceSaveInvitations,
 	spaceSaveCancellation,
@@ -210,6 +211,18 @@ async function writeWithInvitations(
 const invitationsMissing = ({ invitations }: SpaceSaveCancellation) =>
 	invitations?.checked === false && invitations.may_be_others;
 
+/** The count of what the write cancelled. Invitations can change after they were first counted. */
+async function answeredInvitations(
+	backend: CommitBackend,
+	space: AudiencePlan,
+	invitations: SpaceSaveInvitations | null,
+	now: string,
+) {
+	if (!invitations?.checked) return invitations;
+	const cancelled = await cancelledBySave(backend, space, now).catch(() => invitations.cancelled);
+	return { ...invitations, cancelled };
+}
+
 /**
  * Replaces a Space's audience and brings its memberships in line, in one transaction or batch.
  * It works the plan out again, and writes only the plan the admin reviewed.
@@ -253,6 +266,7 @@ export async function commitSpaceAudience(
 	const { written, invitations } = await writeWithInvitations(backend, batch, cancelling);
 	if (written !== "committed") return writeRefusal(backend, input);
 	const { scopeId, revision: to } = plan;
+	const answered = await answeredInvitations(backend, plan, invitations, now);
 	await carryKeptAccess(backend, { scopeId, from: reviewed.revision, to }, options);
-	return { ...plan, kind: "committed", commitId, ...(invitations && { invitations }) };
+	return { ...plan, kind: "committed", commitId, ...(answered && { invitations: answered }) };
 }

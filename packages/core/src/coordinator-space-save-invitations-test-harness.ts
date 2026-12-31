@@ -4,6 +4,7 @@
  */
 import { expect, it } from "vitest";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { admin, row, type Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
 import type { PersonSpaceApprovalOperations } from "./coordinator-person-invitation-space-approval.js";
 import {
@@ -12,7 +13,12 @@ import {
 	stored,
 	withStore,
 } from "./coordinator-person-invitation-team-approval-test-harness.js";
-import type { SpaceAudienceOperations } from "./coordinator-space-audience-operations.js";
+import type { AudienceCommit } from "./coordinator-space-audience-commit.js";
+import {
+	type SpaceAudienceOperations,
+	spaceAudienceOperations,
+} from "./coordinator-space-audience-operations.js";
+import { showAddressTwice } from "./coordinator-team-member-removal-invitations-test-harness.js";
 
 type Run = (test: (setup: Setup) => Promise<void>) => Promise<void>;
 
@@ -52,11 +58,11 @@ async function save(context: Context, change: "add" | "take out") {
 }
 
 /** An invitation to the Space for an address that no account shows. */
-async function inviteStranger(context: Context) {
+async function inviteStranger(context: Context, email = "stranger@example.test") {
 	const { invitation } = await admin(context.t, "", {
 		destination_kind: "space",
 		destination_id: TARGET.scopeId,
-		intended_email: "stranger@example.test",
+		intended_email: email,
 		expires_at: new Date(Date.now() + 3_600_000).toISOString(),
 	});
 	return invitation.invitation_id as string;
@@ -109,6 +115,25 @@ function registerCancels(run: Run) {
 			expect(await stateOf(context, stranger)).toBe("invited");
 		}));
 
+	it.each([
+		["cancels", "no device", "cancelled"],
+		["spares", "a device", "invited"],
+	])(
+		"%s an invitation to an address the person shares with another account when %s loses the Space",
+		(_verb, devices, expected) =>
+			run(async (setup) => {
+				const { context } = await invited(setup);
+				await showAddressTwice(setup, context);
+				const shared = await inviteStranger(context, "person@example.test");
+				if (devices === "no device") await withoutDevices(context);
+				await save(context, "add");
+
+				await save(context, "take out");
+
+				expect(await stateOf(context, shared)).toBe(expected);
+			}),
+	);
+
 	it("also cancels unclaimed invitations of others when no device loses the Space", () =>
 		run(async (setup) => {
 			const { context, stranger } = await invited(setup);
@@ -121,6 +146,50 @@ function registerCancels(run: Run) {
 			expect(committed).toMatchObject({ kind: "committed", invitations: counted(2, true) });
 			expect(await stateOf(context, context.id)).toBe("cancelled");
 			expect(await stateOf(context, stranger)).toBe("cancelled");
+		}));
+}
+
+/** Commits with `change` landing after everything was read, just before the write. */
+const commitAfter = ({ setup }: Context, change: () => Promise<unknown>, commit: AudienceCommit) =>
+	withStore(setup, async (store) => {
+		if (!store.personInvitations) throw new Error("The store has no person invitations");
+		const ledger = store.personInvitations.storage().backend;
+		const readBatch = async (statements: AuthLinkStatement[]) => {
+			const results = await ledger.batch(statements.map((s) => ({ ...s, read: true })));
+			return results.map((result) => (result as { results: unknown[] }).results);
+		};
+		const rows = async (statement: AuthLinkStatement) => (await readBatch([statement]))[0] ?? [];
+		let changed = false;
+		const backend = {
+			first: async (statement: AuthLinkStatement) => (await rows(statement))[0] ?? null,
+			all: async (statement: AuthLinkStatement) => ({ results: await rows(statement) }),
+			readBatch,
+			batch: async (statements: AuthLinkStatement[]) => {
+				if (!changed) await change();
+				changed = true;
+				return ledger.batch(statements);
+			},
+		};
+		return spaceAudienceOperations(backend as never).commit(commit);
+	});
+
+function registerCounts(run: Run) {
+	it("answers with what the write cancelled, also an invitation made after the count", () =>
+		run(async (setup) => {
+			const { context } = await invited(setup);
+			await withoutDevices(context);
+			await save(context, "add");
+			const { preview, commit } = await edit(context, "take out");
+			let later = "";
+			const inviteNow = async () => {
+				later = await inviteStranger(context, "other@example.test");
+			};
+
+			const committed = await commitAfter(context, inviteNow, commit);
+
+			expect(preview).toMatchObject({ invitations: counted(2, true) });
+			expect(committed).toMatchObject({ invitations: counted(3, true) });
+			expect(await stateOf(context, later)).toBe("cancelled");
 		}));
 }
 
@@ -204,6 +273,7 @@ function registerRaces(run: Run) {
 
 export function registerSpaceSaveInvitationTests(run: Run) {
 	registerCancels(run);
+	registerCounts(run);
 	registerUnchecked(run);
 	registerRaces(run);
 }

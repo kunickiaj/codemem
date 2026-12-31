@@ -6,7 +6,8 @@
  * Approval refuses an invitation sent before access ended. When the person had no device with
  * access, nothing ends, and nothing records that they were taken out. The save then also cancels
  * the Space's unclaimed invitations to any address that isn't another account's, and it isn't
- * written while the coordinator can't check them.
+ * written while the coordinator can't check them. An address that the person's own account shows
+ * is included then, also when another account shows it, because the person could claim it.
  *
  * The answer holds only numbers, as for a Team removal.
  */
@@ -25,6 +26,7 @@ import type { PinnedAudiencePlan } from "./coordinator-space-audience-plan.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
 	CLAIMED_BY_PERSON,
+	PERSONS_ADDRESS,
 	SENT_TO_PERSON,
 	SOMEBODY_ELSES_ADDRESS,
 } from "./coordinator-team-member-removal-invitations.js";
@@ -73,7 +75,8 @@ const CANCELLED_SQL = `SELECT p.invitation_id
   AND p.destination_kind = 'space' AND p.destination_id = q.scope_id
   AND p.state IN ('invited', 'claimed') AND p.expires_at > q.now
  WHERE ${CLAIMED_BY_PERSON} OR ${SENT_TO_PERSON}
-  OR (q.without_device = 1 AND p.state = 'invited' AND NOT ${SOMEBODY_ELSES_ADDRESS})`;
+  OR (q.without_device = 1 AND p.state = 'invited'
+   AND (NOT ${SOMEBODY_ELSES_ADDRESS} OR ${PERSONS_ADDRESS}))`;
 
 export interface SpaceSaveCancellation {
 	/** What the save would cancel now. Null when it takes nobody out. */
@@ -118,6 +121,21 @@ async function matching(backend: Backend, values: AuthLinkStatement["values"], n
 		values: [now, values[0] as string, ...values],
 	};
 	return { cancelled: row?.cancelled ?? 0, statements: [statement] };
+}
+
+/** How many invitations to the Space the write at `now` cancelled. */
+export async function cancelledBySave(
+	backend: Backend,
+	{ groupId, scopeId }: { readonly groupId: string; readonly scopeId: string },
+	now: string,
+) {
+	const row = await backend.first<{ cancelled: number }>({
+		sql: `SELECT count(*) AS cancelled FROM main.coordinator_person_invitations
+		 WHERE group_id = ? AND destination_kind = 'space' AND destination_id = ?
+		  AND state = 'cancelled' AND cancelled_at = ?`,
+		values: [groupId, scopeId, now],
+	});
+	return row?.cancelled ?? 0;
 }
 
 /** Reads what a planned save cancels. It writes nothing and never throws. */

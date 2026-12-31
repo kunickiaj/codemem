@@ -103,13 +103,18 @@ const unclaimed = (...statements: string[]): Change => {
 		return (await invite(t)).id;
 	};
 };
-/** The same address, verified for an account that was somebody else's. */
+/** The person's account shows the address, and so does an account that was somebody else's. */
+const addressShown = [
+	signedInWith("person@example.test"),
+	signedInWith("person@example.test", { linkId: "'earlier'" }),
+];
+export const showAddressTwice: Change = async (setup, context) => {
+	await store(HISTORY, wasConnectedTo(OTHER))(setup, context);
+	for (const statement of addressShown) await setup.query(statement);
+};
 const sharedAddress: Change = async (setup, context) => {
 	await store(HISTORY, wasConnectedTo(OTHER))(setup, context);
-	return unclaimed(
-		signedInWith("person@example.test"),
-		signedInWith("person@example.test", { linkId: "'earlier'" }),
-	)(setup, context);
+	return unclaimed(...addressShown)(setup, context);
 };
 
 const PERSONS: [string, Change][] = [

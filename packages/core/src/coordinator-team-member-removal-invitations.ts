@@ -78,7 +78,7 @@ const isAddress = (profile: string) =>
 	`${profile}.email_verified = 1 AND lower(trim(${profile}.email)) = p.intended_email`;
 
 /** The address that the person's connected account shows. */
-const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfileColumns("m")}
+export const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfileColumns("m")}
   FROM main.coordinator_auth_account_links l
   LEFT JOIN main.coordinator_auth_account_profiles m
    ON m.coordinator_id = l.coordinator_id AND m.link_id = l.link_id
