@@ -204,7 +204,10 @@ it("names a peer that dialed with an earlier protocol, also while it can't be re
 	const f = fixture();
 	noteOlderPeerVersion(f.store.db, peerId);
 
-	expect(await f.status()).toMatchObject({ direct_sync_refusal: "peer_outdated" });
+	expect(await f.status()).toMatchObject({
+		direct_sync_refusal: "peer_outdated",
+		sync_health: { state: "needs_attention" },
+	});
 });
 
 // The doctor's own test expects the same sentence for the same stored state.

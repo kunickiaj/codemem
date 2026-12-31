@@ -1,5 +1,6 @@
 import {
 	type MemoryStore,
+	outdatedPeers,
 	readCoordinatorSyncConfig,
 	readPeerSyncActivity,
 	syncStaleAfterMs,
@@ -169,6 +170,8 @@ export function readPeerSyncHealth(
 			failed.set(row.peer_device_id, row);
 	}
 	const connections = readLastSuccessfulConnections(store);
+	// A device that must update can't sync, also when only it dials and no attempt here failed.
+	const outdated = new Set(outdatedPeers(store.db).map((peer) => peer.peer_device_id));
 	return new Map(
 		peerIds.map((id) => {
 			const connection = connections.get(id);
@@ -184,6 +187,7 @@ export function readPeerSyncHealth(
 				id,
 				{
 					...health,
+					...(outdated.has(id) ? { state: "needs_attention" as const } : {}),
 					...(refusal && health.state === "needs_attention"
 						? { authorization_failure: refusal }
 						: {}),
