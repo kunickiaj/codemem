@@ -471,6 +471,29 @@ const REFUSALS: [string, string, Change][] = [
 		"device_previously_recorded",
 		(context) => membershipOf(context, "space-other"),
 	],
+	...["group_id = 'open'", "coordinator_id = 'other'", "manifest_hash = 'other'"].map(
+		(source): [string, string, Change] => [
+			`the enrolled device has a membership with ${source}, unlike its Space`,
+			"device_previously_recorded",
+			async (context) => {
+				await enrollClaimant()(context);
+				await membershipOf(context, "space-other");
+				await context.sql(`UPDATE coordinator_scope_memberships SET ${source}
+				 WHERE device_id = '${CLAIMANT}'`);
+			},
+		],
+	),
+	[
+		"the enrolled device's membership is older than its Space's current one",
+		"device_previously_recorded",
+		async (context) => {
+			await enrollClaimant()(context);
+			await membershipOf(context, "space-other");
+			await context.sql(
+				"UPDATE coordinator_scopes SET membership_epoch = 2 WHERE scope_id = 'space-other'",
+			);
+		},
+	],
 	[
 		"the enrolled device is a member of another group's Space",
 		"device_previously_recorded",
@@ -558,22 +581,34 @@ function registerEnrolledDevice(run: Run) {
 	it("shows the Spaces that an enrolled device without an owner already uses", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
-			expect(await planned(context)).toMatchObject({ currentScopeIds: [] });
+			expect(await planned(context)).toMatchObject({ currentSpaces: [] });
 			await enrollClaimant()(context);
 			const before = await planned(context);
 			await membershipOf(context, "space-other");
 			const shown = await planned(context);
-			expect(shown.currentScopeIds).toEqual(["space-other"]);
+			expect(shown.currentSpaces).toEqual([{ scopeId: "space-other", archived: false }]);
 			// The Team's own change stays the same, so only the review of the device's access differs.
 			expect(shown.plan.digest).toBe(before.plan.digest);
 			expect(shown.digest).not.toBe(before.digest);
 			await context.sql(
 				"UPDATE coordinator_scopes SET status = 'archived' WHERE scope_id = 'space-other'",
 			);
-			expect((await planned(context)).currentScopeIds).toEqual([]);
+			const archived = await planned(context);
+			expect(archived.currentSpaces).toEqual([{ scopeId: "space-other", archived: true }]);
+			expect(archived.digest).not.toBe(shown.digest);
 			await expect(planning(context, (_planner, write) => write(shown.guards))).rejects.toThrow(
 				"auth_snapshot_changed",
 			);
+		}));
+
+	it("shows an older membership that names no source", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			await enrollClaimant()(context);
+			await membershipOf(context, "space-other");
+			await context.sql(`UPDATE coordinator_scope_memberships
+			 SET group_id = NULL, coordinator_id = NULL WHERE device_id = '${CLAIMANT}'`);
+			expect((await planned(context)).currentSpaces).toMatchObject([{ scopeId: "space-other" }]);
 		}));
 
 	it("accepts the claimed device's exact unowned enrollment, and this completion's attempt", () =>

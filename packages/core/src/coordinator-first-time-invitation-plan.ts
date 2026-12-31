@@ -81,10 +81,10 @@ export interface FirstTimeTeamPlan {
 	readonly plan: TeamRosterPlan;
 	readonly reviewedProjects: readonly SpaceFiledProjects[];
 	/**
-	 * The active Spaces that this device already uses, enrolled without an owner. It keeps them, and
-	 * the approval adds only what `plan` lists as gained.
+	 * The Spaces that this device is already a member of, enrolled without an owner. It keeps them,
+	 * and the approval adds only what `plan` lists as gained. An archived one gives no access now.
 	 */
-	readonly currentScopeIds: readonly string[];
+	readonly currentSpaces: readonly { readonly scopeId: string; readonly archived: boolean }[];
 	/** Abort a write batch unless the conditions and the unprojected storage still hold. */
 	readonly guards: readonly AuthLinkStatement[];
 }
@@ -186,10 +186,12 @@ function spaceFacts(reading: AudienceReading, { spaces }: TeamRosterPlan) {
 	});
 }
 
-/** The checks refuse a membership that this doesn't show. An archived Space gives no access. */
-const currentAccessRead = (deviceId: string) => ({
-	sql: `SELECT json_quote(m.scope_id) AS row FROM main.coordinator_scope_memberships m
-	 JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id AND s.status = 'active'
+/** The checks refuse a membership that this doesn't show. */
+const currentSpacesRead = (deviceId: string) => ({
+	sql: `SELECT json_object('scopeId', m.scope_id, 'archived',
+	  json(iif(s.status = 'active', 'false', 'true'))) AS row
+	 FROM main.coordinator_scope_memberships m
+	 JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id
 	 WHERE m.device_id = ? AND m.status = 'active' ORDER BY m.scope_id`,
 	values: [deviceId],
 });
@@ -246,14 +248,15 @@ async function planTeamInvitation(
 	const { groupId } = request;
 	const { plan } = planned;
 	const reviewedProjects = await filedProjectsOf(context.backend, groupId, plan);
-	const access = await readSnapshot<{ current: string[] }>(context.backend, {
-		current: currentAccessRead(claim.claim_device_id),
-	});
-	const currentScopeIds = access.rows.current;
+	const access = await readSnapshot<{ current: FirstTimeTeamPlan["currentSpaces"][number][] }>(
+		context.backend,
+		{ current: currentSpacesRead(claim.claim_device_id) },
+	);
+	const currentSpaces = access.rows.current;
 	const parts = [
 		"first-time-team-invitation-v1",
 		...[plan.digest, plan.needsUpgradeConfirmation, identityId, claim, spaceFacts(seen, plan)],
-		...[reviewedProjects, currentScopeIds],
+		...[reviewedProjects, currentSpaces],
 	];
 	return {
 		kind: "planned",
@@ -263,7 +266,7 @@ async function planTeamInvitation(
 		device,
 		plan,
 		reviewedProjects,
-		currentScopeIds,
+		currentSpaces,
 		guards: [
 			...checked.guards,
 			access.guards.current,
