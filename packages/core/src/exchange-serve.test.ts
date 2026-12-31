@@ -1073,6 +1073,24 @@ function readingStore(path = ":memory:") {
 	return { reader, open };
 }
 
+/** The rows step of `takeStep`. */
+function takeRows(
+	reader: ReturnType<typeof readingStore>["reader"],
+	reading: ExchangeReading,
+	next: { others: boolean; mark: string; page: string; step: "rows" },
+	from: typeof peer,
+): { step: string; keys: string[] } {
+	const answer = rows(next, {}, from);
+	if (rowsBody(answer).answer === "start_over") {
+		forgetForStartOver(reader, reading, next);
+		return { step: "start_over", keys: [] };
+	}
+	const arrived = keys(answer);
+	const { mark } = answer.body as { mark?: string };
+	saveRowsPage(reader, reading, { step: next, next: rowsBody(answer).next, mark }, () => {});
+	return { step: next.others ? "others" : "own", keys: arrived };
+}
+
 /** Does one step as a pass would, against the writer of this file. Returns what rows arrived. */
 function takeStep(
 	{ reader, open }: ReturnType<typeof readingStore>,
@@ -1082,8 +1100,8 @@ function takeStep(
 	const next = nextStartOverStep(reader, reading, saved, { direct: overDirect, now });
 	const from = overDirect ? direct : peer;
 	if (next?.step === "start") {
-		saveStart(reader, reading, startOver(SPACE, serve(), from).body as never);
-		return { step: "start", keys: [] };
+		saveStart(reader, reading, startOver(SPACE, serve(), from).body as never, next);
+		return { step: next.others ? "start_others" : "start", keys: [] };
 	}
 	if (next?.step === "removals") {
 		const answer = serve()(
@@ -1094,17 +1112,7 @@ function takeStep(
 		saveRemovalsRead(reader, reading, { more: page(answer).more, stopped: null });
 		return { step: "removals", keys: titles(answer) };
 	}
-	if (next?.step === "rows") {
-		const answer = rows(next, {}, from);
-		if (rowsBody(answer).answer === "start_over") {
-			forgetForStartOver(reader, reading);
-			return { step: "start_over", keys: [] };
-		}
-		const arrived = keys(answer);
-		const { mark } = answer.body as { mark?: string };
-		saveRowsPage(reader, reading, { step: next, next: rowsBody(answer).next, mark }, () => {});
-		return { step: next.others ? "others" : "own", keys: arrived };
-	}
+	if (next?.step === "rows") return takeRows(reader, reading, next, from);
 	return { step: next?.step ?? "log", keys: [] };
 }
 
@@ -1213,6 +1221,40 @@ describe("starting over: the reader's steps", () => {
 		const done = { more: false, stopped: null };
 		expect(() => saveRemovalsRead(store.reader, late, done)).toThrow("exchange_position_refused");
 		expect(store.open().saved).toEqual(before);
+	});
+});
+
+describe("starting over: the rows from other devices", () => {
+	const pruneAll = () =>
+		setSyncResetState(db, { retained_floor_cursor: "9999-01-01T00:00:00.000Z|op" }, SPACE);
+
+	it("reads the rows from others although the peer's log was pruned past the mark", () => {
+		othersMemory("passed-on");
+		const store = readingStore();
+		takeSteps(store);
+		pruneAll();
+		const overDirect = takeStep(store, { direct: true });
+		expect(overDirect).toEqual({ step: "others", keys: ["passed-on"] });
+	});
+
+	it("starts only the rows from others again, and keeps the position", () => {
+		othersMemory("passed-on");
+		const store = readingStore();
+		takeSteps(store);
+		const { position } = store.open().saved;
+		db.prepare("UPDATE sync_peers SET projects_exclude_json = ?").run(toJson(["other"]));
+		const hour = { direct: true, now: new Date(Date.now() + 3_600_000) };
+		expect(takeStep(store, hour).step).toBe("start_over");
+		// While the new start has to wait, the log is read as before.
+		expect(takeStep(store, { direct: true }).step).toBe("log");
+		expect(takeStep(store, { direct: false, now: hour.now }).step).toBe("log");
+		db.prepare("UPDATE sync_peers SET projects_exclude_json = NULL").run();
+
+		expect(takeStep(store, hour).step).toBe("start_others");
+
+		const { saved } = store.open();
+		expect([saved.position, saved.snapshotPage, saved.lookAhead]).toEqual([position, null, null]);
+		expect(takeStep(store, hour)).toEqual({ step: "others", keys: ["passed-on"] });
 	});
 });
 
