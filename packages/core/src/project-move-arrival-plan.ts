@@ -56,8 +56,14 @@ export type MoveOutcome =
 			copy?: HeldMoveVersion;
 			discardCopyIds?: number[];
 			/** Set on a "none" that leaves a newer change out because its copy is unclear. */
-			unclear?: true;
+			unclear?: UnclearCopy;
 	  };
+
+/**
+ * Why no stored copy can take a change: several could be meant, or the change is a move between two
+ * other Spaces than those of the copies.
+ */
+export type UnclearCopy = "several_copies" | "unclear_move";
 
 export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
 	if (incoming[0] !== held[0]) return incoming[0] > held[0] ? 1 : -1;
@@ -119,8 +125,9 @@ function newerThanAll(incoming: MoveVersion, copies: readonly HeldMoveVersion[])
 	return copies.every((copy) => compareMoveClock(incoming.clock, copy.clock) > 0);
 }
 
+/** Nothing is stored, because several copies could be meant. */
 function noCopyOutcome(scopeId: string, unclear: boolean): MoveOutcome {
-	return unclear ? { action: "none", scopeId, unclear } : { action: "none", scopeId };
+	return { action: "none", scopeId, ...(unclear && { unclear: "several_copies" }) };
 }
 
 function liveCopies(copies: readonly HeldMoveVersion[]) {
@@ -313,7 +320,7 @@ function undoesOwnChange({ incoming, held, olderThanOwnCopy }: MoveFacts): boole
 function leaveOut({ incoming, held }: MoveFacts): MoveOutcome {
 	const unclear =
 		incoming.kind === "reassignment" && held.every((copy) => movesElsewhere(incoming, copy));
-	return noCopyOutcome(incoming.scopeId, unclear);
+	return { action: "none", scopeId: incoming.scopeId, ...(unclear && { unclear: "unclear_move" }) };
 }
 
 /** Whether the arrival moves the memory between Spaces and doesn't name the copy's. */

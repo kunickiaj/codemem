@@ -106,6 +106,7 @@ it("says per device and Space what will not arrive, and since when", () => {
 
 it.each([
 	["two_copies", "because this device has two copies of the same memory"],
+	["several_copies", "because this device has two copies of the same memory"],
 	["unclear_move", "because this device can't tell which stored copy it was for"],
 	["unreadable", "because this device could not read it"],
 ])("words one change that was %s", (reason, why) => {
@@ -113,6 +114,14 @@ it.each([
 
 	expect(everything().devices[0]?.message).toBe(
 		`1 change from Work laptop was not applied, ${why}. It will not arrive by itself, and this version cannot fix that yet.`,
+	);
+});
+
+it("names the two copies once, however a change ran into them", () => {
+	record({ reason: "two_copies" });
+	record({ reason: "several_copies" });
+	expect(everything().devices[0]?.message).toContain(
+		"2 changes from Work laptop were not applied, because this device has two copies of the same memory.",
 	);
 });
 

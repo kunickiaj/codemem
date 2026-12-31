@@ -658,7 +658,11 @@ describe("the planner says a change was left out as unclear", () => {
 	it.each(["deleted", "inactive"] as const)(
 		"only for a %s change that is newer than every copy",
 		(state) => {
-			expect(plan(state, 5)).toEqual({ action: "none", scopeId: "source", unclear: true });
+			expect(plan(state, 5)).toEqual({
+				action: "none",
+				scopeId: "source",
+				unclear: "several_copies",
+			});
 			expect(plan(state, 3)).toEqual({ action: "none", scopeId: "source" });
 		},
 	);
@@ -679,7 +683,7 @@ describe("the planner says a change was left out as unclear", () => {
 				durableDeletion: { clock: clock(6), scopes: ["source", "boundary"] },
 			} satisfies MoveFacts);
 
-		expect(covered("deleted", 7)).toMatchObject({ action: "none", unclear: true });
+		expect(covered("deleted", 7)).toMatchObject({ action: "none", unclear: "several_copies" });
 		// Older than a copy, or older than the deletion: it would have had no effect either way.
 		expect(covered("deleted", 3)).toEqual({ action: "none", scopeId: "source" });
 		expect(covered("live", 5)).toEqual({ action: "none", scopeId: "source" });

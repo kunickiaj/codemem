@@ -415,7 +415,7 @@ function count(
 	}
 	space.open += 1;
 	tally.open += 1;
-	tally.reasons.add(row.reason);
+	tally.reasons.add(row.reason === "several_copies" ? "two_copies" : row.reason);
 }
 
 function entryFor(

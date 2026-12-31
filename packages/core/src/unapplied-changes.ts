@@ -16,6 +16,9 @@ import { receivedEvidence } from "./received-memory-evidence.js";
 export type UnappliedPath = "pull" | "push" | "snapshot" | "paired" | "paired_snapshot";
 export type UnappliedReason =
 	| "two_copies"
+	/** The same for a memory whose Project moved. Its next version there can still arrive. */
+	| "several_copies"
+	/** A move between two other Spaces than that of the stored copy. */
 	| "unclear_move"
 	| "unclear_placement"
 	/** Nothing showed that the device that wrote the memory sent the change. */
@@ -136,7 +139,7 @@ export function noteUnappliedSnapshotItem(
 	db: Database,
 	source: UnappliedSource,
 	item: UnappliedItem,
-	reason: UnappliedReason = "unclear_move",
+	reason: UnappliedReason,
 ): void {
 	note(db, source, "pending", () => ({
 		...itemFields(db, item),
@@ -151,6 +154,7 @@ export function noteUnappliedSnapshotItem(
 /** The kinds of change that a live copy in the same Space settles. A move out or a deletion isn't. */
 const ARRIVES: readonly UnappliedKind[] = ["move_new", "content"];
 const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
+	"several_copies",
 	"unclear_move",
 	"author_not_checked",
 	"unreadable",

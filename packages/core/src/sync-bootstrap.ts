@@ -1523,7 +1523,7 @@ function applyPlannedSnapshotMove(
 	if (plan.action === "none") {
 		const source = snapshotSource(target);
 		if (plan.withoutText) noteUnappliedSnapshotItem(target.db, source, item, "without_text");
-		else if (plan.unclear) noteUnappliedSnapshotItem(target.db, source, item);
+		else if (plan.unclear) noteUnappliedSnapshotItem(target.db, source, item, plan.unclear);
 		else endSkippedEntry(target, item);
 		return 0;
 	}
