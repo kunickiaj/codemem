@@ -5,13 +5,14 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { connect } from "./db.js";
+import { collectOperationalStatus } from "./operational-status.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import * as syncAuth from "./sync-auth.js";
-import { runTickOnce } from "./sync-daemon.js";
+import { runTickOnce, setSyncDaemonPhase } from "./sync-daemon.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
@@ -420,6 +421,40 @@ describe("a push during the daemon's first copy from a peer", () => {
 
 		expect(progress()).toEqual({ cursor: [BASELINE, null], snapshotId: SNAPSHOT_ID });
 		expect(storedTitles()).toEqual([ARRIVED, FROM_A, "saved after the failed pass"]);
+	});
+});
+
+describe("a later pass that copies a new Space while a memory arrives", () => {
+	it("blocks no shared save and keeps everything with the next pass", async () => {
+		await daemonTick(() => void applyFromPeerB());
+
+		expect(daemonPhase()).toBe("space_copy_incomplete");
+		captureLocally(SPACE, "saved during the copy");
+		expect(collectOperationalStatus(other.db).sync.needs_attention).toBe(true);
+
+		await daemonTick();
+
+		expect(storedTitles()).toEqual([ARRIVED, FROM_A, "saved during the copy"]);
+		expect(daemonPhase()).toBeNull();
+	});
+
+	it("keeps a block on saves that an earlier tick set for another reason", async () => {
+		setSyncDaemonPhase(other.db, "needs_attention");
+
+		await daemonTick(() => void applyFromPeerB());
+
+		expect(daemonPhase()).toBe("needs_attention");
+		expect(() => captureLocally()).toThrow("sync_rebootstrap_in_progress");
+	});
+
+	it("still blocks saves when the same tick failed for another reason that does", async () => {
+		const error = `scoped sync incomplete: ${SPACE}=${NEEDS_ATTENTION}; ${OTHER_SPACE}=needs_attention:local_unsynced_shared_memory:1`;
+		vi.spyOn(orchestration, "runSyncPass").mockResolvedValue({ ok: false, error } as never);
+
+		await runTickOnce(dbPath, join(dir, "keys"));
+
+		expect(daemonPhase()).toBe("needs_attention");
+		expect(() => captureLocally()).toThrow("sync_rebootstrap_in_progress");
 	});
 });
 
