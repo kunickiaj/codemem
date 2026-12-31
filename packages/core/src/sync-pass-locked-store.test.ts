@@ -1,7 +1,7 @@
 /* codemem-qv7pf: another writer holds the store from the apply of a pull through its reporting. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
@@ -15,7 +15,9 @@ import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as syncIdentity from "./sync-identity.js";
 import { fingerprintPublicKey } from "./sync-identity.js";
 import { writeKeptSyncAttempts } from "./sync-locked-store.js";
-import { recordSyncAttempt, syncOnce } from "./sync-pass.js";
+import * as syncPass from "./sync-pass.js";
+import { isConnectivityError, recordSyncAttempt, syncOnce } from "./sync-pass.js";
+import { runReachableSyncPass } from "./sync-reachability-pass.js";
 
 vi.mock("./sync-transport-policy.js", async (original) => ({
 	...(await original<typeof import("./sync-transport-policy.js")>()),
@@ -182,6 +184,8 @@ const attempts = () =>
 		error: string | null;
 	}>;
 
+const asRow = ({ error }: { error: string }) => ({ ok: 0, error });
+
 describe("a pull that gives up on a locked store", () => {
 	it("returns the failure after one wait, and records it with the next write", async () => {
 		const started = performance.now();
@@ -221,21 +225,113 @@ describe("a pull that gives up on a locked store", () => {
 		expect(attempts()).toEqual([{ ok: 0, error: expect.stringContaining("database is locked") }]);
 	});
 
-	it("writes a kept failure through a later connection, and not for a new pairing", async () => {
-		other.exec("BEGIN IMMEDIATE");
-		recordSyncAttempt(store.db, PEER, { ok: false, error: "database is locked" });
-		recordSyncAttempt(store.db, "gone-peer", { ok: false, error: "database is locked" });
-		other.exec("ROLLBACK");
-		other
-			.prepare("INSERT INTO sync_peers (peer_device_id, created_at) VALUES (?, ?)")
-			.run("gone-peer", "2026-01-02");
-		const later = new Database(store.db.name);
-		try {
-			writeKeptSyncAttempts(later);
-		} finally {
-			later.close();
-		}
+	it("does the same when a first sync gives up on a Space", async () => {
+		await grantSpace();
+		store.db.prepare("DELETE FROM replication_cursors").run();
+		const started = performance.now();
 
-		expect(attempts()).toEqual([{ ok: 0, error: "database is locked" }]);
+		const result = await syncOnce(store.db, PEER, ["http://127.0.0.1:9090"], {
+			requestExecutor: async (method, url, options) => {
+				const { pathname, searchParams } = new URL(url);
+				if (pathname === "/v1/snapshot" && !searchParams.get("scope_id"))
+					return [200, { ...reset, items: [], next_page_token: null, has_more: false }];
+				return lockingSpacePeer(method, url, options);
+			},
+		});
+
+		expect(result.perScopeResults?.[0]?.error).toContain("database is locked");
+		expect(performance.now() - started).toBeLessThan(2 * BUSY_TIMEOUT_MS);
+	});
+});
+
+const failed = (error: string) => ({ ok: false, error });
+
+/** Records each attempt while another connection holds the store, then lets it go. */
+function recordWhileLocked(db: MemoryStore["db"], ...errors: string[]): void {
+	other.exec("BEGIN IMMEDIATE");
+	for (const error of errors) recordSyncAttempt(db, PEER, failed(error));
+	other.exec("ROLLBACK");
+}
+
+describe("a failed attempt kept while the store is locked", () => {
+	it("doesn't wait, whatever its error says", () => {
+		other.exec("BEGIN IMMEDIATE");
+		const started = performance.now();
+
+		recordSyncAttempt(store.db, PEER, failed("channel pull failed"));
+
+		expect(performance.now() - started).toBeLessThan(BUSY_TIMEOUT_MS / 2);
+		other.exec("ROLLBACK");
+		writeKeptSyncAttempts(store.db);
+		expect(attempts()).toEqual([{ ok: 0, error: "channel pull failed" }]);
+	});
+
+	it("is written by a later connection after its own has closed", () => {
+		const first = new Database(store.db.name);
+		recordWhileLocked(first, "first");
+		first.close();
+
+		recordSyncAttempt(store.db, PEER, failed("second"));
+
+		expect(attempts()).toEqual([failed("first"), failed("second")].map(asRow));
+	});
+
+	it("is found under either spelling of the database path", () => {
+		const spelled = new Database(relative(process.cwd(), store.db.name));
+		recordWhileLocked(spelled, "first");
+		spelled.close();
+
+		writeKeptSyncAttempts(store.db);
+
+		expect(attempts()).toEqual([asRow(failed("first"))]);
+	});
+
+	it("is dropped once the pairing it began under has ended", () => {
+		store.db
+			.prepare("UPDATE sync_peers SET pairing_instance_id = 'new' WHERE peer_device_id = ?")
+			.run(PEER);
+		other.exec("BEGIN IMMEDIATE");
+		recordSyncAttempt(store.db, PEER, { ...failed("late"), pairingInstanceId: "old" });
+		other.exec("ROLLBACK");
+
+		writeKeptSyncAttempts(store.db);
+
+		expect(attempts()).toEqual([]);
+	});
+
+	it("never also leaves a successful row for the same pass", () => {
+		other.exec("BEGIN IMMEDIATE");
+		expect(() => recordSyncAttempt(store.db, PEER, { ok: true })).toThrow("database is locked");
+		other.exec("ROLLBACK");
+
+		writeKeptSyncAttempts(store.db);
+
+		expect(attempts()).toEqual([]);
+	});
+
+	it("doesn't count as a peer that couldn't be reached", () => {
+		expect(isConnectivityError("a: timed out || b: database is locked")).toBe(false);
+		expect(isConnectivityError("a: timed out")).toBe(true);
+	});
+});
+
+describe("a direct pass with a relay configured", () => {
+	it("returns its result when the failed receive can't be noted", async () => {
+		const result = {
+			ok: false,
+			error: "refused",
+			receiveFailureCode: "scope_rejected" as const,
+			opsIn: 0,
+			opsOut: 0,
+			addressErrors: [],
+		};
+		vi.spyOn(syncPass, "syncOnce").mockResolvedValue(result);
+		other.exec("BEGIN IMMEDIATE");
+
+		const reached = await runReachableSyncPass(store.db, PEER, [], {
+			reachability: { scopeId: SPACE, logicalOrigin: "https://peer.invalid", relay: undefined },
+		});
+
+		expect(reached.error).toBe("refused");
 	});
 });

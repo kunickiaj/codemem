@@ -10,6 +10,7 @@ import {
 	peerOperationMatches,
 	type RequestJsonExecutor,
 } from "./sync-http-client.js";
+import { writeWithoutWaiting } from "./sync-locked-store.js";
 import { isOutdatedPeerError } from "./sync-outdated-peers.js";
 import {
 	type SyncPassOptions,
@@ -448,9 +449,10 @@ export async function runReachableSyncPass(
 	try {
 		const result = await selectedPass(db, peerDeviceId, addresses, options, reachability);
 		if (!result.ok && result.transport !== "relay" && result.receiveFailureCode) {
-			recordSyncTransferObservation(db, peerDeviceId, "receive", {
-				errorCode: result.receiveFailureCode,
-			});
+			const errorCode = result.receiveFailureCode;
+			writeWithoutWaiting(db, () =>
+				recordSyncTransferObservation(db, peerDeviceId, "receive", { errorCode }),
+			);
 		}
 		return result;
 	} catch {

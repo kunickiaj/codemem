@@ -10,7 +10,7 @@ import { and, desc, eq, gt, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { MAX_PEER_ADDRESSES, mergeAddresses } from "./address-utils.js";
 import type { Database } from "./db.js";
-import { ensureAdditiveSchemaCompatibility, ensureSyncAttemptTransportColumn } from "./db.js";
+import { ensureAdditiveSchemaCompatibility } from "./db.js";
 import {
 	type DeliveryDenial,
 	refusals,
@@ -88,7 +88,7 @@ import {
 } from "./sync-failure-classification.js";
 import { buildBaseUrl, type RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
-import { isStoreLocked, writeOrKeepSyncAttempt, writeUnlessLocked } from "./sync-locked-store.js";
+import { writeSyncAttempt, writeWithoutWaiting } from "./sync-locked-store.js";
 import { peerTransportExecutorFor } from "./sync-peer-transport.js";
 import {
 	ACCESS_CLEANUP_OP_TYPE,
@@ -492,13 +492,10 @@ export function recordSyncAttempt(
 		error?: string;
 		failureCategory?: SyncAttemptFailureCategory;
 		transport?: SyncResult["transport"];
+		pairingInstanceId?: string | null;
 	},
 ): void {
 	const now = new Date().toISOString();
-	const write = () => {
-		ensureSyncAttemptTransportColumn(db);
-		drizzle(db, { schema }).insert(schema.syncAttempts).values(row).run();
-	};
 	const row = {
 		peer_device_id: peerDeviceId,
 		started_at: now,
@@ -511,7 +508,7 @@ export function recordSyncAttempt(
 		transport:
 			options.transport === "direct" || options.transport === "relay" ? options.transport : null,
 	};
-	writeOrKeepSyncAttempt(db, { peerDeviceId, error: options.error, write });
+	writeSyncAttempt(db, row, options.pairingInstanceId);
 }
 
 /**
@@ -1047,7 +1044,7 @@ async function runScopedSync(
 		});
 		results.push(scopeResult);
 		if (!scopeResult.ok)
-			writeUnlessLocked(db, scopeResult.error, () =>
+			writeWithoutWaiting(db, () =>
 				recordSyncTransferObservation(db, options.peerDeviceId, "receive", {
 					scopeId: scope.scope_id,
 					pairingInstanceId: options.pairingInstanceId,
@@ -2547,6 +2544,19 @@ function applyDirectSnapshot(
 	);
 }
 
+/** After a failed Space, promoting the address that answered doesn't wait for a locked store. */
+function notePeerAnswered(
+	context: SyncExchangeContext,
+	baseUrl: string,
+	results: SyncScopeResult[],
+): void {
+	const note = () => {
+		recordPeerSuccess(context.db, context.peerDeviceId, baseUrl);
+	};
+	if (results.every((result) => result.ok)) note();
+	else writeWithoutWaiting(context.db, note);
+}
+
 async function finishInitialBootstrap(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
@@ -2566,7 +2576,7 @@ async function finishInitialBootstrap(
 		pairingInstanceId: context.pairingInstanceId,
 	});
 	const { ok, error, failureCategory } = aggregateScopeResults(scoped.results);
-	recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
+	notePeerAnswered(context, peer.baseUrl, scoped.results);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
 		opsIn: bootstrap.applied + scoped.totalOpsIn,
@@ -3420,9 +3430,7 @@ async function finishIncrementalExchange(
 	const ok = scopes.ok && !inboundIncomplete;
 	const error = errors.length > 0 ? errors.join("; ") : undefined;
 	const failureCategory = inboundIncomplete ? "other" : scopes.failureCategory;
-	const locked = scoped.results.some((result) => isStoreLocked(result.error));
-	if (!inboundIncomplete && !locked)
-		recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
+	if (!inboundIncomplete) notePeerAnswered(context, peer.baseUrl, scoped.results);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
 		opsIn: applied.applied + scoped.totalOpsIn,
@@ -3454,7 +3462,6 @@ function recordReceiveResult<
 		ok: boolean;
 		failureCategory?: SyncFailureCategory;
 		receiveFailureCode?: SyncTransferErrorCode;
-		error?: string;
 	},
 >(context: SyncExchangeContext, result: T, options: { preserveError?: boolean } = {}): T {
 	let errorCode: SyncTransferErrorCode | undefined;
@@ -3463,7 +3470,7 @@ function recordReceiveResult<
 			result.receiveFailureCode ??
 			(result.failureCategory === "scope" ? "scope_rejected" : "exchange_failed");
 	}
-	writeUnlessLocked(context.db, result.error, () =>
+	writeWithoutWaiting(context.db, () =>
 		recordSyncTransferObservation(context.db, context.peerDeviceId, "receive", {
 			...options,
 			errorCode,
@@ -3574,6 +3581,17 @@ function unavailableIdentityResult(
 	};
 }
 
+/** This exchange dials a peer directly. Relay selection happens outside syncOnce. */
+function directAttemptRecorder(
+	recorder: typeof recordSyncAttempt | undefined,
+	pairingInstanceId: string | null,
+): typeof recordSyncAttempt {
+	return (db, peerDeviceId, attempt) => {
+		const record = recorder ?? recordSyncAttempt;
+		record(db, peerDeviceId, { ...attempt, transport: "direct", pairingInstanceId });
+	};
+}
+
 type PreparedSyncExchange =
 	| { kind: "ready"; context: SyncExchangeContext; cursors: SyncCursorState }
 	| { kind: "result"; result: SyncResult };
@@ -3615,11 +3633,10 @@ function prepareSyncExchange(
 		context: {
 			requestExecutor:
 				options?.requestExecutor ?? peerTransportExecutorFor(db, peerDeviceId, options),
-			recordAttempt: (attemptDb, peerId, attempt) => {
-				const record = options?.attemptRecorder ?? recordSyncAttempt;
-				// This exchange dials a peer directly. Relay selection happens outside syncOnce.
-				record(attemptDb, peerId, { ...attempt, transport: "direct" });
-			},
+			recordAttempt: directAttemptRecorder(
+				options?.attemptRecorder,
+				readPairingInstanceId(db, peerDeviceId),
+			),
 			db,
 			peerDeviceId,
 			deviceId,
@@ -3786,6 +3803,8 @@ const PEER_BACKOFF_MAX_S = 1800;
 
 /** Check if an error string indicates a network connectivity failure. */
 export function isConnectivityError(error: string | null): boolean {
+	// The lock is on this device, so the peer had answered.
+	if (error && isTransientSqliteBusy(new Error(error))) return false;
 	if (!error) return false;
 	const lower = error.toLowerCase();
 	return CONNECTIVITY_ERROR_PATTERNS.some((pattern) => lower.includes(pattern));
