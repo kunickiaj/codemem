@@ -431,6 +431,26 @@ describe("the copies that were set aside", () => {
 		]);
 	});
 
+	it.each([
+		["the time", at(2), "device-a"],
+		["the device that wrote it", at(1), "device-b"],
+	])("order two texts with the same revision as sync does, by %s", (_, time, writer) => {
+		const [one, other] = two();
+		const stamp = store.db.prepare(
+			"UPDATE memory_items SET rev = 2, updated_at = ?, metadata_json = ? WHERE id = ?",
+		);
+		stamp.run(at(1), JSON.stringify({ clock_device_id: "device-a" }), one);
+		stamp.run(time, JSON.stringify({ clock_device_id: writer }), other);
+
+		choose(one);
+		expect(listSetAsideCopies(store)).toMatchObject([{ id: other, newer_than_used: true }]);
+		expect(showCopyAgain(store, other)).toEqual({ status: "shown", newer_copy: null });
+
+		choose(other);
+		expect(listSetAsideCopies(store)).toMatchObject([{ id: one, newer_than_used: false }]);
+		expect(showCopyAgain(store, one)).toEqual({ status: "shown", newer_copy: other });
+	});
+
 	it("leave out one that can't be read, and one that was forgotten", () => {
 		const [one, other] = two();
 		const third = add({ title: "three" });

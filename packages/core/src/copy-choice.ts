@@ -17,6 +17,7 @@ import type { Database } from "./db.js";
 import { countCopyChoice } from "./device-answers.js";
 import { askToGoBack } from "./exchange-positions.js";
 import { waitingForCopyChoice } from "./exchange-waiting.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { describeCopies, type StoredMemoryCopy } from "./memory-copies.js";
 import { storedCopyId } from "./memory-copy-provenance.js";
 import { storedPlacementId } from "./memory-placement.js";
@@ -25,6 +26,7 @@ import { readStreamAgain } from "./read-again-after-answer.js";
 import type { MemoryStore } from "./store.js";
 import type { MemoryItem } from "./types.js";
 import { listedForCopyChoice } from "./unapplied-changes.js";
+import { compareVersions, type VersionClock } from "./version-clock.js";
 
 /** What a person reads in a memory. A difference in any of these needs a second look. */
 const TEXT_FIELDS = [
@@ -234,8 +236,15 @@ function usedCopies(db: Database, rows: readonly MemoryItem[]): MemoryItem[] {
 	return rows.filter((row) => row.active === 1 && !row.deleted_at && !setAside.has(row.id));
 }
 
+const clockOf = (row: MemoryItem): VersionClock => [
+	row.rev ?? 0,
+	row.updated_at ?? "",
+	clockDeviceIdFromMetadataJson(row.metadata_json),
+];
+
+/** Newer in the order that sync uses, so that both name the same copy. */
 const hasNewerText = (one: MemoryItem, other: MemoryItem): boolean =>
-	one.rev > other.rev && !sameText(textOf(one), textOf(other));
+	compareVersions(clockOf(one), clockOf(other)) > 0 && !sameText(textOf(one), textOf(other));
 
 export type ShowCopyResult =
 	| {
