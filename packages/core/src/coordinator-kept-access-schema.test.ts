@@ -171,12 +171,13 @@ it("is named only by the files that store and list what an admin kept", () => {
 		"core/src/coordinator-kept-access-schema.ts",
 		"core/src/coordinator-kept-access.ts",
 	]);
-	// Everything else goes through these. The stores and the two saves only delete rows or carry them on.
+	// Everything else goes through these. The stores and the three saves only delete rows or carry them on.
 	expect(naming(/coordinator-kept-access(-route|-schema)?\.js"/u)).toEqual([
 		"core/src/better-sqlite-coordinator-store.ts",
 		"core/src/coordinator-api.ts",
 		"core/src/coordinator-kept-access-route.ts",
 		"core/src/coordinator-kept-access.ts",
+		"core/src/coordinator-person-invitation-space-approval.ts",
 		"core/src/coordinator-space-audience-commit.ts",
 		"core/src/coordinator-store-contract.ts",
 		"core/src/coordinator-team-roster-commit.ts",
