@@ -1,3 +1,4 @@
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
@@ -8,10 +9,21 @@ import {
 import { registerInvitationTeamNameTests } from "../../core/src/coordinator-invitation-team-name-test-harness.js";
 import type { Setup } from "../../core/src/coordinator-person-invitation-sign-in-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
+import { createConfiguredCloudflareCoordinatorWorker } from "../src/index.js";
 import { coordinatorDatabaseReset } from "./empty-coordinator-database.js";
 
 const db = env.COORDINATOR_DB;
 const rows = async (sql: string) => (await db.prepare(sql).all()).results;
+
+/** The deployed Worker's own scheduled run, with browser sign-in turned off. */
+async function scheduled() {
+	const ctx = createExecutionContext();
+	const worker = createConfiguredCloudflareCoordinatorWorker();
+	const off = JSON.stringify({ enabled: false, coordinatorId: "coordinator" });
+	const bindings = { COORDINATOR_DB: db, CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG: off };
+	worker.scheduled({} as ScheduledController, bindings as never, ctx);
+	await waitOnExecutionContext(ctx);
+}
 
 describe("native D1 Team name of an invitation", () => {
 	const current = [...crypto.getRandomValues(new Uint8Array(32))]
@@ -27,7 +39,7 @@ describe("native D1 Team name of an invitation", () => {
 			storeFactory: () => new D1CoordinatorStore(db, { inviteTokenKeys: { current } }),
 			query: rows,
 		});
-	});
+	}, scheduled);
 });
 
 describe("migration 0073 in native D1", () => {

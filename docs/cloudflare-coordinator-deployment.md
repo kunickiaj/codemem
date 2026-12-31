@@ -615,14 +615,16 @@ approval of a first-time invitation stores the name that the admin's device show
 on the device they signed in with, will be able to read it. No page or route uses it yet.
 
 The write that ends an invitation also deletes its name, whether the person joined, an admin cancelled it, or a
-removal did. The Worker's scheduled cleanup deletes the names of expired invitations.
+removal did. Nobody can read a name once its invitation has expired, but the row can stay longer. It is deleted when
+an admin next lists, creates or cancels an invitation, or when another invitation ends. The Worker's scheduled
+handler deletes it too, but the shipped `wrangler.jsonc` has no cron trigger that runs the handler.
 
 The migration only adds the table and one trigger, so apply it after `0072` and before the Worker that uses it.
 The owner must approve applying it to a hosted database.
 
 - **A Worker without `0073`** ends invitations as before, but refuses to approve a first-time invitation.
 - **An older Worker, after a rollback,** ignores the table. The names of invitations that it ends stay until the
-  newer Worker is back and runs its cleanup.
+  newer Worker is back and deletes them the same way. Leave the table in place.
 
 The migration fails and changes nothing if another object already has one of its names. A built-in SQLite
 coordinator installs the table when it starts, unless a name is taken.

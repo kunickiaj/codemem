@@ -1,6 +1,5 @@
 /** The Team's name that an approval stores, and how it goes with its invitation, on both stores. */
 import { expect, it, vi } from "vitest";
-import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { removePerson } from "./coordinator-first-time-invitation-browser-test-harness.js";
 import {
 	type Context,
@@ -20,8 +19,8 @@ import {
 	staged,
 } from "./coordinator-first-time-invitation-review-test-harness.js";
 import type { Run } from "./coordinator-first-time-invitation-start-test-harness.js";
-import { purgeEndedInvitationAttempts } from "./coordinator-invitation-link-cleanup.js";
 import { INVITATION_TEAM_NAME_TABLE as TABLE } from "./coordinator-invitation-team-name.js";
+import { PERSON_INVITATION_ENDED_COLUMNS } from "./coordinator-person-invitation-schema.js";
 import {
 	prepare as prepareLinked,
 	reviewed,
@@ -63,11 +62,11 @@ async function neighbor(context: Context) {
 	return kept;
 }
 
-const maintenance = (context: Context) =>
-	withPrivateStorage(context, async (backend, _invitations, { checkTemp }) => {
-		const purge = { coordinatorId: "coordinator", now: Date.now(), retentionMs: 0, limit: 32 };
-		await purgeEndedInvitationAttempts(backend as AuthLinkBackend, { ...purge, checkTemp });
-	});
+/** The scheduled work of one coordinator. */
+export type Scheduled = (context: Context) => Promise<void>;
+
+const purge: Scheduled = (context) =>
+	withPrivateStorage(context, (_backend, invitations) => invitations.purgeEndedNames());
 
 async function later(use: () => Promise<unknown>) {
 	vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 8 * 24 * 3_600_000 });
@@ -85,8 +84,32 @@ const ENDINGS: [string, Ending][] = [
 	["it expired and an admin lists invitations", (context) => later(() => listed(context))],
 	["it expired and an admin invites again", (context) => later(() => inviteNeighbor(context))],
 	["it expired and the reviews are cleaned up", (context) => later(() => clearDead(context))],
-	["it expired and sign-ins are cleaned up", (context) => later(() => maintenance(context))],
 ];
+
+function registerScheduled(run: Run, scheduled: Scheduled) {
+	it("deletes the name of an expired invitation on schedule, and no other", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			await staged(context);
+			const kept = await neighbor(context);
+			await scheduled(context);
+			expect(await names(context)).toHaveLength(2);
+			await later(() => scheduled(context));
+			expect(await names(context)).toEqual([kept]);
+		}));
+
+	it("deletes a name on schedule that an older Worker left behind", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			await staged(context);
+			const cleared = PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`);
+			await context.sql(`UPDATE coordinator_person_invitations SET state = 'cancelled',
+			 cancelled_at = '${new Date().toISOString()}', ${cleared.join(", ")}`);
+			expect(await names(context)).toHaveLength(1);
+			await scheduled(context);
+			expect(await names(context)).toEqual([]);
+		}));
+}
 
 function registerEndings(run: Run) {
 	it.each(ENDINGS)("deletes the name of an invitation, and no other, when %s", (_name, end) =>
@@ -99,6 +122,26 @@ function registerEndings(run: Run) {
 			expect(await names(context)).toEqual([kept]);
 		}),
 	);
+
+	it("gives nobody the name from the moment the invitation expires, while its row is still there", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			const { expiresAt } = await staged(context);
+			const expiry = Date.parse(expiresAt);
+			vi.useFakeTimers({ toFake: ["Date"], now: expiry - 1 });
+			try {
+				expect(await read(context)).toMatchObject({ plan: { teamName: TEAM_NAME } });
+				vi.setSystemTime(expiry);
+				const claimant = await read(context);
+				const admin = await preview(shownAs(context, "Another name"));
+				expect(claimant).toBeNull();
+				expect(admin).toMatchObject({ kind: "refused" });
+				expect(JSON.stringify(admin)).not.toContain(TEAM_NAME);
+				expect(await names(context)).toHaveLength(1);
+			} finally {
+				vi.useRealTimers();
+			}
+		}));
 
 	it("deletes the name in the approval that adds a linked person", () =>
 		run(async (setup) => {
@@ -230,7 +273,7 @@ async function without0073(context: Context, use: () => Promise<void>) {
 	}
 }
 
-function registerMissing(run: Run) {
+function registerMissing(run: Run, scheduled: Scheduled) {
 	it("refuses to approve without the table, and says what to do", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
@@ -256,16 +299,18 @@ function registerMissing(run: Run) {
 			await without0073(context, async () => {
 				await end(context);
 				expect(await listed(context)).toMatchObject({ state: "cancelled" });
-				await maintenance(context);
+				await scheduled(context);
 			});
 		}),
 	);
 }
 
-export function registerInvitationTeamNameTests(run: Run) {
+/** `scheduled` is the whole scheduled work where the coordinator has any. */
+export function registerInvitationTeamNameTests(run: Run, scheduled: Scheduled = purge) {
 	registerName(run);
 	registerNameRule(run);
 	registerStoredName(run);
 	registerEndings(run);
-	registerMissing(run);
+	registerScheduled(run, scheduled);
+	registerMissing(run, scheduled);
 }

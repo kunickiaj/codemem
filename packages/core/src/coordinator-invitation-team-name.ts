@@ -1,8 +1,8 @@
 /**
  * The Team's name for a person's invitation, as the admin saw it. The coordinator otherwise knows a
- * Team only by its ID. Only the verified claimant may read a name, and none outlives its invitation:
- * each write that ends one also runs `deleteEndedTeamNames`. A trigger on the invitations can't do
- * that, because a Worker without 0073 refuses invitation storage with a trigger that it doesn't know.
+ * Team only by its ID. Only the verified claimant may read a name. Each write that ends an invitation
+ * also runs `deleteEndedTeamNames`. A trigger on the invitations can't do that, because a Worker
+ * without 0073 refuses invitation storage with a trigger that it doesn't know.
  *
  * Migration 0073 and SQLite startup install the table, and nothing repairs it.
  */
@@ -70,8 +70,14 @@ export const INVITATION_TEAM_NAME_TAKEN_SQL = `SELECT count(*) FROM main.sqlite_
  WHERE lower(tbl_name) = ${table}
   OR lower(name) IN (${definitions.map(([, name]) => quote(name)).join(", ")})`;
 
+const COMMENT = `-- The Team's name as the admin saw it, for the page that the invited person reads before joining.
+-- The write that ends an invitation deletes its name. An invitation that only expired keeps the row
+-- until the next invitation action or scheduled run. Nobody may read it after the expiry, not even
+-- the invited person, so a reader has to check expires_at.
+`;
+
 /** The last statement fails the migration where IF NOT EXISTS skipped a taken name. */
-export const INVITATION_TEAM_NAME_MIGRATION_SQL = `${INVITATION_TEAM_NAME_SCHEMA_SQL}
+export const INVITATION_TEAM_NAME_MIGRATION_SQL = `${COMMENT}${INVITATION_TEAM_NAME_SCHEMA_SQL}
 SELECT CASE WHEN (${INVITATION_TEAM_NAME_PRESENT_SQL}
 ) THEN 1 ELSE json('invitation_team_name_schema_conflict') END AS installed;
 `;

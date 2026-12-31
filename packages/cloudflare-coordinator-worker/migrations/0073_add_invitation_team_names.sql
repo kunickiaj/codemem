@@ -1,3 +1,7 @@
+-- The Team's name as the admin saw it, for the page that the invited person reads before joining.
+-- The write that ends an invitation deletes its name. An invitation that only expired keeps the row
+-- until the next invitation action or scheduled run. Nobody may read it after the expiry, not even
+-- the invited person, so a reader has to check expires_at.
 CREATE TABLE IF NOT EXISTS coordinator_invitation_team_names (
  invitation_id TEXT PRIMARY KEY NOT NULL CHECK (
   length(invitation_id) BETWEEN 1 AND 128 AND invitation_id = trim(invitation_id)

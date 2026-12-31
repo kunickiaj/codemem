@@ -207,6 +207,16 @@ export class PersonInvitationOperations {
 		return row?.present === 1 ? [deleteEndedTeamNames(now)] : [];
 	}
 
+	/**
+	 * For scheduled work. An expired invitation can wait a long time for the request that ends it,
+	 * and an older Worker ends one without deleting its name.
+	 */
+	async purgeEndedNames(): Promise<void> {
+		if (!(await this.ready())) return;
+		const statements = await this.endedNames(this.now());
+		if (statements.length > 0) await this.backend.batch(statements);
+	}
+
 	private expire(groupId: string, now: string) {
 		return { sql: EXPIRE_SQL, values: [now, groupId, now] };
 	}
