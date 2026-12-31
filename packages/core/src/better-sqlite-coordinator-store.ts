@@ -1521,13 +1521,11 @@ function initializePersonInvitationStorage(db: DatabaseType): void {
 /** Where the name is taken, nothing is added, and every entry is listed as before. */
 function initializeKeptAccessStorage(db: DatabaseType): void {
 	const taken = db
-		.prepare(
-			"SELECT count(*) FROM main.sqlite_schema WHERE lower(name) = @name OR lower(tbl_name) = @name",
-		)
+		.prepare("SELECT count(*) FROM main.sqlite_schema WHERE lower(name) = ? OR lower(tbl_name) = ?")
 		.pluck();
-	if (taken.get({ name: KEPT_ACCESS }) !== 0) return;
+	if (taken.get(KEPT_ACCESS, KEPT_ACCESS) !== 0) return;
 	db.transaction(() => {
-		if (taken.get({ name: KEPT_ACCESS }) === 0) db.exec(KEPT_ACCESS_SCHEMA_SQL);
+		if (taken.get(KEPT_ACCESS, KEPT_ACCESS) === 0) db.exec(KEPT_ACCESS_SCHEMA_SQL);
 	}).immediate();
 }
 
