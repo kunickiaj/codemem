@@ -20,6 +20,7 @@ import {
 	expandUserPath,
 	getCodememConfigPath,
 	isIncomplete,
+	isWaiting,
 	listPerPeerScopeSyncState,
 	listProjectsKeptLocal,
 	loadRuntimeSigningPublicKey,
@@ -34,6 +35,7 @@ import {
 	readCoordinatorSyncConfig,
 	readUnappliedChanges,
 	readViewerPidFile,
+	readWaitingChanges,
 	readWaitingSpaces,
 	recheckRemovalFromSharing,
 	releaseSpaceMovePauses,
@@ -47,6 +49,9 @@ import {
 	syncPassPreflight,
 	type UnappliedReport,
 	unappliedLines,
+	type WaitingDevice,
+	type WaitingReport,
+	waitingLines,
 	waitingSpacesLines,
 	withCoordinatorAddress,
 	writeKeptSyncAttempts,
@@ -525,6 +530,10 @@ async function readDoctorWaiting(
 		visibleScopeIds: () => store.visibleScopeIds(),
 	});
 	if (isIncomplete(unapplied)) issues.push("changes not applied");
+	const waitingChanges = readWaitingChanges(store.db, {
+		visibleScopeIds: () => store.visibleScopeIds(),
+	});
+	if (isWaiting(waitingChanges)) issues.push("changes from paired devices waiting");
 	const lost = missingMemoryAuthorTriggers(store.db);
 	const triggerMissing = lost.length > 0;
 	if (triggerMissing) issues.push("database trigger missing");
@@ -545,6 +554,7 @@ async function readDoctorWaiting(
 		}),
 		waitingSpaces,
 		unapplied,
+		waitingChanges,
 		withheld,
 		stale,
 	};
@@ -558,9 +568,12 @@ function printWaiting(
 	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
 	for (const line of waitingSpacesLines(waiting.waitingSpaces, "command")) console.log(`- ${line}`);
-	printUnappliedChanges(waiting.unapplied);
+	const incomplete = isIncomplete(waiting.unapplied) || isWaiting(waiting.waitingChanges);
+	// The verdict below lists only a few issues, so this is said here.
+	if (incomplete) console.log("- Sync is incomplete.");
+	printChangesFromDevices(waiting);
 	printWithheldText(waiting.withheld);
-	printStaleGroups(waiting.stale, waiting.unapplied);
+	printStaleGroups(waiting.stale, incomplete);
 	printKeptLocal(waiting.keptLocal);
 	printRefusedAccess(waiting.refused, opts);
 }
@@ -569,6 +582,7 @@ function waitingJson({
 	awaiting,
 	waitingSpaces,
 	unapplied,
+	waitingChanges,
 	withheld,
 	stale,
 	keptLocal,
@@ -578,6 +592,7 @@ function waitingJson({
 		pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
 		waiting_spaces: waitingSpaces,
 		unapplied_changes: { ...unapplied, entries: undefined },
+		...(isWaiting(waitingChanges) && { waiting_changes: waitingChanges }),
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
 		projects_kept_local: keptLocal,
@@ -585,16 +600,19 @@ function waitingJson({
 	};
 }
 
-function printStaleGroups(groups: ReturnType<typeof staleGroups>, unapplied: UnappliedReport) {
-	// The unapplied changes say it first when there are any.
-	if (groups.length > 0 && !isIncomplete(unapplied)) console.log("- Sync is incomplete.");
+function printStaleGroups(groups: ReturnType<typeof staleGroups>, saidIncomplete: boolean) {
+	if (groups.length > 0 && !saidIncomplete) console.log("- Sync is incomplete.");
 	for (const line of staleGroupLines(groups)) console.log(`- ${line}`);
 }
 
-function printUnappliedChanges(report: UnappliedReport) {
-	const lines = unappliedLines(report);
-	// The verdict below lists only a few issues, so this is said here.
-	if (isIncomplete(report)) console.log("- Sync is incomplete.");
+function printChangesFromDevices({
+	unapplied,
+	waitingChanges,
+}: {
+	unapplied: UnappliedReport;
+	waitingChanges: WaitingReport;
+}) {
+	const lines = [...waitingLines(waitingChanges), ...unappliedLines(unapplied)];
 	for (const line of lines) console.log(line.startsWith(" ") ? `  ${line}` : `- ${line}`);
 	if (lines.length > 0) console.log("  Run `codemem sync unapplied` to see them.");
 }
@@ -924,12 +942,19 @@ syncCommand.addCommand(disableCmd);
 function peerStatusText({
 	last_error,
 	unapplied,
+	waiting,
 }: {
 	last_error: string | null;
 	unapplied?: UnappliedReport["devices"][number];
+	waiting?: WaitingDevice;
 }): string {
 	if (last_error) return last_error;
-	return unapplied ? `${unapplied.label}. ${unapplied.message}` : "ok";
+	const messages = waiting?.spaces.flatMap(({ changes }) => changes.map((each) => each.message));
+	const texts = [
+		waiting && [`${waiting.label}.`, ...(messages ?? [])].join(" "),
+		unapplied && `${unapplied.label}. ${unapplied.message}`,
+	];
+	return texts.filter(Boolean).join(" ") || "ok";
 }
 
 const peersCommand = new Command("peers")
@@ -941,9 +966,9 @@ passOptionsToSubcommands(peersCommand);
 peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
-		const { devices } = readUnappliedChanges(store.db, {
-			visibleScopeIds: () => store.visibleScopeIds(),
-		});
+		const access = { visibleScopeIds: () => store.visibleScopeIds() };
+		const { devices } = readUnappliedChanges(store.db, access);
+		const waiting = readWaitingChanges(store.db, access).devices;
 		const peers = syncPeersWithScopes(store).map(({ peer, scopes }) => ({
 			peer_device_id: peer.peer_device_id,
 			name: peer.name,
@@ -951,6 +976,7 @@ peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => 
 			last_sync_at: peer.last_sync_at,
 			last_error: peer.last_error,
 			unapplied: devices.find((device) => device.peer_device_id === peer.peer_device_id),
+			waiting: waiting.find((device) => device.peer_device_id === peer.peer_device_id),
 			scopes,
 		}));
 

@@ -1160,6 +1160,7 @@ it("refuses a move of a local-only copy, also when another device has used the c
 		payload_json: JSON.stringify({
 			scope_id: boundary,
 			kind: "discovery",
+			title: "Incoming",
 			body_text: "incoming",
 			visibility: "shared",
 			origin_device_id: peer,
@@ -1231,7 +1232,7 @@ it.each([
 				: [
 						{
 							kind: "deletion",
-							reason: "unclear_move",
+							reason: "copies_not_settled",
 							path: path === "ops" ? "pull" : "snapshot",
 							peer_device_id: peer,
 						},

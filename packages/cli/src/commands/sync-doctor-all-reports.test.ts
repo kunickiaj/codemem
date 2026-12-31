@@ -108,7 +108,7 @@ async function doctor(dbPath: string) {
 	return {
 		trigger: count(lostTrigger),
 		pairing: count("Waiting for you to accept: waiting-peer."),
-		unapplied: count("1 change from Work laptop was not applied"),
+		unapplied: count("1 deletion from Work laptop was not applied"),
 		hidden: count("Hidden memories: 1 in Space fixture-oss-hidden"),
 		withheld: count("Not extracted: 1 session waits for access to Space fixture-oss-hidden"),
 	};

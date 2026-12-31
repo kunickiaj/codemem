@@ -3,12 +3,16 @@
 import {
 	dismissUnappliedChange,
 	dismissUnlistedChanges,
+	isWaiting,
 	MemoryStore,
 	readUnappliedChanges,
+	readWaitingChanges,
 	resolveDbPath,
 	type UnappliedEntry,
 	type UnappliedReport,
 	unappliedLines,
+	type WaitingReport,
+	waitingLines,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -53,12 +57,15 @@ function entryLines(entry: UnappliedEntry): string[] {
 	];
 }
 
-function printReport(report: UnappliedReport): void {
+function printReport(report: UnappliedReport, waiting: WaitingReport): void {
+	for (const line of waitingLines(waiting)) console.log(line);
 	const lines = unappliedLines(report);
 	if (lines.length === 0) {
+		if (isWaiting(waiting)) return;
 		console.log("No unapplied changes from paired devices are recorded.");
 		return;
 	}
+	if (isWaiting(waiting)) console.log("");
 	for (const line of lines) console.log(line);
 	if (report.entries.length > 0) console.log("");
 	for (const entry of report.entries) for (const line of entryLines(entry)) console.log(line);
@@ -109,8 +116,13 @@ function runSyncUnapplied(opts: SyncUnappliedOptions): void {
 		store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 		if (opts.dismiss === undefined && opts.dismissUnlisted === undefined) {
 			const report = readUnappliedChanges(store.db, readOptions(store));
-			if (opts.json) console.log(JSON.stringify(report, null, 2));
-			else printReport(report);
+			const waiting = readWaitingChanges(store.db, {
+				...readOptions(store),
+				maxTitles: Number.POSITIVE_INFINITY,
+			});
+			const json = isWaiting(waiting) ? { ...report, waiting } : report;
+			if (opts.json) console.log(JSON.stringify(json, null, 2));
+			else printReport(report, waiting);
 			return;
 		}
 		const done = dismiss(store, opts);

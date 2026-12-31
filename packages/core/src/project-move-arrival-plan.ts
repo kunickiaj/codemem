@@ -15,8 +15,16 @@ export interface MoveVersion {
 export interface HeldMoveVersion extends MoveVersion {
 	id: number;
 	deleteAuthorized?: boolean;
+	/** The proven creator sent the arriving deletion, and it is newer. Whatever the copy names, it's theirs. */
+	deletedByCreator?: boolean;
 	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
 	hiddenByUser?: boolean;
+	/**
+	 * The key proves the creator, and the copy names another device: the one that the arrival names,
+	 * or a different one. It is never moved, and only an arrival that names the same one updates it
+	 * into another Space.
+	 */
+	namesOther?: "as the arrival" | "differently";
 }
 
 type Incoming = MoveFacts["incoming"];
@@ -31,6 +39,8 @@ export interface MoveFacts {
 	pairs: readonly { source: string; boundary: string; canUseBoundary: boolean }[];
 	/** Key-level creation evidence can veto a cross-scope match. */
 	verifiedOrigin?: string | null;
+	/** The key or a stored record proves the creator, also when the arrival names no origin. */
+	creatorProven?: boolean;
 	durableDeletion?: { clock: MoveClock; scopes: readonly string[] } | null;
 	/** The user made the memory private here, or moved it, and the arrival isn't newer than that. */
 	olderThanOwnCopy?: boolean;
@@ -46,14 +56,39 @@ export type MoveOutcome =
 			copy?: HeldMoveVersion;
 			discardCopyIds?: number[];
 			/** Set on a "none" that leaves a newer change out because its copy is unclear. */
-			unclear?: true;
+			unclear?: UnclearCopy;
 	  };
+
+/**
+ * Why no stored copy can take a change: several could be meant, or the change is a move between two
+ * other Spaces than those of the copies.
+ */
+export type UnclearCopy = "several_copies" | "unclear_move";
 
 export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
 	if (incoming[0] !== held[0]) return incoming[0] > held[0] ? 1 : -1;
 	if (incoming[1] !== held[1]) return incoming[1] > held[1] ? 1 : -1;
 	if (incoming[2] === held[2]) return 0;
 	return incoming[2] > held[2] ? 1 : -1;
+}
+
+/** Times are compared as text, so only one that starts with date and time can prove a later version. */
+const DATE_AND_TIME = /^\d{4}-\d{2}-\d{2}[T ]/;
+
+/**
+ * Whether the first is newer, in the order that every stored copy uses. That order compares times as
+ * text, so at the same revision the moment itself, which can have any UTC offset, must agree.
+ */
+export function isNewerMoment(clock: MoveClock, than: MoveClock): boolean {
+	if (compareMoveClock(clock, than) <= 0) return false;
+	if (clock[0] !== than[0]) return true;
+	const later = Date.parse(clock[1]) - Date.parse(than[1]);
+	return later === 0 ? clock[2] > than[2] : !(later < 0);
+}
+
+/** Whether this is a later version than the deletion. */
+export function isLaterVersion(clock: MoveClock | null, deletion: MoveClock): boolean {
+	return !!clock && DATE_AND_TIME.test(clock[1]) && isNewerMoment(clock, deletion);
 }
 
 function retainedDeleteOutcome(
@@ -67,11 +102,11 @@ function retainedDeleteOutcome(
 	const live = liveCopies(inPair);
 	const incomingLive = incoming.state === "live";
 	const storedCount = live.length;
-	const arrivalIsStale = incomingLive && compareMoveClock(clock, incoming.clock) >= 0;
+	const arrivalIsStale = incomingLive && !isLaterVersion(incoming.clock, clock);
 	const deletesStored =
 		storedCount > 0 &&
-		live.every((copy) => compareMoveClock(clock, copy.clock) > 0) &&
-		(!incomingLive || compareMoveClock(clock, incoming.clock) > 0);
+		live.every((copy) => isNewerMoment(clock, copy.clock)) &&
+		(!incomingLive || isNewerMoment(clock, incoming.clock));
 	if (!arrivalIsStale && !deletesStored) return null;
 
 	const scopeId = incoming.scopeId;
@@ -90,8 +125,9 @@ function newerThanAll(incoming: MoveVersion, copies: readonly HeldMoveVersion[])
 	return copies.every((copy) => compareMoveClock(incoming.clock, copy.clock) > 0);
 }
 
+/** Nothing is stored, because several copies could be meant. */
 function noCopyOutcome(scopeId: string, unclear: boolean): MoveOutcome {
-	return unclear ? { action: "none", scopeId, unclear } : { action: "none", scopeId };
+	return { action: "none", scopeId, ...(unclear && { unclear: "several_copies" }) };
 }
 
 function liveCopies(copies: readonly HeldMoveVersion[]) {
@@ -121,11 +157,11 @@ function multiCopyDeleteOutcome(
 	if (live.length < 2) return null;
 	const { scopeId } = incoming;
 	const pair = boundaryFor(facts, live);
+	const creators = verifiedOrigin && live.every((copy) => copy.origin === verifiedOrigin);
 	const sameMemory =
-		verifiedOrigin &&
+		(creators || live.every((copy) => copy.deletedByCreator)) &&
 		pair &&
 		copies.length === 2 &&
-		live.every((copy) => copy.origin === verifiedOrigin) &&
 		live.some((copy) => copy.scopeId === pair.source) &&
 		live.some((copy) => copy.scopeId === pair.boundary);
 	const newer = newerThanAll(incoming, live);
@@ -160,7 +196,19 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 }
 
 function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: string): MoveOutcome {
-	if (incomingWins(facts.incoming, copy)) {
+	const wins = incomingWins(facts.incoming, copy);
+	// Its text and Space can be ones that the sender may not change, so the arrival goes beside it.
+	// So does one that isn't newer: the copy can't follow it, and may go when its Space is lost.
+	const inOtherSpace = !!copy.namesOther && boundary !== copy.scopeId;
+	const replaces = wins && copy.namesOther === "as the arrival";
+	if (
+		inOtherSpace &&
+		!replaces &&
+		facts.incoming.state === "live" &&
+		(wins || copy.state !== "deleted")
+	)
+		return besideOthers(facts);
+	if (wins) {
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
@@ -208,10 +256,15 @@ export function planProjectMove(facts: MoveFacts): MoveOutcome {
 	if (
 		hasUnattributedOrigin(incoming.origin) ||
 		held.some((copy) => hasUnattributedOrigin(copy.origin))
-	)
+	) {
+		const live = liveCopies(held);
+		const inScope = live.some((copy) => copy.scopeId === incoming.scopeId);
+		if (facts.creatorProven && !inScope && fitsSeveralMoves(facts, live))
+			return noCopyOutcome(incoming.scopeId, newerThanAll(incoming, live));
 		return addsUnattributedVersion(facts)
 			? leaveOut(facts)
 			: { action: "ordinary", reason: "unattributed" };
+	}
 	if (!incoming.shared) return independentOutcome(facts);
 	if (facts.authorizeDelete) return planOwnedDelete(facts);
 	return planContentArrival(facts);
@@ -230,12 +283,28 @@ function planContentArrival(facts: MoveFacts): MoveOutcome {
 	}
 	const inScope = copies.filter((row) => row.scopeId === scopeId && row.shared);
 	const [copy, second] = inScope;
+	if (!copy && fitsSeveralMoves(facts, copies))
+		return noCopyOutcome(scopeId, newerThanAll(incoming, liveCopies(copies)));
 	if (second)
 		return incoming.state === "live"
 			? { action: "ordinary", reason: "ambiguous" }
 			: noCopyOutcome(scopeId, newerThanAll(incoming, inScope));
 	if (copy) return outcomeForCopy(facts, copy, scopeId);
+	return besideOthers(facts);
+}
+
+/** The arrival is stored on its own, unless it would undo what the user did to a copy. */
+function besideOthers(facts: MoveFacts): MoveOutcome {
 	return undoesOwnChange(facts) ? leaveOut(facts) : independentOutcome(facts);
+}
+
+/** Whether live copies in the new Spaces of several moves could each be the one that is meant. */
+function fitsSeveralMoves({ incoming, pairs }: MoveFacts, copies: readonly HeldMoveVersion[]) {
+	const movedTo = new Set(
+		pairs.filter(({ canUseBoundary }) => canUseBoundary).map(({ boundary }) => boundary),
+	);
+	const holding = new Set(liveCopies(copies).map((copy) => copy.scopeId));
+	return incoming.state === "live" && [...movedTo].filter((id) => holding.has(id)).length > 1;
 }
 
 /** Whether storing the arrival would undo what the user did to a copy: made it private, moved or hid it. */
@@ -251,7 +320,7 @@ function undoesOwnChange({ incoming, held, olderThanOwnCopy }: MoveFacts): boole
 function leaveOut({ incoming, held }: MoveFacts): MoveOutcome {
 	const unclear =
 		incoming.kind === "reassignment" && held.every((copy) => movesElsewhere(incoming, copy));
-	return noCopyOutcome(incoming.scopeId, unclear);
+	return { action: "none", scopeId: incoming.scopeId, ...(unclear && { unclear: "unclear_move" }) };
 }
 
 /** Whether the arrival moves the memory between Spaces and doesn't name the copy's. */

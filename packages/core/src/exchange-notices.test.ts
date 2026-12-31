@@ -1031,7 +1031,9 @@ describe("a notice and two copies", () => {
 		const result = exchange();
 
 		expect(result.applied).toBe(0);
-		expect(stored("SELECT reason FROM exchange_waiting")).toEqual([{ reason: "two_copies" }]);
+		expect(stored("SELECT reason FROM exchange_waiting")).toEqual([
+			{ reason: "copies_not_settled" },
+		]);
 		expect(stored("SELECT position FROM exchange_positions")).toEqual([{ position: null }]);
 	});
 

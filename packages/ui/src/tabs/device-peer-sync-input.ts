@@ -28,6 +28,7 @@ export function devicePeerSyncInput(
 			statusAvailable,
 			directSyncRefusal: peer.direct_sync_refusal ?? null,
 			updateHint: peer.update_hint ?? null,
+			waiting: peer.waiting ?? null,
 			unapplied: peer.unapplied ?? null,
 			unappliedEarlier: peer.unapplied_earlier ?? null,
 		},
