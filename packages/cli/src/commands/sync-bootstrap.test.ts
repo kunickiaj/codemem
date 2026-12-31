@@ -31,6 +31,8 @@ import {
 import { createGuardedSyncServer } from "../../../viewer-server/src/sync-listener-guard.js";
 import { runSyncBootstrap } from "./sync-bootstrap.js";
 
+type SnapshotItem = { entity_id: string; payload_json: string };
+
 /** Requests served inside the encrypted channel, and what happens around them. */
 const channel = vi.hoisted(() => ({
 	paths: [] as string[],
@@ -39,6 +41,8 @@ const channel = vi.hoisted(() => ({
 	onSnapshot: undefined as (() => unknown) | undefined,
 	/** Runs after the command read the peer and before it reads the pairing. */
 	betweenAdmissionReads: undefined as (() => void) | undefined,
+	/** Changes the items of a snapshot page on their way to this device. */
+	rewriteItems: undefined as ((items: SnapshotItem[]) => SnapshotItem[]) | undefined,
 	/** Devices this device treats as removed from sharing. */
 	removed: new Set<string>(),
 }));
@@ -66,6 +70,11 @@ vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) 
 			const path = new URL(request.url).pathname;
 			channel.paths.push(path);
 			if (path === "/v1/snapshot") await channel.onSnapshot?.();
+			if (path === "/v1/snapshot" && channel.rewriteItems) {
+				const page = JSON.parse(Buffer.from(response.bodyBytes).toString());
+				const items = channel.rewriteItems(page.items ?? []);
+				return { ...response, bodyBytes: Buffer.from(JSON.stringify({ ...page, items })) };
+			}
 			if (path !== "/v1/status" || Object.keys(channel.status).length === 0) return response;
 			const status = JSON.parse(Buffer.from(response.bodyBytes).toString());
 			const bodyBytes = Buffer.from(JSON.stringify({ ...status, ...channel.status }));
@@ -80,6 +89,7 @@ afterEach(async () => {
 	channel.paths.length = 0;
 	channel.status = {};
 	channel.onSnapshot = undefined;
+	channel.rewriteItems = undefined;
 	channel.betweenAdmissionReads = undefined;
 	channel.removed.clear();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -737,4 +747,90 @@ it("says no more when access to a Space ends while it is being copied", async ()
 	await s.bootstrap();
 
 	expect(s.result()).toMatchObject({ ok: true, spaces: [{ skipped: "not_available" }] });
+});
+
+/** The copy that the first run stored, and a newer version of it on the seed. */
+async function newerVersionThanStored() {
+	const s = await sharing();
+	await s.bootstrap();
+	CHANGES["a newer version arrives"]?.(s, s.seeded);
+	return { ...s, key: importKey(s, s.seeded) };
+}
+
+const copiesOf = (store: MemoryStore, key: string) =>
+	store.db
+		.prepare(`SELECT title, scope_id, visibility FROM memory_items
+			WHERE import_key = ? ORDER BY id`)
+		.all(key);
+
+/** Changes the text of every item that the seed sends. */
+const sendPayload = (change: (payload: string) => string) => {
+	channel.rewriteItems = (items) =>
+		items.map((item) => ({ ...item, payload_json: change(item.payload_json) }));
+};
+
+// The merge doesn't do this yet. Fails here once it does: make it an ordinary test then.
+it.fails("replaces a private copy with a newer version and stores no second one", async () => {
+	const s = await newerVersionThanStored();
+	s.worker.db.prepare("UPDATE memory_items SET visibility = 'private'").run();
+
+	await s.bootstrap();
+
+	expect(copiesOf(s.worker, s.key)).toEqual([
+		{ title: "Newer", scope_id: SCOPE, visibility: "shared" },
+	]);
+});
+
+// The merge doesn't do this yet. Fails here once it does: make it an ordinary test then.
+it.fails("keeps the stored text when a newer version comes without one", async () => {
+	const s = await newerVersionThanStored();
+	sendPayload((payload) => JSON.stringify({ ...JSON.parse(payload), title: "", body_text: "" }));
+
+	await s.bootstrap();
+
+	expect(titles(s.worker)).toEqual(["From the seed"]);
+});
+
+it("copies the rest of a Space when one item can't be read", async () => {
+	const s = await sharing();
+	remember(s.store, "Also from the seed");
+	const unreadable = importKey(s, s.seeded);
+	channel.rewriteItems = (items) =>
+		items.map((item) =>
+			item.entity_id === unreadable ? { ...item, payload_json: "not json" } : item,
+		);
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: true });
+	expect(titles(s.worker)).toEqual(["Also from the seed"]);
+});
+
+/** Both devices also belong to a second Space. */
+function addSecondSpace(store: MemoryStore) {
+	for (const table of ["replication_scopes", "scope_memberships"]) {
+		const rows = store.db.prepare(`SELECT * FROM ${table} WHERE scope_id = ?`).all(SCOPE);
+		for (const row of rows as Record<string, unknown>[]) {
+			const copy = { ...row, scope_id: "second-space" };
+			const columns = Object.keys(copy);
+			store.db
+				.prepare(
+					`INSERT OR REPLACE INTO ${table}(${columns.join(",")}) VALUES (${columns.map(() => "?")})`,
+				)
+				.run(...Object.values(copy));
+		}
+	}
+}
+
+// The merge doesn't do this yet. Fails here once it does: make it an ordinary test then.
+it.fails("moves the one copy from another Space to the newer version's Space", async () => {
+	const s = await newerVersionThanStored();
+	addSecondSpace(s.worker);
+	s.worker.db.prepare("UPDATE memory_items SET scope_id = 'second-space'").run();
+
+	await s.bootstrap();
+
+	expect(copiesOf(s.worker, s.key)).toEqual([
+		{ title: "Newer", scope_id: SCOPE, visibility: "shared" },
+	]);
 });
