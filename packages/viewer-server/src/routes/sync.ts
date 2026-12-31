@@ -3489,8 +3489,9 @@ function checkedCurrentPeerKey(
 /**
  * Why a request is refused even though its signature verifies: it asks for sync
  * data in plaintext, or for the earlier encrypted protocol. Auth applies it after
- * the signature check and before it records any nonce or signature version, so a
- * refusal changes nothing and only the device itself can learn the reason.
+ * the signature check and before it records any nonce or signature version, so
+ * only the device itself can learn the reason. The earlier-protocol refusal then
+ * records the nonce alone, to note the device from a request it hasn't seen.
  */
 type VerifiedRefusal = "transport_downgrade_refused" | "peer_upgrade_required";
 

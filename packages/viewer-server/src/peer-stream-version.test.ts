@@ -241,7 +241,9 @@ describe.each(VERSIONS)("version $now and version $before, direct", (versions) =
 	it("answers an earlier device 426 over direct sync, then delivers once it is updated", async () => {
 		const f = await directFixture();
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const untouched = [saved(f), authenticationRows(f)];
+		// Each signed upgrade leaves its nonce, so that a copy of it can't note the device again.
+		const authentication = () => authenticationRows(f).map(([, ...states]) => states);
+		const untouched = [saved(f), authentication()];
 
 		const refused = await f.sync(earlier);
 		await f.sync(earlier);
@@ -249,7 +251,8 @@ describe.each(VERSIONS)("version $now and version $before, direct", (versions) =
 		expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
 		expect(refused.error).toContain("status 426");
 		expect(f.exchanges).toEqual([`GET /v${before}/noise -> 426`, `GET /v${before}/noise -> 426`]);
-		expect([saved(f), authenticationRows(f)]).toEqual(untouched);
+		expect([saved(f), authentication()]).toEqual(untouched);
+		expect(authenticationRows(f).map(([nonces]) => nonces?.length)).toEqual([0, 2]);
 		// The updated device names the device to update, once.
 		expect(warn.mock.calls.map(([line]) => line)).toEqual([
 			`[sync] device ${f.remote.peerDeviceId} uses an earlier sync protocol. Update codemem on it to resume syncing.`,
