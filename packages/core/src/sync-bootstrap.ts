@@ -133,6 +133,7 @@ import {
 	endAlreadyHere,
 	endArrivedMove,
 	endDeleted,
+	listUnappliedSnapshotItems,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
@@ -1143,26 +1144,64 @@ function snapshotSource({ peerDeviceId, scopeId }: SnapshotTarget) {
 }
 
 /**
- * Refuses a snapshot that can't tell which copy keeps a placement. A snapshot removes stored rows
- * and adds new ones, and a new row takes over the placement of the one it replaces. That is clear
- * only between one stored copy and one item. Without a placement ID there is nothing to confuse.
+ * Leaves out the memories for which a snapshot can't tell which copy keeps a placement, and returns
+ * the rest. A snapshot removes stored rows and adds new ones, and a new row takes over the placement
+ * of the one it replaces. That is clear only between one stored copy and one item. Without a
+ * placement ID there is nothing to confuse.
+ *
+ * The snapshot moves the read position past what it leaves out, so those memories are listed in its
+ * own transaction. If they can't be listed, the whole snapshot is refused and this returns null.
  */
-function refusesUnclearPlacement(
+function withoutUnclearPlacements<T extends CheckedSnapshotItems>(
 	target: SnapshotTarget,
 	resetInfo: SyncResetRequired,
+	checked: T,
+	options: { replaces: boolean },
+): (T & { leftOutKeys: string[] }) | null {
+	const leftOut = keysWithUnclearPlacement(target, checked.eligible, options);
+	const [firstKey] = leftOut;
+	if (firstKey === undefined) return { ...checked, leftOutKeys: [] };
+	// Every item of such a memory, because each of them is left out.
+	const unclear = checked.eligible.filter(({ entity_id }) => leftOut.has(entity_id));
+	const { db, result } = target;
+	if (!listUnappliedSnapshotItems(db, snapshotSource(target), unclear, "unclear_placement")) {
+		result.error = "copy_placement_unclear";
+		noteRefusedSnapshot(db, snapshotSource(target), resetInfo, firstKey);
+		return null;
+	}
+	const isClear = ({ entity_id }: SyncMemorySnapshotItem) => !leftOut.has(entity_id);
+	return {
+		...checked,
+		allowed: checked.allowed.filter(isClear),
+		eligible: checked.eligible.filter(isClear),
+		leftOutKeys: [...leftOut],
+	};
+}
+
+interface CheckedSnapshotItems {
+	allowed: SyncMemorySnapshotItem[];
+	/** Those of them with a version that can be read. */
+	eligible: SyncMemorySnapshotItem[];
+}
+
+/**
+ * The memories to leave out. A snapshot that replaces the stored copies can't tell two items of one
+ * memory apart either. A merge puts items in one at a time, so there the later one takes over from
+ * the one before it, as long as only one copy is stored.
+ */
+function keysWithUnclearPlacement(
+	target: SnapshotTarget,
 	items: SyncMemorySnapshotItem[],
-	repeatedItems: ReadonlySet<string>,
-): boolean {
-	const unclear = items.find((item) => {
+	{ replaces }: { replaces: boolean },
+): Set<string> {
+	const repeatedItems = replaces ? repeatedKeys(items) : new Set<string>();
+	const unclear = items.filter((item) => {
 		const stored = target.placements.get(item.entity_id);
 		if ((stored?.copies ?? 0) < 2 && !repeatedItems.has(item.entity_id)) return false;
 		if (stored?.placementId) return true;
 		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
 	});
-	if (!unclear) return false;
-	target.result.error = "copy_placement_unclear";
-	noteRefusedSnapshot(target.db, snapshotSource(target), resetInfo, unclear.entity_id);
-	return true;
+	return new Set(unclear.map(({ entity_id }) => entity_id));
 }
 
 /** The memories that a snapshot names more than once. */
@@ -1788,10 +1827,11 @@ export function applyBootstrapSnapshot(
 			options,
 			refusals,
 		);
-		const checked = replacementSnapshotItems(target, items);
+		const replacement = replacementSnapshotItems(target, items);
+		if (!replacement) return;
+		const checked = withoutUnclearPlacements(target, resetInfo, replacement, { replaces: true });
 		if (!checked) return;
-		const { allowed, eligible, receiptKeys } = checked;
-		if (refusesUnclearPlacement(target, resetInfo, eligible, repeatedKeys(eligible))) return;
+		const { allowed, receiptKeys, leftOutKeys } = checked;
 		const held = heldKeys(target);
 		if (bootstrapScopeId) {
 			// The move planner needs the existing destination clock even when the pair
@@ -1802,6 +1842,7 @@ export function applyBootstrapSnapshot(
 			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId, {
 				moveKeys,
 				receiptKeys,
+				leftOutKeys,
 			});
 		}
 
@@ -1836,10 +1877,14 @@ export function applyBootstrapSnapshot(
 function deleteSyncedMemoriesInScope(
 	db: Database,
 	scopeId: string,
-	{ moveKeys, receiptKeys }: { moveKeys?: string[]; receiptKeys: string[] },
+	{
+		moveKeys,
+		receiptKeys,
+		leftOutKeys,
+	}: { moveKeys?: string[]; receiptKeys: string[]; leftOutKeys: string[] },
 ): number {
 	const d = drizzle(db, { schema });
-	const held = moveKeys ?? receiptKeys;
+	const held = [...(moveKeys ?? receiptKeys), ...leftOutKeys];
 	const candidates = and(
 		isNotNull(schema.memoryItems.import_key),
 		eq(schema.memoryItems.scope_id, scopeId),
@@ -1948,12 +1993,11 @@ export function mergeBootstrapSnapshot(
 			options,
 			refusals,
 		);
-		const checked = mergedSnapshotItems(target, items);
+		const merged = mergedSnapshotItems(target, items);
+		const checked =
+			merged && withoutUnclearPlacements(target, resetInfo, merged, { replaces: false });
 		if (!checked) return;
-		const { allowed, eligible } = checked;
-		// A merge puts items in one at a time, so a repeated item replaces the one before it.
-		if (refusesUnclearPlacement(target, resetInfo, eligible, new Set())) return;
-		for (const item of allowed) {
+		for (const item of checked.allowed) {
 			if (!stillVouched(target, item)) continue;
 			const moved = applyRedirectedSnapshotItem(target, item);
 			if (typeof moved === "number") {
