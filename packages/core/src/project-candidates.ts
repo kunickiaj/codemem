@@ -22,22 +22,22 @@ export function projectCandidateIds(
 	if (!session.clause) return null;
 	const alias = filters.projectRecallAlias?.label ?? null;
 	// The full filter compares the session's project or the memory's own, so one of them matches.
-	// `labels` jumps through the index from one distinct label to the next.
+	// Each half stops at the limit, because UNION reads both to the end. `labels` jumps through the index from one distinct label to the next.
 	const sql = `WITH RECURSIVE labels(project) AS (
 			SELECT MIN(project) FROM memory_items
 			UNION ALL
 			SELECT (SELECT MIN(project) FROM memory_items WHERE project > labels.project)
 			FROM labels WHERE labels.project IS NOT NULL
 		)
-		SELECT memory_items.id FROM sessions
-		CROSS JOIN memory_items ON memory_items.session_id = sessions.id
-		WHERE ${session.clause} OR sessions.project = ?
+		SELECT id FROM (SELECT memory_items.id FROM sessions
+			CROSS JOIN memory_items ON memory_items.session_id = sessions.id
+			WHERE ${session.clause} OR sessions.project = ? LIMIT ?)
 		UNION
-		SELECT memory_items.id FROM labels
-		CROSS JOIN memory_items ON memory_items.project = labels.project
-		WHERE ${memory.clause} OR labels.project = ?
-		LIMIT ?`;
-	const params = [...session.params, alias, ...memory.params, alias, MAX_PROJECT_CANDIDATES + 1];
+		SELECT id FROM (SELECT memory_items.id FROM labels
+			CROSS JOIN memory_items ON memory_items.project = labels.project
+			WHERE ${memory.clause} OR labels.project = ? LIMIT ?)`;
+	const limit = MAX_PROJECT_CANDIDATES + 1;
+	const params = [...session.params, alias, limit, ...memory.params, alias, limit];
 	const ids = sharedRead(
 		db,
 		{ sql, params },

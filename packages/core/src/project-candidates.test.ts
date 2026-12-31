@@ -98,3 +98,29 @@ it("keeps a newest-first read on the date index", () => {
 	expect(plan.map(({ detail }) => detail).join("\n")).toContain("idx_memory_items_active_created");
 	expect(plan.map(({ detail }) => detail).join("\n")).not.toContain("ORDER BY");
 });
+
+it("stops reading a Project with too many memories to list", () => {
+	const { store, spaces } = fixture;
+	const sessionId = store.db
+		.prepare("SELECT session_id FROM memory_items WHERE id = ?")
+		.pluck()
+		.get(spaces.authorizedId);
+	store.db.prepare("UPDATE sessions SET project = 'atlas' WHERE id = ?").run(sessionId);
+	store.db
+		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, active, created_at,
+				updated_at, metadata_json, project)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)
+			SELECT ?, 'discovery', 't', 'b', 1, '2026-01-01', '2026-01-01', '{}', 'atlas' FROM n`)
+		.run(sessionId);
+	let rows = 0;
+	const prepare = store.db.prepare.bind(store.db);
+	vi.spyOn(store.db, "prepare").mockImplementation((sql: string) =>
+		prepare(sql.replaceAll("SELECT memory_items.id", "SELECT seen(memory_items.id) AS id")),
+	);
+	store.db.function("seen", (id) => {
+		rows += 1;
+		return id;
+	});
+	expect(projectCandidateIds(store.db, { project: "atlas" })).toBeNull();
+	expect(rows).toBeLessThanOrEqual(2 * 5001);
+});
