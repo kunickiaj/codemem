@@ -17,8 +17,12 @@ export interface HeldMoveVersion extends MoveVersion {
 	deleteAuthorized?: boolean;
 	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
 	hiddenByUser?: boolean;
-	/** The key proves the creator, and the copy names another device. Its text stays in its Space. */
-	namesOther?: boolean;
+	/**
+	 * The key proves the creator, and the copy names another device: the one that the arrival names,
+	 * or a different one. It is never moved, and only an arrival that names the same one updates it
+	 * into another Space.
+	 */
+	namesOther?: "as the arrival" | "differently";
 }
 
 type Incoming = MoveFacts["incoming"];
@@ -161,20 +165,13 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 	);
 }
 
-/**
- * An update in place keeps each field that the change leaves out, so it could take another device's
- * text into a Space that never had it. The arriving version is stored on its own instead.
- */
-function replaceCopy(incoming: Incoming, copy: HeldMoveVersion, scopeId: string): MoveOutcome {
-	if (movesElsewhere(incoming, copy)) return noCopyOutcome(incoming.scopeId, true);
-	return { action: "apply", scopeId, discardCopyIds: [copy.id] };
-}
-
 function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: string): MoveOutcome {
-	if (incomingWins(facts.incoming, copy)) {
+	const wins = incomingWins(facts.incoming, copy);
+	// Its text and Space can be ones that the sender may not change, so the arrival goes beside it.
+	const inOtherSpace = copy.namesOther === "differently" && boundary !== copy.scopeId;
+	if (inOtherSpace && (wins || copy.state !== "deleted")) return besideOthers(facts);
+	if (wins) {
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
-		if (copy.namesOther && scopeId !== copy.scopeId)
-			return replaceCopy(facts.incoming, copy, scopeId);
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
 	// It stays where it is, so that no other Space learns of it.
@@ -250,6 +247,11 @@ function planContentArrival(facts: MoveFacts): MoveOutcome {
 			? { action: "ordinary", reason: "ambiguous" }
 			: noCopyOutcome(scopeId, newerThanAll(incoming, inScope));
 	if (copy) return outcomeForCopy(facts, copy, scopeId);
+	return besideOthers(facts);
+}
+
+/** The arrival is stored on its own, unless it would undo what the user did to a copy. */
+function besideOthers(facts: MoveFacts): MoveOutcome {
 	return undoesOwnChange(facts) ? leaveOut(facts) : independentOutcome(facts);
 }
 
