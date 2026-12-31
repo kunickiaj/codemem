@@ -109,7 +109,12 @@ const failed = (status: number, error: string): ExchangeReply => ({ status, body
 const unauthorized = () => failed(401, "unauthorized");
 const invalid = () => failed(400, "invalid_request");
 
-function coordinatorSpaceAccess({ db, localDeviceId, localPublicKey }: ExchangeServerOptions) {
+/** Who may exchange a Space with this device. The calling side asks the same. */
+export function coordinatorSpaceAccess({
+	db,
+	localDeviceId,
+	localPublicKey,
+}: Pick<ExchangeServerOptions, "db" | "localDeviceId" | "localPublicKey">) {
 	return (scopeId: string, peer: ExchangePeer): SpaceAccess => {
 		const allowed = parseSyncScopeRequest(scopeId, true, {
 			db,
@@ -127,7 +132,7 @@ function coordinatorSpaceAccess({ db, localDeviceId, localPublicKey }: ExchangeS
 }
 
 /** This device's pairing with the peer, while it still pins the key that the channel proved. */
-function pinnedPairing(db: Database, peer: ExchangePeer): string | null {
+export function pinnedPairing(db: Database, peer: ExchangePeer): string | null {
 	const pin = db
 		.prepare("SELECT public_key, pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
 		.get(peer.deviceId) as
@@ -172,6 +177,9 @@ function authorize(server: Server, asked: Asked): ExchangeAnswer {
 	const answer = () =>
 		ok({
 			log_id: readExchangeLog(server.db).logId,
+			// The caller seals the positions of the pages it writes to this pairing, so that they also
+			// hold when this device asks for the same pages.
+			pairing_instance_id: asked.pairingInstanceId,
 			supports: Object.keys(HANDLERS),
 			spaces: spaces.map((space) => authorizedSpace(server, asked, space)),
 		});

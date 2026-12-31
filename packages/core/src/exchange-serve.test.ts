@@ -339,6 +339,7 @@ describe("authorize", () => {
 		const answer = await authorize([SPACE, CLOSED, "space-unknown"], server);
 		expect(answer.body).toEqual({
 			log_id: expect.any(String),
+			pairing_instance_id: readPairingInstanceId(db, PEER),
 			supports: ["authorize", "read", "write", "notices"],
 			spaces: [
 				{ space: SPACE, answer: "ready", position: null, attempt: 1 },
