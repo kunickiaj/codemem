@@ -1,0 +1,194 @@
+/** What the "Join the Team" pages say for each kind of approved plan, on both coordinator stores. */
+import { expect, it } from "vitest";
+import {
+	type CapturePage,
+	confirming,
+	expectGeneric,
+	form,
+	returned,
+	toProvider,
+	verified,
+	type Web,
+	webFor,
+} from "./coordinator-first-time-invitation-browser-test-harness.js";
+import type { Context } from "./coordinator-first-time-invitation-plan-test-harness.js";
+import { cancel, shrink } from "./coordinator-first-time-invitation-review-test-harness.js";
+import {
+	attempts,
+	begun,
+	ORIGIN,
+	type Run,
+	type Session,
+	STORE_CONFIG,
+	session,
+} from "./coordinator-first-time-invitation-start-test-harness.js";
+
+/** Only devices that an admin reviewed get anything from the Team. */
+async function reviewedDevicesOnly(context: Context) {
+	await context.sql("UPDATE coordinator_teams SET device_mode = 'reviewed_allowlist'");
+	await context.sql(`INSERT INTO coordinator_team_device_choices
+	 SELECT 'team-adopted', device_id, 'binding-device-other', fingerprint, 'included'
+	 FROM enrolled_devices WHERE device_id = 'device-other'`);
+}
+
+/** What a person can read: no markup, style or hidden field. */
+const textOf = (html: string) =>
+	html
+		.replace(/<style>.*?<\/style>/gsu, "")
+		.replace(/<[^>]+>/gu, " ")
+		.replace(/\s+/gu, " ")
+		.trim();
+
+const INTERNAL = /identity|group|space|device-claimant|subject-|invite-link|adopted|space-/iu;
+
+const PLANS: [string, string, (context: Context) => Promise<unknown>][] = [
+	["sync", "Memories shared with the Team will sync to this device.", async () => {}],
+	[
+		"waiting",
+		"An admin still has to add this device before it gets the Team’s memories.",
+		reviewedDevicesOnly,
+	],
+	["nothing-shared", "The Team doesn’t share any memories yet.", shrink],
+	[
+		"nothing-shared-reviewed",
+		"An admin still has to add this device before it gets the Team’s memories.",
+		async (context) => {
+			await shrink(context);
+			await reviewedDevicesOnly(context);
+		},
+	],
+];
+
+/** A session whose plan is approved after `change`. */
+const approvedAfter = (
+	run: Run,
+	change: (context: Context) => Promise<unknown>,
+	use: (s: Session, web: Web) => Promise<void>,
+) =>
+	session(
+		run,
+		async (s) => {
+			await change(s.context);
+			await s.stage();
+			await use(s, await webFor(s));
+		},
+		{ approve: false },
+	);
+
+function registerPlans(run: Run, capture?: CapturePage) {
+	it.each(PLANS)("says what joining gives this device: %s", (name, memories, change) =>
+		approvedAfter(run, change, async (s, web) => {
+			const { pending, consent, csrf } = await verified(s, web);
+			await capture?.(`join-${name}`, consent.body);
+			const text = textOf(consent.body);
+			expect(text).toContain(
+				`Joining adds you to the Team and links this device to your account. ${memories}`,
+			);
+			expect(text).toContain("person@example.test");
+			expect(text).toContain("Device name Laptop");
+			expect(text).toMatch(/Device key SHA256:[0-9a-f]{8}\.\.\.[0-9a-f]{8} /u);
+			expect(text).toMatch(/Join Team Cancel$/u);
+			expect(text).not.toMatch(INTERNAL);
+
+			const { response, outcome } = await confirming(web, pending, csrf);
+			expect(outcome).toBe("link_confirmed");
+			const finishing = await response.text();
+			await capture?.(`finishing-${name}`, finishing);
+			expect(textOf(finishing)).toContain(
+				`You join the Team when codemem finishes on this device. ${memories}`,
+			);
+			expect(textOf(finishing)).not.toMatch(INTERNAL);
+			const says = [consent.body, finishing].map((page) => page.includes("will sync"));
+			expect(says).toEqual(name === "sync" ? [true, true] : [false, false]);
+		}),
+	);
+}
+
+function registerOtherPages(run: Run, capture?: CapturePage) {
+	it("says before the sign-in that the person can still decide", () =>
+		session(run, async (s) => {
+			const web = await webFor(s);
+			const { client, started } = await begun(s);
+			const query = { attempt_id: started.attemptId, start_code: client.startCode };
+			const url = `${ORIGIN}/auth/link/start?${new URLSearchParams(query)}`;
+			const { response } = await web.pages.linkStartPage(new Request(url));
+			const html = await response.text();
+			await capture?.("join-start", html);
+			expect(textOf(html)).toContain(
+				"Choose the Google account that you accepted the invitation with. You confirm before you join.",
+			);
+			expect(html).not.toContain("does not change project access");
+		}));
+
+	it("says that a cancelled sign-in didn't join the Team", () =>
+		session(run, async (s) => {
+			const web = await webFor(s);
+			const { pending, csrf } = await verified(s, web);
+			const request = form("/auth/link/cancel", pending.jar, {
+				attempt_id: pending.attemptId,
+				csrf,
+			});
+			const { response, outcome } = await web.pages.cancel(request, "client");
+			expect(outcome).toBe("link_cancelled");
+			const html = await response.text();
+			await capture?.("join-cancelled", html);
+			expect(textOf(html)).toContain(
+				"You didn’t join the Team To join, return to codemem and sign in again.",
+			);
+			expect(await attempts(s.context)).toMatchObject([{ state: "failed" }]);
+		}));
+}
+
+async function transactionOf(context: Context, attemptId: string) {
+	const [row] = await context.sql(`SELECT browser_transaction_hash AS hash
+	 FROM coordinator_auth_browser_transactions WHERE attempt_id = '${attemptId}'`);
+	return { attemptId, browserTransactionHash: String(row?.hash) };
+}
+
+function registerRefusals(run: Run) {
+	it("describes the plan only to the browser that verified the claimant's account", () =>
+		session(run, async (s) => {
+			const web = await webFor(s);
+			const { client, started } = await begun(s);
+			const pending = await toProvider(web, started.attemptId, client);
+			const held = await transactionOf(s.context, started.attemptId);
+			const read = (proof = held) => web.store.readJoin(proof, STORE_CONFIG);
+			expect(await read()).toBeNull();
+			await returned(web, pending);
+			expect(await read()).toMatchObject({ device: { deviceName: "Laptop" }, access: "all" });
+			expect(await read({ ...held, browserTransactionHash: "c".repeat(64) })).toBeNull();
+			await s.context.sql(`UPDATE coordinator_auth_link_attempts
+			 SET account_subject = 'subject-other' WHERE attempt_id = '${started.attemptId}'`);
+			expect(await read()).toBeNull();
+		}));
+
+	it.each([
+		["the plan changes", shrink],
+		["the invitation is cancelled", cancel],
+	] as const)("shows no page when %s right after the account is recorded", (_name, change) =>
+		session(run, async (s) => {
+			const web = await webFor(s);
+			const { client, started } = await begun(s);
+			const pending = await toProvider(web, started.attemptId, client);
+			s.hooks.before = [
+				"SET state = 'oidc_verified'",
+				async () => {
+					// The next read of the approval is the one that the page is made from.
+					s.hooks.before = ["json_object('approvalId'", () => change(s.context)];
+				},
+			];
+			await expectGeneric(await returned(web, pending));
+			expect(s.hooks.before).toBeUndefined();
+			expect(await attempts(s.context)).toMatchObject([{ state: "oidc_verified" }]);
+		}),
+	);
+}
+
+export function registerFirstTimeInvitationJoinPageTests(
+	run: Run,
+	{ capturePage }: { capturePage?: CapturePage } = {},
+) {
+	registerPlans(run, capturePage);
+	registerOtherPages(run, capturePage);
+	registerRefusals(run);
+}

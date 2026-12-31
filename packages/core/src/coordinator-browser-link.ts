@@ -54,11 +54,30 @@ type LinkStore = Pick<
 			| "confirmHeadlessAuthLinkAttempt"
 		>
 	>;
+interface BrowserLinkProof {
+	readonly attemptId: string;
+	readonly browserTransactionHash: string;
+}
+/**
+ * The pages of a flow whose confirmation does more than link an account. Null refuses the step,
+ * because there is nothing left to confirm.
+ */
+export interface CoordinatorBrowserLinkPages {
+	confirm(
+		input: BrowserLinkProof & { readonly profile: unknown; readonly csrfToken: string },
+	): Promise<CoordinatorAuthBrowserPage | null>;
+	finishing(
+		input: BrowserLinkProof & { readonly destination: string; readonly completionSecret: string },
+	): Promise<CoordinatorAuthBrowserPage | null>;
+	cancelled(): Promise<CoordinatorAuthBrowserPage>;
+}
 export interface CoordinatorBrowserLinkInput {
 	config: CoordinatorAuthBrowserConfig;
 	csrfKey: BrowserCsrfKey;
 	store: LinkStore;
 	limiter: InMemoryRequestRateLimiter;
+	/** In place of the ordinary account link pages. */
+	pages?: CoordinatorBrowserLinkPages;
 }
 export type CoordinatorBrowserLinkCallback = (
 	input: CoordinatorBrowserAuthLinkCompletionInput,
@@ -168,9 +187,10 @@ async function failAttempt(
 	reason: "cancelled" | "provider_failure",
 ): Promise<CoordinatorBrowserLinkResponse> {
 	// Build the response before persistence; rendering failure leaves a retry possible.
-	const page = await renderAuthBrowserNotice(
-		reason === "cancelled" ? "link_cancelled" : "auth_unavailable",
-	);
+	const page =
+		reason === "cancelled"
+			? await (context.pages?.cancelled() ?? renderAuthBrowserNotice("link_cancelled"))
+			: await renderAuthBrowserNotice("auth_unavailable");
 	const response = pageResponse(page, reason === "cancelled" ? 200 : 403);
 	const written = await context.store.failAuthLinkAttempt(
 		{
@@ -258,7 +278,7 @@ async function consentPage(
 ): Promise<Response> {
 	const profile = input.verification.ok ? input.verification.profile : undefined;
 	const { headless, ...entities } = target;
-	if (!headless) return confirmationPage(context, input.attemptId, cookie, profile, entities);
+	if (!headless) return confirmationPage(context, input, cookie, profile, entities);
 	const deviceName =
 		(await context.store.readHeadlessAuthLinkDeviceName?.(
 			{ attemptId: input.attemptId, browserTransactionHash: input.browserTransactionHash },
@@ -283,7 +303,7 @@ async function consentPage(
 }
 async function confirmationPage(
 	context: Context,
-	attemptId: string,
+	{ attemptId, browserTransactionHash }: BrowserLinkProof,
 	cookie: BrowserCookieSecret,
 	profile: unknown,
 	target: { identityId: string; deviceId: string; groupId: string },
@@ -294,6 +314,11 @@ async function confirmationPage(
 		"transaction",
 		context.scope,
 	);
+	if (context.pages) {
+		const proof = { attemptId, browserTransactionHash };
+		const page = await context.pages.confirm({ ...proof, profile, csrfToken });
+		return page ? pageResponse(page) : (await notice(403, "link_rejected")).response;
+	}
 	return pageResponse(
 		await renderAuthLinkConfirmPage({
 			profile,
@@ -333,13 +358,12 @@ async function confirmAttempt(
 	const completionSecretHash = Array.from(new Uint8Array(digest), (byte) =>
 		byte.toString(16).padStart(2, "0"),
 	).join("");
-	const response = pageResponse(
-		await renderAuthLinkCompletionHopPage({
-			destination: destination.destination,
-			attemptId,
-			completionSecret,
-		}),
-	);
+	const hop = { destination: destination.destination, attemptId, completionSecret };
+	const page = context.pages
+		? await context.pages.finishing({ ...hop, browserTransactionHash })
+		: await renderAuthLinkCompletionHopPage(hop);
+	if (!page) return notice(403, "link_rejected");
+	const response = pageResponse(page);
 	const written = await context.store.confirmAuthLinkAttempt(
 		{ attemptId, browserTransactionHash, completionSecretHash },
 		context.config,
@@ -473,6 +497,7 @@ export function createCoordinatorBrowserLinkHandlers(
 		store,
 		csrfKey: input.csrfKey,
 		limiter: input.limiter,
+		pages: input.pages,
 	});
 	return Object.freeze({
 		ok: true,

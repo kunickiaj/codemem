@@ -23,6 +23,10 @@ import {
 	firstTimeInvitationBrowser,
 } from "./coordinator-first-time-invitation-browser.js";
 import {
+	firstTimeInvitationLinkPages,
+	renderFirstTimeInvitationStartPage,
+} from "./coordinator-first-time-invitation-join-pages.js";
+import {
 	type FirstTimeSignInResult,
 	type FirstTimeSignInStart,
 	firstTimeInvitationStart,
@@ -139,6 +143,7 @@ async function ordinaryHandlers(
 		csrfKey,
 		store,
 		limiter,
+		pages: firstTimeInvitationLinkPages(store, storeConfig),
 	});
 	const starts = await createCoordinatorBrowserLinkStart({
 		config,
@@ -146,6 +151,7 @@ async function ordinaryHandlers(
 		store,
 		limiter,
 		oidcOptions,
+		renderStartPage: renderFirstTimeInvitationStartPage,
 	});
 	if (!links.ok || !starts.ok) return null;
 	const callbacks = await createCoordinatorBrowserAuthCallback({

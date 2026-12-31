@@ -48,7 +48,7 @@ const AUTH_CONFIG = {
 /** What the parent can photograph: each notice page as the handlers answered it. */
 export type CapturePage = (name: string, html: string) => Promise<void> | void;
 
-async function webFor({ backend, storage: [invitations, options] }: Session, allow = true) {
+export async function webFor({ backend, storage: [invitations, options] }: Session, allow = true) {
 	const oidc = oidcFixture({ issuer: GOOGLE });
 	const limiter = createInMemoryRequestRateLimiter();
 	const check = (key: string, limit: number) =>
@@ -66,9 +66,13 @@ async function webFor({ backend, storage: [invitations, options] }: Session, all
 	if (!store || !pages) throw new Error("sign-in is off");
 	return { oidc, store, pages };
 }
-type Web = Awaited<ReturnType<typeof webFor>>;
+export type Web = Awaited<ReturnType<typeof webFor>>;
 
-function form(path: string, jar: ReturnType<typeof cookieJar>, fields: Record<string, string>) {
+export function form(
+	path: string,
+	jar: ReturnType<typeof cookieJar>,
+	fields: Record<string, string>,
+) {
 	return new Request(`${ORIGIN}${path}`, {
 		method: "POST",
 		headers: {
@@ -81,7 +85,7 @@ function form(path: string, jar: ReturnType<typeof cookieJar>, fields: Record<st
 }
 
 /** The start page and its form, up to the provider's redirect back. */
-async function toProvider(web: Web, attemptId: string, client: Proofs) {
+export async function toProvider(web: Web, attemptId: string, client: Proofs) {
 	const jar = cookieJar();
 	const query = { attempt_id: attemptId, start_code: client.startCode };
 	const url = `${ORIGIN}/auth/link/start?${new URLSearchParams(query)}`;
@@ -99,7 +103,7 @@ async function toProvider(web: Web, attemptId: string, client: Proofs) {
 }
 type Pending = Awaited<ReturnType<typeof toProvider>>;
 
-async function returned(web: Web, pending: Pending, subject = "subject-new") {
+export async function returned(web: Web, pending: Pending, subject = "subject-new") {
 	Object.assign(web.oidc.claims, { sub: subject, email: "person@example.test" });
 	const request = new Request(pending.callbackUrl, { headers: { cookie: pending.jar.header() } });
 	const { response, outcome } = await web.pages.callback(request);
@@ -109,7 +113,11 @@ async function returned(web: Web, pending: Pending, subject = "subject-new") {
 }
 
 /** The one page that every refused redirect back answers, whoever signed in and whatever changed. */
-async function expectGeneric({ status, headers, body }: Awaited<ReturnType<typeof returned>>) {
+export async function expectGeneric({
+	status,
+	headers,
+	body,
+}: Awaited<ReturnType<typeof returned>>) {
 	const page = await renderAuthBrowserNotice("auth_unavailable");
 	expect({ status, headers, body }).toEqual({
 		status: 403,
@@ -118,14 +126,15 @@ async function expectGeneric({ status, headers, body }: Awaited<ReturnType<typeo
 	});
 }
 
-const confirm = async (web: Web, pending: Pending, csrf: string) => {
+export function confirming(web: Web, pending: Pending, csrf: string) {
 	const fields = { attempt_id: pending.attemptId, csrf };
-	const request = form("/auth/link/confirm", pending.jar, fields);
-	return (await web.pages.confirm(request, "client")).outcome;
-};
+	return web.pages.confirm(form("/auth/link/confirm", pending.jar, fields), "client");
+}
+const confirm = async (web: Web, pending: Pending, csrf: string) =>
+	(await confirming(web, pending, csrf)).outcome;
 
 /** A device start and the browser requests up to the confirmation page. */
-async function verified(s: Session, web: Web) {
+export async function verified(s: Session, web: Web) {
 	const { client, started } = await begun(s);
 	const pending = await toProvider(web, started.attemptId, client);
 	expect(pending.outcome).toBe("link_started");
@@ -142,7 +151,7 @@ const CEREMONY = new Set([
 	"coordinator_auth_account_connection_orders",
 ]);
 
-function registerFlow(run: Run, capture?: CapturePage) {
+function registerFlow(run: Run) {
 	it("stays off unless both its switch and browser sign-in are on", () =>
 		session(run, async ({ context }) => {
 			await withPrivateStorage(context, async (_backend, invitations) => {
@@ -168,8 +177,7 @@ function registerFlow(run: Run, capture?: CapturePage) {
 			const access = async () =>
 				(await authority(s.context)).filter(([table]) => !CEREMONY.has(table));
 			const before = await access();
-			const { started, pending, consent, csrf } = await verified(s, web);
-			await capture?.("confirmation", consent.body);
+			const { started, pending, csrf } = await verified(s, web);
 			expect(await confirm(web, pending, csrf)).toBe("link_confirmed");
 			expect(
 				await s.context.sql(`SELECT * FROM ${ATTEMPTS}
@@ -774,7 +782,7 @@ export function registerFirstTimeInvitationBrowserTests(
 	registerStaleVerified(run, capturePage);
 	registerStaleUnverified(run);
 	registerLimits(run, capturePage);
-	registerFlow(run, capturePage);
+	registerFlow(run);
 	registerRefusals(run);
 	registerRaces(run);
 	registerApprovedAgain(run);

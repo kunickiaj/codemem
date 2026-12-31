@@ -22,6 +22,10 @@ import type {
 	CoordinatorAuthLinkStore,
 } from "./coordinator-auth-link-contract.js";
 import { isSnapshotChanged } from "./coordinator-auth-read-set.js";
+import {
+	type FirstTimeJoin,
+	firstTimeJoinAccess,
+} from "./coordinator-first-time-invitation-join-access.js";
 import type { FirstTimeCurrentReview } from "./coordinator-first-time-invitation-review.js";
 import {
 	currentFirstTimeReview,
@@ -120,6 +124,7 @@ async function selected(
 	const backend = guardedBackend(context.backend, review.guards, source);
 	return {
 		claim,
+		review,
 		links: new AuthLinkOperations(backend, clock, isInvitationAttemptId),
 		transactions: new CoordinatorAuthBrowserTransactions(backend, clock, isInvitationAttemptId),
 	};
@@ -131,13 +136,19 @@ export interface FirstTimeBrowserProof {
 	readonly binderHash: string;
 }
 
+/** The same browser's transaction, once an ordinary handler has resolved its cookie. */
+export interface FirstTimeBrowserTransaction {
+	readonly attemptId: string;
+	readonly browserTransactionHash: string;
+}
+
 /**
  * The account that this browser's own sign-in has verified for a still unfinished attempt. An
  * attempt gets a subject only when the provider's answer is recorded.
  */
 const verifiedAccount = (
 	{ backend, clock }: FirstTimeSignInStorage,
-	{ attemptId, binderHash }: FirstTimeBrowserProof,
+	proof: FirstTimeBrowserProof | FirstTimeBrowserTransaction,
 	{ coordinatorId, issuer, revision }: CoordinatorAuthLinkConfig,
 ) =>
 	backend.first<{ issuer: string; subject: string }>({
@@ -146,8 +157,12 @@ const verifiedAccount = (
 		  AND b.browser_transaction_hash = a.browser_transaction_hash
 		 WHERE a.coordinator_id = ? AND a.attempt_id = ? AND a.issuer = ?
 		 AND a.auth_config_revision = ? AND a.state IN ('oidc_verified','confirmed')
-		 AND a.expires_at_ms > ? AND b.purpose = 'link' AND b.binder_hash = ?`,
-		values: [coordinatorId, attemptId, issuer, revision, clock(), binderHash],
+		 AND a.expires_at_ms > ? AND b.purpose = 'link'
+		 AND ${"binderHash" in proof ? "b.binder_hash" : "b.browser_transaction_hash"} = ?`,
+		values: [
+			...[coordinatorId, proof.attemptId, issuer, revision, clock()],
+			"binderHash" in proof ? proof.binderHash : proof.browserTransactionHash,
+		],
 	});
 
 /**
@@ -165,6 +180,23 @@ async function needsApprovalAgain(
 	const claim = await readFirstTimeClaim(context, "r.attempt_id", proof.attemptId);
 	if (claim?.issuer !== account.issuer || claim.subject !== account.subject) return false;
 	return (await currentFirstTimeReview(context, claim, config)).kind === "stale";
+}
+
+/**
+ * What the approved plan gives, for the browser that verified the claimant's account. Confirming
+ * runs the same approval's guards, so it can only confirm the plan that this describes.
+ */
+async function readJoin(
+	context: FirstTimeSignInStorage,
+	proof: FirstTimeBrowserTransaction,
+	config: CoordinatorAuthLinkConfig,
+): Promise<FirstTimeJoin | null> {
+	const found = await selected(context, proof.attemptId, config);
+	const account = found && (await verifiedAccount(context, proof, config));
+	if (!found || account?.issuer !== found.claim.issuer || account.subject !== found.claim.subject)
+		return null;
+	const { plan } = found.review;
+	return { device: plan.device, access: firstTimeJoinAccess(plan, found.claim.deviceId) };
 }
 
 const UNAVAILABLE = { kind: "rejected", error: "attempt_unavailable" } as const;
@@ -259,6 +291,10 @@ export type FirstTimeInvitationBrowser = FirstTimeSignInBrowserStore & {
 		proof: FirstTimeBrowserProof,
 		config: CoordinatorAuthLinkConfig,
 	): Promise<boolean>;
+	readJoin(
+		transaction: FirstTimeBrowserTransaction,
+		config: CoordinatorAuthLinkConfig,
+	): Promise<FirstTimeJoin | null>;
 };
 
 /** Null unless turned on, so that a caller has nothing to call. */
@@ -279,5 +315,6 @@ export function firstTimeInvitationBrowser(
 		...transactionSteps(context),
 		...attemptSteps(context),
 		needsApprovalAgain: (proof, config) => needsApprovalAgain(context, proof, config),
+		readJoin: (transaction, config) => readJoin(context, transaction, config),
 	};
 }

@@ -47,6 +47,8 @@ export interface CoordinatorBrowserLinkStartInput {
 	store: LinkStartStore;
 	limiter: InMemoryRequestRateLimiter;
 	oidcOptions?: CoordinatorOidcOptions;
+	/** In place of the ordinary start page, for a flow that does more than link an account. */
+	renderStartPage?: typeof renderAuthLinkStartPage;
 }
 export type CoordinatorBrowserLinkStartOutcome =
 	| "link_start_page"
@@ -98,6 +100,7 @@ type Context = Readonly<{
 	limiter: InMemoryRequestRateLimiter;
 	client: CoordinatorOidcClient;
 	startUrl: string;
+	renderStartPage: typeof renderAuthLinkStartPage;
 }>;
 type Snapshot = ReturnType<typeof snapshotBrowserRequest>;
 type LinkGuard = Extract<BrowserFormGuardResult, { ok: true; action: "link_start" }>;
@@ -228,7 +231,7 @@ async function linkStartPage(
 			"start",
 			context.scope,
 		);
-		const response = pageResponse(await renderAuthLinkStartPage({ ...query, csrfToken }));
+		const response = pageResponse(await context.renderStartPage({ ...query, csrfToken }));
 		if ("setCookie" in cookie) response.headers.append("Set-Cookie", cookie.setCookie);
 		return result(response, "link_start_page");
 	} catch {
@@ -408,6 +411,8 @@ export async function createCoordinatorBrowserLinkStart(
 			limiter,
 			client: oidc.client,
 			startUrl,
+			renderStartPage: (ownData(input, "renderStartPage") ??
+				renderAuthLinkStartPage) as typeof renderAuthLinkStartPage,
 		});
 		return Object.freeze({
 			ok: true,
