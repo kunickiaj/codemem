@@ -1,0 +1,151 @@
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { type RecordedExchangePass, recordExchangePass } from "./exchange-pass-record.js";
+import { outdatedPeers } from "./sync-outdated-peers.js";
+import { readPeerSyncActivity } from "./sync-transfer-activity.js";
+import { initTestSchema } from "./test-utils.js";
+
+let db: Database.Database;
+
+beforeEach(() => {
+	db = new Database(":memory:");
+	initTestSchema(db);
+	db.prepare(`INSERT INTO sync_peers(peer_device_id, name, pairing_instance_id, created_at)
+		VALUES ('peer', 'Laptop', 'first', ?)`).run(new Date().toISOString());
+});
+
+afterEach(() => db.close());
+
+type Space = RecordedExchangePass["spaces"][number];
+
+const space = (over: Partial<Space> = {}): Space => ({
+	space: "space-a",
+	in: "done",
+	out: "done",
+	...over,
+});
+
+const pass = (over: Partial<RecordedExchangePass> = {}): RecordedExchangePass => ({
+	ended: null,
+	notices: "done",
+	spaces: [space()],
+	...over,
+});
+
+function record(result: RecordedExchangePass | null, failure?: unknown): void {
+	recordExchangePass(db, "peer", {
+		pass: result,
+		failure,
+		transport: "direct",
+		pairingInstanceId: "first",
+	});
+}
+
+const attempts = () =>
+	db.prepare("SELECT ok, error, failure_category FROM sync_attempts ORDER BY id").all();
+
+function directions() {
+	const activity = readPeerSyncActivity(db, ["peer"]).get("peer");
+	return { send: activity?.send.errorCode, receive: activity?.receive.errorCode };
+}
+
+const WORKED = { ok: 1, error: null, failure_category: null };
+
+it.each([
+	["everything was taken", pass()],
+	["more is left for the next pass", pass({ spaces: [space({ in: "more", out: "too_large" })] })],
+	["a change waits for a choice", pass({ spaces: [space({ in: "waiting" })] })],
+	["a stream has to start over", pass({ spaces: [space({ out: "start_over" })] })],
+	["it ran out of time after a Space", pass({ ended: "deadline" })],
+])("records a pass as working when %s", (_when, result) => {
+	record(result);
+
+	expect(attempts()).toEqual([WORKED]);
+	expect(directions()).toEqual({ send: null, receive: null });
+});
+
+it.each([
+	["the peer asks for a later pass", pass({ ended: "later", spaces: [] })],
+	["the pairing changed", pass({ ended: "unpaired", spaces: [] })],
+	["it ran out of time before any Space", pass({ ended: "deadline", spaces: [] })],
+])("records nothing when %s", (_when, result) => {
+	record(result);
+
+	expect(attempts()).toEqual([]);
+});
+
+it.each([
+	[
+		"this device couldn't take a Space",
+		space({ in: "failed", error: "apply failed" }),
+		{ error: "apply failed", failure_category: "other" },
+		{ send: null, receive: "exchange_failed" },
+	],
+	[
+		"the peer refused to take a Space",
+		space({ out: "refused" }),
+		{ error: "exchange_space_refused", failure_category: "scope" },
+		{ send: "scope_rejected", receive: null },
+	],
+	[
+		"the peer can't place this device's position",
+		space({ out: "bad_position" }),
+		{ error: "exchange_space_bad_position", failure_category: "other" },
+		{ send: "exchange_failed", receive: null },
+	],
+])("records the failed direction when %s", (_when, result, attempt, codes) => {
+	record(pass({ spaces: [space(), result] }));
+
+	expect(attempts()).toEqual([{ ok: 0, ...attempt }]);
+	expect(directions()).toEqual(codes);
+});
+
+it.each([
+	["timeout", "connectivity"],
+	["unauthorized", "trust"],
+	["protocol", "compatibility"],
+	["send_failed", "connectivity"],
+] as const)("records a pass that ended with %s as %s", (ended, category) => {
+	record(pass({ ended, spaces: [] }));
+
+	expect(attempts()).toEqual([
+		{ ok: 0, error: `exchange_pass_${ended}`, failure_category: category },
+	]);
+	expect(directions()).toEqual({ send: "exchange_failed", receive: "exchange_failed" });
+});
+
+it("keeps the transport's reason, by which an outdated peer is named", () => {
+	const reason =
+		"noise_rejected: peer refused the encrypted connection (status 400); plaintext refused";
+
+	record(null, new Error(reason));
+
+	expect(attempts()).toMatchObject([{ ok: 0, error: reason }]);
+	expect(outdatedPeers(db)).toEqual([{ peer_device_id: "peer", label: "Laptop" }]);
+});
+
+it("takes the transport's reason over the pass's own when a send failed", () => {
+	record(pass({ ended: "send_failed", spaces: [] }), new Error("peer unreachable"));
+
+	expect(attempts()).toEqual([
+		{ ok: 0, error: "peer unreachable", failure_category: "connectivity" },
+	]);
+});
+
+it("clears an earlier error only once a whole pass went through", () => {
+	record(pass({ spaces: [space({ in: "failed" })] }));
+
+	record(pass({ ended: "deadline" }));
+	expect(directions().receive).toBe("exchange_failed");
+
+	record(pass());
+	expect(directions().receive).toBeNull();
+});
+
+it("records nothing for a pairing that was started again during the pass", () => {
+	db.prepare("UPDATE sync_peers SET pairing_instance_id = 'second'").run();
+
+	record(pass());
+
+	expect(attempts()).toEqual([]);
+});
