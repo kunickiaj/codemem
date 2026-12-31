@@ -602,7 +602,8 @@ describe.each(PATHS)("a memory whose Project moved, in %s", (_path, arrives) => 
 					[MOVED_TO, 2],
 					[SECOND, 2],
 				]);
-				expect(db.prepare("SELECT COUNT(*) FROM unapplied_changes").pluck().get()).toBe(1);
+				const listed = db.prepare("SELECT reason FROM unapplied_changes").pluck();
+				expect(listed.all()).toEqual(["several_copies"]);
 			},
 		);
 	});
@@ -623,6 +624,19 @@ describe.each([
 			[SECOND, 2],
 			[SOURCE, 3],
 		]);
+	});
+
+	it("is no longer listed once the next version arrives in that Space", async () => {
+		await moveProject([MOVED_TO, SECOND]);
+		for (const scopeId of [MOVED_TO, SECOND]) holdCopy(scopeId, 2);
+		arrives(SOURCE, 3);
+		const listed = db.prepare("SELECT reason, stream FROM unapplied_changes").raw();
+		expect(listed.all()).toEqual([["several_copies", SOURCE]]);
+
+		db.exec("DELETE FROM memory_items");
+		arrives(SOURCE, 4);
+		expect(live()).toEqual([[SOURCE, 4]]);
+		expect(listed.all()).toEqual([]);
 	});
 
 	it("is stored as before when nothing proves the creator", async () => {

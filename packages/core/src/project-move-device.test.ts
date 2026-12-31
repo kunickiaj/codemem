@@ -1232,7 +1232,7 @@ it.each([
 				: [
 						{
 							kind: "deletion",
-							reason: "unclear_move",
+							reason: "copies_not_settled",
 							path: path === "ops" ? "pull" : "snapshot",
 							peer_device_id: peer,
 						},

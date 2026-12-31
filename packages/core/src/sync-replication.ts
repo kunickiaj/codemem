@@ -138,7 +138,7 @@ import { requestReplicationBackfillRecheck } from "./replication-backfill-state.
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import { isReservedSpaceId, LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
 import * as schema from "./schema.js";
-import { tableExists } from "./schema-lookups.js";
+import { rememberingSchemaLookups, tableExists } from "./schema-lookups.js";
 import {
 	isRefusedApartFromTeamRemoval,
 	isScopeDeviceAdmissionRefused,
@@ -189,12 +189,14 @@ import type {
 import {
 	endAlreadyHere,
 	endArrivedMove,
+	endDeleted,
 	fixedTime,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
 	type UnappliedReason,
 } from "./unapplied-changes.js";
+import { reasonForUnclearCopy } from "./unapplied-outcome.js";
 import {
 	ownWriterStatement,
 	verifyWriterStatement,
@@ -6557,13 +6559,13 @@ function skipOwnRetiredOrAppliedOp(
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) {
 		if (move.withoutText) noteUnapplied(db, op, options, "without_text");
-		else if (move.unclear) noteUnapplied(db, op, options, "unclear_move");
+		else if (move.unclear) noteUnclearCopy(db, op, options, move.unclear);
 		else endSkippedEntry(db, op, options);
 		return true;
 	}
 	// Not recorded either: which copy the op would change is unclear until repaired.
 	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId)) {
-		noteUnapplied(db, op, options, "two_copies");
+		noteUnclearCopy(db, op, options, "two_copies");
 		return true;
 	}
 	// The move planner already compared author evidence across the authorized
@@ -6574,6 +6576,17 @@ function skipOwnRetiredOrAppliedOp(
 	if (!applied && op.op_type === "delete")
 		recordAuthorizedTombstone(db, op, { options, move, editedCopyId, localDeviceId });
 	return applied;
+}
+
+/** Lists a change without a clear copy, and whether picking one would settle it. */
+function noteUnclearCopy(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	reason: "two_copies" | "several_copies" | "unclear_move",
+): void {
+	const devices = [inboundSender(options), op.device_id, op.clock_device_id];
+	noteUnapplied(db, op, options, reasonForUnclearCopy(db, reason, op, devices));
 }
 
 function noteUnapplied(
@@ -7153,8 +7166,10 @@ function recordAppliedOp(
 ): void {
 	insertReplicationOpRow(drizzle(db, { schema }), op);
 	const scopeId = inboundWriteScope(move, op);
-	if (op.op_type === "delete") endSkippedEntry(db, op, options);
-	else endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
+	if (op.op_type === "delete") {
+		endSkippedEntry(db, op, options);
+		endDeleted(db, { peerDeviceId: inboundSender(options), scopeId: cleanText(op.scope_id) }, op);
+	} else endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
 }
 
 /** Ends the entries of a change that the author check let through and that is here already. */
@@ -7417,8 +7432,10 @@ export function applyReplicationOps(
 	// Authorization answers hold for one apply. A caller can pass the same options again later.
 	if (validation) unwritableScopeAnswers.delete(validation);
 	try {
-		return recordingUnapplied(db, () =>
-			applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+		return rememberingSchemaLookups(db, () =>
+			recordingUnapplied(db, () =>
+				applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+			),
 		);
 	} finally {
 		if (validation) unwritableScopeAnswers.delete(validation);

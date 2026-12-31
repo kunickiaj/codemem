@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { columnExists } from "./schema-lookups.js";
 
 /*
  * A pairing instance is one `sync_peers` row's lifetime. Every new row gets its own random
@@ -11,14 +12,7 @@ import type { Database } from "./db.js";
 const COLUMN = "pairing_instance_id";
 const TRIGGER = "sync_peers_pairing_instance";
 
-function hasColumn(db: Database): boolean {
-	return (
-		db
-			.prepare("SELECT 1 FROM pragma_table_info('sync_peers') WHERE name = ?")
-			.pluck()
-			.get(COLUMN) === 1
-	);
-}
+const hasColumn = (db: Database): boolean => columnExists(db, "sync_peers", COLUMN);
 
 function hasTrigger(db: Database): boolean {
 	return (

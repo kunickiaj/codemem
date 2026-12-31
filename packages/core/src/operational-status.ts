@@ -4,6 +4,7 @@ import {
 } from "./coordinator-sync-config.js";
 import { columnExists, type Database, tableExists } from "./db.js";
 import { countDeviceQuestions, type DeviceQuestionKind } from "./device-questions.js";
+import { isWaiting, readWaitingChanges, type WaitingReport } from "./exchange-waiting-status.js";
 import {
 	irreplaceableTables,
 	isWriterStatementPart,
@@ -56,6 +57,8 @@ export interface OperationalStatusSnapshot {
 		latest_peer_sync_at?: string | null;
 		/** Changes that weren't applied, as this device may see them now. */
 		unapplied?: UnappliedReport;
+		/** Changes that can't be applied yet, as this device may see them now. */
+		waiting?: WaitingReport;
 		/** Open questions about paired devices that a person has to answer. */
 		device_questions?: Record<DeviceQuestionKind, number>;
 		/** Coordinator groups that refuse this device. Missing without one. */
@@ -193,8 +196,10 @@ function collectSync(
 	}
 
 	const unapplied = collectUnapplied(db);
+	const waiting = collectWaiting(db);
 	return {
 		...(unapplied ? { unapplied } : {}),
+		...(waiting ? { waiting } : {}),
 		// One snapshot, so that a lift meanwhile can't make a group both refuse and accept this device.
 		...inOneSnapshot(db, () => ({
 			...collectRefusedGroups(db, config),
@@ -289,6 +294,17 @@ function collectUnapplied(db: Database): UnappliedReport | undefined {
 		const report = readUnappliedChanges(db, { visibleScopeIds: () => visibleSpaces(db) });
 		const said = isIncomplete(report) || report.devices.length || report.earlier.length;
 		return said ? report : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The same for changes that wait. */
+function collectWaiting(db: Database): WaitingReport | undefined {
+	if (!tableExists(db, "exchange_waiting")) return undefined;
+	try {
+		const report = readWaitingChanges(db, { visibleScopeIds: () => visibleSpaces(db) });
+		return isWaiting(report) ? report : undefined;
 	} catch {
 		return undefined;
 	}
