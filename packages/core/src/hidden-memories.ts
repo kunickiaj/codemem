@@ -1,5 +1,9 @@
 import type { Database } from "./db.js";
-import { buildFilterClausesWithContext, type OwnershipFilterContext } from "./filters.js";
+import {
+	buildFilterClausesWithContext,
+	type OwnershipFilterContext,
+	withSetAsideCopies,
+} from "./filters.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import { readSpaceReadDenials } from "./space-read-denials.js";
 
@@ -14,7 +18,7 @@ export interface HiddenMemories {
 }
 
 export interface HiddenMemoryReport {
-	/** Stored memories that no read shows on this device. */
+	/** Stored memories that this device may not read. */
 	hidden: HiddenMemories[];
 	/** Readable, although a refusal may be meant for them. Nothing shows which coordinator it is. */
 	unclear: Array<{ space_id: string; memories: number }>;
@@ -38,7 +42,7 @@ function readReport(source: HiddenMemorySource): HiddenMemoryReport {
 	const context = source.ownershipFilterContext();
 	const publicKey = context.expectedPublicKey ?? context.loadExpectedPublicKey?.();
 	const classify = publicKey ? spaceClassifier(source, publicKey) : null;
-	const { clauses, params } = buildFilterClausesWithContext(null, context);
+	const { clauses, params } = buildFilterClausesWithContext(null, withSetAsideCopies(context));
 	const spaces = source.db
 		.prepare(`SELECT scope_id AS space_id, COUNT(*) AS stored,
 				SUM(COALESCE((${clauses.join(" AND ")}), 0)) AS readable

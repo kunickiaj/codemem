@@ -139,6 +139,26 @@ describe("--all-spaces", () => {
 		expect(output).not.toMatch(/Hidden|scope-a|scope-b/);
 	});
 
+	it("says that a copy the person set aside isn't shown here", async () => {
+		const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		const db = connect(dbPath);
+		db.exec(`INSERT INTO memory_copy_identities(memory_id, copy_id, created_at)
+			VALUES (6, 'copy-six', 'now') ON CONFLICT DO NOTHING;
+			INSERT INTO memory_copies_set_aside(copy_id, set_aside_at)
+			SELECT copy_id, 'now' FROM memory_copy_identities WHERE memory_id = 6`);
+		db.close();
+
+		await buildSyncDuplicatesCommand().parseAsync(["--all-spaces", "--db-path", dbPath], {
+			from: "user",
+		});
+
+		const output = write.mock.calls.map(([chunk]) => String(chunk)).join("");
+		expect(output).toContain("Local only: in use;");
+		expect(output).toContain(
+			"Legacy shared review: not shown on this device, because you use another copy;",
+		);
+	});
+
 	it("says so when there is nothing to show", async () => {
 		const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 		const db = connect(dbPath);

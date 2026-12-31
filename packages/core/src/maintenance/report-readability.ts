@@ -1,3 +1,4 @@
+import { notSetAsideSql } from "../copies-set-aside.js";
 import type { Database } from "../db.js";
 import type { CheckedReadContext } from "../filters.js";
 import { localReadContext, readableMemorySql } from "../local-read-context.js";
@@ -13,6 +14,8 @@ export interface ReportReadability {
 	 */
 	projectColumn: string;
 	params: unknown[];
+	/** A condition for every query. A report doesn't show or count a copy that was set aside. */
+	notSetAside: string;
 	/**
 	 * A condition for queries with a Project filter. Unreadable memories aren't counted there,
 	 * because the count would tell whether one belongs to that Project.
@@ -34,6 +37,7 @@ export function reportReadability(
 			? `CASE WHEN m.session_id IN (${withheldIds}) THEN m.project ELSE s.project END`
 			: "s.project",
 		params: readable.params,
+		notSetAside: notSetAsideSql(db, "m.id"),
 		readableOnly: "readable = 1",
 		isWithheld: (sessionId) => withheld.has(sessionId),
 	};

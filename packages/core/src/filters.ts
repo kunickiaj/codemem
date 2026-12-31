@@ -6,6 +6,7 @@
  */
 
 import { compiledRead } from "./compiled-read.js";
+import { notSetAsideSql } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import { matchingLocalCreationClause } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
@@ -50,7 +51,18 @@ export interface OwnershipFilterContext {
 	 * same transaction, because access can end after it.
 	 */
 	withheldSessionIds?: readonly number[];
+	/** Set by `withSetAsideCopies`. */
+	includesSetAside?: boolean;
 }
+
+/**
+ * The context for a question that is only about access. Reads leave out a copy that the person set
+ * aside, but this device may still read it.
+ */
+export const withSetAsideCopies = <T extends OwnershipFilterContext>(context: T): T => ({
+	...context,
+	includesSetAside: true,
+});
 
 declare const checkedRead: unique symbol;
 
@@ -218,6 +230,7 @@ function readableSpaces(
 	return resolveVisibleScopeIds(context.scopeVisibilityDb, deviceId, context);
 }
 
+/** The check on Spaces, and with it the person's choice between copies of one memory. */
 function addScopeVisibilityFilter(
 	clauses: string[],
 	params: unknown[],
@@ -225,6 +238,18 @@ function addScopeVisibilityFilter(
 	resolvedBranches?: FilterResult[],
 ): void {
 	if (!context?.enforceScopeVisibility) return;
+	addReadableSpacesFilter(clauses, params, context, resolvedBranches);
+	if (context.includesSetAside) return;
+	const shown = notSetAsideSql(context.scopeVisibilityDb, "memory_items.id");
+	for (const branch of [{ clauses }, ...(resolvedBranches ?? [])]) branch.clauses.push(shown);
+}
+
+function addReadableSpacesFilter(
+	clauses: string[],
+	params: unknown[],
+	context: OwnershipFilterContext,
+	resolvedBranches?: FilterResult[],
+): void {
 	const deviceId = context.deviceId.trim();
 	if (!deviceId) {
 		clauses.push("0 = 1");
@@ -422,11 +447,8 @@ export function unreadableMemoriesSql(
 ): { sql: string; params: unknown[] } | null {
 	if (!ownership?.enforceScopeVisibility && !ownership?.visibleScopeIds) return null;
 	const visibleScopeIds = readableSpaces(ownership, ownership.deviceId.trim());
-	const { clauses, params } = buildFilterClausesWithContext(null, {
-		...ownership,
-		enforceScopeVisibility: true,
-		visibleScopeIds,
-	});
+	const access = { ...ownership, enforceScopeVisibility: true, visibleScopeIds };
+	const { clauses, params } = buildFilterClausesWithContext(null, withSetAsideCopies(access));
 	const unreadable = `memory_items.${column} IS NOT NULL
 		AND NOT COALESCE((${clauses.join(" AND ")}), 0)`;
 	if (!visibleScopeIds) {

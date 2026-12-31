@@ -11,7 +11,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import type { CheckedReadContext } from "./filters.js";
+import { type CheckedReadContext, withSetAsideCopies } from "./filters.js";
 import { type LocalReader, readableMemorySql, readContextOf } from "./local-read-context.js";
 import { inOneSnapshot } from "./memory-reads.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
@@ -240,7 +240,7 @@ export function listProjectSplitReview(
 }
 
 function countUnreadable(db: Database, context: CheckedReadContext): number {
-	const readable = readableMemorySql(context, "m");
+	const readable = readableMemorySql(withSetAsideCopies(context), "m");
 	return db
 		.prepare(`SELECT COUNT(*) FROM memory_items m WHERE m.active = 1 AND NOT ${readable.sql}`)
 		.pluck()

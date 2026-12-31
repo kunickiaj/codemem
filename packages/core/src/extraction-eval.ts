@@ -1,3 +1,4 @@
+import { notSetAsideSql } from "./copies-set-aside.js";
 import { connect, type Database, resolveDbPath } from "./db.js";
 import type { ParsedOutput } from "./ingest-types.js";
 import {
@@ -434,6 +435,7 @@ function evaluateStored(
 						     json_extract(metadata_json, '$.flush_batch.batch_id') = ?
 						     OR created_at BETWEEN ? AND ?
 						   )
+						   AND ${notSetAsideSql(db, "memory_items.id")}
 						 ORDER BY created_at ASC, id ASC`,
 					)
 					.all(
@@ -448,6 +450,7 @@ function evaluateStored(
 						`SELECT id, kind, title, body_text, active, created_at, metadata_json
 						 FROM memory_items
 						 WHERE session_id = ? AND (? = 1 OR active = 1)
+						   AND ${notSetAsideSql(db, "memory_items.id")}
 						 ORDER BY created_at ASC, id ASC`,
 					)
 					.all(sessionId, opts.includeInactive === true ? 1 : 0)
