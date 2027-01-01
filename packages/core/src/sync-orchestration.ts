@@ -2,6 +2,8 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { readCoordinatorSyncConfig } from "./coordinator-runtime.js";
 import type { Database } from "./db.js";
+import { syncsOverExchange } from "./exchange-peer-kind.js";
+import { runExchangeSyncPass } from "./exchange-sync-pass.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import {
@@ -16,13 +18,15 @@ import { dropUnsharedScopeErrors } from "./sync-transfer-scope-settle.js";
 /**
  * Run a sync pass with a peer, resolving addresses from the database.
  *
- * Loads peer addresses from the sync_peers table and delegates to syncOnce.
+ * Loads peer addresses from the sync_peers table and delegates to syncOnce. A peer that is synced
+ * over the single exchange gets a pass of that instead.
  */
 export async function runSyncPass(
 	db: Database,
 	peerDeviceId: string,
 	options?: SyncPassOptions,
 ): Promise<SyncResult> {
+	if (syncsOverExchange(db, peerDeviceId)) return runExchangeSyncPass(db, peerDeviceId, options);
 	// The pass reads the Project records first, so what it sends in a coordinator Space was
 	// confirmed during the pass. A failed refresh leaves the records unconfirmed.
 	await refreshProjectSpacesForSync(db, { keysDir: options?.keysDir, dbPath: options?.dbPath });

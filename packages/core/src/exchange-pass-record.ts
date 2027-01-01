@@ -12,7 +12,7 @@ import { completeScopePull } from "./sync-transfer-scope-settle.js";
 
 /*
  * Records one pass of the single exchange where status, doctor and Devices already look: the sync
- * attempt and the send and receive observations. Nothing outside tests calls this yet.
+ * attempt and the send and receive observations.
  */
 
 /** How one stream of a pass ended. */
@@ -116,7 +116,7 @@ function streamFailure(pass: RecordedExchangePass, stream: "in" | "out"): Failur
 }
 
 /** What to record for each direction, or null when the pass says nothing about the peer. */
-function judge({ pass, failure }: ExchangePassRecord): Judged | null {
+function judge({ pass, failure }: Pick<ExchangePassRecord, "pass" | "failure">): Judged | null {
 	// The peer asked for a later pass, or the pairing changed under this one.
 	if (pass?.ended === "later" || pass?.ended === "unpaired") return null;
 	if (failure !== undefined && failure !== null) return transportFailure(failure);
@@ -127,6 +127,12 @@ function judge({ pass, failure }: ExchangePassRecord): Judged | null {
 	// Out of time before any Space had its turn: nothing was exchanged, and nothing was refused.
 	if (pass.ended === "deadline" && pass.spaces.length === 0 && !stuck(pass.notices)) return null;
 	return { receive: streamFailure(pass, "in"), send: streamFailure(pass, "out") };
+}
+
+/** The text that the recorded attempt gets for a pass that didn't work. */
+export function exchangePassError(pass: RecordedExchangePass): string | undefined {
+	const judged = judge({ pass });
+	return (judged?.receive ?? judged?.send)?.error;
 }
 
 /** Whether the peer is still paired as it was when the pass began. */

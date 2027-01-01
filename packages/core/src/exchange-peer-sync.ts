@@ -52,7 +52,7 @@ import { dropUnsharedScopeErrors } from "./sync-transfer-scope-settle.js";
 /*
  * What surrounds one pass of the single exchange: the Project records and the removal check before
  * it, the way to the peer (each saved address, then the relay), and afterwards the search index, the
- * peer's addresses and the attempt. Nothing outside tests calls this yet.
+ * peer's addresses and the attempt.
  */
 
 /** One pass, over all addresses and the relay, takes no longer than this. */
