@@ -14,6 +14,7 @@ import {
 	isViewerWriterLockHeld,
 	type MemoryStore,
 	ObserverClient,
+	PERSON_INVITATION_LINKS_ACCEPTED,
 	probeRequiredNativeRuntime,
 	RawEventSweeper,
 	readCodememConfigFile,
@@ -31,6 +32,7 @@ import {
 	runSyncDaemon,
 	StoreUpgradeBlockedError,
 	type SyncDaemonTickCallback,
+	settleExpiredInvitation,
 	VERSION,
 	type ViewerWriterLock,
 	viewerPidFilePaths,
@@ -1096,6 +1098,7 @@ function createViewerAccountLink(
 	store: MemoryStore,
 	invocation: ResolvedServeInvocation,
 	serverModule: typeof import("@codemem/server"),
+	syncEnabled: boolean,
 ) {
 	const configPath = resolveCodememConfigPath(invocation.configPath ?? undefined).resolved.path;
 	const keysDir = dirname(resolveKeyPaths(process.env.CODEMEM_KEYS_DIR?.trim() || undefined)[0]);
@@ -1129,11 +1132,17 @@ function createViewerAccountLink(
 		readCoordinatorTimeoutS: () =>
 			readCoordinatorSyncConfig(readCodememConfigFileAtPath(configPath)).syncCoordinatorTimeoutS,
 	});
+	const invited = { store, keysDir, configPath };
+	const teamInvitation = PERSON_INVITATION_LINKS_ACCEPTED
+		? new serverModule.TeamInvitationService(invited, { syncIsOff: !syncEnabled })
+		: undefined;
+	if (teamInvitation) void settleExpiredInvitation(invited).catch(() => {});
 	let actualBoundPort: number | null = null;
 	return {
 		registry,
 		ownerRecovery,
 		close: async () => {
+			if (teamInvitation) await teamInvitation.close();
 			if (ownerRecovery) await ownerRecovery.close();
 			await registry.close();
 		},
@@ -1144,6 +1153,7 @@ function createViewerAccountLink(
 			readContext,
 			registry,
 			ownerRecovery,
+			teamInvitation,
 			identityName,
 			getListenerAddress: () =>
 				actualBoundPort === null ? null : { host: invocation.host, port: actualBoundPort },
@@ -1697,7 +1707,7 @@ export async function startForegroundViewer(
 	const { dbPath, preparedDb, store, rawEventProcessing, config, syncConfig } = runtime;
 	const syncAbort = new AbortController();
 	const syncEnabled = syncConfig.syncEnabled;
-	const accountLink = createViewerAccountLink(store, invocation, serverModule);
+	const accountLink = createViewerAccountLink(store, invocation, serverModule, syncEnabled);
 	const { relay, coordinatorRefresh, exchange } = createServeSyncTransports(
 		serverModule,
 		store,
