@@ -1,5 +1,5 @@
 /**
- * What the device that finished a first-time Team invitation may read when it asks again, because
+ * What the device that finished a first-time invitation may read when it asks again, because
  * the first answer was lost. The claim and the approval are gone by then, so this starts from the
  * permanent device claim of the sign-in attempt. It writes nothing.
  */
@@ -50,13 +50,15 @@ export const readFinishedAttempt = (
 		values: [config.coordinatorId, attemptId],
 	});
 
-/** The approved invitation and its roster commit, for this person. */
-const RECEIPT_SQL = `SELECT p.destination_id AS teamId, p.claimed_at AS claimedAt
+/** The approved invitation and its roster or audience commit, for this person. */
+const RECEIPT_SQL = `SELECT p.destination_kind AS destinationKind, p.destination_id AS destinationId,
+ p.claimed_at AS claimedAt
  FROM main.coordinator_person_invitations p
  JOIN main.coordinator_access_commits c ON c.commit_id = p.approval_commit_id
-  AND c.group_id = p.group_id AND c.kind = 'team_edit' AND c.subject_id = p.destination_id
+  AND c.group_id = p.group_id AND c.subject_id = p.destination_id
+  AND c.kind = iif(p.destination_kind = 'team', 'team_edit', 'audience_edit')
  WHERE p.invitation_id = ? AND p.coordinator_id = ? AND p.group_id = ? AND p.state = 'approved'
-  AND p.destination_kind = 'team' AND p.approved_identity_id = ?`;
+  AND p.approved_identity_id = ?`;
 
 const LINK_SQL = `SELECT EXISTS (SELECT 1 FROM coordinator_auth_account_links l
  WHERE l.coordinator_id = ? AND l.link_id = ? AND ${CURRENT_LINK_SQL}) AS holds`;
@@ -85,23 +87,35 @@ const SPACES_SQL = `SELECT count(*) AS spaces, count(r.device_id) AS admitted,
  WHERE s.status = 'active' AND s.scope_id IN (SELECT n.scope_id
   FROM main.coordinator_space_audience_entries n WHERE n.kind = 'team' AND n.subject_id = ?)`;
 
+/** The person's own entry on the active Space, and this device's membership in it now. */
+const PLACE_SQL = `SELECT EXISTS (SELECT 1 FROM main.coordinator_space_audience_entries n
+  JOIN main.coordinator_scopes s ON s.scope_id = n.scope_id AND s.status = 'active' AND s.group_id = ?
+  JOIN main.coordinator_scope_memberships r ON r.scope_id = s.scope_id AND r.device_id = ?
+   AND r.status = 'active' AND r.membership_epoch >= s.membership_epoch AND ${FROM_ITS_SPACE}
+  WHERE n.scope_id = ? AND n.kind = 'identity' AND n.subject_id = ?) AS holds`;
+
 export interface FirstTimeFinishedJoin {
-	/** Whether the link, the device and the place on the Team are all still there. */
+	/** Whether the link, the device and the place on the Team or Space are all still there. */
 	readonly stands: boolean;
 	readonly access: FirstTimeJoinAccess;
 }
 
-/** Null unless this invitation was finished with this attempt. */
-export async function readFinishedJoin(
+interface Receipt {
+	readonly destinationKind: "team" | "space";
+	readonly destinationId: string;
+	readonly claimedAt: string;
+}
+
+/** This person's receipt, only when the claim that it came from is the one that made them. */
+async function ownReceipt(
 	{ backend, config }: Storage,
 	finished: FirstTimeFinished,
 	invitationId: string,
-): Promise<FirstTimeFinishedJoin | null> {
-	const { linkId, groupId, identityId, deviceId, keyId } = finished;
-	const { coordinatorId } = config;
-	const receipt = await backend.first<{ teamId: string; claimedAt: string }>({
+): Promise<Receipt | null> {
+	const { groupId, identityId } = finished;
+	const receipt = await backend.first<Receipt>({
 		sql: RECEIPT_SQL,
-		values: [invitationId, coordinatorId, groupId, identityId],
+		values: [invitationId, config.coordinatorId, groupId, identityId],
 	});
 	if (!receipt) return null;
 	// This person can accept later invitations too. Only the claim that made the person is this one.
@@ -110,22 +124,57 @@ export async function readFinishedJoin(
 		claimed_at: receipt.claimedAt,
 		claim_issuer: finished.issuer,
 		claim_subject: finished.subject,
-		claim_device_id: deviceId,
+		claim_device_id: finished.deviceId,
 		claim_public_key: finished.publicKey,
 	});
-	if (madeByClaim !== identityId) return null;
-	const { teamId } = receipt;
+	return madeByClaim === identityId ? receipt : null;
+}
+
+/** The link and the device, then the person's place. Every row has to hold. */
+function standingReads(
+	coordinatorId: string,
+	{ linkId, groupId, identityId, deviceId, keyId }: FirstTimeFinished,
+	{ destinationKind, destinationId }: Receipt,
+) {
 	const device = [deviceId, keyId];
-	const [spaces, ...standing] = await requireReadBatch(backend).readBatch<Record<string, unknown>>([
-		{ sql: SPACES_SQL, values: [teamId, deviceId, teamId] },
+	const place =
+		destinationKind === "team"
+			? { sql: MEMBER_SQL, values: [destinationId, identityId, destinationId, identityId] }
+			: { sql: PLACE_SQL, values: [groupId, deviceId, destinationId, identityId] };
+	return [
 		{ sql: LINK_SQL, values: [coordinatorId, linkId] },
 		{ sql: DEVICE_SQL, values: [coordinatorId, linkId, ...device, ...device] },
-		{ sql: MEMBER_SQL, values: [teamId, identityId, teamId, identityId] },
+		place,
+	];
+}
+
+/** What the Team gives the device now. A Space that still stands takes it. */
+const accessRead = (
+	{ deviceId }: FirstTimeFinished,
+	{ destinationKind, destinationId }: Receipt,
+) =>
+	destinationKind === "team"
+		? [{ sql: SPACES_SQL, values: [destinationId, deviceId, destinationId] }]
+		: [];
+
+/** Null unless this invitation was finished with this attempt. */
+export async function readFinishedJoin(
+	storage: Storage,
+	finished: FirstTimeFinished,
+	invitationId: string,
+): Promise<FirstTimeFinishedJoin | null> {
+	const receipt = await ownReceipt(storage, finished, invitationId);
+	if (!receipt) return null;
+	const standing = standingReads(storage.config.coordinatorId, finished, receipt);
+	const results = await requireReadBatch(storage.backend).readBatch<Record<string, unknown>>([
+		...standing,
+		...accessRead(finished, receipt),
 	]);
-	const [counts] = (spaces ?? []) as unknown as Parameters<typeof joinAccess>[0][];
+	const stands = results.slice(0, standing.length).every(([row]) => row?.holds === 1);
+	if (receipt.destinationKind === "space") return { stands, access: "all" };
+	const [counts] = (results[standing.length] ?? []) as unknown as Parameters<
+		typeof joinAccess
+	>[0][];
 	if (!counts) throw new Error("first_time_invitation_unavailable");
-	return {
-		stands: standing.every(([row]) => row?.holds === 1),
-		access: joinAccess(counts),
-	};
+	return { stands, access: joinAccess(counts) };
 }

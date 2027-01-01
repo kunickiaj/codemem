@@ -1,5 +1,5 @@
 /**
- * The writes that finish a first-time Team invitation, in the order that the stored triggers need.
+ * The writes that finish a first-time Team or Space invitation, in the order that the stored triggers need.
  * They are one batch behind the approval's guards: all of them happen or none does. They write what
  * an ordinary account link and an ordinary approval would, and give nothing beyond the reviewed plan.
  */
@@ -16,6 +16,7 @@ import { authDeviceClaimProvenanceSql } from "./coordinator-auth-link-provenance
 import { changedRows, snapshotGuard } from "./coordinator-auth-read-set.js";
 import { selectedSource } from "./coordinator-first-time-invitation-browser.js";
 import type { FirstTimeCurrentReview } from "./coordinator-first-time-invitation-review.js";
+import { spaceWrites } from "./coordinator-first-time-invitation-space-plan.js";
 import {
 	type FirstTimeClaim,
 	FIRST_TIME_REVIEWS as REVIEWS,
@@ -121,7 +122,7 @@ function ownershipStatements(
 	];
 }
 
-/** The invitation keeps only its receipt. Its approval and the Team's name go with it. */
+/** The invitation keeps only its receipt. Its approval and the shown name go with it. */
 function invitationStatements({ claim, review, now }: CompletionWrite, commitId: string) {
 	const { invitationId } = claim;
 	const { approvalId, identityId } = review;
@@ -164,20 +165,28 @@ function storedChecks({ config }: CompletionWrite, linkId: string): AuthLinkStat
 	];
 }
 
+/** The Team's roster or the Space's audience, with the memberships that the plan lists. */
+function destinationStatements({ review, now }: CompletionWrite, commitId: string) {
+	const { plan, approvedByDeviceId: signedBy } = review;
+	const commit = { commitId, signedBy, now: iso(now) };
+	return plan.destinationKind === "team"
+		? teamWrites(plan.plan, commit)
+		: spaceWrites(plan.plan, commit);
+}
+
 export async function completionStatements(
 	backend: AuthLinkBackend,
 	write: CompletionWrite,
 ): Promise<AuthLinkStatement[]> {
 	const linkId = globalThis.crypto.randomUUID();
 	const commitId = globalThis.crypto.randomUUID();
-	const { plan, approvedByDeviceId: signedBy } = write.review;
 	return [
 		...enrollmentStatements(write),
 		...accountStatements(write, linkId),
 		...(await initialConnectionFloor(backend, write.config.coordinatorId, linkId)),
 		changedRows(),
 		...ownershipStatements(write, linkId),
-		...teamWrites(plan.plan, { commitId, signedBy, now: iso(write.now) }),
+		...destinationStatements(write, commitId),
 		...invitationStatements(write, commitId),
 		...storedChecks(write, linkId),
 	];

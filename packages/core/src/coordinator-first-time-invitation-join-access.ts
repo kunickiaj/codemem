@@ -1,5 +1,6 @@
 /** What an approved first-time invitation gives the claimed device, for the pages that say so. */
 import type { FirstTimeTeamPlan } from "./coordinator-first-time-invitation-plan.js";
+import type { FirstTimeSpacePlan } from "./coordinator-first-time-invitation-space-plan.js";
 import type { PersonInvitationDevice } from "./coordinator-person-invitation-device.js";
 
 /**
@@ -29,12 +30,20 @@ export function joinAccess({ admitted, spaces, deviceMode }: AdmittedSpaces): Fi
 }
 
 export function firstTimeJoinAccess(
-	{ plan }: Pick<FirstTimeTeamPlan, "plan">,
+	{ plan }: Pick<FirstTimeTeamPlan, "plan"> | Pick<FirstTimeSpacePlan, "plan">,
 	deviceId: string,
 ): FirstTimeJoinAccess {
+	const takes = ({
+		gains,
+		unchanged,
+	}: {
+		gains: readonly string[];
+		unchanged: readonly string[];
+	}) => gains.includes(deviceId) || unchanged.includes(deviceId);
+	// A Space invitation names one Space and has no Team settings.
+	if (!("spaces" in plan))
+		return joinAccess({ admitted: Number(takes(plan)), spaces: 1, deviceMode: "" });
 	const { spaces, contents } = plan;
-	const admitted = spaces.filter(
-		({ gains, unchanged }) => gains.includes(deviceId) || unchanged.includes(deviceId),
-	).length;
+	const admitted = spaces.filter(takes).length;
 	return joinAccess({ admitted, spaces: spaces.length, deviceMode: contents.deviceMode });
 }

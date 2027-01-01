@@ -22,3 +22,13 @@ describe("what a first-time invitation's plan gives the claimed device", () => {
 		expect(firstTimeJoinAccess({ plan }, DEVICE)).toBe(access);
 	});
 });
+
+describe("what a first-time Space invitation's plan gives the claimed device", () => {
+	it.each<[FirstTimeJoinAccess, string, object]>([
+		["all", "gains it", gained],
+		["all", "already has it", kept],
+		["waiting", "doesn't take it", others],
+	])("is %s when the Space %s", (access, _name, plan) => {
+		expect(firstTimeJoinAccess({ plan } as never, DEVICE)).toBe(access);
+	});
+});

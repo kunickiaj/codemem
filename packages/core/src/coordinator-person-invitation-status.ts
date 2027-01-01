@@ -86,12 +86,18 @@ interface StoredStatus {
 const OWN_SIGN_IN = `SELECT 1 FROM ${SIGN_INS} s WHERE s.invitation_id = p.invitation_id
  AND s.device_id = i.device_id AND s.public_key = i.public_key`;
 
-/** The approved person's own device, while both it and their place on the Team are there. */
+/** The approved person's own device, while it and their place on the Team or Space are there. */
 const JOINED = `p.state = 'approved' AND EXISTS (SELECT 1 FROM main.enrolled_devices e
   WHERE e.group_id = p.group_id AND e.device_id = i.device_id AND e.public_key = i.public_key
    AND e.identity_id = p.approved_identity_id AND e.enabled = 1)
  AND (p.destination_kind <> 'team' OR EXISTS (SELECT 1 FROM main.coordinator_team_members m
-  WHERE m.team_id = p.destination_id AND m.identity_id = p.approved_identity_id))`;
+  WHERE m.team_id = p.destination_id AND m.identity_id = p.approved_identity_id))
+ AND (p.destination_kind <> 'space' OR EXISTS (SELECT 1
+  FROM main.coordinator_space_audience_entries n
+  JOIN main.coordinator_scopes s ON s.scope_id = n.scope_id AND s.status = 'active'
+   AND s.group_id = p.group_id
+  WHERE n.scope_id = p.destination_id AND n.kind = 'identity'
+   AND n.subject_id = p.approved_identity_id))`;
 
 async function readStatus(
 	invitations: PersonInvitationOperations,
