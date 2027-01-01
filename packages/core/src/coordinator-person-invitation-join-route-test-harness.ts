@@ -440,7 +440,7 @@ function registerOff(run: Run) {
 			const s = await serving(setup);
 			await s.approved();
 			const { client, attemptId } = await started(s);
-			const off = await personSignInApp(setup.storeFactory, { reviews: true });
+			const off = await personSignInApp(setup.storeFactory, { reviews: true, joins: false });
 			for (const path of PATHS) {
 				const response = await off.app.request(`${ORIGIN}${path}`, { method: "POST", body: "{}" });
 				expect(response.status).toBe(404);

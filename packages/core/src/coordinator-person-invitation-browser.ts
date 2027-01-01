@@ -45,6 +45,8 @@ import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 export const PERSON_INVITATION_BROWSER_PATH = "/auth/person-invitations/start";
 
 interface BrowserContext {
+	/** False while the coordinator serves no Team invitations. Then these pages only say so. */
+	enabled: boolean;
 	store: Pick<CoordinatorStore, "personInvitations">;
 	client: CoordinatorOidcClient;
 	scope: { store: CoordinatorAuthBrowserConfig; publicOrigin: string };
@@ -82,13 +84,18 @@ const NOTICES = {
 		"Could not accept this invitation",
 		"Open the invitation again on this device. If it still fails, ask for a new invitation.",
 	],
+	turned_off: [
+		403,
+		"Email invitations are turned off",
+		"You can't accept this invitation right now. Ask the admin who invited you what to do next.",
+	],
 	unknown: [
 		503,
 		"Invitation result unknown",
 		"Open the invitation again on this device to check the result.",
 	],
 } as const satisfies Record<
-	PersonClaimOutcome | "unknown",
+	PersonClaimOutcome | "turned_off" | "unknown",
 	readonly [status: number, title: string, text: string]
 >;
 
@@ -132,6 +139,7 @@ async function startPage(ctx: BrowserContext, request: Request, clientKey: strin
 		30,
 	);
 	if (!rate.allowed) return notice("unavailable", 429);
+	if (!ctx.enabled) return notice("turned_off");
 	const url = new URL(request.url);
 	const attemptId = url.searchParams.get("attempt_id");
 	const startCode = url.searchParams.get("start_code");
@@ -167,6 +175,7 @@ async function start(ctx: BrowserContext, request: Request, clientKey: string) {
 	const action = "invitation_start";
 	const checked = await guardBrowserForm({ ...ctx, request, clientKey, action });
 	if (!checked.ok || checked.action !== action) return notice("unavailable");
+	if (!ctx.enabled) return notice("turned_off");
 	const cookie = await readBrowserCookie(rawCookie, action);
 	const code = decodeCoordinatorAuthProof32(checked.startCode);
 	if (cookie.kind !== "present" || cookie.cookieHash !== checked.cookieHash || !code)
@@ -254,7 +263,10 @@ async function callback(ctx: BrowserContext, request: Request): Promise<Response
 		return null;
 	}
 	if (!consumed) return null;
-	const response = await claim(ctx, request, state, consumed).catch(() => notice("unknown"));
+	// The state is spent either way, so this sign-in can't finish after invitations are on again.
+	const response = await (ctx.enabled
+		? claim(ctx, request, state, consumed).catch(() => notice("unknown"))
+		: notice("turned_off"));
 	response.headers.append("Set-Cookie", clearBrowserCookie("invitation_transaction"));
 	return response;
 }

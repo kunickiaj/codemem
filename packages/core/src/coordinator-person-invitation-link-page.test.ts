@@ -34,6 +34,6 @@ it("repeats nothing from the address", () =>
 
 it("serves no page while invited people can't join", () =>
 	withSqliteCoordinator(async ({ storeFactory }) => {
-		const { app } = await personSignInApp(storeFactory);
+		const { app } = await personSignInApp(storeFactory, { joins: false });
 		expect((await app.request(ADDRESS)).status).toBe(404);
 	}));
