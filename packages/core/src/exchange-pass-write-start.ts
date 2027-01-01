@@ -5,6 +5,7 @@ import type { StreamOutcome, Write } from "./exchange-pass-space.js";
 import { REQUEST_BODY_LIMIT } from "./exchange-serve.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import type { WritersStart } from "./exchange-start-reading.js";
+import { statementsThatFit } from "./sync-entry-size.js";
 import { watchSending } from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
@@ -95,22 +96,20 @@ export async function offerStart(
 }
 
 /**
- * The request for a page of rows. A page holds at least one memory, so one that no request can
- * carry stands alone: its page goes without it, so that the rows after it still arrive.
+ * The request for a page of rows, or null when it can't be sent. A page holds at least one memory,
+ * so one that no request can carry stands alone: its page goes without it, so that the rows after
+ * it still arrive, and `left` names it.
  */
 function rowsRequest(
 	write: Write,
 	snapshot: { items: SyncMemorySnapshotItem[] } & Record<string, unknown>,
-): Uint8Array | null {
+) {
 	const body = encode(write, { snapshot });
-	if (body.byteLength <= REQUEST_BODY_LIMIT) return body;
+	if (body.byteLength <= REQUEST_BODY_LIMIT) return { body };
 	const [item, second] = snapshot.items;
 	if (!item || second) return null;
-	const { run, space } = write;
-	const memory = { memoryKey: item.entity_id, scopeId: space.space, rev: item.clock_rev };
-	recordUnsentMemory(run.db, run.link.peer.deviceId, memory);
-	write.tooLarge = true;
-	return encode(write, { snapshot: { ...snapshot, items: [] } });
+	const left = { memoryKey: item.entity_id, scopeId: write.space.space, rev: item.clock_rev };
+	return { body: encode(write, { snapshot: { ...snapshot, items: [] } }), left };
 }
 
 /** Writes the next page of rows that the peer asks for. */
@@ -122,18 +121,26 @@ export async function writeRows(write: Write, step: RowsStep): Promise<StreamOut
 	if (!admitted()) return "waiting";
 	// Made before the rows are read, so that it sees what changes from then on.
 	const changed = watchSending(run.db, run.link.peer.deviceId);
-	const answer = nextSnapshotPage(run.db, { ...between(write), mark, page, others });
+	const asked = { ...between(write), mark, page, others, anySize: true };
+	const answer = nextSnapshotPage(run.db, asked);
 	// A changed filter ends the peer's position too, and a whole new start brings these rows with it.
 	if (answer.answer === "start_over")
 		return offerStart(write, { others: others && answer.reason === "restored" });
 	if (answer.answer === "bad_position") return "bad_position";
 	if (answer.answer === "wait") return "waiting";
-	const { items, next, mark: renewed } = answer;
+	const { next, mark: renewed } = answer;
+	const items = statementsThatFit(answer.items);
 	const snapshot = { mark, page, others, items, next, renewed_mark: renewed };
-	const body = rowsRequest(write, snapshot);
-	if (!body) return "too_large";
+	const request = rowsRequest(write, snapshot);
+	if (!request) return "too_large";
+	const { body, left } = request;
 	try {
 		const reply = await ask(run.link, "write", body, () => !changed() && admitted());
+		// Only now, because storing it counts as a change, which would hold the page back.
+		if (left) {
+			recordUnsentMemory(run.db, run.link.peer.deviceId, left);
+			write.tooLarge = true;
+		}
 		return afterStep(write, reply, others);
 	} catch (error) {
 		// The next pass builds the page by what is true then.

@@ -22,13 +22,25 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
-import { CHANNEL_MAX_ENTRY_BYTES } from "./sync-entry-size.js";
+import { CHANNEL_MAX_ENTRY_BYTES, type replyStatementsThatFit } from "./sync-entry-size.js";
 import {
 	recordAccessCleanupOp,
 	recordReplicationOp,
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
+
+/** Gives every row of a page an author's statement of this length, as far as it is not 0. */
+const statements = vi.hoisted(() => ({ length: 0 }));
+vi.mock("./sync-entry-size.js", async (original) => {
+	const real = await original<typeof import("./sync-entry-size.js")>();
+	const withStatements: typeof replyStatementsThatFit = (entries, max) => {
+		const author_statement = "x".repeat(statements.length);
+		const fitted = real.replyStatementsThatFit(entries, max);
+		return statements.length ? fitted.map((entry) => ({ ...entry, author_statement })) : fitted;
+	};
+	return { ...real, replyStatementsThatFit: withStatements };
+});
 
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";
@@ -189,7 +201,8 @@ function sendTo(answering: Store, { direct = false } = {}): ExchangeSend {
 		keysDir: join(dir, deviceOf(answering)),
 	});
 	const from = { deviceId: deviceOf(other(answering)), publicKey: CANONICAL_PUBLIC_KEY, direct };
-	return async (kind, body) => {
+	return async (kind, body, _signal, beforeWrite) => {
+		beforeWrite?.();
 		sent.push(kind);
 		const answer = await serve(from, kind, body);
 		const reply = answer.recheck?.() ?? { status: answer.status, body: answer.body };
@@ -254,6 +267,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	statements.length = 0;
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 	caller.close();
@@ -1540,19 +1554,41 @@ describe("a change that no request can carry", () => {
 
 describe("a stored memory that no request can carry", () => {
 	const unsent = () => readUnsentMemories(caller, { visibleScopeIds: () => SPACES });
+	const stored = (title: string, added: Added) => addCopy(caller, CALLER, title, added);
 
-	it("doesn't hold up the rows after it, for a peer that only answers, and is named", async () => {
+	it.each([
+		["a request", 1_100_000],
+		["an answer", CHANNEL_MAX_ENTRY_BYTES],
+	])(
+		"over what %s carries doesn't hold up the rows after it, and is named",
+		async (_what, length) => {
+			forgetPeerPosition();
+			stored("huge", { key: "key:a", body: "x".repeat(length) });
+			stored("after it", { key: "key:b" });
+
+			// In the same pass.
+			expect(spaceResult(await pass())).toMatchObject({ out: "too_large" });
+
+			expect(titles(peer)).toContain("after it");
+			expect(titles(peer)).not.toContain("huge");
+			expect(unsent()).toEqual([{ peer_device_id: PEER, name: PEER, count: 1, titles: ["huge"] }]);
+			expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+			expect(unsent()).toHaveLength(1);
+			expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([]);
+		},
+		30_000,
+	);
+
+	it("goes without an author's statement that there is no room for", async () => {
 		forgetPeerPosition();
-		addCopy(caller, CALLER, "huge", { key: "key:a", body: "x".repeat(1_100_000) });
-		addCopy(caller, CALLER, "after it", { key: "key:b" });
+		stored("first", { key: "key:a" });
+		stored("second", { key: "key:b" });
+		statements.length = 1_100_000;
 
-		expect(spaceResult(await pass())).toMatchObject({ out: "too_large" });
-
-		expect(titles(peer)).toContain("after it");
-		expect(titles(peer)).not.toContain("huge");
-		expect(unsent()).toEqual([{ peer_device_id: PEER, name: PEER, count: 1, titles: ["huge"] }]);
 		expect(spaceResult(await pass())).toMatchObject({ out: "done" });
-		expect(unsent()).toHaveLength(1);
-		expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([]);
+
+		expect(titles(peer)).toContain("first");
+		expect(titles(peer)).toContain("second");
+		expect(unsent()).toEqual([]);
 	});
 });
