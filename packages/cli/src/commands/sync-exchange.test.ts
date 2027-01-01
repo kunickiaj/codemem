@@ -34,7 +34,7 @@ afterEach(async () => {
 });
 
 /** Devices A, which calls, and B. Both have read one change of the other under an earlier release. */
-async function devices({ laterAnswers = 0 } = {}) {
+async function devices({ laterAnswers = 0, laterOnceHere = "" } = {}) {
 	const f = await twoDevices();
 	f.client.db.prepare("DELETE FROM sync_device").run();
 	ensureDeviceIdentity(f.client.db, {
@@ -43,11 +43,15 @@ async function devices({ laterAnswers = 0 } = {}) {
 	});
 	const server = createDeviceExchangeServer(f.remote.store, { keysDir: f.serverKeys });
 	let later = laterAnswers;
+	const arrived = (title: string) =>
+		f.client.db.prepare("SELECT 1 FROM memory_items WHERE title = ?").get(title) !== undefined;
 	// B answers `later`, as it does when A asked more in a minute than one device may.
 	const limited: typeof server =
 		server &&
 		((...asked) =>
-			later-- > 0 ? Promise.resolve({ status: 200, body: { answer: "later" } }) : server(...asked));
+			later-- > 0 || arrived(laterOnceHere)
+				? Promise.resolve({ status: 200, body: { answer: "later" } })
+				: server(...asked));
 	const port = await listen(f, limited);
 	f.client.db
 		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
@@ -236,4 +240,17 @@ it("waits while the peer asks it to, and finishes the copy", async () => {
 	expect(await bootstrap()).toMatchObject({ ok: true, error: null });
 
 	expect(titles()).toEqual(expect.arrayContaining(["0 before, remote", "from B"]));
+}, 60_000);
+
+it("reports what a copy stored before the peer stopped answering", async () => {
+	const { f, bootstrap } = await devices({ laterOnceHere: "from B" });
+	f.seed("remote", "from B");
+
+	const result = await bootstrap();
+
+	expect(result).toMatchObject({
+		ok: false,
+		spaces: [{ scopeId: SCOPE, skipped: "failed" }],
+	});
+	expect(result.applied).toBeGreaterThanOrEqual(1);
 }, 60_000);

@@ -4,6 +4,7 @@ import {
 	buildBaseUrl,
 	buildDirectPeerAuthHeaders,
 	DeviceIdentityError,
+	devicesReadInSpace,
 	ensureDeviceIdentity,
 	MemoryStore,
 	mergeSpacesFromPeer,
@@ -266,16 +267,19 @@ async function passesWithPeer(
 	{ keysDir, waitMs = WAIT_MS, onWait }: { keysDir?: string; waitMs?: number; onWait: () => void },
 ) {
 	const { db, dbPath, scanner } = store;
+	/** How each Space ended in the last pass that got to it. */
+	const outcomes = new Map<string, string>();
 	let applied = 0;
 	let waits = 0;
 	let passes = 0;
 	for (;;) {
 		const result = await runSyncPass(db, peerDeviceId, { keysDir, dbPath, scanner });
 		applied += result.opsIn;
+		for (const { scopeId, in: read } of result.exchangeSpaces ?? []) outcomes.set(scopeId, read);
 		if (result.busy && waits < WAITS_PER_RUN) {
 			if (waits++ === 0) onWait();
 			await sleep(waitMs);
-		} else if (!result.more || ++passes >= PASSES_PER_RUN) return { ...result, applied };
+		} else if (!result.more || ++passes >= PASSES_PER_RUN) return { ...result, applied, outcomes };
 	}
 }
 
@@ -293,14 +297,19 @@ const activeMemories = (db: MemoryStore["db"]) => {
 /** What the copy changed here in each of the peer's Spaces, as `--json` reports it. */
 function spacesCopied(
 	db: MemoryStore["db"],
-	outcomes: Awaited<ReturnType<typeof passesWithPeer>>["exchangeSpaces"],
-	before: Map<number, SharedMemory>,
+	peerDeviceId: string,
+	{ outcomes, before }: { outcomes: Map<string, string>; before: Map<number, SharedMemory> },
 ): PeerSpaceMerge[] {
 	const after = activeMemories(db);
 	const changed = [...after.values()].filter((row) => before.get(row.id)?.rev !== row.rev);
 	const removed = [...before.values()].filter((row) => !after.has(row.id));
+	const ended = new Map(outcomes);
+	// A pass that stops partway through a Space reports nothing about it, also after storing there.
+	for (const { scope_id: scopeId } of [...changed, ...removed])
+		if (scopeId && !ended.has(scopeId) && devicesReadInSpace(db, scopeId).includes(peerDeviceId))
+			ended.set(scopeId, "failed");
 	const labelOf = db.prepare("SELECT label FROM replication_scopes WHERE scope_id = ?").pluck();
-	return (outcomes ?? []).map(({ scopeId, in: read }) => ({
+	return [...ended].map(([scopeId, read]) => ({
 		scopeId,
 		label: (labelOf.get(scopeId) as string | undefined) ?? scopeId,
 		applied: changed.filter((row) => row.scope_id === scopeId).length,
@@ -359,7 +368,10 @@ async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBoots
 	const summary = missing ?? `Done. ${applied} added, updated or removed.`;
 	if (!complete) process.exitCode = 1;
 	if (opts.json) {
-		const spaces = spacesCopied(store.db, result.exchangeSpaces, before);
+		const spaces = spacesCopied(store.db, peerDeviceId, {
+			outcomes: result.outcomes,
+			before,
+		});
 		const { applied, deleted } = totals(spaces);
 		const error = complete ? null : summary;
 		console.log(JSON.stringify({ ok: complete, applied, deleted, error, spaces }));

@@ -1622,6 +1622,7 @@ export {
 } from "./raw-event-flush.js";
 export * from "./raw-event-ingest.js";
 export { RawEventSweeper } from "./raw-event-sweeper.js";
+export { devicesReadInSpace } from "./read-again-after-answer.js";
 export {
 	provisionRecipientPolicyBoundary,
 	RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE,
