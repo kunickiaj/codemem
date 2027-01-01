@@ -8,6 +8,7 @@ import {
 	assignIdentityDeviceInTransaction,
 	IdentityDeviceAssignmentError,
 } from "./identity-device-assignment.js";
+import { holdsOwnMemoryForOthers } from "./local-origin-claim.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { derivePolicyTeamDeviceEligibility } from "./policy-team-device-eligibility.js";
 import { normalizeIdentityDisplayName } from "./project-invite-identity.js";
@@ -1467,6 +1468,11 @@ export function assertAddDeviceIdentityAdoptionAllowed(
 		target &&
 		(target.is_local !== 1 || target.status !== "active" || target.merged_into_actor_id)
 	) {
+		throw new Error("invite_identity_conflict");
+	}
+	// Without an active record for the target, accepting changes this device's person. What an
+	// interrupted acceptance already recorded for the target doesn't count.
+	if (!target && holdsOwnMemoryForOthers(db, { personId: targetId, deviceId: localDeviceId })) {
 		throw new Error("invite_identity_conflict");
 	}
 	for (const identityId of localIdentities) {
