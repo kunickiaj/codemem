@@ -5,7 +5,11 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
-import { PASSED_STEP_MS, writePassedProjectsAgain } from "./exchange-passed.js";
+import {
+	PASSED_STEP_MS,
+	writeAllPassedProjectsAgain,
+	writePassedProjectsAgain,
+} from "./exchange-passed.js";
 import { createExchangeServer } from "./exchange-serve.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -301,6 +305,29 @@ describe("a Project that the records put elsewhere", () => {
 			BEGIN SELECT RAISE(ABORT, 'list refused'); END`);
 
 		await expect(read(from)).rejects.toThrow("list refused");
+	});
+});
+
+describe("writing all listed Projects again", () => {
+	it("is written for every listed Project, one step after another", async () => {
+		const from = fromStart();
+		memory("one");
+		memory("two", { project: "meadow" });
+		const both = (scopeId: string) =>
+			confirmTestProjectSpaces(db, {
+				coordinatorUrl: COORDINATOR,
+				groupId: GROUP,
+				records: { garden: scopeId, meadow: scopeId },
+			});
+		await both(OTHER);
+		await read(from);
+		await both(SPACE);
+		const stopped = AbortSignal.abort();
+
+		expect(await writeAllPassedProjectsAgain(db, { signal: stopped })).toBe(0);
+		expect(await writeAllPassedProjectsAgain(db)).toBe(3);
+
+		expect(listed()).toEqual([]);
 	});
 });
 

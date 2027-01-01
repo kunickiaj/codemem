@@ -214,7 +214,7 @@ function withoutRedirects(options: RequestJsonOptions = {}): RequestJsonOptions 
 }
 
 /** A request's route, which the executor has checked against its operation. */
-const ROUTE_SUFFIX = /\/v1\/(?:status|snapshot|ops)$/;
+const ROUTE_SUFFIX = /\/(?:v1\/(?:status|snapshot|ops)|v3\/exchange\/[a-z]+)$/;
 
 type ExecutorArgs = Parameters<RequestJsonExecutor>;
 type ExecutorResult = Awaited<ReturnType<RequestJsonExecutor>>;

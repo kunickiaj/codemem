@@ -333,7 +333,7 @@ function errorDetail(payload: Record<string, unknown> | null): string | null {
 /**
  * Summarize address errors into a single error string.
  */
-function summarizeAddressErrors(
+export function summarizeAddressErrors(
 	addressErrors: Array<{ address: string; error: string }>,
 ): string | null {
 	if (addressErrors.length === 0) return null;
@@ -2355,10 +2355,25 @@ class PeerNegotiationError extends Error {
 	}
 }
 
-async function negotiatePeerExchange(
-	context: SyncExchangeContext,
+/** What a status request needs to know. */
+export interface PeerStatusRequest {
+	requestExecutor: RequestJsonExecutor;
+	db: Database;
+	peerDeviceId: string;
+	deviceId: string;
+	pinnedFingerprint: string;
+	pendingBootstrapGrantId: string | undefined;
+	keysDir: string | undefined;
+	dbPath: string | undefined;
+	refreshAuthorization?: boolean;
+}
+
+/** Asks one address for its status, checks that the pinned peer answered, and keeps its version. */
+export async function readPeerStatus(
+	context: PeerStatusRequest,
 	baseUrl: string,
-): Promise<NegotiatedPeerExchange> {
+	limits: { signal?: AbortSignal; timeoutS?: number } = {},
+): Promise<Record<string, unknown>> {
 	const statusUrl = `${baseUrl}/v1/status`;
 	const statusHeaders = {
 		...buildDirectPeerAuthHeaders({
@@ -2377,6 +2392,7 @@ async function negotiatePeerExchange(
 	const [statusCode, statusPayload] = await context.requestExecutor("GET", statusUrl, {
 		operation: "status",
 		headers: statusHeaders,
+		...limits,
 	});
 	if (statusCode !== 200 || !statusPayload) {
 		const detail = errorDetail(statusPayload);
@@ -2387,6 +2403,20 @@ async function negotiatePeerExchange(
 		throw new Error("peer fingerprint mismatch");
 	}
 	persistPeerRuntimeVersion(context.db, context.peerDeviceId, statusPayload);
+	return statusPayload;
+}
+
+/** The bootstrap grant has done its work once the peer answered a status. */
+export function consumeBootstrapGrant(db: Database, peerDeviceId: string, grantId: string): void {
+	db.prepare(`UPDATE sync_peers SET pending_bootstrap_grant_id = NULL
+		WHERE peer_device_id = ? AND pending_bootstrap_grant_id = ?`).run(peerDeviceId, grantId);
+}
+
+async function negotiatePeerExchange(
+	context: SyncExchangeContext,
+	baseUrl: string,
+): Promise<NegotiatedPeerExchange> {
+	const statusPayload = await readPeerStatus(context, baseUrl);
 	try {
 		const mismatch = syncProtocolMismatch(statusPayload);
 		if (mismatch) throw new PeerProtocolMismatchError(mismatch);
@@ -2410,10 +2440,7 @@ async function prepareReceiveAfterStatus(context: SyncExchangeContext) {
 		keysDir: context.keysDir,
 	});
 	if (context.pendingBootstrapGrantId) {
-		context.db
-			.prepare(`UPDATE sync_peers SET pending_bootstrap_grant_id = NULL
-				WHERE peer_device_id = ? AND pending_bootstrap_grant_id = ?`)
-			.run(context.peerDeviceId, context.pendingBootstrapGrantId);
+		consumeBootstrapGrant(context.db, context.peerDeviceId, context.pendingBootstrapGrantId);
 	}
 }
 
@@ -3540,7 +3567,7 @@ function warnMissingSyncScanner(scanner: SecretScanner | undefined): void {
 	);
 }
 
-function peerPin(
+export function peerPin(
 	db: Database,
 	peerDeviceId: string,
 ): { pinnedFingerprint: string; pendingBootstrapGrantId: string | undefined } {

@@ -24,13 +24,14 @@ export { buildBaseUrl, normalizedCoordinatorId } from "./sync-url.js";
  * decides on this, never on the URL, because stored peer addresses may carry
  * a path prefix.
  */
-export type PeerOperation = "status" | "snapshot" | "ops" | "push";
+export type PeerOperation = "status" | "snapshot" | "ops" | "push" | "exchange";
 
-const PEER_OPERATION_ROUTES: Record<PeerOperation, { method: string; route: string }> = {
-	status: { method: "GET", route: "/v1/status" },
-	snapshot: { method: "GET", route: "/v1/snapshot" },
-	ops: { method: "GET", route: "/v1/ops" },
-	push: { method: "POST", route: "/v1/ops" },
+const PEER_OPERATION_ROUTES: Record<PeerOperation, { method: string; route: RegExp }> = {
+	status: { method: "GET", route: /\/v1\/status$/ },
+	snapshot: { method: "GET", route: /\/v1\/snapshot$/ },
+	ops: { method: "GET", route: /\/v1\/ops$/ },
+	push: { method: "POST", route: /\/v1\/ops$/ },
+	exchange: { method: "POST", route: /\/v3\/exchange\/[a-z]+$/ },
 };
 
 /**
@@ -44,7 +45,7 @@ export function peerOperationMatches(
 ): boolean {
 	if (!operation || !Object.hasOwn(PEER_OPERATION_ROUTES, operation)) return false;
 	const { method: expectedMethod, route } = PEER_OPERATION_ROUTES[operation];
-	return method === expectedMethod && new URL(url).pathname.endsWith(route);
+	return method === expectedMethod && route.test(new URL(url).pathname);
 }
 
 export interface RequestJsonOptions {

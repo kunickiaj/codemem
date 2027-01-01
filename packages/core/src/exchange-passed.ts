@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { lastChangedHere } from "./project-scope-resume.js";
@@ -126,4 +127,25 @@ function writeStep(
 		project,
 	);
 	return { written, done: true };
+}
+
+/** How long other work has between two steps. */
+const PASSED_PAUSE_MS = 50;
+
+/**
+ * Writes again for every listed Project that is due, one step at a time, so that other work on the
+ * thread goes on. Nothing outside tests calls this yet.
+ */
+export async function writeAllPassedProjectsAgain(
+	db: Database,
+	{ config, signal }: { config?: CoordinatorSyncConfig; signal?: AbortSignal } = {},
+): Promise<number> {
+	let total = 0;
+	for (;;) {
+		if (signal?.aborted) return total;
+		const { written, more } = writePassedProjectsAgain(db, { config });
+		total += written;
+		if (!more) return total;
+		await setTimeout(PASSED_PAUSE_MS);
+	}
 }

@@ -287,6 +287,36 @@ it("retains same-connection admission when callers provide distinct real relay c
 	expect(completed).toMatchObject({ ok: true, transport: "direct" });
 });
 
+it("claims a peer by the store's file, also for a handle with its own relay client", async () => {
+	// Arrange.
+	const { first, second } = await sharedFileConnections();
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const exchange = successfulExchange();
+	const execute = vi.fn<RequestJsonExecutor>(async (method, url, request) => {
+		entered.resolve();
+		await release.promise;
+		return exchange(method, url, request);
+	});
+	const pending = runReachableSyncPass(
+		first,
+		"peer",
+		addresses,
+		options(execute, approvedClient()),
+	);
+	await entered.promise;
+	const competing = successfulExchange();
+	// Act.
+	const other = options(competing, approvedClient());
+	const busy = await runReachableSyncPass(second, "peer", addresses, other).finally(() =>
+		release.resolve(),
+	);
+	await pending;
+	// Assert.
+	expect(busy).toMatchObject({ ok: false, transport: "wait", busy: true });
+	expect(competing).not.toHaveBeenCalled();
+});
+
 it("completes direct sync before considering an approved relay", async () => {
 	// Arrange: only identity signing and network ports are replaced.
 	const execute = successfulExchange();

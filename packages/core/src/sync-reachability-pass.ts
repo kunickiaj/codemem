@@ -1,4 +1,6 @@
+import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { databaseFileAt } from "./database-file-identity.js";
 import type { Database } from "./db.js";
 import { DirectNoiseUnreachable } from "./direct-noise-switch.js";
 import { PeerHttpExchangeError } from "./peer-http-policy.js";
@@ -65,8 +67,47 @@ export async function maintainSyncReachability(
 	}
 }
 
-const activePeers = new WeakMap<Database, Set<string>>();
+const activeFilePeers = new Map<string, Set<string>>();
+const activeMemoryPeers = new WeakMap<Database, Set<string>>();
 const activeRelayPeers = new WeakMap<RelayPeerClient, Set<string>>();
+
+function peersOf<Owner>(
+	owners: {
+		get(owner: Owner): Set<string> | undefined;
+		set(owner: Owner, peers: Set<string>): void;
+	},
+	owner: Owner,
+) {
+	const peers = owners.get(owner) ?? new Set<string>();
+	owners.set(owner, peers);
+	return peers;
+}
+
+/** By the store's file, so that every handle on it claims the same peers. */
+function storePeers(db: Database): Set<string> {
+	if (db.memory) return peersOf(activeMemoryPeers, db);
+	const file = databaseFileAt(resolve(db.name))?.fileIdentity ?? db.name;
+	return peersOf(activeFilePeers, file);
+}
+
+/**
+ * One pass per peer at a time. Manual and daemon passes can share a relay client through separate
+ * database handles, so both are claimed before any contact. Null while a pass runs, and otherwise
+ * the function that ends the claim.
+ */
+export function claimPeerPass(
+	db: Database,
+	relay: unknown,
+	peerDeviceId: string,
+): (() => void) | null {
+	const claimed = [storePeers(db)];
+	if (isRelayPeerClient(relay)) claimed.push(peersOf(activeRelayPeers, relay));
+	if (claimed.some((peers) => peers.has(peerDeviceId))) return null;
+	for (const peers of claimed) peers.add(peerDeviceId);
+	return () => {
+		for (const peers of claimed) peers.delete(peerDeviceId);
+	};
+}
 const NETWORK_CODES = new Set([
 	"ECONNREFUSED",
 	"ECONNRESET",
@@ -105,7 +146,7 @@ function noiseExchangeUnreachable(error: unknown): boolean {
  * Before commitment, an unreachable address or a refused plaintext downgrade
  * leaves the relay, which is always encrypted, to try instead.
  */
-function fallbackAllowed(error: unknown): boolean {
+export function fallbackAllowed(error: unknown): boolean {
 	return (
 		networkFailure(error) ||
 		error instanceof DirectNoiseUnreachable ||
@@ -340,7 +381,10 @@ const RELAY_UNSUPPORTED_TTL_MS = 24 * 60 * 60_000;
  * that recently sent REJECTED is retried on a growing schedule, since REJECTED
  * carries no reason and most often means the peer is offline or not on relay.
  */
-function relaySkipReason(db: Database, peerDeviceId: string): SyncResult["relaySkipped"] | null {
+export function relaySkipReason(
+	db: Database,
+	peerDeviceId: string,
+): SyncResult["relaySkipped"] | null {
 	const row = db
 		.prepare(
 			`SELECT sync_features_json, sync_features_observed_at, relay_retry_after
@@ -378,7 +422,11 @@ function parseJson(text: string): unknown {
 	}
 }
 
-function recordRelayOutcome(db: Database, peerDeviceId: string, result: SyncScopeResult): void {
+export function recordRelayOutcome(
+	db: Database,
+	peerDeviceId: string,
+	result: Pick<SyncScopeResult, "ok" | "relayFailureReason">,
+): void {
 	const now = new Date().toISOString();
 	if (result.ok) {
 		db.prepare(
@@ -430,25 +478,8 @@ export async function runReachableSyncPass(
 ): Promise<SyncResult> {
 	const reachability = options.reachability;
 	if (!reachability) return syncOnce(db, peerDeviceId, addresses, options);
-	let active = activePeers.get(db);
-	if (!active) {
-		active = new Set();
-		activePeers.set(db, active);
-	}
-	let relayActive: Set<string> | undefined;
-	if (isRelayPeerClient(reachability.relay)) {
-		relayActive = activeRelayPeers.get(reachability.relay);
-		if (!relayActive) {
-			relayActive = new Set();
-			activeRelayPeers.set(reachability.relay, relayActive);
-		}
-	}
-	if (active.has(peerDeviceId) || relayActive?.has(peerDeviceId))
-		return { ...failure("wait", "Peer sync is already in progress"), busy: true };
-	// Manual and daemon passes can share a relay client through separate DB handles.
-	// Acquire both before direct work so fallback never competes with an admitted pass.
-	active.add(peerDeviceId);
-	relayActive?.add(peerDeviceId);
+	const release = claimPeerPass(db, reachability.relay, peerDeviceId);
+	if (!release) return { ...failure("wait", "Peer sync is already in progress"), busy: true };
 	try {
 		const result = await selectedPass(db, peerDeviceId, addresses, options, reachability);
 		if (!result.ok && result.transport !== "relay" && result.receiveFailureCode) {
@@ -461,7 +492,6 @@ export async function runReachableSyncPass(
 	} catch {
 		return failure("wait", "Sync pass cancelled or failed");
 	} finally {
-		active.delete(peerDeviceId);
-		relayActive?.delete(peerDeviceId);
+		release();
 	}
 }
