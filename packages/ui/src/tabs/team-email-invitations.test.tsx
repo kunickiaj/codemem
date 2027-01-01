@@ -40,7 +40,9 @@ const callsWith = (overrides: Partial<TeamInvitationCalls> = {}): TeamInvitation
 });
 
 async function open(calls = callsWith()) {
-	await act(async () => render(<TeamEmailInvitations calls={calls} teamId="team-a" />, mount));
+	await act(async () =>
+		render(<TeamEmailInvitations calls={calls} onReview={vi.fn()} teamId="team-a" />, mount),
+	);
 	return calls;
 }
 

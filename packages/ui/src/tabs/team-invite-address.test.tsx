@@ -41,7 +41,7 @@ const list = (canInvite: boolean, items: TeamInvitation[] = []) =>
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 async function open() {
-	const state = { teamId: "team-a", busy: false, propose: vi.fn(), reload: vi.fn() };
+	const state = { teamId: "team-a", busy: false, propose: vi.fn(), setInvitation: vi.fn() };
 	await act(async () =>
 		render(
 			<PeoplePicker
@@ -54,6 +54,7 @@ async function open() {
 		),
 	);
 	await settle();
+	return state;
 }
 
 const button = (label: string) =>
@@ -109,15 +110,14 @@ describe("Add people, by name or email address", () => {
 	});
 
 	it("opens the approval when the invitation waits for it", async () => {
-		list(true, [{ ...invited, status: "needs_approval" }]);
-		vi.spyOn(teamInvitationCalls, "review").mockRejectedValue(new SpaceAccessError("Not now."));
-		await open();
+		const waiting: TeamInvitation = { ...invited, status: "needs_approval" };
+		list(true, [waiting]);
+		const state = await open();
 
 		await type("sam@example.test");
 		await press("Review");
 
-		expect(teamInvitationCalls.review).toHaveBeenCalledWith("team-a", "one");
-		expect(mount.textContent).toContain("Invitation for sam@example.test");
+		expect(state.setInvitation).toHaveBeenCalledWith(waiting);
 	});
 
 	it("doesn't send the same address again after an unclear answer", async () => {

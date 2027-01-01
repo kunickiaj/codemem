@@ -11,7 +11,6 @@ import {
 	type TeamInvitations,
 } from "../lib/api/team-invitations";
 import { formatTimestamp } from "../lib/format";
-import { TeamInvitationApproval } from "./team-invitation-approval";
 
 /*
  * Open email invitations to a Team, in a group whose Spaces the coordinator manages. Inviting is
@@ -207,16 +206,15 @@ export function InvitationRow({ item, state, onReview }: RowProps) {
 export function TeamEmailInvitations({
 	teamId,
 	calls = teamInvitationCalls,
-	onAdded,
+	onReview,
 }: {
 	teamId: string;
 	calls?: TeamInvitationCalls;
-	/** The person is, or may now be, in the Team. */
-	onAdded?: () => void;
+	/** The dialog shows the review in place of all this. */
+	onReview: (item: TeamInvitation) => void;
 }) {
 	const state = useInvitations(teamId, calls);
 	const { list, loadError, error, link } = state;
-	const [reviewing, setReviewing] = useState<TeamInvitation | null>(null);
 	if (loadError && !list)
 		return (
 			<div>
@@ -227,14 +225,6 @@ export function TeamEmailInvitations({
 			</div>
 		);
 	if (!list || list.items.length === 0) return null;
-	const back = () => {
-		setReviewing(null);
-		void state.load();
-	};
-	if (reviewing) {
-		const shown = { calls, item: reviewing, teamId, onAdded };
-		return <TeamInvitationApproval {...shown} onBack={back} />;
-	}
 	return (
 		<section>
 			<h4>Email invitations</h4>
@@ -246,7 +236,7 @@ export function TeamEmailInvitations({
 					<InvitationRow
 						item={item}
 						key={item.invitationId}
-						onReview={() => setReviewing(item)}
+						onReview={() => onReview(item)}
 						state={state}
 					/>
 				))}

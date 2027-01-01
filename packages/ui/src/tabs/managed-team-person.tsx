@@ -1,15 +1,12 @@
-import { useState } from "preact/hooks";
 import type {
 	JoiningDevice,
 	PersonToAdd,
 	TeamAccessPreview,
 	TeamChoice,
 } from "../lib/api/team-access";
-import type { TeamInvitation } from "../lib/api/team-invitations";
 import { AddPeoplePicker } from "./add-people-picker";
 import type { ManagedTeamState } from "./managed-team-devices";
 import { teamInvitationCalls, useInvitations } from "./team-email-invitations";
-import { TeamInvitationApproval } from "./team-invitation-approval";
 import { InviteAddress } from "./team-invite-address";
 
 /* Adding a person to a Team in an adopted group: choosing them, and what joining gives. */
@@ -33,26 +30,19 @@ export function PeoplePicker({
 	onInvite?: () => void;
 }) {
 	const invitations = useInvitations(state.teamId, teamInvitationCalls);
-	const [reviewing, setReviewing] = useState<TeamInvitation | null>(null);
 	const { list, loadError } = invitations;
 	const byEmail = list?.canInvite === true;
 	// Unknown while the invitations are being read, so neither way is offered yet.
 	const isKnown = list !== undefined || loadError !== "";
-	if (reviewing) {
-		const back = () => {
-			setReviewing(null);
-			void invitations.load();
-		};
-		const shown = { calls: teamInvitationCalls, item: reviewing, teamId: state.teamId };
-		return <TeamInvitationApproval {...shown} onAdded={state.reload} onBack={back} />;
-	}
 	return (
 		<AddPeoplePicker
 			busy={state.busy}
 			emptyNote="People already in this Team aren't listed."
 			forAddress={
 				byEmail
-					? (query) => <InviteAddress onReview={setReviewing} query={query} state={invitations} />
+					? (query) => (
+							<InviteAddress onReview={state.setInvitation} query={query} state={invitations} />
+						)
 					: undefined
 			}
 			label={byEmail ? "Name or email address" : "Name"}

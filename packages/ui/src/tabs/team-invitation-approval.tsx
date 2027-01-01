@@ -42,7 +42,7 @@ const isUnconfirmed = (cause: unknown) => !(cause instanceof SpaceAccessError) |
 const afterUnconfirmed = ({ approval }: InvitedPersonReview) =>
 	approval && !approval.needsApprovalAgain
 		? `The approval was saved. ${SAVED.waiting_for_sign_in.slice("Approved. ".length)}`
-		: "The approval wasn't saved. Check the access below, then approve again.";
+		: "The approval isn't saved so far. Check the access below, then approve again.";
 
 function useApproval({ teamId, item, calls, onAdded }: Props) {
 	const [review, setReview] = useState<InvitedPersonReview | null>(null);
@@ -124,8 +124,25 @@ function SpaceAccess({ space }: { space: InvitedPersonReview["spaces"][number] }
 	);
 }
 
+function WhoTheyAre({ review }: { review: InvitedPersonReview }) {
+	const { person, name, identityId } = review;
+	if (person !== "known") return <p>They are new. Approving adds them as a person.</p>;
+	if (!name)
+		return (
+			<p>
+				You already share with this person, but this device has no name for them:{" "}
+				<code>{identityId}</code>.
+			</p>
+		);
+	return (
+		<p>
+			This device's records call them <strong>{name}</strong> <code>{identityId}</code>.
+		</p>
+	);
+}
+
 function Person({ review, email }: { review: InvitedPersonReview; email: string }) {
-	const { name, identityId, device } = review;
+	const { device } = review;
 	return (
 		<>
 			<p>
@@ -134,13 +151,7 @@ function Person({ review, email }: { review: InvitedPersonReview; email: string 
 			<p className="small">
 				Check the device name and key with the person at {email} before you approve.
 			</p>
-			{review.person === "known" ? (
-				<p>
-					This device's records call them <strong>{name}</strong> <code>{identityId}</code>.
-				</p>
-			) : (
-				<p>They are new. Approving adds them as a person.</p>
-			)}
+			<WhoTheyAre review={review} />
 		</>
 	);
 }

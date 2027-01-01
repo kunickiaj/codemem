@@ -118,6 +118,14 @@ describe("approving an invited person", () => {
 		expect(mount.textContent).toContain("This device's records call them Sam identity-sam");
 	});
 
+	it("says when this device has no name for a known person", async () => {
+		await open({ review: vi.fn().mockResolvedValue(view({ person: "known", name: null })) });
+
+		expect(mount.textContent).toContain(
+			"You already share with this person, but this device has no name for them: identity-new.",
+		);
+	});
+
 	it("offers no button for an approval that still matches", async () => {
 		await open({ review: vi.fn().mockResolvedValue(view({ approval: approved })) });
 
@@ -151,7 +159,7 @@ describe("approving an invited person", () => {
 
 	it.each([
 		["saved", view({ approval: approved }), "The approval was saved."],
-		["not saved", view(), "The approval wasn't saved."],
+		["not saved", view(), "The approval isn't saved so far."],
 	])("reads again and says %s after an unconfirmed answer", async (_name, after, text) => {
 		const review = vi.fn().mockResolvedValueOnce(view()).mockResolvedValue(after);
 		const approve = vi

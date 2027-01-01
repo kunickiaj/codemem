@@ -610,6 +610,10 @@ describe("approving an invited person from the Team", () => {
 		await settle();
 
 		expect(load).toHaveBeenCalledTimes(2);
+		// The review takes the place of the Team, which is back once the admin leaves it.
+		expect(button("Add people")).toBeUndefined();
+		act(() => button("Back")?.click());
+		expect(button("Add people")).toBeDefined();
 		expect(button("Exclude Tablet (t)")).toBeDefined();
 	});
 });
