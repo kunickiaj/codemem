@@ -1260,7 +1260,7 @@ describe("what a start over that a caller writes is held to", () => {
 });
 
 describe("a start whose answer can't be saved", () => {
-	it("is asked for again in the next pass", async () => {
+	it("is asked for again in the next pass, also when no write succeeds", async () => {
 		forgetOlderPosition();
 		stored("only stored");
 		const send = sendTo(peer);
@@ -1269,18 +1269,42 @@ describe("a start whose answer can't be saved", () => {
 			const reply = await send(kind, body);
 			if (answered || reply.body.answer !== "start") return reply;
 			answered = true;
-			// As when other work holds the store while the answer is being saved.
-			caller.exec(`CREATE TEMP TRIGGER locked BEFORE UPDATE ON main.exchange_positions
-				BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+			// As when other work holds the store while the answer is being saved, for longer than a
+			// write waits.
+			for (const [name, write] of lockedWrites)
+				caller.exec(`CREATE TEMP TRIGGER ${name} BEFORE ${write}
+					BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
 			return reply;
 		};
+		const lockedWrites = [
+			["locked_positions", "UPDATE ON main.exchange_positions"],
+			["locked_starts", "INSERT ON main.exchange_starts"],
+			["locked_counts", "UPDATE ON main.exchange_starts"],
+		];
 		await pass({ send: thenLocked }).catch(() => {});
 		expect(answered).toBe(true);
-		caller.exec("DROP TRIGGER locked");
+		for (const [name] of lockedWrites) caller.exec(`DROP TRIGGER ${name}`);
 
 		await pass();
 
 		expect(titles(caller)).toContain("only stored");
+	});
+
+	it("counts an answer that isn't valid, so that the peer isn't asked in the next pass", async () => {
+		forgetOlderPosition();
+		const send = sendTo(peer);
+		let asked = 0;
+		const invalid: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (reply.body.answer !== "start") return reply;
+			asked++;
+			return { ...reply, body: { ...reply.body, mark: 1 } };
+		};
+
+		await pass({ send: invalid }).catch(() => {});
+		await pass({ send: invalid }).catch(() => {});
+
+		expect(asked).toBe(1);
 	});
 });
 

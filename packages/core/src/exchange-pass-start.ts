@@ -10,8 +10,8 @@ import {
 } from "./exchange-start-apply.js";
 import {
 	attemptNow,
+	countStart,
 	forgetForStartOver,
-	forgetUnansweredStart,
 	type StartedAnswer,
 	type StartOverStep,
 	saveRemovalsRead,
@@ -45,52 +45,35 @@ export function startOver(read: Read, step?: RowsStep): void {
 	read.reading = { ...read.reading, ...attemptNow(db, read.reading) };
 }
 
-function startedAnswer(reply: Record<string, unknown>): StartedAnswer {
-	const { mark, removals_from, page, others_page } = reply;
-	if (!isText(mark) || !isText(removals_from) || !isText(page) || !isText(others_page))
-		throw new PassEndedError("protocol");
+/** The start in this answer, or null when there is none that can be saved. */
+function startedAnswer(reply: Record<string, unknown>): StartedAnswer | null {
+	const { answer, mark, removals_from, page, others_page } = reply;
+	if (answer !== "start") return null;
+	if (!isText(mark) || !isText(removals_from) || !isText(page) || !isText(others_page)) return null;
 	return { mark, removals_from, page, others_page };
-}
-
-/**
- * Runs one part of asking for a start. A start that it throws out of doesn't count, so no later
- * start waits for it: nothing was saved, and the next pass asks again.
- */
-async function uncountedOnFailure<Result>(
-	read: Read,
-	{ again }: { again: boolean },
-	part: () => Result | Promise<Result>,
-): Promise<Result> {
-	try {
-		return await part();
-	} catch (error) {
-		// A start for a change that was left out is counted apart, and stays at once a day.
-		if (!again) forgetUnansweredStart(read.run.db, read.reading);
-		throw error;
-	}
 }
 
 async function askForStart(
 	read: Read,
 	{ others = false, again = false }: { others?: boolean; again?: boolean },
 ): Promise<StreamOutcome | null> {
-	const uncounted = { again };
-	const reply = await uncountedOnFailure(read, uncounted, () =>
-		request(read, { start_over: true }),
-	);
+	// A request that gets no answer, and a start that can't be saved, aren't counted.
+	const reply = await request(read, { start_over: true });
+	const started = startedAnswer(reply);
+	if (started) {
+		read.reading = saveStart(read.run.db, read.reading, started, {
+			others,
+			...(again && { readAgainFrom: read.run.inbound.inboundScopeValidation }),
+		});
+		return null;
+	}
+	// Any other answer is counted, so that the peer that gives it isn't asked every pass. A start for
+	// a change that was left out is counted apart.
+	if (!again) countStart(read.run.db, read.reading, new Date());
 	// The log is still read while only the rows of other devices wait, or a change that was left out.
 	if (reply.answer === "start_later") return others || again ? null : "start_over";
 	if (reply.answer === "no") return "refused";
-	if (reply.answer !== "start") throw new PassEndedError("protocol");
-	// An answer that isn't valid stays counted, so that a peer that sends one isn't asked every pass.
-	const started = startedAnswer(reply);
-	read.reading = await uncountedOnFailure(read, uncounted, () =>
-		saveStart(read.run.db, read.reading, started, {
-			others,
-			...(again && { readAgainFrom: read.run.inbound.inboundScopeValidation }),
-		}),
-	);
-	return null;
+	throw new PassEndedError("protocol");
 }
 
 async function readRemovals(read: Read, lookAhead: string): Promise<StreamOutcome | null> {

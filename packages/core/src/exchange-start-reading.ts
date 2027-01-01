@@ -38,7 +38,7 @@ const CLOCK_CORRECTION_MS = 5 * 60 * 1000;
 
 export type StartOverStep =
 	/**
-	 * Ask the peer to start: `start_over: true`. It is counted when this step is given. With
+	 * Ask the peer to start: `start_over: true`. It is counted when it is saved. With
 	 * `others`, only the rows from other devices start again. With `again`, a change that was left
 	 * out is free, and the log is read on until the peer has given the start.
 	 */
@@ -78,8 +78,8 @@ function startTimes(db: Database, { peerDeviceId, stream }: StreamOfPeer, now: D
 	return age >= -CLOCK_CORRECTION_MS && age < QUIET_MS ? times : [];
 }
 
-/** Counts a start that is asked for. Unpairing keeps the count. */
-function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void {
+/** Counts a start that was asked for. Unpairing keeps the count. */
+export function countStart(db: Database, reading: ExchangeReading, now: Date): void {
 	const times = [...startTimes(db, reading, now), now.getTime()].slice(-KEPT_STARTS);
 	db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
 		VALUES (?, ?, 'reader', ?)
@@ -90,16 +90,6 @@ function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void
 	);
 }
 
-/**
- * Takes back the start that was just counted, for a request that got no answer or an answer that
- * couldn't be saved: nothing was read, so the next pass asks again. The peer counts the requests
- * that reach it.
- */
-export function forgetUnansweredStart(db: Database, { peerDeviceId, stream }: StreamOfPeer): void {
-	db.prepare(`UPDATE exchange_starts SET started_at = json_remove(started_at, '$[#-1]')
-		WHERE peer_device_id = ? AND stream = ? AND role = 'reader'`).run(peerDeviceId, stream);
-}
-
 /** A start right away the first time, then after 1, 2, 4 and up to 24 hours. */
 function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverStep {
 	const times = startTimes(db, reading, now);
@@ -108,21 +98,6 @@ function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverSte
 	const until = last + Math.min(HOUR_MS * 2 ** (times.length - 1), LONGEST_WAIT_MS);
 	if (now.getTime() >= until) return { step: "start" };
 	return { step: "later", until: new Date(until).toISOString() };
-}
-
-/** Decides and counts in one transaction, so that two passes can't both take the same start. */
-function takeStart(
-	db: Database,
-	reading: ExchangeReading,
-	{ now, ignoreLimit }: { now: Date; ignoreLimit?: boolean },
-): StartOverStep {
-	return db
-		.transaction(() => {
-			const next: StartOverStep = ignoreLimit ? { step: "start" } : startStep(db, reading, now);
-			if (next.step === "start") noteStartAsked(db, reading, now);
-			return next;
-		})
-		.immediate();
 }
 
 export interface NextStepOptions {
@@ -181,10 +156,17 @@ function readAgainStep(
 		.immediate();
 }
 
+function mayStart(
+	db: Database,
+	reading: ExchangeReading,
+	{ now, ignoreLimit }: { now: Date; ignoreLimit?: boolean },
+): StartOverStep {
+	return ignoreLimit ? { step: "start" } : startStep(db, reading, now);
+}
+
 /**
- * The next step of a start over, or null when the log is read from the saved position. A `start` is
- * counted here, so that no second pass takes it. Without a saved answer, `forgetUnansweredStart`
- * takes it back.
+ * The next step of a start over, or null when the log is read from the saved position. A `start`
+ * isn't counted here: a request with no saved answer must not make the next one wait.
  */
 export function nextStartOverStep(
 	db: Database,
@@ -197,7 +179,7 @@ export function nextStartOverStep(
 	if (position === null && snapshotPage === null) {
 		// The first contact after the upgrade goes on from where an earlier release stopped.
 		if (olderCursor !== null) return null;
-		return takeStart(db, reading, { now, ignoreLimit });
+		return mayStart(db, reading, { now, ignoreLimit });
 	}
 	if (snapshotPage !== null) {
 		if (lookAhead !== null) return { step: "removals", lookAhead };
@@ -209,14 +191,15 @@ export function nextStartOverStep(
 	const others = rowsStep(snapshotOthersPage, true);
 	if (others.step !== "rows" || others.page !== "") return others;
 	// The log is read while this start waits, so there is no `later` here.
-	const start = takeStart(db, reading, { now, ignoreLimit });
+	const start = mayStart(db, reading, { now, ignoreLimit });
 	return start.step === "start" ? { step: "start", others: true } : null;
 }
 
 /**
  * Saves a start that the peer gave. From here on the reading goes by what is saved. A start for the
  * rows from other devices changes only their page: the position and the peer's own rows are kept.
- * With `readAgainFrom`, it is a start for changes that were left out.
+ * With `readAgainFrom`, it is a start for changes that were left out. Any other start is counted
+ * here, in the same transaction, so that a start that can't be saved doesn't count either.
  */
 export function saveStart(
 	db: Database,
@@ -225,7 +208,12 @@ export function saveStart(
 	{
 		others = false,
 		readAgainFrom: sender,
-	}: { others?: boolean; readAgainFrom?: InboundScopeValidationOptions | null } = {},
+		now = new Date(),
+	}: {
+		others?: boolean;
+		readAgainFrom?: InboundScopeValidationOptions | null;
+		now?: Date;
+	} = {},
 ): ExchangeReading {
 	const snapshotOthersPage = pending(mark, others_page);
 	const to = others
@@ -233,7 +221,10 @@ export function saveStart(
 		: { snapshotPage: pending(mark, page), snapshotOthersPage, lookAhead: removals_from };
 	return db
 		.transaction(() => {
-			if (!sender) return saveExchangeProgress(db, reading, to);
+			if (!sender) {
+				countStart(db, reading, now);
+				return saveExchangeProgress(db, reading, to);
+			}
 			// Since the peer was asked, a change may have begun to wait for a person. Starting over
 			// would forget that, and a row could then remove the copies that they are to choose from.
 			if (countExchangeWaiting(db, reading) > 0) throw new ExchangePositionRefusedError();
@@ -409,8 +400,7 @@ export function acceptStart(
 			if (startStep(db, reading, now).step === "later") return "later";
 			if (!others) forgetForStartOver(db, reading);
 			const current = attemptNow(db, reading);
-			noteStartAsked(db, reading, now);
-			saveStart(db, { ...reading, ...current }, started, { others });
+			saveStart(db, { ...reading, ...current }, started, { others, now });
 			return "started";
 		})
 		.immediate();
