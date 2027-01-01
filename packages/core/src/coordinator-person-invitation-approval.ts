@@ -58,7 +58,8 @@ const EVIDENCE_SQL = `SELECT invitation_id, group_id, destination_kind, destinat
 const ENDED_SQL = `SELECT 1 AS ended FROM main.coordinator_person_invitations
  WHERE invitation_id = ? AND group_id = ? AND destination_kind = ? AND destination_id = ?
   AND (state = 'cancelled' OR (state IN ('invited', 'claimed') AND expires_at <= ?))`;
-const ENDED_MESSAGE = "This invitation was cancelled or has expired. Send a new invitation.";
+export const INVITATION_ENDED_MESSAGE =
+	"This invitation was cancelled or has expired. Send a new invitation.";
 
 interface WantedInvitation {
 	readonly groupId: string;
@@ -90,7 +91,7 @@ export async function explainEndedInvitation<Result extends { readonly kind: str
 	const values = [...keyOf(wanted), new Date(clock()).toISOString()];
 	const [found] = await backend.batch([{ sql: ENDED_SQL, values, read: true }]);
 	const isEnded = (found as { results: unknown[] }).results.length > 0;
-	return isEnded ? { ...result, message: ENDED_MESSAGE } : result;
+	return isEnded ? { ...result, message: INVITATION_ENDED_MESSAGE } : result;
 }
 
 /** Whether this invitation ended by being approved, so that repeating the approval changes nothing. */

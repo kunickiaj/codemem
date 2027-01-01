@@ -45,8 +45,8 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 const PREVIOUSLY_REMOVED =
 	"This device was removed before. Review the existing person's access. This invitation doesn't readmit anyone.";
 
-/** Guidance for the admin. A recipient only learns that an admin has to help. */
-const MESSAGES: Record<string, string> = {
+/** What the admin can do, by reason. A recipient only learns that an admin has to help. */
+export const FIRST_TIME_REFUSAL_MESSAGES: Record<string, string> = {
 	team_name_missing:
 		"This device has no name for the Team, so the invitation can't say which Team it is. Approve on a device that shows the Team's name.",
 	team_name_invalid:
@@ -115,7 +115,7 @@ export interface FirstTimePlanContext {
 export const refuse = (reason: string): FirstTimeTeamRefusal => ({
 	kind: "refused",
 	reason,
-	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
+	...(FIRST_TIME_REFUSAL_MESSAGES[reason] && { message: FIRST_TIME_REFUSAL_MESSAGES[reason] }),
 });
 
 export async function sha256(parts: unknown) {

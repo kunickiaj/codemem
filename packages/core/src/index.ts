@@ -491,6 +491,17 @@ export {
 	type PeerRemovalLookup,
 	queryPeerRemoval,
 } from "./coordinator-peer-revocation.js";
+export {
+	coordinatorApproveInvitedPersonAction,
+	coordinatorListWaitingApprovalsAction,
+	coordinatorReviewInvitedPersonAction,
+	type InvitedPersonApprovalInput,
+	type InvitedPersonApprovalResult,
+	type InvitedPersonReviewView,
+	type InvitedPersonTarget,
+	type SavedInvitationApproval,
+	type WaitingInvitationApproval,
+} from "./coordinator-person-invitation-review-client.js";
 export { createCoordinatorRefreshLifecycle } from "./coordinator-refresh-lifecycle.js";
 export { readCoordinatorDiscovery } from "./coordinator-rejoin-discovery.js";
 export { relayAdmissionNamespaces } from "./coordinator-relay-admission-route.js";
