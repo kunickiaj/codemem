@@ -146,9 +146,12 @@ it("says in JSON what a save would cancel", async () => {
 });
 
 it.each([
-	[false, "Pending ones to this Space may stay open."],
-	[true, "Nothing was saved. The coordinator couldn't check email invitations"],
-])("handles unchecked invitations (may be others: %s)", async (mayBeOthers, said) => {
+	{ mayBeOthers: false, said: "Pending ones to this Space may stay open." },
+	{
+		mayBeOthers: true,
+		said: "Nothing was saved. The coordinator couldn't check email invitations",
+	},
+])("handles unchecked invitations (may be others: $mayBeOthers)", async ({ mayBeOthers, said }) => {
 	answerWith("/audience/preview", async (real) =>
 		Response.json({
 			...((await real.json()) as object),

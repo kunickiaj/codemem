@@ -341,7 +341,7 @@ const saveDisabled = () =>
 const previewing = (invitations: unknown) => {
 	answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, invitations });
 };
-const checked = (cancelled: number, mayBeOthers = false) => ({
+const checked = (cancelled: number, { mayBeOthers = false } = {}) => ({
 	checked: true,
 	cancelled,
 	mayBeOthers,
@@ -361,8 +361,9 @@ describe("the email invitations that saving Space access cancels", () => {
 	});
 
 	it("says when some may have been meant for other people", async () => {
-		previewing(checked(1, true));
-		answers[`${PATH}/commit`] = () => Response.json({ revision: 4, invitations: checked(1, true) });
+		previewing(checked(1, { mayBeOthers: true }));
+		answers[`${PATH}/commit`] = () =>
+			Response.json({ revision: 4, invitations: checked(1, { mayBeOthers: true }) });
 		await choosePhoneInsteadOfLaptop();
 		expect(mount.textContent).toContain("Saving cancels 1 pending email invitation to");
 		expect(mount.textContent).toContain("may be for other people. Send those again.");
@@ -372,7 +373,7 @@ describe("the email invitations that saving Space access cancels", () => {
 
 	it.each([
 		["a change that takes nobody out", null],
-		["no invitation to cancel", checked(0, true)],
+		["no invitation to cancel", checked(0, { mayBeOthers: true })],
 	])("says nothing for %s", async (_name, invitations) => {
 		previewing(invitations);
 		await choosePhoneInsteadOfLaptop();
