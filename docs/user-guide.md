@@ -2069,7 +2069,8 @@ What you ask for yourself doesn't wait, such as resuming a Project, answering a 
   devices is not overwritten, so the command doesn't repair a damaged copy. It says when some changes
   are still being held back. If it says that not everything arrived, background sync continues the
   copy from where it stopped, and `codemem sync once --peer <peer-device-id>` does so right away.
-  Running `bootstrap` again starts over.
+  Running `bootstrap` again starts over. A large copy takes several minutes, because the other
+  device limits how many requests one device can make in a minute and `bootstrap` waits for it.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
   coordinator advertises a different key, relay pauses for that group and sync stays direct until
   you check the new key with the coordinator operator and run

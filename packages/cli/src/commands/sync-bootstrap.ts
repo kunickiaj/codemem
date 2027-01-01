@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import * as p from "@clack/prompts";
 import {
 	buildBaseUrl,
@@ -27,6 +28,8 @@ import { helpStyle } from "../help-style.js";
 import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
 
 export interface SyncBootstrapOptions {
+	/** How long a copy waits when the peer asks it to. Set by tests. */
+	waitMs?: number;
 	peer?: string;
 	bootstrapGrant?: string;
 	pageSize: string;
@@ -252,17 +255,27 @@ const PASSES_PER_RUN = 30;
 const copyIntro = (name: string) =>
 	`Merging ${name}'s memories into this device. Nothing is removed because ${name} lacks it. Newer changes and deletions from ${name} apply.`;
 
-/** Passes with the peer until one doesn't say that there is more. */
-async function passesWithPeer(store: MemoryStore, peerDeviceId: string, keysDir?: string) {
+/** The peer takes a limited number of requests a minute, so a large copy waits and goes on. */
+const WAIT_MS = 15_000;
+const WAITS_PER_RUN = 40;
+
+/** Passes with the peer until one neither says that there is more nor asks this device to wait. */
+async function passesWithPeer(
+	store: MemoryStore,
+	peerDeviceId: string,
+	{ keysDir, waitMs = WAIT_MS, onWait }: { keysDir?: string; waitMs?: number; onWait: () => void },
+) {
+	const { db, dbPath, scanner } = store;
 	let applied = 0;
-	for (let passes = 1; ; passes++) {
-		const result = await runSyncPass(store.db, peerDeviceId, {
-			keysDir,
-			dbPath: store.dbPath,
-			scanner: store.scanner,
-		});
+	let waits = 0;
+	let passes = 0;
+	for (;;) {
+		const result = await runSyncPass(db, peerDeviceId, { keysDir, dbPath, scanner });
 		applied += result.opsIn;
-		if (!result.more || passes === PASSES_PER_RUN) return { ...result, applied };
+		if (result.busy && waits < WAITS_PER_RUN) {
+			if (waits++ === 0) onWait();
+			await sleep(waitMs);
+		} else if (!result.more || ++passes >= PASSES_PER_RUN) return { ...result, applied };
 	}
 }
 
@@ -302,7 +315,13 @@ async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBoots
 		p.log.info(copyIntro(name));
 	}
 	readPeerFromStart(store.db, peerDeviceId);
-	const result = await passesWithPeer(store, peerDeviceId, opts.keysDir);
+	const result = await passesWithPeer(store, peerDeviceId, {
+		keysDir: opts.keysDir,
+		waitMs: opts.waitMs,
+		onWait: () => {
+			if (!opts.json) p.log.info(`Waiting for ${name}, which limits how fast it can be asked.`);
+		},
+	});
 	const { applied } = result;
 	const missing = missingAfter(result, peerDeviceId);
 	const complete = missing === null;
