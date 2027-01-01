@@ -236,9 +236,12 @@ function InvitationRow({ item, state, onReview }: RowProps) {
 export function TeamEmailInvitations({
 	teamId,
 	calls = teamInvitationCalls,
+	onAdded,
 }: {
 	teamId: string;
 	calls?: TeamInvitationCalls;
+	/** The person is, or may now be, in the Team. */
+	onAdded?: () => void;
 }) {
 	const state = useInvitations(teamId, calls);
 	const { list, loadError, error, link } = state;
@@ -257,8 +260,10 @@ export function TeamEmailInvitations({
 		setReviewing(null);
 		void state.load();
 	};
-	if (reviewing)
-		return <TeamInvitationApproval calls={calls} item={reviewing} onBack={back} teamId={teamId} />;
+	if (reviewing) {
+		const shown = { calls, item: reviewing, teamId, onAdded };
+		return <TeamInvitationApproval {...shown} onBack={back} />;
+	}
 	return (
 		<section>
 			<h4>Email invitations</h4>

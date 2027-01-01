@@ -162,6 +162,19 @@ function useDialogPanel() {
 	return { review, setReview, adding, setAdding };
 }
 
+/** Reads the Team after a change made outside the review, such as approving an invited person. */
+const reread =
+	(
+		load: () => Promise<ManagedTeam>,
+		setTeam: (team: ManagedTeam) => void,
+		onChanged?: () => Promise<unknown> | unknown,
+	) =>
+	async (isCurrent: () => boolean) => {
+		const next = await load();
+		if (isCurrent()) setTeam(next);
+		await onChanged?.();
+	};
+
 export function useManagedTeam(
 	teamId: string,
 	calls: ManagedTeamCalls,
@@ -210,6 +223,7 @@ export function useManagedTeam(
 			const rest = await readRest(read, review, saved);
 			if (isCurrent()) await showSaved(rest, isCurrent, follow);
 		});
+	const reload = () => run(reread(() => calls.load(teamId), setTeam, onChanged));
 	const reset = () => {
 		stop();
 		setTeam(null);
@@ -220,7 +234,7 @@ export function useManagedTeam(
 		setStatus("");
 	};
 	const shown = { teamId, team, setTeam, copyError, setCopyError };
-	return { ...panel, ...shown, ...request, saving, status, propose, save, reset };
+	return { ...panel, ...shown, ...request, saving, status, propose, save, reload, reset };
 }
 
 export type ManagedTeamState = ReturnType<typeof useManagedTeam>;
@@ -558,7 +572,9 @@ function DeviceList({
 				))}
 			</ul>
 			<Devices devices={team.withoutOwner} label="Sign-in required before a Team can include:" />
-			{team.readAt ? null : <TeamEmailInvitations key={state.teamId} teamId={state.teamId} />}
+			{team.readAt ? null : (
+				<TeamEmailInvitations key={state.teamId} onAdded={state.reload} teamId={state.teamId} />
+			)}
 		</>
 	);
 }

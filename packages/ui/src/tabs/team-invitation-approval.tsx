@@ -24,6 +24,8 @@ interface Props {
 	item: TeamInvitation;
 	calls: ApprovalCalls;
 	onBack: () => void;
+	/** The person is, or may now be, in the Team. */
+	onAdded?: () => void;
 }
 
 const SAVED = {
@@ -42,7 +44,7 @@ const afterUnconfirmed = ({ approval }: InvitedPersonReview) =>
 		? `The approval was saved. ${SAVED.waiting_for_sign_in.slice("Approved. ".length)}`
 		: "The approval wasn't saved. Check the access below, then approve again.";
 
-function useApproval({ teamId, item, calls }: Props) {
+function useApproval({ teamId, item, calls, onAdded }: Props) {
 	const [review, setReview] = useState<InvitedPersonReview | null>(null);
 	const [error, setError] = useState("");
 	const [note, setNote] = useState("");
@@ -79,12 +81,16 @@ function useApproval({ teamId, item, calls }: Props) {
 		try {
 			const approval = { digest, replaces, adminDevicesUpgraded };
 			const result = await calls.approve(teamId, item.invitationId, approval);
+			if (result === "added") onAdded?.();
 			if (!open.current) return;
 			setReview(null);
 			setNote(SAVED[result]);
 		} catch (cause) {
 			if (!open.current) return;
-			if (isUnconfirmed(cause)) return load("Couldn't confirm the approval.");
+			if (isUnconfirmed(cause)) {
+				onAdded?.();
+				return load("Couldn't confirm the approval.");
+			}
 			setReview(null);
 			setError(textOf(cause));
 		}
