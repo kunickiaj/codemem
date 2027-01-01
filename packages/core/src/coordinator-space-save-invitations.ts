@@ -9,6 +9,11 @@
  * written while the coordinator can't check them. An address that the person's own account shows
  * is included then, also when another account shows it, because the person could claim it.
  *
+ * A device entry can name a device that was removed from the group. Its owner is then read from
+ * the device's ownership binding and this group's removal records. When they name nobody, or more
+ * than one person, nobody is guessed: the save also cancels the unclaimed invitations to every
+ * address, except one that only accounts of people whom the Space still names show.
+ *
  * The answer holds only numbers, as for a Team removal.
  */
 
@@ -25,6 +30,7 @@ import {
 import type { PinnedAudiencePlan } from "./coordinator-space-audience-plan.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
+	addressShownBy,
 	CLAIMED_BY_PERSON,
 	PERSONS_ADDRESS,
 	SENT_TO_PERSON,
@@ -40,13 +46,55 @@ type Backend = {
 	first<T>(statement: AuthLinkStatement): Promise<T | null | undefined>;
 };
 
-/** Who the save takes out, each with whether no device of theirs loses access. */
-function takenOut(planned: PinnedAudiencePlan): [identityId: string, withoutDevice: number][] {
+/** The owner of each device that is enrolled or still a member. */
+function knownOwners(planned: PinnedAudiencePlan) {
 	const owners = new Map(
 		planned.unenrolledOwners.map((row) => [row.deviceId, row.identityId as string | null]),
 	);
 	for (const row of planned.enrollments)
 		owners.set(row.deviceId, row.ownerIdentityId ?? row.identityId);
+	return owners;
+}
+
+/** The devices whose own entry the save takes out, and whose owner nothing above says. */
+function removedDevices(planned: PinnedAudiencePlan): string[] {
+	const owners = knownOwners(planned);
+	const devices = (entries: readonly CoordinatorAudienceEntry[]) =>
+		entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
+	const kept = new Set(devices(planned.plan.entries));
+	return devices(planned.storedEntries).filter((id) => !kept.has(id) && !owners.get(id));
+}
+
+/** Everybody whom the ownership binding and the removal records of this group name. */
+async function recordedOwners(backend: Backend, planned: PinnedAudiencePlan) {
+	const devices = removedDevices(planned);
+	if (devices.length === 0) return new Map<string, string[]>();
+	const { coordinatorId, groupId } = planned.plan;
+	const row = await backend.first<{ owners: string }>({
+		sql: `SELECT json_group_array(json_array(d.value, o.identity_id)) AS owners
+		 FROM json_each(?) d LEFT JOIN (
+		  SELECT device_id, identity_id FROM main.coordinator_device_ownership_bindings
+		   WHERE coordinator_id = ?
+		  UNION SELECT device_id, identity_id FROM main.coordinator_device_removals
+		   WHERE group_id = ?) o ON o.device_id = d.value`,
+		values: [JSON.stringify(devices), coordinatorId, groupId],
+	});
+	const owners = new Map<string, string[]>(devices.map((device) => [device, []]));
+	for (const [device, identity] of JSON.parse(row?.owners ?? "null") as [string, string | null][])
+		if (identity) owners.get(device)?.push(identity);
+	return owners;
+}
+
+interface TakenOut {
+	/** Each with whether no device of theirs loses access. A null person is an unknown owner. */
+	readonly people: readonly [identityId: string | null, withoutDevice: number][];
+	/** Everybody whom the audience names after the save. */
+	readonly named: readonly string[];
+}
+
+/** Who the save takes out. `recorded` has the possible owners of each removed device. */
+function takenOut(planned: PinnedAudiencePlan, recorded: ReadonlyMap<string, string[]>): TakenOut {
+	const owners = knownOwners(planned);
 	const rosters = new Map(planned.plan.teams.map((team) => [team.teamId, team.roster]));
 	const members = (teamId: string) => {
 		const roster = rosters.get(teamId);
@@ -61,13 +109,27 @@ function takenOut(planned: PinnedAudiencePlan): [identityId: string, withoutDevi
 		});
 	const losing = new Set(planned.plan.loses.flatMap((deviceId) => owners.get(deviceId) ?? []));
 	const after = new Set(named(planned.plan.entries));
-	const before = new Set([...named(planned.storedEntries), ...losing]);
-	return [...before].filter((id) => !after.has(id)).map((id) => [id, losing.has(id) ? 0 : 1]);
+	// A recorded owner only counts as taken out: a removed device gets no access that keeps them.
+	const before = new Set([
+		...named(planned.storedEntries),
+		...losing,
+		...[...recorded.values()].flat(),
+	]);
+	const people: [string | null, number][] = [...before]
+		.filter((id) => !after.has(id))
+		.map((id) => [id, losing.has(id) ? 0 : 1]);
+	if ([...recorded.values()].some((candidates) => candidates.length !== 1)) people.push([null, 1]);
+	return { people, named: [...after] };
 }
+
+const STILL_NAMED = "c.identity_id IN (SELECT value FROM json_each(q.named))";
+/** Only accounts of people whom the Space still names show the address. */
+const ONLY_THE_NAMEDS_ADDRESS = `(${addressShownBy(STILL_NAMED)}
+  AND NOT ${addressShownBy(`NOT ${STILL_NAMED}`)})`;
 
 /** The pending invitations to the Space that the save cancels. */
 const CANCELLED_SQL = `SELECT p.invitation_id
- FROM (SELECT ? AS group_id, ? AS scope_id, ? AS now,
+ FROM (SELECT ? AS group_id, ? AS scope_id, ? AS now, ? AS named,
   json_extract(value, '$[0]') AS identity_id, json_extract(value, '$[1]') AS without_device
   FROM json_each(?)) q
  JOIN main.coordinator_person_invitations p ON p.group_id = q.group_id
@@ -75,8 +137,9 @@ const CANCELLED_SQL = `SELECT p.invitation_id
   AND p.destination_kind = 'space' AND p.destination_id = q.scope_id
   AND p.state IN ('invited', 'claimed') AND p.expires_at > q.now
  WHERE ${CLAIMED_BY_PERSON} OR ${SENT_TO_PERSON}
-  OR (q.without_device = 1 AND p.state = 'invited'
-   AND (NOT ${SOMEBODY_ELSES_ADDRESS} OR ${PERSONS_ADDRESS}))`;
+  OR (q.identity_id IS NOT NULL AND q.without_device = 1 AND p.state = 'invited'
+   AND (NOT ${SOMEBODY_ELSES_ADDRESS} OR ${PERSONS_ADDRESS}))
+  OR (q.identity_id IS NULL AND p.state = 'invited' AND NOT ${ONLY_THE_NAMEDS_ADDRESS})`;
 
 export interface SpaceSaveCancellation {
 	/** What the save would cancel now. Null when it takes nobody out. */
@@ -145,7 +208,14 @@ export async function spaceSaveCancellation(
 	options: StorageLayoutOptions,
 	now: string,
 ): Promise<SpaceSaveCancellation> {
-	const people = takenOut(planned);
+	let taken: TakenOut;
+	try {
+		taken = takenOut(planned, await recordedOwners(backend, planned));
+	} catch {
+		// Somebody may be taken out without a device, and nothing would record it.
+		return { invitations: { checked: false, may_be_others: true }, statements: [] };
+	}
+	const { people, named } = taken;
 	if (people.length === 0) return NOTHING;
 	const mayBeOthers = people.some(([, withoutDevice]) => withoutDevice === 1);
 	const found = (cancelled: number, statements: readonly AuthLinkStatement[]) => ({
@@ -161,7 +231,7 @@ export async function spaceSaveCancellation(
 		const storage = await storageState(backend, options);
 		if (storage === "absent") return found(0, []);
 		if (storage === "ready") {
-			const values = [groupId, scopeId, now, JSON.stringify(people)];
+			const values = [groupId, scopeId, now, JSON.stringify(named), JSON.stringify(people)];
 			const matched = await matching(backend, values, now).catch(() => null);
 			if (matched) return found(matched.cancelled, matched.statements);
 		}

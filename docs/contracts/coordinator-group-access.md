@@ -427,9 +427,16 @@ A preview and a commit return these lists of device IDs:
   and these may have been meant for somebody else. An address that the person's own account shows
   is cancelled too, also when another account shows it. An address that only another account shows
   is left open. If the person's account comes to show it later, they can claim that invitation,
-  and it still needs an admin's approval. While the coordinator can't check the
-  invitations, this save answers `409 audience_invitations_unchecked` and writes nothing. Every
-  other save is written, and cancels nothing it couldn't check.
+  and it still needs an admin's approval.
+- While the coordinator can't check the invitations, such a save, for a person without a device,
+  answers `409 audience_invitations_unchecked` and writes nothing. Every other save is written, and
+  cancels nothing it couldn't check.
+- A device entry can name a device that was removed from the group. Its owner is then read from the
+  device's ownership binding and this group's removal records, and counts as a person without a
+  device. When those name nobody, or more than one person, the save also cancels the Space's
+  unclaimed invitations to every address, except one that only accounts of people whom the Space
+  still names show. A claimed invitation of an unknown owner isn't found, and it still needs an
+  admin's approval. A save that can't look the owner up isn't written.
 - The preview and the answer of such a save have `invitations`: `checked`, `cancelled` when
   checked, and `may_be_others`. The `digest` doesn't cover it.
 - After `503 audience_unavailable`, a commit may have been applied. Read the audience again.

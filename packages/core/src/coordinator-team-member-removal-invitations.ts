@@ -89,10 +89,11 @@ export const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfil
 
 const shows = (table: string) => `EXISTS (SELECT 1 FROM main.${table} a
   WHERE a.coordinator_id = c.coordinator_id AND a.link_id = c.link_id AND ${isAddress("a")})`;
-/** The address is the last verified one of an account that is, or was, somebody else's. */
-export const SOMEBODY_ELSES_ADDRESS = `EXISTS (SELECT 1 FROM ${CONNECTIONS} c
- WHERE c.coordinator_id = p.coordinator_id AND c.identity_id <> q.identity_id
+/** The address is the last verified one of an account that is, or was, connected to `who`. */
+export const addressShownBy = (who: string) => `EXISTS (SELECT 1 FROM ${CONNECTIONS} c
+ WHERE c.coordinator_id = p.coordinator_id AND ${who}
   AND (${shows("coordinator_auth_account_profiles")} OR ${shows("coordinator_auth_link_profiles")}))`;
+export const SOMEBODY_ELSES_ADDRESS = addressShownBy("c.identity_id <> q.identity_id");
 
 export const SENT_TO_PERSON = `(p.state = 'invited' AND ${PERSONS_ADDRESS} AND NOT ${SOMEBODY_ELSES_ADDRESS})`;
 

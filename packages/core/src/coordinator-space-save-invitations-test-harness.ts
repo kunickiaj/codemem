@@ -9,6 +9,7 @@ import { admin, row, type Setup } from "./coordinator-person-invitation-sign-in-
 import type { PersonSpaceApprovalOperations } from "./coordinator-person-invitation-space-approval.js";
 import {
 	type Context,
+	forced,
 	prepare,
 	stored,
 	withStore,
@@ -40,7 +41,8 @@ async function edit(context: Context, change: "add" | "take out") {
 	const now = await audiences(context, (ops) => ops.read(TARGET));
 	if (now.kind !== "audience") throw new Error(`refused: ${now.reason}`);
 	const others = now.entries.filter(
-		(entry) => !(entry.kind === "identity" && entry.identityId === PERSON),
+		(entry) =>
+			entry.kind !== "device" && !(entry.kind === "identity" && entry.identityId === PERSON),
 	);
 	const entries = change === "add" ? [...others, ENTRY] : others;
 	const request = { ...TARGET, revision: now.revision, entries };
@@ -156,6 +158,7 @@ const commitWith = (
 	{ setup }: Context,
 	around: (write: Write) => Promise<unknown>,
 	commit: AudienceCommit,
+	breaks?: string,
 ) =>
 	withStore(setup, async (store) => {
 		if (!store.personInvitations) throw new Error("The store has no person invitations");
@@ -166,7 +169,10 @@ const commitWith = (
 		};
 		const rows = async (statement: AuthLinkStatement) => (await readBatch([statement]))[0] ?? [];
 		const backend = {
-			first: async (statement: AuthLinkStatement) => (await rows(statement))[0] ?? null,
+			first: async (statement: AuthLinkStatement) => {
+				if (breaks && statement.sql.includes(breaks)) throw new Error("injected failure");
+				return (await rows(statement))[0] ?? null;
+			},
 			all: async (statement: AuthLinkStatement) => ({ results: await rows(statement) }),
 			readBatch,
 			batch: async (statements: AuthLinkStatement[]) => {
@@ -202,6 +208,150 @@ function registerCounts(run: Run) {
 			expect(preview).toMatchObject({ invitations: counted(2, true) });
 			expect(committed).toMatchObject({ invitations: counted(3, true) });
 			expect(await stateOf(context, later)).toBe("cancelled");
+		}));
+}
+
+const DEVICE = "device-claimant";
+/** A device that the coordinator never enrolled, so nothing records an owner. */
+const UNKNOWN = "device-unknown";
+
+const removeDevices = ({ setup }: Context) =>
+	withStore(setup, async (store) => {
+		await store.removeDevice("adopted", DEVICE);
+		await store.removeDevice("adopted", "device-second");
+	});
+
+/** Changes that the tables' own triggers wouldn't allow. */
+const force = ({ setup, t }: Context, table: string, statement: string) =>
+	forced(table, statement)(setup, { t } as never);
+
+const DROP_BINDINGS = `DELETE FROM coordinator_device_ownership_bindings
+ WHERE device_id IN ('${DEVICE}', 'device-second')`;
+
+/** The Space lists a device that is no longer in the group, and no other entry of its owner. */
+async function listsRemovedDevice(
+	setup: Setup,
+	remove: (context: Context) => Promise<unknown>,
+	device = DEVICE,
+) {
+	const { context, stranger } = await invited(setup);
+	await context.sql(`INSERT INTO coordinator_space_audience_entries
+	 VALUES ('${TARGET.scopeId}', 'device', '${device}', '${"a".repeat(64)}', NULL)`);
+	await remove(context);
+	return { context, stranger };
+}
+
+/** The binding and the removal record of the device name these. */
+async function namedAs(context: Context, binding: string, record: string) {
+	await removeDevices(context);
+	await force(
+		context,
+		"coordinator_device_ownership_bindings",
+		`UPDATE coordinator_device_ownership_bindings SET identity_id = '${binding}'
+		 WHERE device_id IN ('${DEVICE}', 'device-second')`,
+	);
+	await force(
+		context,
+		"coordinator_device_removals",
+		`UPDATE coordinator_device_removals SET identity_id = '${record}'`,
+	);
+}
+
+const OWNERS: [string, (context: Context) => Promise<unknown>][] = [
+	["its binding and removal record name", removeDevices],
+	[
+		"only its binding names",
+		(context) =>
+			force(
+				context,
+				"enrolled_devices",
+				`DELETE FROM enrolled_devices WHERE identity_id = '${PERSON}'`,
+			),
+	],
+	[
+		"only its removal record names",
+		async (context) => {
+			await force(context, "coordinator_device_ownership_bindings", DROP_BINDINGS);
+			await removeDevices(context);
+		},
+	],
+	["only its binding of two records names", (context) => namedAs(context, PERSON, "identity-x")],
+	["only its removal record of two names", (context) => namedAs(context, "identity-x", PERSON)],
+];
+
+function registerRemovedDevices(run: Run) {
+	it.each(OWNERS)(
+		"takes the owner %s for a person without a device, when their removed device's entry goes",
+		(_owner, remove) =>
+			run(async (setup) => {
+				const { context, stranger } = await listsRemovedDevice(setup, remove);
+
+				const { preview, committed } = await save(context, "take out");
+
+				expect(preview).toMatchObject({ invitations: counted(2, true) });
+				expect(committed).toMatchObject({ invitations: counted(2, true) });
+				expect(await stateOf(context, context.id)).toBe("cancelled");
+				expect(await stateOf(context, stranger)).toBe("cancelled");
+			}),
+	);
+
+	it("cancels the unclaimed invitations when nothing names a removed device's owner", () =>
+		run(async (setup) => {
+			const keep = async () => {};
+			const { context, stranger } = await listsRemovedDevice(setup, keep, UNKNOWN);
+			await showAddressTwice(setup, context);
+			const maybeTheirs = await inviteStranger(context, "person@example.test");
+
+			const { preview, committed } = await save(context, "take out");
+
+			expect(preview).toMatchObject({ invitations: counted(2, true) });
+			expect(committed).toMatchObject({ invitations: counted(2, true) });
+			expect(await stateOf(context, stranger)).toBe("cancelled");
+			expect(await stateOf(context, maybeTheirs)).toBe("cancelled");
+			expect(await stateOf(context, context.id)).toBe("claimed");
+		}));
+
+	it("cancels the unclaimed invitations when a removed device's records name two others", () =>
+		run(async (setup) => {
+			const two = (context: Context) => namedAs(context, "identity-x", "identity-y");
+			const { context } = await listsRemovedDevice(setup, two);
+			await showAddressTwice(setup, context);
+			// Neither of the two shows this address, so only the unknown owner can reach it.
+			const maybeTheirs = await inviteStranger(context, "person@example.test");
+
+			await save(context, "take out");
+
+			expect(await stateOf(context, maybeTheirs)).toBe("cancelled");
+			expect(await stateOf(context, context.id)).toBe("claimed");
+		}));
+}
+
+function registerUnknownOwners(run: Run) {
+	it("keeps an invitation to an address of a person the Space still names", () =>
+		run(async (setup) => {
+			const keep = async () => {};
+			const { context } = await listsRemovedDevice(setup, keep, UNKNOWN);
+			await showAddressTwice(setup, context);
+			const theirs = await inviteStranger(context, "person@example.test");
+
+			const { preview, committed } = await save(context, "add");
+
+			expect(preview).toMatchObject({ invitations: counted(1, true) });
+			expect(committed).toMatchObject({ invitations: counted(1, true) });
+			expect(await stateOf(context, theirs)).toBe("invited");
+		}));
+
+	it("doesn't save when a removed device's owner can't be looked up", () =>
+		run(async (setup) => {
+			const { context } = await listsRemovedDevice(setup, removeDevices);
+			const { commit } = await edit(context, "take out");
+			const before = await stored(context);
+			const write = (apply: Write) => apply();
+
+			const committed = await commitWith(context, write, commit, "UNION SELECT device_id");
+
+			expect(committed).toEqual({ kind: "refused", reason: "audience_invitations_unchecked" });
+			expect(await stored(context)).toEqual(before);
 		}));
 }
 
@@ -327,4 +477,6 @@ export function registerSpaceSaveInvitationTests(run: Run) {
 	registerUnchecked(run);
 	registerFailedWrites(run);
 	registerRaces(run);
+	registerRemovedDevices(run);
+	registerUnknownOwners(run);
 }
