@@ -19,6 +19,7 @@ import {
 	addExchangeSchema,
 	addExchangeStartsSchema,
 	addExchangeWaitingSchema,
+	addReadAgainSchema,
 	addWithheldDeliverySchema,
 } from "./exchange-schema.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
@@ -1397,6 +1398,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "withheld_notice_delivery",
 		// Earlier releases ignore the columns.
 		up: (db) => addWithheldDeliverySchema(db),
+	},
+	{
+		id: 59,
+		name: "exchange_read_again",
+		// Earlier releases ignore the columns.
+		up: (db) => addReadAgainSchema(db),
 	},
 ];
 

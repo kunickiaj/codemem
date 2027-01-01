@@ -15,6 +15,7 @@ import {
 	goBackToPosition,
 	saveExchangeProgress,
 } from "./exchange-positions.js";
+import { copiesStateWhenSkipped } from "./exchange-skipped.js";
 import {
 	countExchangeWaiting,
 	noteExchangeWaiting,
@@ -489,9 +490,15 @@ function saveBatch(db: Database, run: PageRun, batch: Batch, result: BatchResult
  * position. Nothing of it is stored when the list can't be written. A removal of a start over that
  * waits for a person is listed too, because the position goes past it.
  */
-const inBatch = <T>(db: Database, { startingOver }: SpacePageToApply, work: () => T): T => {
-	const isWaiting = startingOver ? () => false : waitsForACopy;
-	return db.transaction(() => recordingUnappliedWithin(db, work, { isWaiting })).immediate();
+const inBatch = <T>(db: Database, input: SpacePageToApply, work: () => T): T => {
+	const isWaiting = input.startingOver ? () => false : waitsForACopy;
+	const sender = input.options.inboundScopeValidation;
+	const copiesState = sender
+		? copiesStateWhenSkipped(db, { reading: input.reading, sender })
+		: undefined;
+	return db
+		.transaction(() => recordingUnappliedWithin(db, work, { isWaiting, copiesState }))
+		.immediate();
 };
 
 /** Applies one batch and saves how far it got. */

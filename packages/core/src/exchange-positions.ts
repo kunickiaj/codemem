@@ -38,7 +38,8 @@ const NOTHING_READ_SQL = Object.values(COLUMNS)
 	.map((column) => `${column} = NULL`)
 	.join(", ");
 /** Forgets the progress, and refuses every page that was asked for before. */
-const FORGET_SQL = `${NOTHING_READ_SQL}, attempt = attempt + 1, continues_older = 0, go_back = 0`;
+const FORGET_SQL = `${NOTHING_READ_SQL}, attempt = attempt + 1, continues_older = 0, go_back = 0,
+	start_kind = NULL`;
 
 /** What a pass with one peer keeps about one stream from its start. */
 export interface ExchangeReading {
@@ -209,6 +210,45 @@ export function saveExchangeProgress(
 	if (changes !== 1) throw new ExchangePositionRefusedError();
 	return { ...reading, savedPages: reading.savedPages + 1 };
 }
+
+/** The kinds of a start over that only brings back what was left out (exchange-skipped.ts). */
+const READ_AGAIN = "read_again";
+/** The rows from other devices are still those that a normal start over was to bring. */
+const READ_AGAIN_OWN_ROWS = "read_again_own_rows";
+type ReadAgainKind = typeof READ_AGAIN | typeof READ_AGAIN_OWN_ROWS;
+
+/** Call before the positions are forgotten: what is pending of a normal start over stays normal. */
+export const readAgainKind = (
+	db: Database,
+	{ peerDeviceId, stream }: Pick<ExchangeReading, "peerDeviceId" | "stream">,
+): ReadAgainKind =>
+	db
+		.prepare(`SELECT 1 FROM exchange_positions WHERE peer_device_id = ? AND stream = ?
+			AND snapshot_others_page IS NOT NULL AND start_kind IS NOT ?`)
+		.get(peerDeviceId, stream, READ_AGAIN) === undefined
+		? READ_AGAIN
+		: READ_AGAIN_OWN_ROWS;
+
+/** Forgetting the positions ends it, so any other reason to start over makes it a normal one. */
+export function markReadAgain(
+	db: Database,
+	{ peerDeviceId, stream }: Pick<ExchangeReading, "peerDeviceId" | "stream">,
+	kind: ReadAgainKind = READ_AGAIN,
+): void {
+	db.prepare(`UPDATE exchange_positions SET start_kind = ?
+		WHERE peer_device_id = ? AND stream = ?`).run(kind, peerDeviceId, stream);
+}
+
+/** Whether these rows, the peer's own or those of `others`, are read for what was left out. */
+export const isReadAgain = (
+	db: Database,
+	{ peerDeviceId, stream }: Pick<ExchangeReading, "peerDeviceId" | "stream">,
+	{ others }: { others: boolean },
+): boolean =>
+	db
+		.prepare(`SELECT 1 FROM exchange_positions
+			WHERE peer_device_id = ? AND stream = ? AND start_kind IN (?, ?)`)
+		.get(peerDeviceId, stream, READ_AGAIN, others ? READ_AGAIN : READ_AGAIN_OWN_ROWS) !== undefined;
 
 /** Lets the next pass read these streams from the start: one peer's, one Space's, or one of both. */
 export function forgetExchangePositions(

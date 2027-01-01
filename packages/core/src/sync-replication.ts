@@ -69,6 +69,7 @@ import { loggedOpId } from "./logged-op-id.js";
 import {
 	type ArrivingBatch,
 	type ArrivingEffect,
+	authorDecisions,
 	type CheckedBatch,
 	checkArrivingChanges,
 	type SyncRules,
@@ -220,6 +221,7 @@ import {
 	endArrivedMove,
 	endDeleted,
 	fixedTime,
+	NOT_A_DELETION,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
@@ -6273,7 +6275,7 @@ interface StaleCopies {
  */
 function copiesOutsideSenderSpaces(
 	db: Database,
-	op: ReplicationOp,
+	op: Pick<ReplicationOp, "entity_id" | "op_type" | "scope_id">,
 	sender: { deviceId: string; binding: PinnedKeyBinding },
 	batch: InboundScopeValidationOptions,
 ): StaleCopies {
@@ -6303,6 +6305,22 @@ function copiesOutsideSenderSpaces(
 		scopes,
 		proven,
 	};
+}
+
+/**
+ * The copies of a memory that an update in this Space from this sender would be left out for. Null
+ * when the sender isn't paired as it was admitted.
+ */
+export function copiesSenderMayNotWrite(
+	db: Database,
+	{ key, scopeId }: { key: string; scopeId: string },
+	validation: InboundScopeValidationOptions,
+): ReadonlySet<number> | null {
+	const deviceId = cleanText(validation.peerDeviceId);
+	const binding = deviceId && admittedSenderKey(db, deviceId, validation.pinnedFingerprint);
+	if (!deviceId || !binding) return null;
+	const change = { entity_id: key, op_type: "upsert" as const, scope_id: scopeId };
+	return new Set(copiesOutsideSenderSpaces(db, change, { deviceId, binding }, validation).ids);
 }
 
 /** Each batch's answers to which Spaces a sender may not write, keyed by its validation options. */
@@ -6485,9 +6503,6 @@ function editedSpaceCopyId(
 	const held = isLiveCopy(inReview) || copyRemovedHere(db, inReview.id);
 	return held && isKeptForLegacyReview(inReview, reviewAccess()) ? inSpace.id : null;
 }
-
-/** Deletes that a move sent, or that repeat a hidden row without showing what hid it. */
-const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
 
 /**
  * The copies that a deletion removes when several are stored: the only one in the deletion's Space.
@@ -8339,6 +8354,28 @@ function targetWithoutMove(
 		replacedIds: older?.others ?? [],
 		alsoDeletedIds,
 	};
+}
+
+/**
+ * Whether a deletion would leave the copies here as they are if it arrived as a change now, because
+ * it is unclear which one it is for. It writes nothing. Call it in a transaction.
+ */
+export function deletionLeavesCopies(
+	db: Database,
+	op: ReplicationOp,
+	source: ApplyReplicationOpsOptions,
+	localDeviceId: string,
+): boolean {
+	const author = authorDecisions(db, { localDeviceId, sender: arrivingSender(source) })?.({
+		entityId: op.entity_id,
+		claimedOriginDeviceId: claimedMemoryOrigin(op.payload_json),
+	});
+	const evidence = author?.accepted ? author : null;
+	const authorCheck = { ops: [op], refused: 0, takesOut: () => false, evidenceOf: () => evidence };
+	const options = { ...source, authorCheck };
+	if (unprovenStaleCopyRefusal(db, op, options)) return true;
+	const target = inboundApplyTarget(db, options, op, options, localDeviceId);
+	return target.move ? Boolean(target.move.unclear) : opTargetsAmbiguousCopies(db, op, target);
 }
 
 /**

@@ -48,6 +48,7 @@ export interface UnappliedSource {
 
 /** The parts of a replication op or snapshot item that identify a change. */
 export interface UnappliedItem {
+	op_id?: string;
 	entity_id: string;
 	op_type: string;
 	clock_rev: number;
@@ -71,6 +72,10 @@ interface Observation {
 	version: number | null;
 	changedAt: string | null;
 	copyIds: number[];
+	/** Which version it is, as `versionToken` names it. */
+	versionToken?: string | null;
+	/** The state of the copies, for a change that the exchange may ask for again. */
+	copiesState?: string | null;
 }
 
 interface Frame {
@@ -85,7 +90,10 @@ interface Frame {
 	overflowed: { pending: Map<string, string>; refused: Map<string, string> };
 	/** A change that can't be noted throws, instead of being warned about. */
 	strict?: boolean;
+	copiesState?: CopiesState;
 }
+
+type CopiesState = (change: { key: string; reason: UnappliedReason }) => string | null;
 
 const MAX_PER_PASS = 1_000;
 const MAX_ROWS_PER_PEER = 1_000;
@@ -125,16 +133,19 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
  * in the caller's transaction, so the position is never saved without the list. It throws when a
  * change can't be noted or stored. A full list is no such failure: the peer is then marked as having
  * more that isn't listed. A change noted for a reason that `isWaiting` names isn't listed, because
- * the caller keeps it as one that waits.
+ * the caller keeps it as one that waits. What `copiesState` gives is stored with each change.
  */
 export function recordingUnappliedWithin<T>(
 	db: Database,
 	work: () => T,
-	{ isWaiting }: { isWaiting: (reason: UnappliedReason) => boolean },
+	{
+		isWaiting,
+		copiesState,
+	}: { isWaiting: (reason: UnappliedReason) => boolean; copiesState?: CopiesState },
 ): T {
 	if (!db.inTransaction) throw new Error("unapplied_transaction_required");
 	const outer = frames.get(db);
-	const frame: Frame = { ...emptyFrame(), strict: true };
+	const frame: Frame = { ...emptyFrame(), strict: true, copiesState };
 	frames.set(db, frame);
 	try {
 		const result = work();
@@ -163,7 +174,7 @@ export function noteUnappliedOp(
 	note(db, source, "pending", () => {
 		// A replay of a change that was applied before lost nothing.
 		if (loggedOpId(db, op).logged) return null;
-		const fields = { ...itemFields(db, op), reason };
+		const fields = itemFields(db, op, reason);
 		const change = token("change", op.op_id);
 		if (reason !== "author_not_checked") return { ...fields, change };
 		return { ...fields, change: refusedVersion(op), earlierChange: change };
@@ -186,12 +197,11 @@ function snapshotItemFields(
 	reason: UnappliedReason,
 ): ObservedFields {
 	return {
-		...itemFields(db, item),
+		...itemFields(db, item, reason),
 		change:
 			reason === "author_not_checked"
 				? refusedVersion(item)
 				: token("change", JSON.stringify(changeParts(item))),
-		reason,
 	};
 }
 
@@ -487,10 +497,17 @@ function currentPairing(db: Database, peerDeviceId: string): string | null {
 	return typeof id === "string" ? id : null;
 }
 
-function itemFields(db: Database, item: UnappliedItem): Omit<ObservedFields, "change" | "reason"> {
+function itemFields(
+	db: Database,
+	item: UnappliedItem,
+	reason: UnappliedReason,
+): Omit<ObservedFields, "change"> {
 	return {
-		key: token("key", item.entity_id),
+		reason,
+		copiesState: frames.get(db)?.copiesState?.({ key: item.entity_id, reason }),
+		key: memoryToken(item.entity_id),
 		writer: token("writer", item.clock_device_id),
+		versionToken: listedVersion(item),
 		kind: itemKind(item),
 		version: Number.isSafeInteger(item.clock_rev) && item.clock_rev >= 0 ? item.clock_rev : null,
 		changedAt: fixedTime(item.clock_updated_at),
@@ -540,13 +557,57 @@ function itemKind({ op_type, payload_json }: UnappliedItem): UnappliedKind {
 	return payload.deleted_at == null ? "content" : "deletion";
 }
 
-function storedPayload(text: string | null | undefined): { side?: unknown; deleted_at?: unknown } {
+function storedPayload(text: string | null | undefined): {
+	side?: unknown;
+	deleted_at?: unknown;
+	inactive_kind?: unknown;
+} {
 	try {
 		const parsed: unknown = JSON.parse(text ?? "null");
 		return parsed && typeof parsed === "object" ? parsed : {};
 	} catch {
 		return {};
 	}
+}
+
+/** How the list names a memory. */
+export const memoryToken = (key: string): string => token("key", key);
+
+/**
+ * How the list names a version, by the text that it was written with. Two spellings of one time are
+ * different versions, as they are when versions are compared.
+ */
+export const versionToken = (item: UnappliedItem): string =>
+	token("version", JSON.stringify([item.clock_rev, item.clock_updated_at, item.clock_device_id]));
+
+/** The same for a removal that doesn't show that its memory was deleted. */
+export const unprovenVersionToken = (item: UnappliedItem): string =>
+	token("unproven version", versionToken(item));
+
+/** Deletes that a move sent, or that repeat a hidden row without showing what hid it. */
+export const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
+
+/** Listed in place of the version when what was left out only says that the memory moved away. */
+export const MOVE_OLD_SIDE = "move_old_side";
+
+/**
+ * Whether a removal is the old side of a move. A change shows it by its ID, as early releases wrote
+ * it, and what its payload says doesn't count. A row has no ID and says it itself.
+ */
+const isMoveOldSide = ({ op_type, op_id, payload_json }: UnappliedItem): boolean =>
+	op_type === "delete" &&
+	(op_id === undefined
+		? storedPayload(payload_json).inactive_kind === "retracted"
+		: op_id.startsWith("~scope-reassign:"));
+
+function listedVersion(item: UnappliedItem): string {
+	if (isMoveOldSide(item)) return MOVE_OLD_SIDE;
+	const { op_type, op_id, payload_json } = item;
+	const shows =
+		op_id === undefined
+			? storedPayload(payload_json).inactive_kind === "deleted"
+			: !NOT_A_DELETION.test(op_id);
+	return op_type !== "delete" || shows ? versionToken(item) : unprovenVersionToken(item);
 }
 
 /** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
@@ -610,13 +671,40 @@ function store(db: Database, frame: Frame): void {
 	}
 }
 
-/** False when the list has no room, which it then says. */
+/** The reasons that the copies stored here are to blame for. */
+export const ABOUT_COPIES: readonly UnappliedReason[] = [
+	"copy_in_unshared_space",
+	"two_copies",
+	"several_copies",
+	"copies_not_settled",
+	"unclear_move",
+	"unclear_placement",
+];
+
+/**
+ * False when the list has no room, which it then says. A change that is listed again gets what its
+ * copies are to blame for now. Another reason doesn't take the place of that one, because the copies
+ * can still be unclear. Today's sync gives no state of the copies.
+ */
 function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
+	const copyIds = JSON.stringify(seen.copyIds);
 	const known = db
-		.prepare(`UPDATE unapplied_changes SET last_seen_at = ? WHERE peer_device_id = ?
-			AND pairing_instance = ? AND stream = ? AND change_token IN (?, ?)`)
-		.run(now, ...identity, seen.earlierChange ?? seen.change);
+		.prepare(`UPDATE unapplied_changes SET last_seen_at = ?, copy_ids = ?,
+				reason = COALESCE(?, reason),
+				copies_state = COALESCE(?, copies_state),
+				version_token = COALESCE(?, version_token)
+			WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
+				AND change_token IN (?, ?)`)
+		.run(
+			now,
+			copyIds,
+			ABOUT_COPIES.includes(seen.reason) ? seen.reason : null,
+			seen.copiesState ?? null,
+			seen.versionToken ?? null,
+			...identity,
+			seen.earlierChange ?? seen.change,
+		);
 	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
 	const count = (sql: string, ...values: string[]) =>
 		db
@@ -632,7 +720,8 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 	}
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
 			change_token, key_token, writer_token, kind, reason, path, version, changed_at, copy_ids,
-			first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+			copies_state, version_token, first_seen_at, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
 		...identity,
 		seen.key,
 		seen.writer,
@@ -641,7 +730,9 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 		seen.path,
 		seen.version,
 		seen.changedAt,
-		JSON.stringify(seen.copyIds),
+		copyIds,
+		seen.copiesState ?? null,
+		seen.versionToken ?? null,
 		now,
 		now,
 	);

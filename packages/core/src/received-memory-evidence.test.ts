@@ -231,7 +231,7 @@ it("gives a store that ran step 44 the trigger of a new one", () => {
 	const current = asStepFortyFourLeftIt();
 	expect(contentTrigger()).not.toBe(current);
 	expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([
-		45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+		45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
 	]);
 	expect(contentTrigger()).toBe(current);
 	store.db
@@ -254,7 +254,7 @@ it("replaces its own trigger beside a temporary one of the same name", () => {
 	store.db.exec(`CREATE TEMP TRIGGER received_memory_evidence_end
 		AFTER DELETE ON main.memory_items BEGIN SELECT 1; END`);
 	expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([
-		45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+		45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
 	]);
 	expect(contentTrigger()).toBe(current);
 });
@@ -284,7 +284,7 @@ it("replaces its trigger beside a temporary table named like the watched one", (
 	const current = asStepFortyFourLeftIt();
 	store.db.exec("CREATE TEMP TABLE memory_items AS SELECT * FROM main.memory_items WHERE 0");
 	expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([
-		45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+		45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
 	]);
 	expect(contentTrigger()).toBe(current);
 });
