@@ -7,7 +7,7 @@
  * yet.
  *
  * A request that wrote nothing leaves the attempt confirmed, so the same request can be sent again
- * while the attempt is in time. After it joined, the same request is refused.
+ * while the attempt is in time. After a lost answer, the same request only reads.
  */
 import type { CoordinatorAuthBrowserConfig } from "./coordinator-auth-browser-transaction-contract.js";
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
@@ -19,6 +19,11 @@ import { writeGuarded } from "./coordinator-auth-read-set.js";
 import { isFreshDeviceRejoinStart } from "./coordinator-device-rejoin-start-input.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { completionStatements } from "./coordinator-first-time-invitation-completion-writes.js";
+import {
+	type FirstTimeFinished,
+	readFinishedAttempt,
+	readFinishedJoin,
+} from "./coordinator-first-time-invitation-finished.js";
 import {
 	type FirstTimeJoinAccess,
 	firstTimeJoinAccess,
@@ -37,7 +42,7 @@ import { verifyOwnerEnrollmentSignature } from "./coordinator-owner-enrollment-p
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
-/** Signed requests that one claimed key can send in a minute. */
+/** Signed requests that one claimed key can send in a minute, a retry included. */
 export const FIRST_TIME_COMPLETIONS_PER_MINUTE = 10;
 
 export interface FirstTimeCompletion {
@@ -79,9 +84,12 @@ export function firstTimeCompletionMessage(
 export type FirstTimeCompletionResult =
 	| {
 			readonly kind: "joined";
-			readonly teamName: string;
+			/** Null in the answer to a retry: the coordinator deletes the name once the person joins. */
+			readonly teamName: string | null;
 			readonly access: FirstTimeJoinAccess;
 	  }
+	/** The person joined with this request, but the link, the device or the Team has ended since. */
+	| { readonly kind: "joined_but_ended" }
 	/** An admin has to approve again. It never says why. */
 	| { readonly kind: "approval_needed" }
 	/** This sign-in ran out of time or was replaced. The approval still stands. */
@@ -119,13 +127,19 @@ async function validRequest(
 	return { ...input, runtimeVerifierHash, completionSecretHash };
 }
 
+/** The device and key that must have signed, as the claim or its permanent record has them. */
+interface Signer {
+	readonly deviceId: string;
+	readonly publicKey: string;
+}
+
 /**
  * Null when this device signed the request and has some left for now. Only its key is read before
  * this, and a wrong signature spends nothing.
  */
 async function refusedSender(
 	{ config, limiter }: Context,
-	{ deviceId, publicKey }: FirstTimeClaim,
+	{ deviceId, publicKey }: Signer,
 	request: Request,
 ): Promise<FirstTimeCompletionResult | null> {
 	const { coordinatorId, redirectUri } = config;
@@ -175,6 +189,8 @@ interface Ready {
 	readonly attempt: StoredAttempt;
 }
 
+const UNAVAILABLE = { kind: "unavailable" } as const;
+
 /** A review that conflicts was replaced just now, which ended every attempt on it. */
 const WITHOUT_REVIEW = {
 	stale: "approval_needed",
@@ -221,12 +237,32 @@ async function write(context: Context, request: Request, ready: Ready) {
 const claimOf = (context: Context, { invitationId }: Request) =>
 	readFirstTimeClaim(context, "p.invitation_id", invitationId);
 
+/**
+ * The result of this request when it finished on another connection since its claim was read, or
+ * else `refusal`. It only reads, and only for the device and key that signed.
+ */
+async function finishedMeanwhile(
+	context: Context,
+	signer: FirstTimeClaim,
+	request: Request,
+	refusal: FirstTimeCompletionResult,
+): Promise<FirstTimeCompletionResult> {
+	const finished = await readFinishedAttempt(context, request);
+	if (finished?.deviceId !== signer.deviceId || finished.publicKey !== signer.publicKey)
+		return refusal;
+	return finishedAnswer(context, finished, request);
+}
+
 /** Why a write that changed nothing was refused, judged again from what is stored now. */
-async function lostWrite(context: Context, request: Request): Promise<FirstTimeCompletionResult> {
+async function lostWrite(
+	context: Context,
+	signer: FirstTimeClaim,
+	request: Request,
+): Promise<FirstTimeCompletionResult> {
 	const claim = await claimOf(context, request);
-	if (!claim) return { kind: "unavailable" };
-	const judged = await judge(context, claim, request);
-	return judged.kind === "ready" ? { kind: "try_again_later" } : judged;
+	const judged = claim ? await judge(context, claim, request) : UNAVAILABLE;
+	if (judged.kind === "ready") return { kind: "try_again_later" };
+	return finishedMeanwhile(context, signer, request, judged);
 }
 
 async function finish(
@@ -237,14 +273,39 @@ async function finish(
 	const refused = await refusedSender(context, claim, request);
 	if (refused) return refused;
 	const judged = await judge(context, claim, request);
-	if (judged.kind !== "ready") return judged;
-	if ((await write(context, request, judged)) !== "committed") return lostWrite(context, request);
+	if (judged.kind !== "ready") return finishedMeanwhile(context, claim, request, judged);
+	if ((await write(context, request, judged)) !== "committed")
+		return lostWrite(context, claim, request);
 	const { plan } = judged.review;
 	return {
 		kind: "joined",
 		teamName: plan.teamName,
 		access: firstTimeJoinAccess(plan, claim.deviceId),
 	};
+}
+
+async function finishedAnswer(
+	context: Context,
+	finished: FirstTimeFinished,
+	request: Request,
+): Promise<FirstTimeCompletionResult> {
+	if (
+		finished.runtimeVerifierHash !== request.runtimeVerifierHash ||
+		finished.completionSecretHash !== request.completionSecretHash
+	)
+		return { kind: "unavailable" };
+	const join = await readFinishedJoin(context, finished, request.invitationId);
+	if (!join) return { kind: "unavailable" };
+	if (!join.stands) return { kind: "joined_but_ended" };
+	return { kind: "joined", teamName: null, access: join.access };
+}
+
+/** The answer to a request that has finished before. It writes nothing. */
+async function repeat(context: Context, request: Request): Promise<FirstTimeCompletionResult> {
+	const finished = await readFinishedAttempt(context, request);
+	if (!finished) return { kind: "unavailable" };
+	const refused = await refusedSender(context, finished, request);
+	return refused ?? finishedAnswer(context, finished, request);
 }
 
 async function complete(
@@ -254,7 +315,7 @@ async function complete(
 	const request = await validRequest(context, input);
 	if (!request) return { kind: "unavailable" };
 	const claim = await claimOf(context, request);
-	return claim ? finish(context, claim, request) : { kind: "unavailable" };
+	return claim ? finish(context, claim, request) : repeat(context, request);
 }
 
 export interface FirstTimeInvitationCompletion {
