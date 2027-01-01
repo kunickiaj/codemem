@@ -3,6 +3,7 @@ import { ActionMenu, type MenuAction } from "../../../components/primitives/acti
 import { DialogCloseButton } from "../../../components/primitives/dialog-close-button";
 import { RadixDialog, RadixDialogTitle } from "../../../components/primitives/radix-dialog";
 import { type MemoryCorrection, requestMemoryCorrection } from "../../../lib/api/memories";
+import { type ChooseCopy, chooseCopyActions } from "./ChooseCopyMenu";
 import { CorrectionDialog } from "./CorrectionDialog";
 
 type CorrectionTarget = { memoryId: number; onSaved: () => Promise<void> };
@@ -71,11 +72,13 @@ function ProjectChangeUnavailable(props: { onClose: () => void; restoreFocus: ()
 }
 
 export function FeedItemMenu({
+	chooseCopy,
 	correction,
 	disabled,
 	onForget,
 	title,
 }: {
+	chooseCopy?: ChooseCopy;
 	correction?: CorrectionTarget;
 	disabled: boolean;
 	onForget: () => void;
@@ -98,6 +101,7 @@ export function FeedItemMenu({
 						label: "Project change unavailable…",
 						onSelect: () => setExplaining(true),
 					},
+					...chooseCopyActions(chooseCopy, trigger),
 					{
 						danger: true,
 						disabled,

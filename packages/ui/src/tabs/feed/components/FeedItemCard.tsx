@@ -8,6 +8,7 @@ import * as api from "../../../lib/api";
 import { formatDate, formatRelativeTime } from "../../../lib/format";
 import { showGlobalNotice } from "../../../lib/notice";
 import { state } from "../../../lib/state";
+import { openCopyChoiceDialog } from "../../copy-choice/copy-choice-dialog";
 import { openSyncConfirmDialog } from "../../sync/sync-dialogs";
 import { renderFactsContent, renderNarrativeContent } from "../data/body-renderers";
 import {
@@ -28,6 +29,7 @@ import {
 	trustStateLabel,
 } from "../data/helpers";
 import type { FeedItem } from "../types";
+import { type ChooseCopy, ChooseCopyMenu } from "./ChooseCopyMenu";
 import { FeedItemMenu } from "./FeedItemMenu";
 import { FullContext } from "./FullContext";
 import { LocalCopyRemovalMenu } from "./LocalCopyRemovalMenu";
@@ -323,6 +325,24 @@ function localCopyRemoval({ cardRef, item, ...input }: CopyRemovalInput) {
 	};
 }
 
+/** Opens the choice between the memory's copies, or undefined when the Viewer doesn't offer one. */
+function copyChoice({ cardRef, item, ...input }: CopyRemovalInput): ChooseCopy | undefined {
+	if (item.feed?.other_copies !== true) return undefined;
+	return async (trigger) => {
+		const card = cardRef.current;
+		const neighbor = card?.nextElementSibling ?? card?.previousElementSibling;
+		const restoreFocus = () => {
+			const targets = [trigger, neighbor, document.getElementById("feedSearch")];
+			const target = targets.find((element) => element?.isConnected);
+			if (target instanceof HTMLElement) target.focus();
+		};
+		if (!(await openCopyChoiceDialog(input.memoryId, restoreFocus))) return;
+		await refreshAfterMutation(input);
+		// The chosen copy can be another one than this card showed, so the card can be gone.
+		if (document.activeElement === document.body) restoreFocus();
+	};
+}
+
 type FeedCardActions = {
 	deletingMemory: boolean;
 	savingVisibility: boolean;
@@ -366,6 +386,7 @@ type FeedCardRenderInput = {
 	expanded: boolean;
 	hasDisclosure: boolean;
 	isNew: boolean;
+	chooseCopy: ChooseCopy | undefined;
 	copyRemoval: ReturnType<typeof localCopyRemoval>;
 	model: ReturnType<typeof buildFeedCardViewModel>;
 	onForget: () => Promise<void>;
@@ -577,10 +598,13 @@ function renderFeedCardFooter(input: FeedCardRenderInput) {
 
 function renderFeedCardMenu(input: FeedCardRenderInput) {
 	if (input.details.memoryId <= 0) return null;
+	const { chooseCopy } = input;
 	if (!input.details.ownedBySelf) {
-		if (!input.copyRemoval) return null;
+		if (!input.copyRemoval)
+			return chooseCopy ? h(ChooseCopyMenu, { chooseCopy, title: input.model.displayTitle }) : null;
 		return h(LocalCopyRemovalMenu, {
 			...input.copyRemoval,
+			chooseCopy,
 			key: input.details.memoryId,
 			memoryId: input.details.memoryId,
 			title: input.model.displayTitle,
@@ -588,6 +612,7 @@ function renderFeedCardMenu(input: FeedCardRenderInput) {
 	}
 	return h(FeedItemMenu, {
 		key: input.details.memoryId,
+		chooseCopy,
 		correction:
 			input.visibilityKnown && !input.savingVisibility
 				? {
@@ -725,7 +750,8 @@ export function FeedItemCard({
 		setSelectedVisibility: visibility.setSelectedVisibility,
 	});
 	const removal = { onReload, onRemove, onViewRefresh, memoryId: details.memoryId };
-	const copyRemoval = localCopyRemoval({ ...removal, cardRef: disclosure.cardRef, item });
+	const ofCard = { ...removal, cardRef: disclosure.cardRef, item };
+	const copyRemoval = localCopyRemoval(ofCard);
 	const hasDisclosure = Boolean(model.content.searchText || details.hasSupplementalDetail);
 	useDisclosureFocusRecovery(disclosure.cardRef, hasDisclosure);
 	const toggleDetail = () => {
@@ -741,6 +767,7 @@ export function FeedItemCard({
 		expanded: disclosure.expanded,
 		hasDisclosure,
 		isNew: disclosure.isNew,
+		chooseCopy: copyChoice(ofCard),
 		copyRemoval,
 		model,
 		onForget: actions.forget,
