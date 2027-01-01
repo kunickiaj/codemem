@@ -82,7 +82,9 @@ describe("Team email invitations", () => {
 
 		await press("Copy link");
 
-		expect(mount.textContent).toContain("Copy this link.");
+		expect(mount.textContent).toContain(
+			"Copy this link and send it to sam@example.test. codemem doesn't send email.",
+		);
 		expect(mount.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe(LINK);
 	});
 

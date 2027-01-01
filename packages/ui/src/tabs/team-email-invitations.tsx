@@ -146,12 +146,12 @@ function InviteForm({ state }: { state: State }) {
 }
 
 function SentLink({ link }: { link: Link }) {
+	const sent = link.copied
+		? `Link copied. Send it to ${link.email}.`
+		: `Copy this link and send it to ${link.email}.`;
 	return (
-		<div>
-			<p role="status">
-				{link.copied ? "Link copied." : "Copy this link."} Send it to {link.email}. codemem doesn't
-				send email.
-			</p>
+		<div className="team-email-link">
+			<p role="status">{sent} codemem doesn't send email.</p>
 			<label className="field">
 				<span>Invitation link</span>
 				<input onFocus={(event) => event.currentTarget.select()} readOnly value={link.url} />
