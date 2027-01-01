@@ -62,6 +62,7 @@ const PROBE_MS = 10_000;
 const PROBE_REQUEST_S = 3;
 /** Writing passed Projects again stops after this, and goes on in a later call. */
 const PASSED_MS = 10_000;
+const PAIRED_AGAIN = "the pairing changed during sync";
 
 /** What one call with a peer showed. */
 export interface ExchangeAttempt {
@@ -101,6 +102,8 @@ interface Call extends ExchangePeerSyncOptions {
 	pinnedFingerprint: string;
 	/** By `performance.now()`. */
 	deadline: number;
+	/** Why nothing more may go to the peer, or null. */
+	held: () => string | null;
 	/** Runs one pass over a connection, and reports what the connection threw. */
 	run: (send: ExchangeSend, connection: { direct: boolean }) => Promise<Ran>;
 }
@@ -117,6 +120,18 @@ const messageOf = (error: unknown) =>
 
 const removedFromSharing = (db: Database, peerDeviceId: string) =>
 	coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId);
+
+/** Both can happen while a connection is waited for, so every request asks again. */
+function heldBack(
+	db: Database,
+	peerDeviceId: string,
+	pairing: { pairingInstanceId: string | null; pinnedFingerprint: string },
+): string | null {
+	if (removedFromSharing(db, peerDeviceId)) return REMOVED_FROM_SHARING_REASON;
+	const { pairingInstanceId, pinnedFingerprint } = pairing;
+	const same = { pairingInstanceId: pairingInstanceId ?? "", pinnedFingerprint };
+	return pairingStillExists(db, peerDeviceId, same) ? null : PAIRED_AGAIN;
+}
 
 const notRun = (
 	call: Pick<Call, "pairingInstanceId">,
@@ -183,6 +198,7 @@ async function runOver(
 				throw error;
 			}
 		},
+		// The pass compares the pairing with the one it began under, which `passAt` just checked.
 		maySend: () => !stop?.aborted && !removedFromSharing(db, peerDeviceId),
 		memory,
 		keysDir,
@@ -240,6 +256,20 @@ function updatePeer(call: Call, write: () => void): void {
 	}).immediate();
 }
 
+/** Asks again once the connection is open, right before the status request is written. */
+const checkedBeforeWrite = (request: PeerStatusRequest, held: Call["held"]): PeerStatusRequest => ({
+	...request,
+	requestExecutor: (method, url, options = {}) =>
+		request.requestExecutor(method, url, {
+			...options,
+			prepare: () => {
+				const reason = held();
+				if (reason) throw new Error(reason);
+				return { headers: options.headers ?? {} };
+			},
+		}),
+});
+
 /** Asks one address for its status, and says whether another address or the relay may be tried. */
 async function probe(
 	request: PeerStatusRequest,
@@ -262,6 +292,8 @@ async function passAt(
 	{ baseUrl, status }: { baseUrl: string; status: Record<string, unknown> },
 ): Promise<ExchangeAttempt> {
 	const { db, peerDeviceId, pairingInstanceId } = call;
+	const held = call.held();
+	if (held) return notRun(call, held, "direct");
 	const mismatch = syncProtocolMismatch(status);
 	if (mismatch) return { ...notRun(call, mismatch, "direct"), incompatible: true };
 	const { requestExecutor, pendingBootstrapGrantId } = request;
@@ -293,9 +325,7 @@ async function directPass(call: Call): Promise<Direct> {
 		const baseUrl = buildBaseUrl(address);
 		const left = (probeEnd - performance.now()) / 1000;
 		if (!baseUrl || left <= 0) continue;
-		// A removal can arrive while an earlier address is tried.
-		if (removedFromSharing(db, peerDeviceId)) return stopped(REMOVED_FROM_SHARING_REASON);
-		const answer = await probe(request, baseUrl, {
+		const answer = await probe(checkedBeforeWrite(request, call.held), baseUrl, {
 			timeoutS: Math.min(PROBE_REQUEST_S, left),
 			signal: reachability?.signal,
 		});
@@ -303,6 +333,9 @@ async function directPass(call: Call): Promise<Direct> {
 			const at = { baseUrl, status: answer.status };
 			return { reached: true, attempt: await passAt(call, request, at) };
 		}
+		// What held the request back is the reason, not what the connection then said.
+		const held = call.held();
+		if (held) return stopped(held);
 		errors.push({ address: baseUrl, error: answer.error });
 		if (!answer.tryNext) return stopped(failed());
 	}
@@ -375,8 +408,9 @@ async function contactPeer(
 	// Checked last before contact, because a removal can arrive while this device waits.
 	if (removedFromSharing(db, peerDeviceId))
 		return notRun({ pairingInstanceId }, REMOVED_FROM_SHARING_REASON);
+	const held = () => heldBack(db, peerDeviceId, { pairingInstanceId, pinnedFingerprint });
 	const run: Call["run"] = (send, { direct }) => runOver(options, send, { deadline, direct });
-	const call = { ...options, pairingInstanceId, pinnedFingerprint, deadline, run };
+	const call = { ...options, pairingInstanceId, pinnedFingerprint, deadline, held, run };
 	const attempt = await reachPeer(call).catch((error: unknown) => notRun(call, messageOf(error)));
 	if (!reachability?.signal?.aborted) record(db, peerDeviceId, attempt, pinnedFingerprint);
 	return attempt;

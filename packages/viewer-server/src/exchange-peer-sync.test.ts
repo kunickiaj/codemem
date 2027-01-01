@@ -29,7 +29,12 @@ import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 const passes = vi.hoisted(() => ({ direct: [] as (boolean | undefined)[] }));
 const removed = vi.hoisted(() => ({ peers: new Set<string>() }));
 const refresh = vi.hoisted(() => ({ requested: vi.fn(async () => {}) }));
-const asked = vi.hoisted(() => ({ status: vi.fn(), answer: null as string | null }));
+const asked = vi.hoisted(() => ({
+	status: vi.fn(),
+	answer: null as string | null,
+	/** Runs once the peer has answered a status. */
+	after: null as (() => void) | null,
+}));
 const protocol = vi.hoisted(() => ({ mismatch: null as string | null }));
 /** Runs after a pass, as the search index is updated. */
 const searching = vi.hoisted(() => ({ hook: null as (() => void) | null }));
@@ -88,7 +93,10 @@ vi.mock("../../core/src/sync-pass.js", async (original) => {
 	const readPeerStatus: typeof real.readPeerStatus = (request, baseUrl, limits) => {
 		asked.status(request.refreshAuthorization);
 		if (asked.answer) return Promise.reject(new Error(asked.answer));
-		return real.readPeerStatus(request, baseUrl, limits);
+		return real.readPeerStatus(request, baseUrl, limits).then((status) => {
+			asked.after?.();
+			return status;
+		});
 	};
 	return { ...real, readPeerStatus };
 });
@@ -112,6 +120,7 @@ afterEach(async () => {
 	removed.peers.clear();
 	protocol.mismatch = null;
 	asked.answer = null;
+	asked.after = null;
 	opening.hook = null;
 	searching.hook = null;
 	records.read = null;
@@ -434,6 +443,70 @@ describe("a call that may not go on", () => {
 		},
 		60_000,
 	);
+});
+
+describe("what changes while a connection or an answer is waited for", () => {
+	const repair = (f: Devices, column: string) => () => {
+		opening.hook = null;
+		asked.after = null;
+		f.client.db.prepare(`UPDATE sync_peers SET ${column} = 'new'`).run();
+	};
+	const remove = (f: Devices) => () => removed.peers.add(f.remote.localDeviceId);
+
+	it.each([
+		["a removal", remove, "this device was removed from sharing"],
+		[
+			"a new pairing",
+			(f: Devices) => repair(f, "pairing_instance_id"),
+			"the pairing changed during sync",
+		],
+	])(
+		"sends no status after %s that arrives while its connection opens",
+		async (_what, arrives, said) => {
+			const { f, sync } = await caller();
+			opening.hook = arrives(f);
+
+			expect(await sync()).toMatchObject({ ok: false, error: said });
+
+			// The caller stores the release that a status answer names.
+			expect(peerRow(f).runtime_version_observed_at).toBeNull();
+			expect(f.exchange).not.toHaveBeenCalled();
+		},
+		60_000,
+	);
+
+	it.each(["pairing_instance_id", "pinned_fingerprint"])(
+		"sends no exchange request when its %s changed while the status was answered",
+		async (column) => {
+			const { f, sync } = await caller();
+			f.seed("client", "from A");
+			asked.after = repair(f, column);
+
+			const attempt = await sync();
+
+			expect(attempt).toMatchObject({
+				ok: false,
+				pass: null,
+				error: "the pairing changed during sync",
+			});
+			expect(f.exchange).not.toHaveBeenCalled();
+			expect(attempts(f)).toEqual([]);
+		},
+		60_000,
+	);
+
+	it("sends nothing more after a new pairing between two requests", async () => {
+		const { f, sync } = await caller((f) => async (peer, kind, body) => {
+			const answer = await f.exchange(peer, kind, body);
+			if (kind === "authorize") repair(f, "pairing_instance_id")();
+			return answer;
+		});
+		f.seed("client", "from A");
+
+		expect(await sync()).toMatchObject({ ok: false, pass: { ended: "unpaired" } });
+
+		expect(f.exchange.mock.calls.map(([, kind]) => kind)).toEqual(["authorize"]);
+	}, 60_000);
 });
 
 describe("a peer that was paired again during a call", () => {
