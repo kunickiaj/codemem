@@ -3,8 +3,12 @@ import { setAsideAmong } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import type { ExchangeReading } from "./exchange-positions.js";
 import { allAreCreator } from "./memory-placement.js";
-import { copiesSenderMayNotWrite, type InboundScopeValidationOptions } from "./sync-replication.js";
-import type { SyncMemorySnapshotItem } from "./types.js";
+import {
+	copiesSenderMayNotWrite,
+	deletionLeavesCopies,
+	type InboundScopeValidationOptions,
+} from "./sync-replication.js";
+import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 import {
 	ABOUT_COPIES,
 	MOVE_OLD_SIDE,
@@ -66,17 +70,6 @@ function copiesNow(
 	// Without the pairing that the change came under, nothing can be said.
 	if (refused === null) return { blocked: true, state };
 	return { blocked: ids.filter(counts).length > (unshared ? 0 : 1), state };
-}
-
-/**
- * Whether it is unclear which copy a deletion is for, whatever it was listed for. The copies can have
- * changed since, and a deletion that the peer's log no longer has isn't left out and listed again.
- */
-function copiesUnclear(db: Database, from: SkippedFrom, key: string): boolean {
-	if (copiesNow(db, from, { key, reason: "copies_not_settled" }).blocked) return true;
-	// The author's own changes are never left out for a copy in another Space.
-	if (allAreCreator(db, key, [from.reading.peerDeviceId])) return false;
-	return copiesNow(db, from, { key, reason: "copy_in_unshared_space" }).blocked;
 }
 
 /** What is stored with a change when it is left out. */
@@ -146,27 +139,40 @@ export function noteReadAgain(db: Database, from: SkippedFrom): void {
 interface DeletionRow {
 	item: SyncMemorySnapshotItem;
 	says: "deleted" | "inactive";
+	/** The row as a change. */
+	change: ReplicationOp;
+	localDeviceId: string;
+}
+
+/**
+ * Whether the copies would stay if the deletion arrived as a change. The copies can have changed
+ * since it was listed, and one that the peer's log no longer has isn't left out and listed again, so
+ * the reason in the list doesn't tell.
+ */
+function leavesCopies(db: Database, { reading, sender }: SkippedFrom, row: DeletionRow): boolean {
+	const { change, says, localDeviceId } = row;
+	// This prefix marks a change that doesn't show what hid the memory either.
+	const op = says === "deleted" ? change : { ...change, op_id: `backfill:${change.op_id}` };
+	const source = { inboundScopeValidation: sender, admittedPairing: reading.pairingInstanceId };
+	return deletionLeavesCopies(db, op, source, localDeviceId);
 }
 
 /**
  * Whether to pass a row that deletes a memory, because its deletion is listed while its copies are
- * still unclear. As a row, it would remove copies that the same deletion left as a change. Once the
+ * still unclear. As a row, it would remove copies that the same deletion leaves as a change. Once the
  * peer's log is pruned, its row may no longer say that it is a deletion. Then it has to be the very
  * version that is listed. What was listed as the old side of a move is no deletion. Only for a
  * start over that this module asked for. The entry keeps the state that the copies have now.
  */
-export function passesListedDeletion(
-	db: Database,
-	from: SkippedFrom,
-	{ item, says }: DeletionRow,
-): boolean {
+export function passesListedDeletion(db: Database, from: SkippedFrom, row: DeletionRow): boolean {
+	const { item, says } = row;
 	const key = item.entity_id;
 	const keyToken = memoryToken(key);
 	const listed = entriesOf(db, from)
 		.filter((entry) => entry.kind === "deletion" && entry.keyToken === keyToken)
 		.filter((entry) => entry.versionToken !== MOVE_OLD_SIDE)
 		.filter((entry) => says === "deleted" || entry.versionToken === versionToken(item));
-	if (listed.length === 0 || !copiesUnclear(db, from, key)) return false;
+	if (listed.length === 0 || !leavesCopies(db, from, row)) return false;
 	for (const { id, reason } of listed)
 		saveState(db, id, copiesNow(db, from, { key, reason }).state);
 	return true;

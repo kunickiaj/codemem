@@ -69,6 +69,7 @@ import { loggedOpId } from "./logged-op-id.js";
 import {
 	type ArrivingBatch,
 	type ArrivingEffect,
+	authorDecisions,
 	type CheckedBatch,
 	checkArrivingChanges,
 	type SyncRules,
@@ -8355,6 +8356,28 @@ function targetWithoutMove(
 		replacedIds: older?.others ?? [],
 		alsoDeletedIds,
 	};
+}
+
+/**
+ * Whether a deletion would leave the copies here as they are if it arrived as a change now, because
+ * it is unclear which one it is for. It writes nothing. Call it in a transaction.
+ */
+export function deletionLeavesCopies(
+	db: Database,
+	op: ReplicationOp,
+	source: ApplyReplicationOpsOptions,
+	localDeviceId: string,
+): boolean {
+	const author = authorDecisions(db, { localDeviceId, sender: arrivingSender(source) })?.({
+		entityId: op.entity_id,
+		claimedOriginDeviceId: claimedMemoryOrigin(op.payload_json),
+	});
+	const evidence = author?.accepted ? author : null;
+	const authorCheck = { ops: [op], refused: 0, takesOut: () => false, evidenceOf: () => evidence };
+	const options = { ...source, authorCheck };
+	if (unprovenStaleCopyRefusal(db, op, options)) return true;
+	const target = inboundApplyTarget(db, options, op, options, localDeviceId);
+	return target.move ? Boolean(target.move.unclear) : opTargetsAmbiguousCopies(db, op, target);
 }
 
 /**

@@ -17,6 +17,7 @@ import { noteReadAgain, skippedChangeIsFree } from "./exchange-skipped.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
 import { nextStartOverStep, saveStart } from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { applyReplicationOps } from "./sync-replication.js";
 import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import {
@@ -109,6 +110,7 @@ function send(op: ReturnType<typeof change>, sender = AUTHOR) {
 const sendRow = (op: ReturnType<typeof change>, { others = false } = {}) =>
 	applyRowsPage(db, {
 		reading: open(),
+		localDeviceId: LOCAL,
 		step: { others, mark: "mark" },
 		answer: {
 			items: [op as unknown as SyncMemorySnapshotItem],
@@ -396,6 +398,24 @@ describe("a row that no longer says that it deletes a memory whose deletion is l
 		expect(left(db)).toMatch(/^nothing/);
 	});
 
+	it("leaves a copy beside one in another shared Space, which its deletion would have removed", () => {
+		const key = KEY.replace(
+			Buffer.from(AUTHOR).toString("base64url"),
+			Buffer.from(OWN).toString("base64url"),
+		);
+		hold(db, { title: "one" }, key);
+		const second = hold(db, { title: "two" }, key);
+		const deletion = change(key, "delete");
+		send(deletion);
+		expect(left(db)).toBe("one + two, copies_not_settled");
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(ELSEWHERE, second);
+		sendInactive(deletion);
+		expect(left(db)).toMatch(/^one \+ two, /);
+
+		sendRow(deletion);
+		expect(left(db)).toMatch(/^two/);
+	});
+
 	it("removes them when the entry is from before the version was kept", () => {
 		listDeletion();
 		db.exec("UPDATE unapplied_changes SET version_token = NULL");
@@ -576,6 +596,60 @@ it("takes the author's deletion when the other copy was set aside in a Space tha
 	sendRow(change(KEY, "delete"));
 
 	expect(left(db)).toMatch(/^set aside/);
+});
+
+describe("a row for a listed deletion does what the deletion would do as a change now", () => {
+	const nameOf = (device: string) => Buffer.from(device).toString("base64url");
+	const IDS = { author: KEY, own: KEY.replace(nameOf(AUTHOR), nameOf(OWN)), old: OLD_ID };
+	const PLACES = {
+		"one copy": [{}],
+		"two copies": [{}, {}],
+		"a copy in another shared Space": [{}, { space: ELSEWHERE }],
+		"a copy in a Space that isn't shared": [{}, { space: MINE }],
+		"a private copy": [{}, { private: true }],
+		"copies in other Spaces only": [{ space: ELSEWHERE }, { space: MINE }],
+	};
+	const MOVE = {
+		sourceScopeId: NAMED,
+		boundaryScopeId: ELSEWHERE,
+		state: "committed" as const,
+		generation: 1,
+		additionalSourceScopeIds: [],
+	};
+	const REASONS = ["copies_not_settled", "two_copies", "copy_in_unshared_space"];
+	const cases = Object.entries(IDS).flatMap(([id, key]) =>
+		Object.entries(PLACES).flatMap(([place, copies]) =>
+			["nothing", "one set aside", "a recorded move"].map((known) => {
+				return { id, key, place, copies, known };
+			}),
+		),
+	);
+
+	it.each(cases)("$id ID, $place, with $known", async ({ key, copies, known }) => {
+		const after = async (arrive: (op: ReturnType<typeof change>) => void, reason?: string) => {
+			db.close();
+			db = await openSharingStore();
+			startExchange(db);
+			const ids = copies.map((copy, i) => hold(db, { ...copy, title: `copy ${i}` }, key));
+			if (known === "one set aside") setCopyAside(db, ids.at(-1) ?? 0, at(3));
+			if (known === "a recorded move") recordProjectBoundaryMigration(db, MOVE);
+			if (reason) {
+				list(key, ids[0] ?? 0);
+				db.prepare("UPDATE unapplied_changes SET kind = 'deletion', reason = ?").run(reason);
+			}
+			arrive(change(key, "delete"));
+			return db.prepare("SELECT title FROM memory_items WHERE active = 1").pluck().all();
+		};
+		const asChange = await after(send);
+		const leavesAll = asChange.length === copies.length;
+		for (const reason of REASONS) {
+			const asRow = await after((op) => {
+				markReadAgain(db, open());
+				sendRow(op);
+			}, reason);
+			expect(asRow).toEqual(leavesAll ? asChange : await after(sendRow, reason));
+		}
+	});
 });
 
 describe("the old side of a move, while skipped changes are read again", () => {

@@ -186,7 +186,7 @@ const senderOf = ({ reading, options }: RowsPageToApply) => ({
 });
 
 export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRowsPage {
-	const { reading, step, answer, options, scanner } = input;
+	const { reading, step, answer, options, scanner, localDeviceId } = input;
 	const { peerDeviceId, stream } = reading;
 	const { next, mark } = answer;
 	const from = { reading, sender: senderOf(input) };
@@ -202,7 +202,8 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 			const says = inactiveEvidence(db, spaceOf(reading), item)?.kind;
 			// The old side of a move is no deletion, so it is always taken.
 			if (!says || says === "retracted") return true;
-			return !passesListedDeletion(db, from, { item, says });
+			const change = asChange(spaceOf(reading), item);
+			return !passesListedDeletion(db, from, { item, says, change, localDeviceId });
 		});
 		const items = receivable(db, input, unheld);
 		const boundary = boundaryOf(reading, step.mark);
