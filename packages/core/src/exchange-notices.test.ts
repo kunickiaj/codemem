@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readDeviceAnswers } from "./device-answers.js";
 import { asExchangeWrite, startExchange } from "./exchange-log.js";
 import {
@@ -28,12 +28,16 @@ import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
 import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
 import { pinLegacySourceTransport } from "./legacy-source-history-store.js";
+import { recordLocalCreationSnapshot } from "./memory-creation-provenance.js";
 import { storePlacementId } from "./memory-placement.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePairingState } from "./pairing-removal.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
-import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "./scope-membership-cache-test-fixtures.js";
 import {
 	applyReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
@@ -44,6 +48,9 @@ import {
 } from "./sync-replication.js";
 import { initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+
+// The coordinator of these Spaces is set up here. Otherwise their content is held back.
+vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 const OWNER = "owner";
 const READER = "recipient";
@@ -450,6 +457,57 @@ describe("what a reader removes", () => {
 			{ peer_device_id: READER, scope_id: SPACE },
 		]);
 	});
+});
+
+describe("a memory that came back to the Space", () => {
+	/** Only a memory that this device provably created gets a new placement when it returns. */
+	function createdByOwner(id: number): void {
+		recordTestLocalIdentity(owner, OWNER);
+		owner
+			.prepare("INSERT INTO memory_source_bindings VALUES (?, ?, 'local_creation', ?)")
+			.run(OWNED, OWNER, NOW);
+		owner.transaction(() => recordLocalCreationSnapshot(owner, id))();
+	}
+
+	/** The Space's log, which the exchange applies with the same code. */
+	function receiveSpace(): void {
+		const [log] = loadReplicationOpsSince(owner, null, 1000, OWNER, SPACE);
+		const [sent] = filterReplicationOpsForSyncWithStatus(owner, log, READER, {
+			localDeviceId: OWNER,
+			supportsReassignScope: true,
+		});
+		expect(sent.map((op) => op.op_type)).toContain("upsert");
+		const { errors, rejected } = applyReplicationOps(reader, sent, READER, undefined, inbound());
+		expect({ errors, rejected }).toEqual({ errors: [], rejected: 0 });
+	}
+
+	const live = () => stored("SELECT scope_id FROM memory_items WHERE active = 1");
+
+	it.each([
+		["after the return", ["space", "notice"]],
+		["before the return", ["notice", "space"]],
+	])(
+		"stays when the page with its old notice arrives %s, until it leaves again",
+		async (_name, order) => {
+			const id = addMemory(owner, { key: OWNED, placement: ENDED });
+			createdByOwner(id);
+			reader = await readerStore([{ key: OWNED, placement: ENDED }]);
+			move(id, SPACE, OTHER_SPACE);
+			const late = page(null);
+			expect(late.ops.map((op) => op.entity_id)).toContain(OWNED);
+			move(id, OTHER_SPACE, SPACE);
+
+			for (const arrives of order) {
+				if (arrives === "space") receiveSpace();
+				else apply(reading(), late.ops, late.position);
+			}
+
+			expect(live()).toEqual([{ scope_id: SPACE }]);
+			move(id, SPACE, CLOSED_SPACE);
+			exchange();
+			expect(live()).toEqual([]);
+		},
+	);
 });
 
 describe("the writer", () => {
