@@ -131,6 +131,10 @@ export function compareCopies(store: MemoryStore, memoryId: number): CopiesToCom
 	})();
 }
 
+/** Whether choosing at least one of these copies of a memory wouldn't be refused. */
+export const canChooseOneOf = (store: MemoryStore, copyIds: readonly number[]): boolean =>
+	copyIds.some((id) => previewCopyChoice(store, id).status === "choice");
+
 const readChoice = (store: MemoryStore, keepId: number): CopyChoicePreview =>
 	choiceOf(store, readCopies(store, keepId), keepId);
 

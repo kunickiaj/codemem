@@ -629,6 +629,7 @@ export {
 	type CopyChoiceResult,
 	type CopyText,
 	type CopyWithAnswer,
+	canChooseOneOf,
 	chooseCopy,
 	compareCopies,
 	listSetAsideCopies,

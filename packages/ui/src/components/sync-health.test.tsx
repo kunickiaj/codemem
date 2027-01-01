@@ -2,7 +2,12 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatTimestamp } from "../lib/format";
-import type { OverallSyncHealth, PeerSyncHealth, SyncDirectionHealth } from "../lib/sync-health";
+import {
+	type OverallSyncHealth,
+	type PeerSyncHealth,
+	type SyncDirectionHealth,
+	syncHealthSummary,
+} from "../lib/sync-health";
 import { DirectionalSyncHealth, SyncHealthSummary } from "./sync-health";
 
 const unknown: SyncDirectionHealth = {
@@ -732,6 +737,24 @@ describe("overall sync summary", () => {
 		expect(mount.textContent).toContain("Refresh to check sync");
 		expect(mount.textContent).not.toContain("OK");
 	});
+});
+
+it("counts devices that wait for a choice as needing attention", () => {
+	const health: OverallSyncHealth = {
+		state: "exchange_succeeded",
+		peer_count: 4,
+		attention_count: 1,
+		choice_count: 2,
+		unverified_count: 0,
+		stale_count: 0,
+	};
+	const mount = document.body.firstElementChild as HTMLElement;
+	act(() => render(<SyncHealthSummary health={health} incomplete />, mount));
+	expect(mount.querySelector(".sync-health-state")?.textContent).toContain("Sync: Incomplete");
+	expect(definitions(mount)).toMatchObject({ "Need attention": "3" });
+	expect(mount.textContent).toContain("Review device sync details");
+	expect(mount.textContent).not.toContain("Recent checks passed");
+	expect(syncHealthSummary(health)).toContain("3 need attention");
 });
 
 it.each([

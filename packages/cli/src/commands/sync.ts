@@ -11,6 +11,7 @@ import {
 	ADMIN_SECRET_VARIABLE_MESSAGE,
 	assertCoordinatorUrlAccepted,
 	authorTriggerWarning,
+	canChooseOneOf,
 	changesHeldBack,
 	coordinatorJoinPairedPreview,
 	DeviceIdentityError,
@@ -970,7 +971,8 @@ peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => 
 	try {
 		const access = { visibleScopeIds: () => store.visibleScopeIds() };
 		const { devices } = readUnappliedChanges(store.db, access);
-		const waiting = readWaitingChanges(store.db, access).devices;
+		const canChoose = (copyIds: readonly number[]) => canChooseOneOf(store, copyIds);
+		const waiting = readWaitingChanges(store.db, { ...access, canChoose }).devices;
 		const peers = syncPeersWithScopes(store).map(({ peer, scopes }) => ({
 			peer_device_id: peer.peer_device_id,
 			name: peer.name,

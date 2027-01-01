@@ -1554,6 +1554,12 @@ Sync starts as **Not verified** after an upgrade until Codemem observes the dire
 | Stale | The last observed check is older than the current freshness window. | Check that the device can connect, then retry sync. |
 | Needs attention | A send or receive check reported a problem. | Open **Advanced → Sync** for the reason and retry after resolving it. |
 
+When changes from a device wait for you to
+[choose between copies of a memory](#choose-between-copies-of-a-memory), Devices shows **Sync: Waiting for
+your choice** for that device and counts it under **Need attention**. Newer updates from it in the same
+Space can wait too until you choose. When sync tries the waiting changes again by itself, or none of the
+copies can be chosen, the device shows **Sync: Incomplete** and isn't counted there.
+
 Devices and `codemem sync doctor` also say when a device's codemem version may be the reason. A device that answered with an earlier encrypted protocol needs an update. A device that has never connected directly over an encrypted connection only may need one, because it can also be off or unreachable. That second line appears only while sync with the device is failing or stale, including after its last sync through the relay has grown old.
 
 | Identity setup state | Meaning | What to do |

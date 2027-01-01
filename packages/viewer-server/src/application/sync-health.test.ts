@@ -473,6 +473,7 @@ describe("overallSyncHealth", () => {
 			state: "exchange_succeeded",
 			peer_count: 2,
 			attention_count: 0,
+			choice_count: 0,
 			unverified_count: 0,
 			stale_count: 0,
 		});
@@ -505,6 +506,7 @@ describe("overallSyncHealth", () => {
 			state: "needs_attention",
 			peer_count: 4,
 			attention_count: 1,
+			choice_count: 0,
 			unverified_count: 1,
 			stale_count: 1,
 		});
@@ -517,6 +519,27 @@ describe("overallSyncHealth", () => {
 		const health = overallSyncHealth(peers, { enabled: true });
 		// Assert.
 		expect(health).toMatchObject({ state: "not_verified", unverified_count: 1, stale_count: 1 });
+	});
+
+	it("counts a device that waits for a choice once, and doesn't say that sync failed", () => {
+		// Arrange.
+		const waits = (needs_choice: boolean) => ({ waiting: { needs_choice } });
+		const working = { pinned: true, sync_health: { state: "exchange_succeeded" } };
+		const failing = { pinned: true, sync_health: { state: "needs_attention" } };
+		const unpaired = { ...working, pinned: false, ...waits(true) };
+		// Act.
+		const ofWorking = overallSyncHealth(
+			[working, { ...working, ...waits(false) }, { ...working, ...waits(true) }, unpaired],
+			{ enabled: true },
+		);
+		const ofFailing = overallSyncHealth([{ ...failing, ...waits(true) }], { enabled: true });
+		// Assert.
+		expect(ofWorking).toMatchObject({
+			state: "exchange_succeeded",
+			attention_count: 0,
+			choice_count: 1,
+		});
+		expect(ofFailing).toMatchObject({ attention_count: 1, choice_count: 0 });
 	});
 
 	it("excludes unpaired discovery entries from a successful paired exchange", () => {
