@@ -195,6 +195,8 @@ export interface SyncResult {
 	busy?: true;
 	/** This pass made the first copy from the peer. Its errors never block shared saves. */
 	firstContact?: true;
+	/** An error ended this pass, so it says nothing about what an earlier one left blocked. */
+	threw?: true;
 	/** A pass of the single exchange stopped with more to send or read. */
 	more?: true;
 	/**

@@ -1971,6 +1971,8 @@ When selected history may already have replicated, all participating owner devic
 - `codemem sync once` syncs all peers once.
 - `codemem sync once --peer <name-or-device-id>` syncs one peer.
 
+If a pass with one peer fails, `codemem sync once` and background sync go on to the next peer. `codemem sync once` names each peer that failed and exits with status 1. If this device's store can't be used, it stops and says why.
+
 After a coordinator removes this device from sharing, sync no longer contacts the peers that coordinator provided. `codemem sync once` and **Sync now** in the Viewer report `this device was removed from sharing` for them. Devices you paired yourself still sync. If the coordinator lets this device back in, the next manual or background sync picks that up.
 
 ### Changes waiting in a Space

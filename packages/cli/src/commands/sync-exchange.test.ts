@@ -13,6 +13,9 @@ import { SCOPE } from "../../../viewer-server/src/sync-channel-dispatch-test-fix
 import { syncCommand } from "./sync.js";
 import { runSyncBootstrap } from "./sync-bootstrap.js";
 
+/** What reading the Project records throws, before a pass contacts the peer. */
+const records = vi.hoisted(() => ({ error: null as Error | null }));
+
 // The fixture's devices share a Space and set up only what the exchange checks of a coordinator.
 vi.mock("../../../core/src/exchange-peer-kind.js", async (original) => ({
 	...(await original<object>()),
@@ -22,12 +25,15 @@ vi.mock("../../../core/src/exchange-peer-kind.js", async (original) => ({
 vi.mock("../../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 vi.mock("../../../core/src/project-space-sync-refresh.js", async (original) => ({
 	...(await original<object>()),
-	refreshProjectSpacesForSync: async () => {},
+	refreshProjectSpacesForSync: async () => {
+		if (records.error) throw records.error;
+	},
 	refreshRequestedProjectSpaces: async () => {},
 }));
 
 afterEach(async () => {
 	await runCleanups();
+	records.error = null;
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	process.exitCode = undefined;
@@ -253,4 +259,31 @@ it("reports what a copy stored before the peer stopped answering", async () => {
 		spaces: [{ scopeId: SCOPE, skipped: "failed" }],
 	});
 	expect(result.applied).toBeGreaterThanOrEqual(1);
+}, 60_000);
+
+it("fails a copy with a plain message when an error ends its pass", async () => {
+	const { f, bootstrap } = await devices();
+	f.seed("remote", "from B");
+	records.error = new Error("unexpected");
+
+	expect(await bootstrap()).toMatchObject({
+		ok: false,
+		error: expect.stringContaining("Not copied completely: unexpected."),
+	});
+	expect(process.exitCode).toBe(1);
+
+	process.exitCode = undefined;
+	const printed: string[] = [];
+	vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+		printed.push(String(chunk));
+		return true;
+	});
+	await runSyncBootstrap(f.remote.localDeviceId, {
+		pageSize: "100",
+		dbPath: resolveDbPath(f.client.db.name),
+		keysDir: f.remote.peerKeysDir,
+	});
+	expect(printed.join("")).toContain("Not copied completely: unexpected.");
+	expect(printed.join("")).not.toMatch(/^\s+at /mu);
+	expect(process.exitCode).toBe(1);
 }, 60_000);

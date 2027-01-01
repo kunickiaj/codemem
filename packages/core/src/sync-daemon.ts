@@ -109,6 +109,8 @@ export interface SyncTickResult {
 	busy?: true;
 	/** The first copy from the peer. Its errors never block shared saves. */
 	firstContact?: true;
+	/** An error ended the pass, so it says nothing about what an earlier one left blocked. */
+	threw?: true;
 	reason?: string;
 	error?: string;
 	opsIn?: number;
@@ -479,6 +481,7 @@ export async function syncDaemonTick(
 			opsOut: result.opsOut,
 			...(result.busy && { busy: result.busy }),
 			...(result.firstContact && { firstContact: result.firstContact }),
+			...(result.threw && { threw: result.threw }),
 		});
 	}
 
@@ -513,15 +516,24 @@ function attentionPhase(results: SyncTickResult[]): Exclude<SyncDaemonPhase, "id
 	return copyStopped ? "space_copy_incomplete" : null;
 }
 
+function currentPhase(db: Database): SyncDaemonPhase {
+	const unwritten = unwrittenStatus.get(db.name)?.phase;
+	return unwritten === undefined ? getSyncDaemonPhase(db) : unwritten;
+}
+
+/** A pass that an error ended can't show that what an earlier tick held up is over. */
+function phaseKeptByThrow(db: Database, results: SyncTickResult[]) {
+	const current = results.some((r) => r.threw) ? currentPhase(db) : null;
+	return current === "identity_error" ? null : current;
+}
+
 /**
  * A block on saves may come from a peer that this tick didn't try, so a stopped copy doesn't lift
  * it.
  */
 function keepingSaveBlock(db: Database, phase: Exclude<SyncDaemonPhase, null>) {
 	if (phase !== "space_copy_incomplete") return phase;
-	const unwritten = unwrittenStatus.get(db.name)?.phase;
-	const current = unwritten === undefined ? getSyncDaemonPhase(db) : unwritten;
-	return current === "needs_attention" ? current : phase;
+	return currentPhase(db) === "needs_attention" ? "needs_attention" : phase;
 }
 
 /** Records what a finished tick showed about sync. */
@@ -532,7 +544,7 @@ function recordTickOutcome(
 ): void {
 	// The reset state stands alone: a generic error would hide its guidance. It blocks writes or
 	// ownership recovery, so this write waits.
-	const attention = attentionPhase(results);
+	const attention = attentionPhase(results) ?? phaseKeptByThrow(db, results);
 	const phase = attention && keepingSaveBlock(db, attention);
 	if (phase) {
 		writeDaemonStatus(db, { phase, health: undefined }, { wait: true });
