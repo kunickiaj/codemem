@@ -134,6 +134,31 @@ describe("Add people, by name or email address", () => {
 		expect(teamInvitationCalls.load).toHaveBeenCalledTimes(2);
 	});
 
+	it("remembers an unclear answer while the search changes", async () => {
+		vi.spyOn(teamInvitationCalls, "create").mockRejectedValue(
+			new SpaceAccessError("Couldn't confirm it."),
+		);
+		await open();
+
+		await type("alex@example.test");
+		await press("Invite alex@example.test");
+		await type("ada");
+		await type(" Alex@example.test");
+
+		expect(button("Invite Alex@example.test")?.disabled).toBe(true);
+	});
+
+	it("drops a cancel confirmation when the address changes to another invitation", async () => {
+		list(true, [invited, { ...invited, invitationId: "two", email: "kim@example.test" }]);
+		await open();
+
+		await type("sam@example.test");
+		await press("Cancel invitation");
+		await type("kim@example.test");
+
+		expect(button("Confirm cancellation")).toBeUndefined();
+	});
+
 	it("asks for the whole address", async () => {
 		await open();
 

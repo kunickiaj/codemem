@@ -57,6 +57,9 @@ async function copied(url: string) {
 	}
 }
 
+/** As the coordinator compares addresses. */
+export const addressKey = (address: string) => address.trim().toLowerCase();
+
 export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 	/** Undefined until read. Null for a Team without email invitations. */
 	const [list, setList] = useState<TeamInvitations | null | undefined>(undefined);
@@ -64,6 +67,8 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 	const [error, setError] = useState("");
 	const [link, setLink] = useState<Link | null>(null);
 	const [busy, setBusy] = useState(false);
+	/** Sent without an answer. These can't be sent again while this stays open. */
+	const [unsure, setUnsure] = useState<ReadonlySet<string>>(new Set());
 	const open = useRef(true);
 	const load = async () => {
 		try {
@@ -102,13 +107,16 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 		const next = { email, url, copied: await copied(url) };
 		if (open.current) setLink(next);
 	};
-	const invite = (email: string) =>
-		change(async () => show(email, await calls.create(teamId, email)));
+	const invite = async (email: string) => {
+		const outcome = await change(async () => show(email, await calls.create(teamId, email)));
+		if (outcome === "unsure" && open.current)
+			setUnsure((before) => new Set(before).add(addressKey(email)));
+	};
 	const copy = ({ invitationId, email }: TeamInvitation) =>
 		change(async () => show(email, await calls.copy(teamId, invitationId)));
 	const cancel = ({ invitationId }: TeamInvitation) =>
 		change(() => calls.cancel(teamId, invitationId));
-	return { list, loadError, error, link, busy, load, invite, copy, cancel };
+	return { list, loadError, error, link, busy, unsure, load, invite, copy, cancel };
 }
 
 export type Invitations = ReturnType<typeof useInvitations>;
