@@ -19,7 +19,7 @@ const unescape = (html: string) =>
 		.replace(/&(quot|#39|lt|gt);/gu, (_, name) => ({ quot: '"', "#39": "'", lt: "<", gt: ">" })[name as string] ?? "")
 		.replaceAll("&amp;", "&");
 const textOf = (html: string) =>
-	unescape(html.replace(/<(style|script)[\s\S]*?<\/\1>/gu, "").replace(/<[^>]*>/gu, " "))
+	unescape(html.replace(/<(style|script)[\s\S]*?<\/\1>|<[^>]*>/gu, " "))
 		.replace(/\s+/gu, " ")
 		.trim();
 

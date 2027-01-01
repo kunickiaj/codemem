@@ -286,10 +286,10 @@ export function accessRows(
 	const script = [
 		"import { DatabaseSync } from 'node:sqlite';",
 		"const db = new DatabaseSync('/data/coordinator.sqlite', { readOnly: true });",
-		`const count = (from) => db.prepare('SELECT COUNT(*) AS n FROM ' + from + ' WHERE device_id = ?').get(${JSON.stringify(deviceId)}).n;`,
+		"const count = (from) => db.prepare('SELECT COUNT(*) AS n FROM ' + from + ' WHERE device_id = ?').get(process.argv.at(-1)).n;",
 		"console.log(JSON.stringify({ enrolled: count('enrolled_devices'), memberships: count('coordinator_scope_memberships') }));",
 	].join("\n");
-	const result = ctx.compose.exec("coordinator", ["node", "--input-type=module", "-e", script], artifact, 30_000);
+	const result = ctx.compose.exec("coordinator", ["node", "--input-type=module", "-e", script, deviceId], artifact, 30_000);
 	assertStatus(result.status, 0, `reading the coordinator's rows failed: ${result.stderr}`);
 	return parseJson(result.stdout, artifact);
 }
