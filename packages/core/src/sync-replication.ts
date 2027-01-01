@@ -221,6 +221,7 @@ import {
 	endArrivedMove,
 	endDeleted,
 	fixedTime,
+	NOT_A_DELETION,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
@@ -6502,9 +6503,6 @@ function editedSpaceCopyId(
 	const held = isLiveCopy(inReview) || copyRemovedHere(db, inReview.id);
 	return held && isKeptForLegacyReview(inReview, reviewAccess()) ? inSpace.id : null;
 }
-
-/** Deletes that a move sent, or that repeat a hidden row without showing what hid it. */
-const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
 
 /**
  * The copies that a deletion removes when several are stored: the only one in the deletion's Space.

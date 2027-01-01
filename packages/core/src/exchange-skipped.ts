@@ -14,6 +14,7 @@ import {
 	MOVE_OLD_SIDE,
 	memoryToken,
 	type UnappliedReason,
+	unprovenVersionToken,
 	versionToken,
 } from "./unapplied-changes.js";
 
@@ -144,15 +145,25 @@ interface DeletionRow {
 	localDeviceId: string;
 }
 
+/** Whether the listed change is this very version. The list says whether it was a proven deletion. */
+const isProven = ({ item }: DeletionRow, entry: Entry): boolean =>
+	entry.versionToken === versionToken(item);
+const isThisVersion = (row: DeletionRow, entry: Entry): boolean =>
+	isProven(row, entry) || entry.versionToken === unprovenVersionToken(row.item);
+
 /**
  * Whether the copies would stay if the deletion arrived as a change. The copies can have changed
  * since it was listed, and one that the peer's log no longer has isn't left out and listed again, so
  * the reason in the list doesn't tell.
  */
-function leavesCopies(db: Database, { reading, sender }: SkippedFrom, row: DeletionRow): boolean {
-	const { change, says, localDeviceId } = row;
-	// This prefix marks a change that doesn't show what hid the memory either.
-	const op = says === "deleted" ? change : { ...change, op_id: `backfill:${change.op_id}` };
+function leavesCopies(
+	db: Database,
+	{ reading, sender }: SkippedFrom,
+	{ change, localDeviceId }: DeletionRow,
+	isDeletion: boolean,
+): boolean {
+	// This prefix marks a change that doesn't show what hid the memory.
+	const op = isDeletion ? change : { ...change, op_id: `backfill:${change.op_id}` };
 	const source = { inboundScopeValidation: sender, admittedPairing: reading.pairingInstanceId };
 	return deletionLeavesCopies(db, op, source, localDeviceId);
 }
@@ -165,14 +176,15 @@ function leavesCopies(db: Database, { reading, sender }: SkippedFrom, row: Delet
  * start over that this module asked for. The entry keeps the state that the copies have now.
  */
 export function passesListedDeletion(db: Database, from: SkippedFrom, row: DeletionRow): boolean {
-	const { item, says } = row;
-	const key = item.entity_id;
+	const { says } = row;
+	const key = row.item.entity_id;
 	const keyToken = memoryToken(key);
 	const listed = entriesOf(db, from)
 		.filter((entry) => entry.kind === "deletion" && entry.keyToken === keyToken)
 		.filter((entry) => entry.versionToken !== MOVE_OLD_SIDE)
-		.filter((entry) => says === "deleted" || entry.versionToken === versionToken(item));
-	if (listed.length === 0 || !leavesCopies(db, from, row)) return false;
+		.filter((entry) => says === "deleted" || isThisVersion(row, entry));
+	const isDeletion = says === "deleted" || listed.some((entry) => isProven(row, entry));
+	if (listed.length === 0 || !leavesCopies(db, from, row, isDeletion)) return false;
 	for (const { id, reason } of listed)
 		saveState(db, id, copiesNow(db, from, { key, reason }).state);
 	return true;

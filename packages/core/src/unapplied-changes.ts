@@ -507,7 +507,7 @@ function itemFields(
 		copiesState: frames.get(db)?.copiesState?.({ key: item.entity_id, reason }),
 		key: memoryToken(item.entity_id),
 		writer: token("writer", item.clock_device_id),
-		versionToken: isMoveOldSide(item) ? MOVE_OLD_SIDE : versionToken(item),
+		versionToken: listedVersion(item),
 		kind: itemKind(item),
 		version: Number.isSafeInteger(item.clock_rev) && item.clock_rev >= 0 ? item.clock_rev : null,
 		changedAt: fixedTime(item.clock_updated_at),
@@ -580,6 +580,13 @@ export const memoryToken = (key: string): string => token("key", key);
 export const versionToken = (item: UnappliedItem): string =>
 	token("version", JSON.stringify([item.clock_rev, item.clock_updated_at, item.clock_device_id]));
 
+/** The same for a removal that doesn't show that its memory was deleted. */
+export const unprovenVersionToken = (item: UnappliedItem): string =>
+	token("unproven version", versionToken(item));
+
+/** Deletes that a move sent, or that repeat a hidden row without showing what hid it. */
+export const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
+
 /** Listed in place of the version when what was left out only says that the memory moved away. */
 export const MOVE_OLD_SIDE = "move_old_side";
 
@@ -592,6 +599,16 @@ const isMoveOldSide = ({ op_type, op_id, payload_json }: UnappliedItem): boolean
 	(op_id === undefined
 		? storedPayload(payload_json).inactive_kind === "retracted"
 		: op_id.startsWith("~scope-reassign:"));
+
+function listedVersion(item: UnappliedItem): string {
+	if (isMoveOldSide(item)) return MOVE_OLD_SIDE;
+	const { op_type, op_id, payload_json } = item;
+	const shows =
+		op_id === undefined
+			? storedPayload(payload_json).inactive_kind === "deleted"
+			: !NOT_A_DELETION.test(op_id);
+	return op_type !== "delete" || shows ? versionToken(item) : unprovenVersionToken(item);
+}
 
 /** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
 function token(field: string, value: string): string {

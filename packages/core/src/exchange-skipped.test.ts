@@ -398,22 +398,48 @@ describe("a row that no longer says that it deletes a memory whose deletion is l
 		expect(left(db)).toMatch(/^nothing/);
 	});
 
-	it("leaves a copy beside one in another shared Space, which its deletion would have removed", () => {
+	it.each([
+		["takes a copy beside one in another shared Space, as its deletion would", "deletion", /^two/],
+		[
+			"leaves both when nothing showed that it was a deletion",
+			"backfill:deletion",
+			/^one \+ two, /,
+		],
+		["leaves both when an earlier move repeated it", "rescoped:backfill:deletion", /^one \+ two, /],
+	])("%s", (_name, op_id, result) => {
 		const key = KEY.replace(
 			Buffer.from(AUTHOR).toString("base64url"),
 			Buffer.from(OWN).toString("base64url"),
 		);
 		hold(db, { title: "one" }, key);
 		const second = hold(db, { title: "two" }, key);
-		const deletion = change(key, "delete");
+		const deletion = { ...change(key, "delete"), op_id };
 		send(deletion);
 		expect(left(db)).toBe("one + two, copies_not_settled");
 		db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(ELSEWHERE, second);
 		sendInactive(deletion);
-		expect(left(db)).toMatch(/^one \+ two, /);
+		expect(left(db)).toMatch(result);
+	});
 
-		sendRow(deletion);
-		expect(left(db)).toMatch(/^two/);
+	it.each([
+		["leaves both", "inactive", /^one \+ two, /],
+		["takes the one in its Space", "deleted", /^two/],
+	])("%s when it was listed as a row that said %s", (_name, inactive_kind, result) => {
+		for (const title of ["one", "two"]) hold(db, { title });
+		const item = change(KEY, "delete");
+		const payload = { ...JSON.parse(item.payload_json), inactive_kind };
+		const { op_id: _, ...listed } = { ...item, payload_json: JSON.stringify(payload) };
+		const source = { peerDeviceId: AUTHOR, stream: NAMED, path: "snapshot" as const };
+		db.transaction(() =>
+			recordingUnappliedWithin(
+				db,
+				() => noteUnappliedSnapshotItem(db, source, listed, "copies_not_settled"),
+				{ isWaiting: () => false },
+			),
+		)();
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE title = 'two'").run(ELSEWHERE);
+		sendInactive(item);
+		expect(left(db)).toMatch(result);
 	});
 
 	it("removes them when the entry is from before the version was kept", () => {
