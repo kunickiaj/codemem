@@ -87,7 +87,7 @@ export interface CoordinatorBrowserAuthOptions {
 	csrfKey?: BrowserCsrfKey;
 	oidcOptions?: CoordinatorOidcOptions;
 	ownerEnrollment?: CoordinatorBrowserOwnerEnrollmentFactory;
-	/** Lets a first-time person sign in again and join. Only `true` turns it on, and nothing does yet. */
+	/** Lets an invited person sign in, and a first-time one join. Only `true` turns it on. */
 	personInvitationJoins?: boolean;
 }
 export interface CoordinatorBrowserOwnerEnrollmentAdapter {
@@ -705,6 +705,7 @@ function createPersonInvitationAdapter(
 	if (!store.personInvitations) return { routes: [] };
 	const schema = storeMethod(store, "readAccountConnectionSchemaState");
 	const handlers = createPersonInvitationBrowser({
+		enabled: payload.personInvitationJoins,
 		store,
 		client: lazyOidcClient(payload),
 		scope: payload.settings,

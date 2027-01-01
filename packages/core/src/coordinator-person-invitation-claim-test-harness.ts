@@ -557,6 +557,39 @@ async function checkChangedSettings(setup: Setup, t: App) {
 	expect(await row(setup.query, id)).toMatchObject({ state: "invited" });
 }
 
+/** Turning Team invitations off ends each step of a sign-in that is already in the browser. */
+async function checkTurnedOff(setup: Setup, t: App) {
+	const { id, token } = await invite(t);
+	const device = newDevice("device-off");
+	const off = await personSignInApp(setup.storeFactory, { joins: false, oidc: t.oidc });
+	const titleOf = async (answer: Response | Promise<Response>) =>
+		/<h1>([^<]*)<\/h1>/u.exec(await (await answer).text())?.[1];
+
+	const started = await deviceStart(t, token, device);
+	const path = `${SIGN_IN_ORIGIN}/auth/person-invitations/start`;
+	const query = { attempt_id: String(started.answer.sign_in_id), start_code: started.code };
+	const address = `${path}?${new URLSearchParams(query)}`;
+	expect(await titleOf(off.app.request(address))).toBe(REFUSED.title);
+
+	const jar = cookieJar();
+	const page = await t.app.request(address);
+	jar.apply(page);
+	const body = await page.text();
+	const [csrf, confirmation] = [hiddenField(body, "csrf"), hiddenField(body, "confirmation")];
+	const confirmed = await submit(off, jar, path, { ...query, csrf, confirmation });
+	expect(await titleOf(confirmed.response)).toBe(REFUSED.title);
+
+	const pending = await toProvider(t, token, device);
+	const callback = { ...pending, jar: cookieJar() };
+	for (const [name, value] of pending.jar.cookies) callback.jar.cookies.set(name, value);
+	expect(await finish(off, callback, {})).toMatchObject(REFUSED);
+	expect(await row(setup.query, id)).toMatchObject({ state: "invited", claim_email: null });
+	// The same callback doesn't work later either, once invitations are on again.
+	expect((await finish(t, pending, {})).status).toBe(403);
+	expect(await row(setup.query, id)).toMatchObject({ state: "invited", claim_email: null });
+	expect(await signIn(t, token, device)).toMatchObject(WAITING);
+}
+
 export async function checkPersonInvitationClaims(setup: Setup) {
 	const { query } = setup;
 	for (const sql of PERSON_INVITATION_SEED) await query(sql);
@@ -566,6 +599,7 @@ export async function checkPersonInvitationClaims(setup: Setup) {
 	await checkEnrollments(t, query);
 	await checkStale(t, query);
 	await checkChangedSettings(setup, t);
+	await checkTurnedOff(setup, t);
 	await checkOwnership(t, query);
 	await checkSharedBrowser(setup, t);
 	await checkCookieSeparation(t, query);

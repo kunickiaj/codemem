@@ -25,13 +25,15 @@ export async function personSignInApp(
 	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId", string>> & {
 		/** Serves the admin's review and approval, which need signed requests. */
 		reviews?: true;
-		/** Serves a first-time person's own requests after the first sign-in. */
-		joins?: true;
+		/** False as on a coordinator whose Team invitations are turned off. */
+		joins?: boolean;
+		/** Another app's Google, so that a sign-in can go on here. */
+		oidc?: ReturnType<typeof oidcFixture>;
 		/** Unauthenticated requests that one address can send to one path in a minute. */
 		perAddress?: number;
 	} = {},
 ) {
-	const oidc = oidcFixture({ issuer: GOOGLE });
+	const oidc = options.oidc ?? oidcFixture({ issuer: GOOGLE });
 	const secret = crypto.randomUUID();
 	// Each sign-in comes from its own client, so rate limits don't join unrelated checks.
 	const client = { id: 0 };
@@ -48,7 +50,7 @@ export async function personSignInApp(
 		},
 		csrfKey: await importBrowserCsrfKey(new Uint8Array(32).fill(7)),
 		oidcOptions: { fetch: oidc.fetch },
-		personInvitationJoins: options.joins,
+		personInvitationJoins: options.joins ?? true,
 	});
 	const browser = await createCoordinatorBrowserAuth(
 		snapshot,
