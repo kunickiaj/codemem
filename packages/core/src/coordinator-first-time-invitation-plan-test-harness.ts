@@ -77,6 +77,7 @@ export async function prepare(
 	before?: (setup: Setup) => Promise<unknown>,
 	lifetimeMs?: number,
 	deviceName?: string,
+	destination: { kind: "team" | "space"; id: string } = { kind: "team", id: TEAM },
 ) {
 	for (const sql of PERSON_INVITATION_SEED) await setup.query(sql);
 	await linkAccountForSignIn(setup);
@@ -94,7 +95,7 @@ export async function prepare(
 	 VALUES ('${SPACE}', 'device-other', 'active', 1, 'coordinator', 'adopted', '${AT}')`);
 	await before?.(setup);
 	const t = await personSignInApp(setup.storeFactory);
-	const { id, token } = await invite(t, lifetimeMs);
+	const { id, token } = await invite(t, lifetimeMs, destination);
 	const pending = await toProvider(t, token, claimant, undefined, deviceName);
 	expect(await finish(t, pending, { sub: "subject-new" })).toMatchObject(WAITING);
 	const request: FirstTimeTeamRequest = {

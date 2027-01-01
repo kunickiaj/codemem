@@ -106,7 +106,7 @@ export interface FirstTimeTeamPlan {
 	readonly guards: readonly AuthLinkStatement[];
 }
 
-interface Context {
+export interface FirstTimePlanContext {
 	readonly backend: Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 	readonly invitations: PersonInvitationOperations;
 	readonly options: StorageLayoutOptions;
@@ -118,7 +118,7 @@ export const refuse = (reason: string): FirstTimeTeamRefusal => ({
 	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
 });
 
-async function sha256(parts: unknown) {
+export async function sha256(parts: unknown) {
 	const bytes = new TextEncoder().encode(JSON.stringify(parts));
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -148,7 +148,7 @@ export async function prospectiveIdentity(
 	return `identity-invited-${hash.slice(0, 32)}`;
 }
 
-interface ProspectiveOwner {
+export interface ProspectiveOwner {
 	readonly claim: PersonApprovalClaim;
 	readonly identityId: string;
 	readonly keyId: string;
@@ -176,7 +176,7 @@ function enrolledAs(
 }
 
 /** Adds the prospective person and device to what every derivation reads. Guards stay as read. */
-function project<Reading extends AudienceReading>(
+export function project<Reading extends AudienceReading>(
 	owner: ProspectiveOwner,
 	reading: Reading,
 ): Reading {
@@ -215,7 +215,7 @@ function spaceFacts(reading: AudienceReading, { spaces }: TeamRosterPlan) {
 }
 
 /** The checks refuse a membership that this doesn't show. */
-const currentSpacesRead = (deviceId: string) => ({
+export const currentSpacesRead = (deviceId: string) => ({
 	sql: `SELECT json_object('scopeId', m.scope_id, 'archived',
 	  json(iif(s.status = 'active', 'false', 'true'))) AS row
 	 FROM main.coordinator_scope_memberships m
@@ -224,8 +224,16 @@ const currentSpacesRead = (deviceId: string) => ({
 	values: [deviceId],
 });
 
+export type CheckedFirstTimeClaim = Extract<
+	Awaited<ReturnType<typeof checkedClaim>>,
+	{ kind: "checked" }
+>;
+
 /** The claim as stored, with the conditions that must hold for it and its prospective Identity. */
-async function checkedClaim(context: Context, request: PersonTeamApprovalRequest) {
+export async function checkedClaim(
+	context: FirstTimePlanContext,
+	request: PersonTeamApprovalRequest,
+) {
 	const evidence = await readPersonApprovalEvidence(context.invitations, request);
 	if (!evidence) return refuse("claim_not_approvable");
 	if (!(await historyInstalled(context))) return refuse("membership_history_untrusted");
@@ -267,7 +275,7 @@ function fitsCompletion(
 }
 
 async function planTeamInvitation(
-	context: Context,
+	context: FirstTimePlanContext,
 	request: FirstTimeTeamRequest,
 ): Promise<FirstTimeTeamPlan | FirstTimeTeamRefusal> {
 	const { groupId, teamName } = request;
