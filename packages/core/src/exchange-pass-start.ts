@@ -52,10 +52,17 @@ function startedAnswer(reply: Record<string, unknown>): StartedAnswer {
 	return { mark, removals_from, page, others_page };
 }
 
-/** Asks for a start. One that gets no answer doesn't count, so no later start waits for it. */
-async function requestStart(read: Read, { again }: { again: boolean }) {
+/**
+ * Runs one part of asking for a start. A start that it throws out of doesn't count, so no later
+ * start waits for it: nothing was saved, and the next pass asks again.
+ */
+async function uncountedOnFailure<Result>(
+	read: Read,
+	{ again }: { again: boolean },
+	part: () => Result | Promise<Result>,
+): Promise<Result> {
 	try {
-		return await request(read, { start_over: true });
+		return await part();
 	} catch (error) {
 		// A start for a change that was left out is counted apart, and stays at once a day.
 		if (!again) forgetUnansweredStart(read.run.db, read.reading);
@@ -67,15 +74,22 @@ async function askForStart(
 	read: Read,
 	{ others = false, again = false }: { others?: boolean; again?: boolean },
 ): Promise<StreamOutcome | null> {
-	const reply = await requestStart(read, { again });
+	const uncounted = { again };
+	const reply = await uncountedOnFailure(read, uncounted, () =>
+		request(read, { start_over: true }),
+	);
 	// The log is still read while only the rows of other devices wait, or a change that was left out.
 	if (reply.answer === "start_later") return others || again ? null : "start_over";
 	if (reply.answer === "no") return "refused";
 	if (reply.answer !== "start") throw new PassEndedError("protocol");
-	read.reading = saveStart(read.run.db, read.reading, startedAnswer(reply), {
-		others,
-		...(again && { readAgainFrom: read.run.inbound.inboundScopeValidation }),
-	});
+	// An answer that isn't valid stays counted, so that a peer that sends one isn't asked every pass.
+	const started = startedAnswer(reply);
+	read.reading = await uncountedOnFailure(read, uncounted, () =>
+		saveStart(read.run.db, read.reading, started, {
+			others,
+			...(again && { readAgainFrom: read.run.inbound.inboundScopeValidation }),
+		}),
+	);
 	return null;
 }
 

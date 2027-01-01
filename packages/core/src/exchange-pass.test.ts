@@ -1259,6 +1259,31 @@ describe("what a start over that a caller writes is held to", () => {
 	});
 });
 
+describe("a start whose answer can't be saved", () => {
+	it("is asked for again in the next pass", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		const send = sendTo(peer);
+		let answered = false;
+		const thenLocked: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (answered || reply.body.answer !== "start") return reply;
+			answered = true;
+			// As when other work holds the store while the answer is being saved.
+			caller.exec(`CREATE TEMP TRIGGER locked BEFORE UPDATE ON main.exchange_positions
+				BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+			return reply;
+		};
+		await pass({ send: thenLocked }).catch(() => {});
+		expect(answered).toBe(true);
+		caller.exec("DROP TRIGGER locked");
+
+		await pass();
+
+		expect(titles(caller)).toContain("only stored");
+	});
+});
+
 describe("what status says about a Space read over the exchange", () => {
 	const received = () =>
 		listPerPeerScopeSyncState(caller, {
