@@ -29,10 +29,32 @@ export const EVIDENCE_TABLES = [
 	"coordinator_group_access",
 ];
 
+let template: Buffer | undefined;
+
+/**
+ * A new coordinator's database, built once: building one per case would put the property tests over
+ * their time budget. It has the account tables, as every store start installs them, and without
+ * which no invitation can be recognised.
+ */
+function emptyCoordinator(): Buffer {
+	if (template) return template;
+	const db = new Database(":memory:");
+	initializeBaseSchema(db);
+	installAccountConnectionSchemaSync({
+		first: <T>(sql: string) => db.prepare(sql).get() as T | undefined,
+		run: (sql) => {
+			db.prepare(sql).run();
+		},
+	});
+	template = db.serialize();
+	db.close();
+	return template;
+}
+
 export async function withAudienceDatabase(
 	use: (fixture: AudienceFixture, db: Database.Database) => Promise<void>,
 ) {
-	const db = new Database(":memory:");
+	const db = new Database(emptyCoordinator());
 	/** The shape of a D1 result. */
 	const run = (sql: string, values: readonly unknown[]) => {
 		const statement = db.prepare(sql);
@@ -40,14 +62,6 @@ export async function withAudienceDatabase(
 		return { results: [], meta: { changes: statement.run(...values).changes } };
 	};
 	try {
-		initializeBaseSchema(db);
-		// As every store start does. Without it, no invitation can be recognised.
-		installAccountConnectionSchemaSync({
-			first: <T>(sql: string) => db.prepare(sql).get() as T | undefined,
-			run: (sql) => {
-				db.prepare(sql).run();
-			},
-		});
 		await use(
 			{
 				prefix: "sqlite-plan",
