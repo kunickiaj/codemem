@@ -396,26 +396,33 @@ function registerSameRecords(run: Run) {
 const FORCED = { sql: "SELECT json_extract('{}', 'forced')", values: [] };
 
 function registerFailures(run: Run) {
-	it("writes nothing when any statement fails, and the same request finishes later", () =>
-		finishing(run, async (c) => {
-			const { context, backend } = c;
-			const before = await database(context);
-			let sent = 0;
-			let at = 0;
-			const failing = {
-				...backend,
-				batch: (statements: AuthLinkStatement[]) => {
-					sent = statements.length;
-					return backend.batch([...statements.slice(0, at), FORCED, ...statements.slice(at)]);
-				},
-			};
-			for (; at <= Math.max(sent, 1); at += 1)
-				await expect(completionFor(c, failing).complete(c.request)).rejects.toThrow();
-			expect(at).toBeGreaterThan(40);
-			expect(await database(context)).toEqual(before);
-			expect(await attempts(context)).toMatchObject([{ state: "confirmed" }]);
-			expect(await c.complete(c.request)).toBe("committed");
-		}));
+	// It repeats the whole completion once for each statement, about 50 times.
+	it(
+		"writes nothing when any statement fails, and the same request finishes later",
+		{
+			timeout: 60_000,
+		},
+		() =>
+			finishing(run, async (c) => {
+				const { context, backend } = c;
+				const before = await database(context);
+				let sent = 0;
+				let at = 0;
+				const failing = {
+					...backend,
+					batch: (statements: AuthLinkStatement[]) => {
+						sent = statements.length;
+						return backend.batch([...statements.slice(0, at), FORCED, ...statements.slice(at)]);
+					},
+				};
+				for (; at <= Math.max(sent, 1); at += 1)
+					await expect(completionFor(c, failing).complete(c.request)).rejects.toThrow();
+				expect(at).toBeGreaterThan(40);
+				expect(await database(context)).toEqual(before);
+				expect(await attempts(context)).toMatchObject([{ state: "confirmed" }]);
+				expect(await c.complete(c.request)).toBe("committed");
+			}),
+	);
 }
 
 export function registerFirstTimeInvitationCompletionTests(run: Run) {
