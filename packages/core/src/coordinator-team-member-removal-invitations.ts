@@ -14,7 +14,7 @@
  * passed to somebody whose account doesn't show it, their invitation is cancelled and has to be
  * sent again.
  *
- * Invitations to a Space stay open. Approval refuses them all, so none is refused for a removal.
+ * Team and Space invitations are cancelled alike.
  *
  * The answer holds only numbers. Which invitation matched would tell an admin whose address it is.
  */
@@ -69,7 +69,7 @@ const CLAIMANT_CONNECTION = `SELECT 1 FROM ${CONNECTIONS} c
  WHERE c.coordinator_id = p.coordinator_id AND c.issuer = p.claim_issuer
   AND c.subject = p.claim_subject AND c.identity_id`;
 
-const CLAIMED_BY_PERSON = `(p.state = 'claimed' AND (p.claim_identity_id = q.identity_id
+export const CLAIMED_BY_PERSON = `(p.state = 'claimed' AND (p.claim_identity_id = q.identity_id
  OR (p.claim_identity_id IS NULL AND EXISTS (${CLAIMANT_CONNECTION} = q.identity_id)
   AND NOT EXISTS (${CLAIMANT_CONNECTION} <> q.identity_id))))`;
 
@@ -78,7 +78,7 @@ const isAddress = (profile: string) =>
 	`${profile}.email_verified = 1 AND lower(trim(${profile}.email)) = p.intended_email`;
 
 /** The address that the person's connected account shows. */
-const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfileColumns("m")}
+export const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfileColumns("m")}
   FROM main.coordinator_auth_account_links l
   LEFT JOIN main.coordinator_auth_account_profiles m
    ON m.coordinator_id = l.coordinator_id AND m.link_id = l.link_id
@@ -89,12 +89,13 @@ const PERSONS_ADDRESS = `EXISTS (SELECT 1 FROM (SELECT ${connectionProfileColumn
 
 const shows = (table: string) => `EXISTS (SELECT 1 FROM main.${table} a
   WHERE a.coordinator_id = c.coordinator_id AND a.link_id = c.link_id AND ${isAddress("a")})`;
-/** The address is the last verified one of an account that is, or was, somebody else's. */
-const SOMEBODY_ELSES_ADDRESS = `EXISTS (SELECT 1 FROM ${CONNECTIONS} c
- WHERE c.coordinator_id = p.coordinator_id AND c.identity_id <> q.identity_id
+/** The address is the last verified one of an account that is, or was, connected to `who`. */
+export const addressShownBy = (who: string) => `EXISTS (SELECT 1 FROM ${CONNECTIONS} c
+ WHERE c.coordinator_id = p.coordinator_id AND ${who}
   AND (${shows("coordinator_auth_account_profiles")} OR ${shows("coordinator_auth_link_profiles")}))`;
+export const SOMEBODY_ELSES_ADDRESS = addressShownBy("c.identity_id <> q.identity_id");
 
-const SENT_TO_PERSON = `(p.state = 'invited' AND ${PERSONS_ADDRESS} AND NOT ${SOMEBODY_ELSES_ADDRESS})`;
+export const SENT_TO_PERSON = `(p.state = 'invited' AND ${PERSONS_ADDRESS} AND NOT ${SOMEBODY_ELSES_ADDRESS})`;
 
 /**
  * Issued before this removal. One that isn't recorded yet comes after every invitation. Repeating a

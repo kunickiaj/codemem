@@ -418,6 +418,34 @@ A preview and a commit return these lists of device IDs:
 - One edit can hold 1,000 entries, 50 of them Teams. The group can have 500 enrolled devices, and
   the edit can change 2,000 memberships. A larger one answers `413 audience_too_large`.
   Revoking, removing and blocking have no such limit.
+- **A save that takes a person out cancels their pending invitations to the Space,** in the same
+  write. Taken out means that the stored audience named them, by their own entry, by one of their
+  devices or through a Team, and the new one doesn't. An invitation counts as theirs as it does
+  for a Team removal, below.
+- When such a person had no device with access, nothing records that they were taken out. The save
+  then also cancels the Space's unclaimed invitations to any address that isn't another account's,
+  and these may have been meant for somebody else. An address that the person's own account shows
+  is cancelled too, also when another account shows it. An address that only another account shows
+  is left open. If the person's account comes to show it later, they can claim that invitation,
+  and it still needs an admin's approval.
+- While the coordinator can't check the invitations, such a save, for a person without a device,
+  answers `409 audience_invitations_unchecked` and writes nothing. Every other save is written, and
+  cancels nothing it couldn't check.
+- A device entry can name a device that was removed from the group. This and the next point are only
+  about devices that are no longer enrolled. A device that is still enrolled and has no recorded
+  owner is nobody's: its access ends, which is recorded, and no invitation is cancelled for it.
+  An invitation sent before that and claimed on that device later can't be approved.
+  For a removed device, its owner is read from the
+  device's ownership binding and this group's removal records, and counts as a person without a
+  device. When those name nobody, or more than one person, the save also cancels the Space's
+  unclaimed invitations to every address, except one that only accounts of people whom the Space
+  still names show. A claimed invitation of an unknown owner isn't found, and it still needs an
+  admin's approval. A save that can't look the owner up isn't written.
+- A person whom only removed devices' entries name counts as taken out once any of those entries
+  goes, also while another one stays. Their pending invitations are then cancelled, although the
+  Space still lists that device.
+- The preview and the answer of such a save have `invitations`: `checked`, `cancelled` when
+  checked, and `may_be_others`. The `digest` doesn't cover it.
 - After `503 audience_unavailable`, a commit may have been applied. Read the audience again.
 
 ### What the admin's own device checks

@@ -49,6 +49,7 @@ const REFUSAL_STATUS = {
 	signer_not_current: 403,
 	coordinator_clock_wrong: 503,
 	device_not_returnable: 409,
+	audience_invitations_unchecked: 409,
 } as const satisfies Record<Refusal["reason"], number>;
 
 /** Checks the form only. The store decides whether the values make sense. */
@@ -189,6 +190,7 @@ async function preview({ operations, target, body }: SpaceCall): Promise<SpaceAn
 			// Outside the digest: a save checks this list by itself.
 			projects: projects.map(projectJson),
 			warnings: accessWarnings([result]),
+			...(result.invitations && { invitations: result.invitations }),
 			needs_upgrade_confirmation,
 			batch_ms,
 		},
@@ -225,7 +227,9 @@ async function commitWithProjects({
 	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
 	const result = await operations.commit({ ...request, reviewedProjects, signedBy });
 	if (result.kind === "refused") return result;
-	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
+	const { commitId: commit_id, invitations } = result;
+	const json = { ...planJson(result), commit_id, ...(invitations && { invitations }) };
+	return { kind: "answer", json };
 }
 
 function respond(c: Context, answer: SpaceAnswer): Response {
