@@ -1,6 +1,6 @@
 /**
- * The scheduled work of a coordinator Worker: it deletes private data whose time is up. It runs only
- * where the deployment has a cron trigger.
+ * The scheduled work of a coordinator Worker: it deletes private data whose time is up. The shipped
+ * configurations run it once a day.
  *
  * The operator gets one log line with fixed words and counts. It never holds an address, an ID, a
  * URL or the text of an error, because logs are kept and read elsewhere.

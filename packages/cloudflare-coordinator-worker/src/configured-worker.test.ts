@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
 	buildCanonicalRequest,
 	connectCoordinator,
@@ -799,5 +800,14 @@ it.each([
 		expect(routes.body).toEqual({ error: "missing_headers" });
 		expect(restored.status).toBe(200);
 		expect(globalThis.fetch).not.toHaveBeenCalled();
+	},
+);
+
+it.each(["../wrangler.jsonc", "../../../examples/cloudflare-coordinator/wrangler.toml.example"])(
+	"runs the scheduled cleanup once a day in %s",
+	(path) => {
+		const text = readFileSync(new URL(path, import.meta.url), "utf8");
+		const crons = [...text.matchAll(/^\s*"?crons"?\s*[:=]\s*(\[.*\])$/gmu)].map(([, list]) => list);
+		expect(crons).toEqual(['["23 4 * * *"]']);
 	},
 );

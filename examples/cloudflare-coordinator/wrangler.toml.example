@@ -8,3 +8,8 @@ binding = "COORDINATOR_DB"
 database_name = "codemem-coordinator"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "../../packages/cloudflare-coordinator-worker/migrations"
+
+# Runs the scheduled cleanup once a day, at a time in UTC. An empty list turns it off. Without
+# this setting, a deploy leaves the trigger that is already there.
+[triggers]
+crons = ["23 4 * * *"]
