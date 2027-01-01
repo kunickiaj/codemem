@@ -305,6 +305,7 @@ const signIn = async (t: App, token: string, device: Device, claims: object = {}
 
 export const WAITING = { status: 200, title: "Waiting for approval" };
 const WRONG = { status: 403, title: "Use the account you were invited with" };
+const TURNED_OFF = { status: 403, title: "Email invitations are turned off" };
 export const REFUSED = { status: 403, title: "Could not accept this invitation" };
 
 async function checkFirstTimeAccount(t: App, query: PersonInvitationQuery) {
@@ -569,7 +570,7 @@ async function checkTurnedOff(setup: Setup, t: App) {
 	const path = `${SIGN_IN_ORIGIN}/auth/person-invitations/start`;
 	const query = { attempt_id: String(started.answer.sign_in_id), start_code: started.code };
 	const address = `${path}?${new URLSearchParams(query)}`;
-	expect(await titleOf(off.app.request(address))).toBe(REFUSED.title);
+	expect(await titleOf(off.app.request(address))).toBe(TURNED_OFF.title);
 
 	const jar = cookieJar();
 	const page = await t.app.request(address);
@@ -577,12 +578,12 @@ async function checkTurnedOff(setup: Setup, t: App) {
 	const body = await page.text();
 	const [csrf, confirmation] = [hiddenField(body, "csrf"), hiddenField(body, "confirmation")];
 	const confirmed = await submit(off, jar, path, { ...query, csrf, confirmation });
-	expect(await titleOf(confirmed.response)).toBe(REFUSED.title);
+	expect(await titleOf(confirmed.response)).toBe(TURNED_OFF.title);
 
 	const pending = await toProvider(t, token, device);
 	const callback = { ...pending, jar: cookieJar() };
 	for (const [name, value] of pending.jar.cookies) callback.jar.cookies.set(name, value);
-	expect(await finish(off, callback, {})).toMatchObject(REFUSED);
+	expect(await finish(off, callback, {})).toMatchObject(TURNED_OFF);
 	expect(await row(setup.query, id)).toMatchObject({ state: "invited", claim_email: null });
 	// The same callback doesn't work later either, once invitations are on again.
 	expect((await finish(t, pending, {})).status).toBe(403);
