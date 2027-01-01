@@ -260,8 +260,16 @@ const UNOWNED_ENROLLMENT_ONLY = none(
     AND r.enabled = 1 AND r.identity_id IS NULL) IS NOT 1`,
 );
 
-/** As in `isCurrentScopeMember`: a membership counts only with its Space's own source, or none. */
-const FROM_ITS_SPACE = ["group_id", "coordinator_id", "manifest_issuer_device_id", "manifest_hash"]
+/**
+ * As in `isCurrentScopeMember`: membership `r` counts only with the own source of its Space `s`,
+ * or none.
+ */
+export const FROM_ITS_SPACE = [
+	"group_id",
+	"coordinator_id",
+	"manifest_issuer_device_id",
+	"manifest_hash",
+]
 	.map((field) => `(r.${field} IS NULL OR r.${field} IS s.${field})`)
 	.join(" AND ");
 

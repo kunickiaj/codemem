@@ -155,13 +155,21 @@ function registerEndedSince(run: Run) {
 			expect(await c.complete(c.request)).toEqual(AGAIN);
 		}));
 
-	it("answers a retry with the access that the device has now", () =>
+	it.each([
+		"status = 'revoked'",
+		"membership_epoch = -1",
+		"group_id = 'elsewhere'",
+		"coordinator_id = 'elsewhere'",
+		"manifest_issuer_device_id = 'elsewhere'",
+		"manifest_hash = 'elsewhere'",
+	])("answers a retry with the access that the device has now: %s", (assignment) =>
 		finishing(run, async (c) => {
 			expect(await c.complete(c.request)).toEqual(JOINED);
-			await c.context.sql(`UPDATE coordinator_scope_memberships SET status = 'revoked'
+			await c.context.sql(`UPDATE coordinator_scope_memberships SET ${assignment}
 			 WHERE device_id = '${c.context.claimant.id}'`);
 			expect(await c.complete(c.request)).toEqual({ ...AGAIN, access: "waiting" });
-		}));
+		}),
+	);
 }
 
 export function registerFirstTimeInvitationRetryTests(run: Run) {

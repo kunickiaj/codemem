@@ -4,6 +4,7 @@
  * permanent device claim of the sign-in attempt. It writes nothing.
  */
 import { requireReadBatch } from "./coordinator-auth-read-set.js";
+import { FROM_ITS_SPACE } from "./coordinator-first-time-invitation-checks.js";
 import {
 	CURRENT_LINK_SQL,
 	OWNED_DEVICE_SQL,
@@ -76,11 +77,11 @@ const MEMBER_SQL = `SELECT EXISTS (SELECT 1 FROM main.coordinator_team_members m
   WHERE r.team_id = ? AND r.identity_id = ?) AS holds`;
 
 /** The Team's active Spaces, and those where this device is a member now. */
-const SPACES_SQL = `SELECT count(*) AS spaces, count(m.device_id) AS admitted,
+const SPACES_SQL = `SELECT count(*) AS spaces, count(r.device_id) AS admitted,
  (SELECT t.device_mode FROM main.coordinator_teams t WHERE t.team_id = ?) AS deviceMode
  FROM main.coordinator_scopes s
- LEFT JOIN main.coordinator_scope_memberships m ON m.scope_id = s.scope_id AND m.device_id = ?
-  AND m.status = 'active' AND m.membership_epoch >= s.membership_epoch
+ LEFT JOIN main.coordinator_scope_memberships r ON r.scope_id = s.scope_id AND r.device_id = ?
+  AND r.status = 'active' AND r.membership_epoch >= s.membership_epoch AND ${FROM_ITS_SPACE}
  WHERE s.status = 'active' AND s.scope_id IN (SELECT n.scope_id
   FROM main.coordinator_space_audience_entries n WHERE n.kind = 'team' AND n.subject_id = ?)`;
 
