@@ -54,6 +54,9 @@ function resultOf(
 		opsIn: pass?.opsIn ?? 0,
 		opsOut: pass?.opsOut ?? 0,
 		addressErrors: [],
+		...(pass && {
+			exchangeSpaces: pass.spaces.map(({ space, in: read }) => ({ scopeId: space, in: read })),
+		}),
 		...(failure && { error: failure }),
 		// A peer that asks for a later pass says nothing about itself.
 		...((busy || pass?.ended === "later") && { busy: true as const }),

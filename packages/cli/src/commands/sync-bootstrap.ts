@@ -279,6 +279,36 @@ async function passesWithPeer(
 	}
 }
 
+interface SharedMemory {
+	id: number;
+	scope_id: string | null;
+	rev: number | null;
+}
+
+const activeMemories = (db: MemoryStore["db"]) => {
+	const rows = db.prepare("SELECT id, scope_id, rev FROM memory_items WHERE active = 1").all();
+	return new Map((rows as SharedMemory[]).map((row) => [row.id, row]));
+};
+
+/** What the copy changed here in each of the peer's Spaces, as `--json` reports it. */
+function spacesCopied(
+	db: MemoryStore["db"],
+	outcomes: Awaited<ReturnType<typeof passesWithPeer>>["exchangeSpaces"],
+	before: Map<number, SharedMemory>,
+): PeerSpaceMerge[] {
+	const after = activeMemories(db);
+	const changed = [...after.values()].filter((row) => before.get(row.id)?.rev !== row.rev);
+	const removed = [...before.values()].filter((row) => !after.has(row.id));
+	const labelOf = db.prepare("SELECT label FROM replication_scopes WHERE scope_id = ?").pluck();
+	return (outcomes ?? []).map(({ scopeId, in: read }) => ({
+		scopeId,
+		label: (labelOf.get(scopeId) as string | undefined) ?? scopeId,
+		applied: changed.filter((row) => row.scope_id === scopeId).length,
+		removed: removed.filter((row) => row.scope_id === scopeId).length,
+		...(read !== "done" && { skipped: read === "refused" ? "not_available" : "failed" }),
+	}));
+}
+
 /** What is still to come here after the last pass, as the command says it, or null for nothing. */
 function missingAfter(
 	{ ok, more, error, waiting }: Awaited<ReturnType<typeof passesWithPeer>>,
@@ -315,6 +345,7 @@ async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBoots
 		p.log.info(copyIntro(name));
 	}
 	readPeerFromStart(store.db, peerDeviceId);
+	const before = activeMemories(store.db);
 	const result = await passesWithPeer(store, peerDeviceId, {
 		keysDir: opts.keysDir,
 		waitMs: opts.waitMs,
@@ -328,7 +359,10 @@ async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBoots
 	const summary = missing ?? `Done. ${applied} added, updated or removed.`;
 	if (!complete) process.exitCode = 1;
 	if (opts.json) {
-		console.log(JSON.stringify({ ok: complete, applied, error: complete ? null : summary }));
+		const spaces = spacesCopied(store.db, result.exchangeSpaces, before);
+		const { applied, deleted } = totals(spaces);
+		const error = complete ? null : summary;
+		console.log(JSON.stringify({ ok: complete, applied, deleted, error, spaces }));
 		return;
 	}
 	p.outro(summary);

@@ -19,6 +19,7 @@ import {
 	spaceDecision,
 } from "./delivery-decision.js";
 import { type DeviceAnswers, readDeviceAnswers } from "./device-answers.js";
+import type { StreamOutcome } from "./exchange-pass-space.js";
 import type { HeldPullWaits, PullStream } from "./held-pull-waits.js";
 import {
 	captureLegacySourceAdmission,
@@ -201,6 +202,8 @@ export interface SyncResult {
 	 * are still to come here, and `here` when this device keeps them, so that its doctor names them.
 	 */
 	waiting?: { incoming: boolean; here: boolean };
+	/** How each Space of a pass of the single exchange ended, for what this device receives. */
+	exchangeSpaces?: { scopeId: string; in: StreamOutcome }[];
 	error?: string;
 	failureCategory?: SyncFailureCategory;
 	receiveFailureCode?: SyncTransferErrorCode;

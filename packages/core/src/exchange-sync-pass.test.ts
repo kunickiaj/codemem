@@ -54,6 +54,7 @@ describe("a pass of the exchange as the daemon reads it", () => {
 			opsIn: 2,
 			opsOut: 3,
 			addressErrors: [],
+			exchangeSpaces: [{ scopeId: "space-a", in: "done" }],
 		});
 		expect(calls.options[0]).toMatchObject({
 			peerDeviceId: "peer",

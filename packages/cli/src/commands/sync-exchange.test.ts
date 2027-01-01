@@ -205,6 +205,30 @@ it("names sync once for a copy that stopped, and sync once finishes it", async (
 	expect(titles()).toEqual(expect.arrayContaining(["0 before, remote", "from B"]));
 }, 60_000);
 
+it("reports each Space of a copy in --json, as for other devices", async () => {
+	const { f, bootstrap } = await devices();
+	f.seed("remote", "gone later");
+	f.seed("remote", "kept");
+
+	const first = await bootstrap();
+
+	expect(first).toMatchObject({ ok: true, deleted: 0, spaces: [{ scopeId: SCOPE, removed: 0 }] });
+	expect((first.spaces as { applied: number }[])[0]?.applied).toBe(first.applied);
+	expect(first.applied).toBeGreaterThanOrEqual(2);
+	expect(first.spaces).not.toContainEqual(expect.objectContaining({ skipped: expect.anything() }));
+	const gone = f.remote.store.db
+		.prepare("SELECT id FROM memory_items WHERE title = 'gone later'")
+		.pluck()
+		.get() as number;
+	f.remote.store.forget(gone);
+
+	expect(await bootstrap()).toMatchObject({
+		ok: true,
+		deleted: 1,
+		spaces: [{ scopeId: SCOPE, removed: 1 }],
+	});
+}, 60_000);
+
 it("waits while the peer asks it to, and finishes the copy", async () => {
 	const { f, bootstrap, titles } = await devices({ laterAnswers: 3 });
 	f.seed("remote", "from B");
