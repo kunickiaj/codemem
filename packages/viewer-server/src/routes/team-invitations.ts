@@ -97,8 +97,8 @@ async function list(opened: Opened) {
 		({ destination_kind: kind, destination_id: id, state }) =>
 			kind === "team" && id === teamId && (state === "invited" || state === "claimed"),
 	);
-	const claimed = open.some(({ state }) => state === "claimed");
-	const waiting = claimed ? await waitingIds(opened) : null;
+	// Also says whether anyone can be approved, without which an invitation leads nowhere.
+	const waiting = await waitingIds(opened);
 	const statusOf = (id: string, state: string) => {
 		if (state === "invited") return "invited";
 		if (!waiting) return "signed_in";
@@ -106,6 +106,7 @@ async function list(opened: Opened) {
 	};
 	return {
 		available: true,
+		canInvite: waiting !== null,
 		items: open.map((item) => ({
 			invitationId: item.invitation_id,
 			email: item.intended_email,
