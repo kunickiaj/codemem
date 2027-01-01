@@ -9,6 +9,7 @@ import {
 	NOTICE_PAGE_LIMIT,
 	NOTICE_SCAN_LIMIT,
 	type NoticePage,
+	type NoticeRequest,
 	nextNoticePage,
 } from "./exchange-notices.js";
 import {
@@ -723,7 +724,8 @@ describe("a notice that waits", () => {
 	it("is forgotten with the pairing, together with what the writer held back", () => {
 		exchange();
 		reader
-			.prepare("INSERT INTO withheld_notices VALUES (?, 'op', ?, ?, ?)")
+			.prepare(`INSERT INTO withheld_notices (peer_device_id, op_id, memory_key, scope_id, withheld_at)
+				VALUES (?, 'op', ?, ?, ?)`)
 			.run(OWNER, KEY, SPACE, NOW);
 
 		asExchangeWrite(reader, () =>
@@ -1153,5 +1155,85 @@ describe("a notice that is too large for a request", () => {
 		addMemory(owner, { key: HUGE });
 
 		expect(carried(position).keys).toEqual([]);
+	});
+});
+
+describe("a withheld notice and what its reader has", () => {
+	const HUGE = `memory:${"h".repeat(NOTICE_LARGEST_BYTES)}`;
+	const listed = () => readUndeliveredRemovals(owner, { visibleScopeIds: () => [SPACE] }).length;
+
+	/** A request of a reader that reads from `position` and has applied everything up to `applied`. */
+	function asks(position: string | null, applied = position, extra: Partial<NoticeRequest> = {}) {
+		const next = nextNoticePage(owner, { ...request(position), applied, ...extra });
+		if (next.answer !== "page") throw new Error(next.answer);
+		const keys = next.ops.map((op) => op.entity_id.replace(HUGE, "huge"));
+		return { keys, ops: next.ops, position: next.position };
+	}
+
+	/** Writes the large notice and passes it in a request of this device's. */
+	function passed(): string {
+		cleanup(SPACE, { key: HUGE });
+		return asks(null, null, { inRequest: true }).position;
+	}
+
+	it("isn't listed or sent again once the reader has applied the answer that carried it", () => {
+		const before = passed();
+		const answer = asks(before);
+		expect(answer.keys).toEqual(["huge"]);
+		expect(listed()).toBe(1);
+
+		expect(asks(answer.position).keys).toEqual([]);
+		expect(listed()).toBe(0);
+	});
+
+	it("stays after a lost answer, although the list didn't move", () => {
+		const before = passed();
+		asks(before);
+
+		// The reader asks again from where it was, which is the same place as after the lost answer.
+		expect(asks(before).keys).toEqual(["huge"]);
+		expect(listed()).toBe(1);
+	});
+
+	it("stays while the reader has only read ahead past it", () => {
+		const before = passed();
+		const answer = asks(before);
+
+		expect(asks(answer.position, before).keys).toEqual(["huge"]);
+		expect(listed()).toBe(1);
+	});
+
+	it("goes again when the reader reads the list from its start", () => {
+		const answer = asks(passed());
+		asks(answer.position);
+
+		expect(asks(null).keys).toEqual(["huge"]);
+		expect(listed()).toBe(1);
+	});
+
+	it("keeps the position of its answer when that answer is decided again", () => {
+		const before = passed();
+		const answer = asks(before);
+		asks(before, before, { unsent: answer.ops });
+
+		asks(answer.position);
+
+		expect(listed()).toBe(0);
+	});
+
+	it.each([
+		["large", HUGE, "huge"],
+		["small", KEY, KEY],
+	])("that is %s isn't listed while held back, and is sent once it is needed", (_n, key, shown) => {
+		addMemory(owner, { key });
+		cleanup(SPACE, { key });
+		const before = asks(null, null, { inRequest: true }).position;
+		expect(asks(before).keys).toEqual([]);
+		expect(listed()).toBe(0);
+
+		owner.prepare("UPDATE memory_items SET active = 0 WHERE import_key = ?").run(key);
+
+		expect(listed()).toBe(1);
+		expect(asks(before).keys).toEqual([shown]);
 	});
 });

@@ -6,6 +6,7 @@
 
 import { setAsideAmong } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
+import { SHARED_COPY_SQL } from "./exchange-notices.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { storedPlacementId } from "./memory-placement.js";
 import { ACCESS_CLEANUP_OP_TYPE } from "./sync-replication.js";
@@ -57,12 +58,23 @@ export interface WaitingReadOptions extends UnappliedReadOptions {
 
 const DEFAULT_MAX_TITLES = 10;
 
-/** Removals that a device didn't get. They never count as delivered. */
+/** Removals that are still needed and that a device doesn't have yet. */
 export interface UndeliveredRemovals {
 	peer_device_id: string;
 	name: string;
 	count: number;
 }
+
+/**
+ * True while a `removal` is held back: the memory is shared in that Space again, and the notice
+ * names no placement. It goes, and counts again, once that ends.
+ */
+const HELD_BACK_SQL = `(EXISTS (SELECT 1 FROM memory_items
+		WHERE import_key = removal.memory_key AND scope_id = removal.scope_id AND ${SHARED_COPY_SQL})
+	AND NOT EXISTS (SELECT 1 FROM replication_ops AS entry
+		WHERE entry.op_id = removal.op_id AND json_extract(
+			CASE WHEN json_valid(entry.payload_json) THEN entry.payload_json END, '$.placement_id'
+		) IS NOT NULL))`;
 
 export function readUndeliveredRemovals(
 	db: Database,
@@ -73,6 +85,7 @@ export function readUndeliveredRemovals(
 				removal.peer_device_id) AS name, COUNT(*) AS count
 			FROM withheld_notices AS removal JOIN sync_peers AS peers USING (peer_device_id)
 			WHERE removal.scope_id IN (SELECT value FROM json_each(?))
+				AND removal.delivered_at IS NULL AND NOT ${HELD_BACK_SQL}
 			GROUP BY removal.peer_device_id ORDER BY removal.peer_device_id`)
 		.all(JSON.stringify([...visibleScopeIds()])) as UndeliveredRemovals[];
 }

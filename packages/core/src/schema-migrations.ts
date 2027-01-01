@@ -19,6 +19,7 @@ import {
 	addExchangeSchema,
 	addExchangeStartsSchema,
 	addExchangeWaitingSchema,
+	addWithheldDeliverySchema,
 } from "./exchange-schema.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
@@ -1390,6 +1391,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "memory_copies_set_aside",
 		// Earlier releases ignore the table and show the copy.
 		up: (db) => addCopiesSetAsideSchema(db),
+	},
+	{
+		id: 58,
+		name: "withheld_notice_delivery",
+		// Earlier releases ignore the columns.
+		up: (db) => addWithheldDeliverySchema(db),
 	},
 ];
 
