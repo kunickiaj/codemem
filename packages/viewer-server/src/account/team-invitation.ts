@@ -16,6 +16,7 @@ import {
 	openPersonInvitation,
 	type PersonInvitationLink,
 	refreshInvitation,
+	settleExpiredInvitation,
 	startInvitationSignIn,
 	type TeamInvitationViewV1,
 } from "@codemem/core";
@@ -55,6 +56,12 @@ export class TeamInvitationService {
 		this.#asking = null;
 		this.#problem = null;
 		return this.#turn.signal;
+	}
+
+	/** For the start of the Viewer. What the person does meanwhile ends it like any other request. */
+	async settleExpired(): Promise<void> {
+		const { signal } = this.#turn;
+		await settleExpiredInvitation(this.#device, (invitation) => this.#ask(invitation, signal));
 	}
 
 	view(): TeamInvitationViewV1 {

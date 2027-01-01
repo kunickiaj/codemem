@@ -53,6 +53,8 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
+const config = () => readFileSync(String(process.env.CODEMEM_CONFIG), "utf8");
+
 type Json = Record<string, unknown>;
 /** A function decides when and what the coordinator answers. */
 type Answer = Json | (() => Json | undefined | Promise<Json | undefined>);
@@ -315,6 +317,60 @@ describe("late answers about a Team invitation", () => {
 			invitation: { state: "sign_in_needed" },
 			problem: null,
 		});
+	});
+});
+
+describe("the question about an expired Team invitation at the start", () => {
+	afterEach(() => vi.useRealTimers());
+
+	/** A device that starts after its invitation expired, and waits for the answer about it. */
+	async function starting() {
+		const all = await viewer();
+		const key = await all.opened();
+		all.answers.status = { ...APPROVED, status: "waiting" };
+		await all.call("refresh", { key });
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(APPROVED.expires_at) + 1 });
+		const status = held(JOINED, { status: "sign_in_needed", sign_in_tried: false });
+		all.answers.status = status.answer;
+		const settled = all.service.settleExpired();
+		await vi.waitFor(() => expect(all.count("status")).toBe(2));
+		const answer = () => {
+			status.release();
+			return settled;
+		};
+		return { ...all, key, answer };
+	}
+
+	it("sets the device up when its person joined before the end", async () => {
+		const { answer, call, store } = await starting();
+		await answer();
+		expect((await call()).body.invitation).toMatchObject({ state: "joined" });
+		expect(store.actorId).toBe("identity-a");
+	});
+
+	it.each([
+		["forgets the link and opens it again", "forget"],
+		["signs in again", "sign-in"],
+	])("changes nothing once the person %s", async (_name, action) => {
+		const { answer, call, opened, key, answers, store } = await starting();
+		const before = { config: config(), person: store.actorId };
+		answers["sign-ins"] = { sign_in_id: "sign-in-a" };
+		answers["join-sign-ins"] = { attempt_id: ATTEMPT, expires_at_ms: Date.now() + 60_000 };
+		await call(action, { key });
+		expect(await opened()).toBe(key);
+
+		await answer();
+
+		expect((await call()).body.invitation).toMatchObject({ state: "sign_in_needed" });
+		expect({ config: config(), person: store.actorId }).toEqual(before);
+	});
+
+	it("is the same question as the page's, when that one asks meanwhile", async () => {
+		const { answer, call, count, key } = await starting();
+		const page = call("refresh", { key });
+		await answer();
+		expect((await page).body.invitation).toMatchObject({ state: "joined" });
+		expect(count("status")).toBe(2);
 	});
 });
 

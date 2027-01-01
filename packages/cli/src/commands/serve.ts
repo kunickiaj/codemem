@@ -32,7 +32,6 @@ import {
 	runSyncDaemon,
 	StoreUpgradeBlockedError,
 	type SyncDaemonTickCallback,
-	settleExpiredInvitation,
 	VERSION,
 	type ViewerWriterLock,
 	viewerPidFilePaths,
@@ -1132,11 +1131,13 @@ function createViewerAccountLink(
 		readCoordinatorTimeoutS: () =>
 			readCoordinatorSyncConfig(readCodememConfigFileAtPath(configPath)).syncCoordinatorTimeoutS,
 	});
-	const invited = { store, keysDir, configPath };
 	const teamInvitation = PERSON_INVITATION_LINKS_ACCEPTED
-		? new serverModule.TeamInvitationService(invited, { syncIsOff: !syncEnabled })
+		? new serverModule.TeamInvitationService(
+				{ store, keysDir, configPath },
+				{ syncIsOff: !syncEnabled },
+			)
 		: undefined;
-	if (teamInvitation) void settleExpiredInvitation(invited).catch(() => {});
+	void teamInvitation?.settleExpired().catch(() => {});
 	let actualBoundPort: number | null = null;
 	return {
 		registry,

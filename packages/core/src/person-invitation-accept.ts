@@ -251,14 +251,21 @@ export async function refreshInvitation(
 /**
  * For the start of codemem. An expired link is asked about once more, because its person may have
  * joined while this device was off. Any answer ends it, and after 30 days without one it is deleted.
+ * `ask` is for a caller that can also do something else about the invitation meanwhile.
  */
-export async function settleExpiredInvitation(device: InvitedDevice): Promise<void> {
+export async function settleExpiredInvitation(
+	device: InvitedDevice,
+	ask: (
+		invitation: AcceptedInvitation,
+		device: InvitedDevice,
+	) => Promise<unknown> = refreshInvitation,
+): Promise<void> {
 	const { db } = device.store;
 	const now = (device.now ?? Date.now)();
 	clearOldInvitations(db, now);
 	const open = readOpenInvitation(db);
 	if (!open?.expiresAt || Date.parse(open.expiresAt) > now) return;
-	await refreshInvitation(open, device);
+	await ask(open, device);
 }
 
 export type JoinInvitationResult =
