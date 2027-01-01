@@ -1887,13 +1887,19 @@ function movePlanRefused(
 
 /** The reason to list for an item whose stored copy is unclear, or undefined when it isn't. */
 function unclearReason(
-	{ db, peerDeviceId, scopeId }: SnapshotTarget,
+	{ db, peerDeviceId, scopeId, authorCheck }: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	{ unclear }: MoveArrivalPlan,
 ) {
 	if (!unclear) return undefined;
 	const devices = [peerDeviceId, item.clock_device_id];
-	return reasonForUnclearCopy(db, unclear, { ...item, scope_id: scopeId }, devices);
+	const localDeviceId = authorCheck?.localDeviceId ?? "";
+	return reasonForUnclearCopy(
+		db,
+		unclear,
+		{ ...item, scope_id: scopeId },
+		{ devices, localDeviceId },
+	);
 }
 
 function snapshotCopy({ d }: SnapshotTarget, id: number): ExistingSnapshotRow | undefined {

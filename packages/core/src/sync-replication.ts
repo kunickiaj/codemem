@@ -6873,7 +6873,7 @@ function unclearCopyReason(
 ): UnappliedReason {
 	const devices = [inboundSender(options), op.device_id, op.clock_device_id];
 	const untouched = untouchedCopyIds(db, op, options, localDeviceId);
-	return reasonForUnclearCopy(db, reason, op, devices, untouched);
+	return reasonForUnclearCopy(db, reason, op, { devices, localDeviceId, untouched });
 }
 
 type UnclearReason = Parameters<typeof reasonForUnclearCopy>[1];

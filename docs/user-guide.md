@@ -1558,7 +1558,8 @@ When changes from a device wait for you to
 [choose between copies of a memory](#choose-between-copies-of-a-memory), Devices shows **Sync: Waiting for
 your choice** for that device and counts it under **Need attention**. Newer updates from it in the same
 Space can wait too until you choose. When sync tries the waiting changes again by itself, or none of the
-copies can be chosen, the device shows **Sync: Incomplete** and isn't counted there.
+copies can be chosen, the device shows **Sync: Incomplete** and isn't counted there. If you forgot every
+copy, there is nothing to choose: sync then lists the change as not applied, and newer updates arrive.
 
 Devices and `codemem sync doctor` also say when a device's codemem version may be the reason. A device that answered with an earlier encrypted protocol needs an update. A device that has never connected directly over an encrypted connection only may need one, because it can also be off or unreachable. That second line appears only while sync with the device is failing or stale, including after its last sync through the relay has grown old.
 
@@ -2098,8 +2099,8 @@ the author changes the memory, the new text goes to the copy in the same Space. 
 goes to the one you use. When the author deletes the memory, every shared copy in that Space is removed,
 also one you don't use. The next sync tries the changes again that `codemem sync unapplied` listed
 because of the two copies. If one of them is a deletion, it can remove the memory from this device. Some
-changes can stay on that list, for example one that names a Space without a copy, or a deletion for a
-memory whose Project moved.
+changes can stay on that list, for example one that names a Space without a copy, one for a memory that
+you forgot in every Space, or a deletion for a memory whose Project moved.
 
 You can't stop using a copy that was written on this device.
 

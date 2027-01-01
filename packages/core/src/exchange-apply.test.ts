@@ -9,7 +9,12 @@ import { readDeviceAnswers } from "./device-answers.js";
 import { applySpacePage, GO_BACK_AFTER_MS, goBackIfDue, newApplyPace } from "./exchange-apply.js";
 import { APPLY_RETRY_MS, EXCHANGE_FAILURES_LIMIT } from "./exchange-failures.js";
 import { readExchangeLog, startExchange } from "./exchange-log.js";
-import { exchangeFilterHash, nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
+import {
+	exchangeFilterHash,
+	nextSpacePage,
+	SPACE_PAGE_LIMIT,
+	type SpaceReadFrom,
+} from "./exchange-page.js";
 import {
 	deleteExchangePositions,
 	ExchangePositionRefusedError,
@@ -493,6 +498,88 @@ describe("a change that waits for a copy to be picked", () => {
 		expect(result.stopped).toBe("refused");
 		expect(titles().size).toBe(0);
 		expect(saved().position).toBeNull();
+	});
+});
+
+describe("a change that no choice of a copy would settle", () => {
+	const forgetCopies = () =>
+		reader
+			.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE import_key = ?")
+			.run(NOW, TWO);
+	const inUse = () =>
+		reader
+			.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ? AND active = 1")
+			.pluck()
+			.get(TWO);
+	/** Applies pages until the owner has nothing more, as the passes do. */
+	async function applyAll(): Promise<void> {
+		while (changesAfterSaved() > 0) {
+			const before = saved().position;
+			await apply();
+			if (saved().position === before) return;
+		}
+	}
+
+	it("lets everything behind it arrive, also what is on a later page", async () => {
+		twoCopies(TWO);
+		forgetCopies();
+		written("new text", TWO);
+		writtenMany(SPACE_PAGE_LIMIT + 1, "later");
+
+		await applyAll();
+
+		expect(titles().size).toBe(SPACE_PAGE_LIMIT + 1);
+		expect(changesAfterSaved()).toBe(0);
+		expect(inUse()).toBe(0);
+		expect(listed()).toEqual([{ reason: "copies_not_settled", kind: "content" }]);
+	});
+
+	it("is listed as a deletion when it is one", async () => {
+		const gone = written("peer text", TWO);
+		twoCopies(TWO, SPACE);
+		forgetCopies();
+		remove(gone.id);
+		written("later");
+
+		await applyAll();
+
+		expect(titles()).toContain("later");
+		expect(inUse()).toBe(0);
+		expect(listed()).toContainEqual({ reason: "copies_not_settled", kind: "deletion" });
+	});
+
+	it("passes a text beside a copy in a Space that this device lost", async () => {
+		twoCopies(TWO);
+		reader
+			.prepare(
+				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+			)
+			.run(OTHER_SPACE, READER);
+		written("new text", TWO);
+		written("later");
+
+		await applyAll();
+
+		expect(titles()).toEqual(new Set(["copy one", "later"]));
+		expect(listed()).toHaveLength(1);
+		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("stops waiting once the last copy in use is forgotten, at the next return", async () => {
+		twoCopies(TWO);
+		written("new text", TWO);
+		await apply();
+		expect(waiting(TWO)?.reason).toBe("two_copies");
+		forgetCopies();
+
+		expect(
+			goBackIfDue(reader, { peerDeviceId: OWNER, stream }, Date.now() + GO_BACK_AFTER_MS),
+		).toBe(true);
+		await applyAll();
+
+		expect(waiting(TWO)).toBeUndefined();
+		expect(listed()).toEqual([{ reason: "copies_not_settled", kind: "content" }]);
+		expect(changesAfterSaved()).toBe(0);
 	});
 });
 
