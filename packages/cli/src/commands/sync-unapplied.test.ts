@@ -351,6 +351,33 @@ it("names a device that a removal couldn't be delivered to, while its Space is v
 	expect(await doctor()).not.toContain(said);
 });
 
+it("names a memory too large to send, while it is still that memory", async () => {
+	const db = connect(dbPath);
+	const memory = db
+		.prepare("SELECT title, import_key AS key, rev FROM memory_items WHERE scope_id = 'team'")
+		.get() as { title: string; key: string; rev: number };
+	db.prepare(`INSERT INTO withheld_notices (peer_device_id, op_id, memory_key, scope_id,
+		withheld_at) VALUES ('peer', ?, ?, 'team', ?)`).run(
+		`row:${memory.rev}:team:${memory.key}`,
+		memory.key,
+		STAMP,
+	);
+	const said = "A memory is too large to send to Work laptop. Shorten it to send it.";
+
+	const text = await doctor();
+	expect(text).toContain(said);
+	expect(text).toContain(`  ${memory.title}`);
+	// Not as a removal.
+	expect(text).not.toContain("couldn't be delivered");
+	expect(JSON.parse(await doctor("--json"))).toMatchObject({
+		unsent_memories: [{ peer_device_id: "peer", count: 1, titles: [memory.title] }],
+	});
+
+	db.prepare("UPDATE memory_items SET rev = rev + 1 WHERE import_key = ?").run(memory.key);
+	db.close();
+	expect(await doctor()).not.toContain(said);
+});
+
 it("adds nothing to any output while no change waits", async () => {
 	const { report, json } = await status();
 	expect(report.attention.map((item) => item.code)).not.toContain("sync_waiting");

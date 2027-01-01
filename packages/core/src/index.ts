@@ -827,8 +827,10 @@ export {
 export {
 	isWaiting,
 	readUndeliveredRemovals,
+	readUnsentMemories,
 	readWaitingChanges,
 	undeliveredRemovalLines,
+	unsentMemoryLines,
 	type WaitingDevice,
 	type WaitingReport,
 	waitingLines,

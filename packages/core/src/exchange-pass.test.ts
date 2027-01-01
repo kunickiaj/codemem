@@ -12,7 +12,7 @@ import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js"
 import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
 import { AUTHORIZE_SPACE_LIMIT, createExchangeServer } from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
-import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
+import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -1535,5 +1535,24 @@ describe("a change that no request can carry", () => {
 
 		await passFrom(peer);
 		expect(titles(peer)).toContain("huge");
+	});
+});
+
+describe("a stored memory that no request can carry", () => {
+	const unsent = () => readUnsentMemories(caller, { visibleScopeIds: () => SPACES });
+
+	it("doesn't hold up the rows after it, for a peer that only answers, and is named", async () => {
+		forgetPeerPosition();
+		addCopy(caller, CALLER, "huge", { key: "key:a", body: "x".repeat(1_100_000) });
+		addCopy(caller, CALLER, "after it", { key: "key:b" });
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "too_large" });
+
+		expect(titles(peer)).toContain("after it");
+		expect(titles(peer)).not.toContain("huge");
+		expect(unsent()).toEqual([{ peer_device_id: PEER, name: PEER, count: 1, titles: ["huge"] }]);
+		expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+		expect(unsent()).toHaveLength(1);
+		expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([]);
 	});
 });

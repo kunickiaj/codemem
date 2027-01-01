@@ -1,3 +1,4 @@
+import { recordUnsentMemory } from "./exchange-notices.js";
 import { ask, encodeRequest, PageWithdrawnError, PassEndedError } from "./exchange-pass-link.js";
 import { admits } from "./exchange-pass-read.js";
 import type { StreamOutcome, Write } from "./exchange-pass-space.js";
@@ -5,6 +6,7 @@ import { REQUEST_BODY_LIMIT } from "./exchange-serve.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import type { WritersStart } from "./exchange-start-reading.js";
 import { watchSending } from "./sync-replication.js";
+import type { SyncMemorySnapshotItem } from "./types.js";
 
 /*
  * The start over of a peer's reading that this device takes while it writes to it, so that it works
@@ -92,6 +94,25 @@ export async function offerStart(
 	return afterStep(write, reply, others);
 }
 
+/**
+ * The request for a page of rows. A page holds at least one memory, so one that no request can
+ * carry stands alone: its page goes without it, so that the rows after it still arrive.
+ */
+function rowsRequest(
+	write: Write,
+	snapshot: { items: SyncMemorySnapshotItem[] } & Record<string, unknown>,
+): Uint8Array | null {
+	const body = encode(write, { snapshot });
+	if (body.byteLength <= REQUEST_BODY_LIMIT) return body;
+	const [item, second] = snapshot.items;
+	if (!item || second) return null;
+	const { run, space } = write;
+	const memory = { memoryKey: item.entity_id, scopeId: space.space, rev: item.clock_rev };
+	recordUnsentMemory(run.db, run.link.peer.deviceId, memory);
+	write.tooLarge = true;
+	return encode(write, { snapshot: { ...snapshot, items: [] } });
+}
+
 /** Writes the next page of rows that the peer asks for. */
 export async function writeRows(write: Write, step: RowsStep): Promise<StreamOutcome | null> {
 	const { run, space } = write;
@@ -109,8 +130,8 @@ export async function writeRows(write: Write, step: RowsStep): Promise<StreamOut
 	if (answer.answer === "wait") return "waiting";
 	const { items, next, mark: renewed } = answer;
 	const snapshot = { mark, page, others, items, next, renewed_mark: renewed };
-	const body = encode(write, { snapshot });
-	if (body.byteLength > REQUEST_BODY_LIMIT) return "too_large";
+	const body = rowsRequest(write, snapshot);
+	if (!body) return "too_large";
 	try {
 		const reply = await ask(run.link, "write", body, () => !changed() && admitted());
 		return afterStep(write, reply, others);
