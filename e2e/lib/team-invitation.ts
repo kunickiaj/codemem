@@ -1,15 +1,15 @@
 import { assert, assertStatus } from "./assert.js";
-import { CLI_PREFIX, GROUP_ID, parseJson } from "./coordinator.js";
+import { ADMIN_SECRET, CLI_PREFIX, GROUP_ID, parseJson } from "./coordinator.js";
 import { COORDINATOR_HTTPS_URL, TLS_ENV } from "./coordinator-https.js";
 import type { ScenarioContext } from "./scenario-context.js";
 import { OWNER, post } from "./team-devices.js";
-import { accountRequest, request, restartServer, type ServerOptions, waitForServer } from "./viewer.js";
+import { accountRequest, readConfig, request, restartServer, type ServerOptions, waitForServer } from "./viewer.js";
 import { waitFor } from "./wait.js";
 
 /** Email invitations to a Team: the admin's side and the invited person's, through their Viewers. */
 
-export const ADMIN_SERVER: ServerOptions = { env: TLS_ENV };
-export const INVITED_SERVER: ServerOptions = { env: TLS_ENV, host: "127.0.0.1" };
+/** The Viewer answers questions about accounts only when it listens on this device alone. */
+export const ACCOUNT_SERVER: ServerOptions = { env: TLS_ENV, host: "127.0.0.1" };
 const TSX = ["pnpm", "exec", "tsx", "--conditions", "source"];
 const ACCEPT = "/api/account/team-invitation";
 
@@ -28,27 +28,46 @@ export interface Account {
 	email: string;
 }
 
-/** The admin lets the coordinator manage access to the Team, which email invitations need. */
-export function adoptGroup(ctx: ScenarioContext, teamId: string, artifact: string): void {
-	const answering = (args: string[], name: string) =>
-		ctx.compose.exec(
-			OWNER,
-			[
-				"env",
-				...TLS_ENV,
-				...TSX,
-				"e2e/scripts/answer-yes.ts",
-				...CLI_PREFIX,
-				"coordinator",
-				...args,
-				"--db-path",
-				"/data/mem.sqlite",
-			],
-			name,
-			120_000,
-		);
-	answering(["team", "connect", teamId, GROUP_ID], `${artifact}-connect-team`);
-	const result = answering(["group", "adopt", GROUP_ID], artifact);
+/** The coordinator counts requests by the minute. */
+const LIMIT_RESETS_MS = 61_000;
+
+/**
+ * A `codemem coordinator` command on the admin's device, with yes as the answer to its questions.
+ * The setup sends many requests at once, so a command that meets the request limit runs again.
+ */
+async function coordinatorCommand(ctx: ScenarioContext, args: readonly string[], artifact: string) {
+	const command = [
+		...["env", ...TLS_ENV, ...TSX, "e2e/scripts/answer-yes.ts", ...CLI_PREFIX],
+		...["coordinator", ...args, "--db-path", "/data/mem.sqlite"],
+	];
+	const first = ctx.compose.exec(OWNER, command, artifact, 120_000, { allowFailure: true });
+	if (first.status === 0) return first;
+	assert(
+		/too many requests|limits how many requests|couldn't say which devices belong/u.test(`${first.stdout}${first.stderr}`),
+		`codemem coordinator ${args.join(" ")} failed: ${first.stdout}${first.stderr}`,
+	);
+	await new Promise((resolve) => setTimeout(resolve, LIMIT_RESETS_MS));
+	return ctx.compose.exec(OWNER, command, `${artifact}-again`, 120_000);
+}
+
+/** The coordinator knows whose device the admin's is, as it does for everyone who signs in. */
+export async function confirmOwner(ctx: ScenarioContext, account: Account, artifact: string): Promise<void> {
+	const review = ["owner", "review", GROUP_ID, "--coordinator", COORDINATOR_HTTPS_URL];
+	const reviewed = await coordinatorCommand(ctx, review, `${artifact}-review`);
+	assert(reviewed.stdout.includes("Device owner reviewed."), `the owner's review: ${reviewed.stdout}`);
+	for (const intent of ["connect", "sign_in"] as const)
+		await useAccount(ctx, { service: OWNER, intent, account, artifact: `${artifact}-${intent}` });
+}
+
+/** The admin lets the coordinator manage access to the Teams, which email invitations need. */
+export async function adoptGroup(
+	ctx: ScenarioContext,
+	teamIds: readonly string[],
+	artifact: string,
+): Promise<void> {
+	for (const teamId of teamIds)
+		await coordinatorCommand(ctx, ["team", "connect", teamId, GROUP_ID], `${artifact}-connect-team`);
+	const result = await coordinatorCommand(ctx, ["group", "adopt", GROUP_ID], artifact);
 	assert(
 		result.stdout.includes("The coordinator now manages access."),
 		`the group wasn't adopted: ${result.stdout}`,
@@ -56,14 +75,23 @@ export function adoptGroup(ctx: ScenarioContext, teamId: string, artifact: strin
 }
 
 /**
- * Sharing → a Space → Manage access: the admin gives the Team the group's only Space, next to the
+ * Sharing → a Space → Manage access: the admin gives the Team the Space of a Project, next to the
  * devices that had access before the adoption.
  */
-export async function shareSpaceWithTeam(ctx: ScenarioContext, teamId: string, artifact: string): Promise<void> {
+export async function shareSpaceWithTeam(
+	ctx: ScenarioContext,
+	options: { teamId: string; project: string; artifact: string },
+): Promise<void> {
+	const { teamId, project, artifact } = options;
 	const access = "/api/sync/space-access";
-	const listed = await request<{ spaces: Array<{ groupId: string; spaceId: string }> }>(ctx, OWNER, access, `${artifact}-spaces`);
-	const [space] = listed.body.spaces ?? [];
-	assert(space && listed.body.spaces.length === 1, `the group's Spaces: ${JSON.stringify(listed)}`);
+	const listed = await request<{ spaces: Array<{ groupId: string; spaceId: string; name: string }> }>(
+		ctx,
+		OWNER,
+		access,
+		`${artifact}-spaces`,
+	);
+	const space = listed.body.spaces?.find(({ name }) => name === project);
+	assert(space, `the group's Spaces: ${JSON.stringify(listed)}`);
 	const path = `${access}/${encodeURIComponent(space.groupId)}/${encodeURIComponent(space.spaceId)}`;
 	const opened = await request<{
 		revision: number;
@@ -135,7 +163,7 @@ export async function turnOnInvitationLinks(
 	].join("\n");
 	const changed = ctx.compose.exec(service, ["node", "--input-type=module", "-e", script], artifact, 30_000);
 	assertStatus(changed.status, 0, `${service} can't turn on invitation links: ${changed.stderr}`);
-	restartServer(ctx, service, `${artifact}-restart`, INVITED_SERVER);
+	restartServer(ctx, service, `${artifact}-restart`, ACCOUNT_SERVER);
 	await waitForServer(ctx, service, `${artifact}-ready`);
 }
 
@@ -176,6 +204,24 @@ export function refresh(
 	return answer.body;
 }
 
+/** What the device answers to "Sign in": the browser's address, or why there is none. */
+export function startSignIn(
+	ctx: ScenarioContext,
+	service: string,
+	view: InvitationView,
+	artifact: string,
+): { url?: string; view?: InvitationView } {
+	const started = accountRequest<{ url?: string; view?: InvitationView }>(
+		ctx,
+		service,
+		`${ACCEPT}/sign-in`,
+		artifact,
+		{ key: keyOf(view) },
+	);
+	assert(started.status === 200, `${service} can't sign in: ${JSON.stringify(started)}`);
+	return started.body;
+}
+
 /** The sign-in that is next, up to the browser's last page. Returns what each page said. */
 export function signIn(
 	ctx: ScenarioContext,
@@ -183,29 +229,27 @@ export function signIn(
 	options: { view: InvitationView; account: Account; artifact: string },
 ): string[] {
 	const { view, account, artifact } = options;
-	const started = accountRequest<{ url?: string }>(ctx, service, `${ACCEPT}/sign-in`, artifact, {
-		key: keyOf(view),
-	});
-	const { url } = started.body;
+	const started = startSignIn(ctx, service, view, artifact);
+	const { url } = started;
 	assert(
-		started.status === 200 && url && url.startsWith(`${COORDINATOR_HTTPS_URL}/auth/`),
+		url && url.startsWith(`${COORDINATOR_HTTPS_URL}/auth/`),
 		`${service} didn't start the sign-in: ${JSON.stringify(started)}`,
 	);
+	return browse(ctx, service, { url, account, artifact: `${artifact}-browser` });
+}
+
+/** The device's browser, from an address to its last page. Returns what each page said. */
+function browse(
+	ctx: ScenarioContext,
+	service: string,
+	options: { url: string; account: Account; artifact: string },
+): string[] {
+	const { url, account, artifact } = options;
+	const browser = ["--url", url, "--sub", account.sub, "--email", account.email];
 	const result = ctx.compose.exec(
 		service,
-		[
-			"env",
-			...TLS_ENV,
-			...TSX,
-			"e2e/scripts/invitation-browser.ts",
-			"--url",
-			url,
-			"--sub",
-			account.sub,
-			"--email",
-			account.email,
-		],
-		`${artifact}-browser`,
+		["env", ...TLS_ENV, ...TSX, "e2e/scripts/invitation-browser.ts", ...browser],
+		artifact,
 		60_000,
 	);
 	assertStatus(result.status, 0, `the browser on ${service} failed: ${result.stderr}`);
@@ -213,6 +257,89 @@ export function signIn(
 	return pages.map(({ text }) => text);
 }
 
+/**
+ * Sharing → My Account, on a device that is already in the group: "connect" links the account to the
+ * device's person, and "sign_in" makes the device one of the account's person.
+ */
+export async function useAccount(
+	ctx: ScenarioContext,
+	options: { service: string; intent: "connect" | "sign_in"; account: Account; artifact: string },
+): Promise<void> {
+	const { service, intent, account, artifact } = options;
+	type Checked = { coordinatorId: string; authority: string | null };
+	const status = accountRequest<{ contextId: string; remote: Checked; signIn?: Checked & { contextId: string } }>(
+		ctx,
+		service,
+		`/api/account/link-status?group_id=${GROUP_ID}`,
+		`${artifact}-status`,
+	);
+	const { contextId, coordinatorId, authority } = status.body.signIn ?? {
+		...status.body.remote,
+		contextId: status.body.contextId,
+	};
+	const started = accountRequest<{ operation?: { operationId: string } }>(ctx, service, OPERATIONS, `${artifact}-start`, {
+		groupId: GROUP_ID,
+		intent,
+		contextId,
+		coordinatorId,
+		authority,
+	});
+	assert(
+		started.body.operation,
+		`${service} can't sign in: ${JSON.stringify({ status: status.body, started })}`,
+	);
+	const operation = `${OPERATIONS}/${started.body.operation.operationId}`;
+	const until = (state: string) =>
+		waitFor(
+			async () => {
+				const now = accountRequest<{ operation: { state: string } }>(ctx, service, operation, `${artifact}-${state}`);
+				assert(now.body.operation?.state === state, `the sign-in on ${service}: ${JSON.stringify(now.body)}`);
+			},
+			{ description: `the sign-in on ${service}: ${state}`, timeoutMs: 30_000 },
+		);
+	await until("awaiting_browser");
+	const { body } = accountRequest<{ url: string }>(ctx, service, `${operation}/browser-url`, `${artifact}-url`, {});
+	browse(ctx, service, { url: body.url, account, artifact: `${artifact}-browser` });
+	await until("succeeded");
+}
+
+const accessPath = (teamId: string) => `/api/sync/team-access/${encodeURIComponent(teamId)}`;
+
+/** Who the admin can add to a Team by name. */
+export async function peopleToAdd(ctx: ScenarioContext, teamId: string, artifact: string) {
+	const { body } = await request<{ people: Array<{ identityId: string; name: string; state: string }> }>(
+		ctx,
+		OWNER,
+		accessPath(teamId),
+		artifact,
+	);
+	assert(body.people, `the Team's access: ${JSON.stringify(body)}`);
+	return body.people;
+}
+
+/** Sharing → Teams → a Team → Add someone, for a person whom the admin's device already knows. */
+export async function addByName(
+	ctx: ScenarioContext,
+	options: { teamId: string; identityId: string; artifact: string },
+): Promise<{ devices: Array<{ deviceId: string; state: string }> }> {
+	const { teamId, identityId, artifact } = options;
+	const path = accessPath(teamId);
+	const change = { choices: [], addIdentityId: identityId };
+	const reviewed = await post<{
+		digest: string;
+		needsUpgradeConfirmation: boolean;
+		person: { devices: Array<{ deviceId: string; state: string }> };
+	}>(ctx, OWNER, `${path}/preview`, `${artifact}-preview`, change);
+	const saved = await post<{ saved: boolean }>(ctx, OWNER, `${path}/commit`, `${artifact}-commit`, {
+		...change,
+		digest: reviewed.digest,
+		adminDevicesUpgraded: reviewed.needsUpgradeConfirmation,
+	});
+	assert(saved.saved, `adding the person: ${JSON.stringify(saved)}`);
+	return reviewed.person;
+}
+
+const OPERATIONS = "/api/account/link-operations";
 const TEAM = (teamId: string) => `/api/sync/team-invitations/${encodeURIComponent(teamId)}`;
 
 export async function invite(
@@ -222,6 +349,13 @@ export async function invite(
 	artifact: string,
 ): Promise<{ invitationId: string; link: string }> {
 	return post(ctx, OWNER, TEAM(teamId), artifact, { email });
+}
+
+/** The ID of the person whose device this is. The device has it once they joined. */
+export function personOn(ctx: ScenarioContext, service: string, artifact: string): string {
+	const { actor_id: identityId } = readConfig(ctx, service, artifact);
+	assert(typeof identityId === "string" && identityId, `${service} has no person: ${JSON.stringify(identityId)}`);
+	return identityId;
 }
 
 /** What the admin's list says about an invitation, or null once it isn't listed any more. */
@@ -244,11 +378,23 @@ export async function listedStatus(
 
 export interface InvitedPersonReview {
 	person: string;
+	/** A short part of the person's ID. The admin never sees the whole ID. */
+	shortId: string;
 	device: { name: string; shortKey: string };
 	digest: string;
 	replaces: string | null;
 	needsUpgradeConfirmation: boolean;
 	spaces: Array<{ name: string; gains: Array<{ name: string }> }>;
+}
+
+/** The review's whole answer, also when the coordinator refuses it. */
+export function requestReview(
+	ctx: ScenarioContext,
+	teamId: string,
+	invitationId: string,
+	artifact: string,
+): Promise<{ status: number; body: InvitedPersonReview & { detail?: string } }> {
+	return request(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/review`, artifact, {});
 }
 
 export async function review(
@@ -257,24 +403,82 @@ export async function review(
 	invitationId: string,
 	artifact: string,
 ): Promise<InvitedPersonReview> {
-	return post(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/review`, artifact, {});
+	const { status, body } = await requestReview(ctx, teamId, invitationId, artifact);
+	assert(status === 200, `the review failed (${status}): ${JSON.stringify(body)}`);
+	return body;
 }
 
-export async function approve(
+interface Approval {
+	teamId: string;
+	invitationId: string;
+	reviewed: InvitedPersonReview;
+	artifact: string;
+}
+
+/** The approval's whole answer, also when the coordinator refuses it. */
+export function requestApproval(
 	ctx: ScenarioContext,
-	options: {
-		teamId: string;
-		invitationId: string;
-		reviewed: InvitedPersonReview;
-		artifact: string;
-	},
-): Promise<{ result: string }> {
-	const { teamId, invitationId, reviewed, artifact } = options;
-	return post(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/approve`, artifact, {
+	{ teamId, invitationId, reviewed, artifact }: Approval,
+): Promise<{ status: number; body: { result?: string; error?: string; detail?: string } }> {
+	return request(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/approve`, artifact, {
 		digest: reviewed.digest,
 		replaces: reviewed.replaces,
 		adminDevicesUpgraded: reviewed.needsUpgradeConfirmation,
 	});
+}
+
+export async function approve(ctx: ScenarioContext, approval: Approval): Promise<void> {
+	const { status, body } = await requestApproval(ctx, approval);
+	assert(status === 200, `the approval failed (${status}): ${JSON.stringify(body)}`);
+}
+
+/**
+ * An invitation that ends soon. Those from the Viewer last seven days, so the admin's device asks the
+ * coordinator itself, with the same request.
+ */
+export function inviteForSeconds(
+	ctx: ScenarioContext,
+	options: { teamId: string; email: string; seconds: number; artifact: string },
+): { invitationId: string; link: string } {
+	const { teamId, email, seconds, artifact } = options;
+	const script = [
+		`const expires_at = new Date(Date.now() + ${seconds * 1000}).toISOString();`,
+		"const body = { ...JSON.parse(process.argv.at(-1)), expires_at };",
+		`const response = await fetch('${COORDINATOR_HTTPS_URL}/v1/admin/person-invitations', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Codemem-Coordinator-Admin': '${ADMIN_SECRET}' }, body: JSON.stringify(body) });`,
+		"const created = await response.json();",
+		"if (!response.ok) throw new Error(JSON.stringify(created));",
+		"console.log(JSON.stringify({ invitationId: created.invitation.invitation_id, link: created.link }));",
+	].join("\n");
+	const invitation = { version: 1, group_id: GROUP_ID, destination_kind: "team", destination_id: teamId, intended_email: email };
+	const command = ["env", ...TLS_ENV, "node", "--input-type=module", "-e", script, JSON.stringify(invitation)];
+	const result = ctx.compose.exec(OWNER, command, artifact, 30_000);
+	assertStatus(result.status, 0, `inviting for ${seconds} seconds failed: ${result.stderr}`);
+	return parseJson(result.stdout, artifact);
+}
+
+export async function cancel(
+	ctx: ScenarioContext,
+	teamId: string,
+	invitationId: string,
+	artifact: string,
+): Promise<void> {
+	await post(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/cancel`, artifact, {});
+}
+
+/** Sharing → Teams → Remove from Team. */
+export async function removeFromTeam(
+	ctx: ScenarioContext,
+	options: { teamId: string; identityId: string; artifact: string },
+): Promise<void> {
+	const { teamId, identityId, artifact } = options;
+	const path = `/api/sync/recipient-policy/v1/teams/${encodeURIComponent(teamId)}/member-removals`;
+	const preview = await post<{ expectedDigest: string }>(ctx, OWNER, `${path}/preview`, `${artifact}-preview`, { identityId });
+	const removed = await post<{ state: string }>(ctx, OWNER, `${path}/commit`, `${artifact}-commit`, {
+		identityId,
+		expectedDigest: preview.expectedDigest,
+		revokeInvitationIds: [],
+	});
+	assert(removed.state === "removed", `the removal: ${JSON.stringify(removed)}`);
 }
 
 /** The rows that give a device access on the coordinator, read from its database. */

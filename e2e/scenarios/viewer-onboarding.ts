@@ -7,6 +7,7 @@ import {
 	createTeamWithProject,
 	type FixtureProject,
 	freshMachine,
+	inviteAndAccept,
 	OWNER,
 	ownerTitlesWith,
 	post,
@@ -16,7 +17,7 @@ import {
 	titlesOn,
 	waitForTitles,
 } from "../lib/team-devices.js";
-import { readConfig, request, restartServer, startServer, waitForServer } from "../lib/viewer.js";
+import { request, restartServer, startServer, waitForServer } from "../lib/viewer.js";
 import { waitFor } from "../lib/wait.js";
 
 /*
@@ -153,62 +154,6 @@ async function assertUnavailableSharingRefused(
 ): Promise<void> {
 	await assertFolderProjectRefused(ctx, options.kept, options.teamId);
 	await assertProjectInvitationRefused(ctx, options.shared);
-}
-
-interface InvitePreview {
-	preview: {
-		reviewedOnboardingDigest: string;
-		projects: Array<{ canonicalProjectIdentity: string }>;
-	};
-}
-
-/**
- * The invitation flow in Devices and Sharing: the owner reviews and creates the invitation, and
- * the new machine reviews it in Sharing → Accept an invitation and accepts it.
- */
-async function inviteAndAccept(
-	ctx: ScenarioContext,
-	options: {
-		target: Record<string, unknown>;
-		device: string;
-		deviceName: string;
-		recipientName?: string;
-		expectedProjects: string[];
-		artifact: string;
-	},
-): Promise<void> {
-	const { artifact } = options;
-	const preview = await post<InvitePreview>(ctx, OWNER, "/api/sync/recipient-policy/v1/invites/preview", `${artifact}-preview`, options.target);
-	assert(
-		preview.preview.projects.map((project) => project.canonicalProjectIdentity).join("\n") === options.expectedProjects.join("\n"),
-		`the invitation review lists ${JSON.stringify(preview.preview.projects)}`,
-	);
-	const created = await post<{ invite: { encoded: string } }>(ctx, OWNER, "/api/sync/recipient-policy/v1/invites", `${artifact}-create`, {
-		...options.target,
-		reviewed_onboarding_digest: preview.preview.reviewedOnboardingDigest,
-		ttl_hours: 24,
-	});
-	const inspected = await post<{ onboarding: { reviewedOnboardingDigest: string } }>(
-		ctx,
-		options.device,
-		"/api/sync/invites/inspect",
-		`${artifact}-inspect`,
-		{ invite: created.invite.encoded, device_name: options.deviceName },
-	);
-	const accepted = await post<{ restart_required?: boolean }>(ctx, options.device, "/api/sync/invites/import", `${artifact}-accept`, {
-		invite: created.invite.encoded,
-		device_name: options.deviceName,
-		...(options.recipientName ? { recipient_name: options.recipientName } : {}),
-		reviewed_onboarding_digest: inspected.onboarding.reviewedOnboardingDigest,
-		// Joining a coordinator turns off sync without one for this device's key.
-		confirm_coordinator_join: true,
-	});
-	assert(readConfig(ctx, options.device, `${artifact}-config`).sync_enabled === true, `${options.device} did not turn on sync`);
-	// Accepting asks for codemem to restart when it changed how sync runs, as the Viewer says.
-	if (accepted.restart_required === true) {
-		restartServer(ctx, options.device, `${artifact}-restart`);
-		await waitForServer(ctx, options.device, `${artifact}-ready`);
-	}
 }
 
 /**
