@@ -43,19 +43,25 @@ afterEach(() => {
 });
 
 /** The first peer's pass throws, and the second one's works. */
-function passes(error: Error, before?: () => void) {
+function passes(error: Error, before?: (db: Database.Database) => void) {
 	vi.spyOn(exchangePass, "runExchangeSyncPass").mockImplementation(async (db, peer) => {
 		begun.push(peer);
 		if (peer !== "peer-1") return worked;
 		db.pragma("busy_timeout = 100");
-		before?.();
+		before?.(db);
 		throw error;
 	});
 }
 
 async function tick(
 	error: Error,
-	{ before, reachability }: { before?: () => void; reachability?: SyncDaemonReachability } = {},
+	{
+		before,
+		reachability,
+	}: {
+		before?: (db: Database.Database) => void;
+		reachability?: SyncDaemonReachability;
+	} = {},
 ) {
 	passes(error, before);
 	await runTickOnce(path, join(dir, "keys"), undefined, undefined, reachability);
@@ -122,6 +128,34 @@ describe("a sync pass that throws", () => {
 
 		expect(begun).toEqual(["peer-1", "peer-2"]);
 		expect(daemon()?.phase).toBe(phase);
+	});
+
+	it("keeps a block without waiting for a locked store, until a tick in which no pass throws", async () => {
+		other
+			.prepare("INSERT OR REPLACE INTO sync_daemon_state (id, phase) VALUES (1, 'needs_attention')")
+			.run();
+		const waited = 1_000;
+		let thrownAt = 0;
+
+		await tick(sqlite("SQLITE_BUSY", "database is locked"), {
+			before: (db) => {
+				db.pragma(`busy_timeout = ${waited}`);
+				other.exec("BEGIN IMMEDIATE");
+				thrownAt = performance.now();
+			},
+		});
+
+		expect(performance.now() - thrownAt).toBeLessThan(waited / 2);
+		expect(begun).toEqual(["peer-1", "peer-2"]);
+		other.exec("ROLLBACK");
+		expect(daemon()).toMatchObject({ phase: "needs_attention", last_error: null });
+
+		await tick(new Error("unexpected"));
+		expect(daemon()?.phase).toBe("needs_attention");
+
+		vi.mocked(exchangePass.runExchangeSyncPass).mockResolvedValue(worked);
+		await runTickOnce(path, join(dir, "keys"));
+		expect(daemon()?.phase).toBeNull();
 	});
 });
 

@@ -547,10 +547,16 @@ function recordTickOutcome(
 ): void {
 	// The reset state stands alone: a generic error would hide its guidance. It blocks writes or
 	// ownership recovery, so this write waits.
-	const attention = attentionPhase(results) ?? phaseKeptByThrow(db, results);
+	const attention = attentionPhase(results);
 	const phase = attention && keepingSaveBlock(db, attention);
 	if (phase) {
 		writeDaemonStatus(db, { phase, health: undefined }, { wait: true });
+		return;
+	}
+	// Already in place, so a locked store may hold this write up until a later tick.
+	const kept = phaseKeptByThrow(db, results);
+	if (kept) {
+		writeDaemonStatusUnlessLocked(db, { phase: kept, health: undefined });
 		return;
 	}
 	// A callback failure is this tick's health. Only what is still unwritten is tried again.
