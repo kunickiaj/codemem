@@ -5,6 +5,7 @@ import * as core from "@codemem/core";
 import { CoordinatorAccessEditError, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addTeam, adoptedCoordinator } from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { servesSpaceInvitations } from "./space-invitation-review.js";
 import { teamInvitationAdminRoutes } from "./team-invitations.js";
 
 vi.mock("@codemem/core", async (original) => {
@@ -13,12 +14,17 @@ vi.mock("@codemem/core", async (original) => {
 		...actual,
 		coordinatorReviewInvitedPersonAction: vi.fn(),
 		coordinatorApproveInvitedPersonAction: vi.fn(),
+		coordinatorReviewInvitedSpaceAction: vi.fn(),
+		coordinatorApproveInvitedSpaceAction: vi.fn(),
 	};
 });
 
 const review = vi.mocked(core.coordinatorReviewInvitedPersonAction);
 const approve = vi.mocked(core.coordinatorApproveInvitedPersonAction);
+const spaceReview = vi.mocked(core.coordinatorReviewInvitedSpaceAction);
+const spaceApprove = vi.mocked(core.coordinatorApproveInvitedSpaceAction);
 const ONE = "/api/sync/team-invitations/team-a/invitation-a";
+const SPACE = "/api/sync/space-invitations/group-a/space-a/invitation-a";
 
 let directory: string;
 let store: MemoryStore;
@@ -55,11 +61,13 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	review.mockReset();
 	approve.mockReset();
+	spaceReview.mockReset();
+	spaceApprove.mockReset();
 	rmSync(directory, { recursive: true, force: true });
 });
 
-async function post(action: string, body: object = {}) {
-	const response = await app.request(`${ONE}/${action}`, {
+async function post(action: string, body: object = {}, on = ONE) {
+	const response = await app.request(`${on}/${action}`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(body),
@@ -214,5 +222,130 @@ describe("approving an invited person", () => {
 	it("approves nothing without a reviewed digest", async () => {
 		await expect(post("approve")).resolves.toMatchObject({ status: 400 });
 		expect(approve).not.toHaveBeenCalled();
+	});
+});
+
+describe("an invitation to a Space", () => {
+	const lost = (deviceId: string) => ({
+		deviceId,
+		identityId: "identity-new",
+		ownerIdentityId: "identity-new",
+		keyFingerprint: "a".repeat(64),
+		ownershipBindingId: "binding",
+		endedAt: "2026-01-02T00:00:00.000Z",
+		recordedAs: null,
+		reasons: [{ entryKind: "identity", entryId: "identity-new", reason: "entry_removed" }],
+		earlierKeyFingerprint: null,
+		removal: null,
+		teamRemovals: [],
+	});
+	const spaceView = (overrides: object = {}) =>
+		({
+			person: "first_time",
+			identityId: "identity-new",
+			device: { name: "Laptop", shortKey: "SHA256:aaaaaaaa...bbbbbbbb" },
+			digest: "digest",
+			approval: null,
+			email: "person@example.test",
+			accountName: "Casey",
+			projects: [{ projectName: "garden", revision: 1 }],
+			devices: [{ deviceId: "device-new", name: null, access: "gains" }],
+			returning: [lost("device-returns")],
+			canReturn: [lost("device-stays")],
+			withoutAccess: ["phone"],
+			teamRemovals: [{ teamId: "team-a", removedAt: "2026-01-03T00:00:00.000Z" }],
+			currentScopes: [{ scopeId: "space-a", archived: false }],
+			warnings: [{ message: "A warning" }],
+			needsUpgradeConfirmation: true,
+			...overrides,
+		}) as never;
+
+	it("names the Space, Projects, devices, losses and Team removals", async () => {
+		spaceReview.mockResolvedValue(spaceView());
+
+		const { body } = await post("review", {}, SPACE);
+
+		expect(body).toMatchObject({
+			email: "person@example.test",
+			accountName: "Casey",
+			spaceName: "space-a",
+			projects: ["garden"],
+			devices: [{ name: "Laptop", access: "gains" }],
+			lost: [
+				{ deviceId: "device-returns", picked: true, endedAt: "2026-01-02T00:00:00.000Z" },
+				{ deviceId: "device-stays", picked: false },
+			],
+			returning: ["device-returns"],
+			withoutAccess: [{ shortId: expect.any(String) }],
+			teamRemovals: [{ team: { name: expect.any(String) } }],
+			currentSpaces: [{ name: "space-a" }],
+			warnings: ["A warning"],
+		});
+		expect(spaceReview.mock.calls[0]?.[1]).toEqual({
+			groupId: "group-a",
+			spaceId: "space-a",
+			invitationId: "invitation-a",
+			spaceName: "space-a",
+		});
+	});
+
+	it("passes on the devices that the admin picked", async () => {
+		spaceReview.mockResolvedValue(spaceView());
+
+		await post("review", { returning: [] }, SPACE);
+
+		expect(spaceReview.mock.calls[0]?.[1]).toMatchObject({ returning: [] });
+	});
+
+	it("approves with the devices that the review showed, and not without them", async () => {
+		spaceApprove.mockResolvedValue({ result: "added" } as never);
+		const approval = { digest: "digest", adminDevicesUpgraded: true, returning: ["device-a"] };
+
+		await expect(post("approve", approval, SPACE)).resolves.toMatchObject({
+			body: { result: "added" },
+		});
+		expect(spaceApprove.mock.calls[0]?.[1]).toMatchObject({ ...approval, replaces: null });
+
+		await expect(post("approve", { digest: "digest" }, SPACE)).resolves.toMatchObject({
+			status: 400,
+		});
+		expect(spaceApprove).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		[
+			"that Space invitations are off",
+			failure("invalid_input"),
+			"Email invitations to Spaces are turned off on the coordinator.",
+		],
+		["its advice", failure("member_removed", { guidance: "Advice." }), "Advice."],
+	])("passes on %s when the coordinator refuses", async (_name, error, detail) => {
+		spaceReview.mockRejectedValue(error);
+
+		await expect(post("review", {}, SPACE)).resolves.toMatchObject({ body: { detail } });
+	});
+
+	it("doesn't take a request limit for an answer about Space invitations", async () => {
+		const limited = new CoordinatorAccessEditError(429, "rate_limited", { mayHaveApplied: false });
+		spaceReview.mockRejectedValue(limited);
+		const coordinator = {
+			store,
+			remoteUrl: "https://coordinator.invalid",
+			adminSecret: "secret",
+			groups: ["group-a"],
+		};
+		vi.stubGlobal("fetch", async () => Response.json({ items: [] }));
+
+		await expect(
+			servesSpaceInvitations({ coordinator, groupId: "group-a", spaceId: "space-a" }, "one"),
+		).rejects.toBe(limited);
+	});
+
+	it("says that an approval may be saved when the coordinator didn't confirm it", async () => {
+		spaceApprove.mockRejectedValue(failure("coordinator_unavailable", { mayHaveApplied: true }));
+
+		await expect(
+			post("approve", { digest: "digest", returning: [] }, SPACE),
+		).resolves.toMatchObject({ body: { error: "space_access_unconfirmed" } });
 	});
 });

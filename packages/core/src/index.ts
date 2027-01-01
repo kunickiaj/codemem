@@ -501,12 +501,15 @@ export {
 } from "./coordinator-person-invitation-admin-client.js";
 export {
 	coordinatorApproveInvitedPersonAction,
+	coordinatorApproveInvitedSpaceAction,
 	coordinatorListWaitingApprovalsAction,
 	coordinatorReviewInvitedPersonAction,
+	coordinatorReviewInvitedSpaceAction,
 	type InvitedPersonApprovalInput,
 	type InvitedPersonApprovalResult,
 	type InvitedPersonReviewView,
 	type InvitedPersonTarget,
+	type InvitedSpaceReviewView,
 	type SavedInvitationApproval,
 	type WaitingInvitationApproval,
 } from "./coordinator-person-invitation-review-client.js";

@@ -60,6 +60,7 @@ const EVERY_REQUEST = [
 	"/api/sync/team-access/*",
 	// Email addresses and invitation links.
 	"/api/sync/team-invitations/*",
+	"/api/sync/space-invitations/*",
 	"/api/sync/admin-work/*",
 	"/api/sync/new-project",
 	"/api/sync/new-project/*",

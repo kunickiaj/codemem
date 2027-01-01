@@ -249,3 +249,106 @@ describe("a Team's invitations", () => {
 		expect(asked).toEqual([]);
 	});
 });
+
+describe("the people who signed in from a Space's invitations", () => {
+	const SPACE = "/api/sync/space-invitations/group-a/space-a";
+	const space = { destination_kind: "space", destination_id: "space-a" };
+	const claimed = (id: string) => invitation(id, { ...space, state: "claimed" });
+	const PROBE = "POST person-invitations/asks/review";
+	const listed = () => {
+		listOf([
+			invitation("open", space),
+			claimed("asks"),
+			claimed("approved-one"),
+			invitation("a-team", { state: "claimed", destination_id: "space-a" }),
+		]);
+		const approval = {
+			invitation_id: "approved-one",
+			approval_id: "approval",
+			approved_by_device_id: "phone",
+			approved_at: AT,
+			expires_at: AT,
+		};
+		replies.set("GET person-invitations/approvals", json(200, { version: 1, items: [approval] }));
+		replies.set(PROBE, json(409, { error: "claim_not_approvable" }));
+	};
+
+	it("lists them with how far each one is, and no open invitation", async () => {
+		listed();
+
+		await expect(call("GET", SPACE)).resolves.toMatchObject({
+			body: {
+				available: true,
+				items: [
+					{ invitationId: "asks", status: "needs_approval" },
+					{ invitationId: "approved-one", status: "waiting_for_sign_in" },
+				],
+			},
+		});
+	});
+
+	const APPROVALS = "GET person-invitations/approvals";
+	const NO_SIGN_IN = json(503, { error: "person_invitation_sign_in_unavailable" });
+	const NO_STORAGE = json(503, { error: "person_invitations_unavailable" });
+	const gone = () => Promise.reject(new Error("socket closed")) as never;
+
+	it.each([
+		["has Space invitations turned off", PROBE, json(400, { error: "invalid_input" })],
+		["has no review route", PROBE, json(404, {})],
+		["has no sign-in set up", PROBE, NO_SIGN_IN],
+		["has no invitation storage", PROBE, NO_STORAGE],
+		["can't approve anyone", APPROVALS, json(404, {})],
+		["has no invitation routes", LIST, json(404, {})],
+	])("lists nothing when the coordinator %s", async (_name, key, reply) => {
+		listed();
+		replies.set(key, reply);
+
+		await expect(call("GET", SPACE)).resolves.toMatchObject({
+			status: 200,
+			body: { available: false },
+		});
+	});
+
+	it.each([
+		["the list gets no answer", LIST, gone],
+		["the approvals get no answer", APPROVALS, gone],
+		["the approvals fail", APPROVALS, json(500, { error: "internal" })],
+		["the review gets no answer", PROBE, gone],
+		["the review fails", PROBE, json(500, { error: "internal" })],
+	])("says so, and doesn't call it turned off, when %s", async (_name, key, reply) => {
+		listed();
+		replies.set(key, reply);
+
+		const { status, body } = await call("GET", SPACE);
+
+		expect(status).toBeGreaterThanOrEqual(400);
+		expect(body).toMatchObject({ detail: expect.any(String) });
+		expect(body).not.toHaveProperty("available");
+	});
+
+	it("says so when nothing says what the group is", async () => {
+		vi.mocked(globalThis.fetch).mockRejectedValue(new Error("socket closed"));
+
+		await expect(call("GET", SPACE)).resolves.toMatchObject({
+			status: 503,
+			body: { detail: "The coordinator couldn't be reached. Try again." },
+		});
+	});
+
+	it("asks for no review when nobody signed in", async () => {
+		listOf([invitation("open", space)]);
+
+		await expect(call("GET", SPACE)).resolves.toMatchObject({ body: { available: false } });
+		expect(asked).toEqual([LIST]);
+	});
+
+	it("asks nothing about a group that isn't configured here", async () => {
+		const fetched = vi.mocked(globalThis.fetch);
+		fetched.mockClear();
+
+		await expect(call("GET", "/api/sync/space-invitations/group-b/space-a")).resolves.toMatchObject(
+			{ body: { available: false } },
+		);
+		expect(fetched).not.toHaveBeenCalled();
+	});
+});
