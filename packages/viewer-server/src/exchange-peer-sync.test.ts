@@ -495,6 +495,26 @@ describe("what changes while a connection or an answer is waited for", () => {
 		60_000,
 	);
 
+	it("sends nothing over the relay after a new pairing as the relay is set up", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, CLOSED);
+		const relay = await answerOverRelay(f);
+		f.seed("client", "from A");
+		const real = relay.factory.bind(relay);
+		vi.spyOn(relay, "factory").mockImplementation((...peer) => {
+			repair(f, "pairing_instance_id")();
+			return real(...peer);
+		});
+
+		const attempt = await sync({
+			reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay },
+		});
+
+		expect(attempt).toMatchObject({ ok: false, pass: { ended: "unpaired" } });
+		expect(f.exchange).not.toHaveBeenCalled();
+		expect(attempts(f)).toEqual([]);
+	}, 60_000);
+
 	it("sends nothing more after a new pairing between two requests", async () => {
 		const { f, sync } = await caller((f) => async (peer, kind, body) => {
 			const answer = await f.exchange(peer, kind, body);

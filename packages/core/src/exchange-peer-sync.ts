@@ -153,11 +153,14 @@ const done = ({ ended, notices, spaces }: ExchangePassResult) =>
 		(outcome) => outcome !== null && UNFINISHED.has(outcome),
 	);
 
-/** Runs a pass over `send`, and then updates the search index for what it changed. */
+/**
+ * Runs a pass over `send`, and then updates the search index for what it changed. `held` is asked
+ * before every request, so a pass that began under a later pairing sends nothing.
+ */
 async function runOver(
 	options: ExchangePeerSyncOptions,
 	send: ExchangeSend,
-	{ deadline, direct }: { deadline: number; direct: boolean },
+	{ deadline, direct, held: heldBack }: Pick<Call, "deadline" | "held"> & { direct: boolean },
 ): Promise<Ran> {
 	const { db, peerDeviceId, keysDir, scanner, memory, reachability } = options;
 	const stop = reachability?.signal;
@@ -175,14 +178,14 @@ async function runOver(
 		// Rows of other devices move over a direct connection only.
 		peer: { deviceId: peerDeviceId, publicKey, direct },
 		send: async (kind, body, signal, beforeWrite) => {
-			let held = false;
+			let stopped = false;
 			const check =
 				beforeWrite &&
 				(() => {
 					try {
 						beforeWrite();
 					} catch (error) {
-						held = true;
+						stopped = true;
 						throw error;
 					}
 				});
@@ -194,12 +197,11 @@ async function runOver(
 				return reply;
 			} catch (error) {
 				// A request that was held back says nothing about the connection.
-				if (!held) thrown = error;
+				if (!stopped) thrown = error;
 				throw error;
 			}
 		},
-		// The pass compares the pairing with the one it began under, which `passAt` just checked.
-		maySend: () => !stop?.aborted && !removedFromSharing(db, peerDeviceId),
+		maySend: () => !stop?.aborted && !heldBack(),
 		memory,
 		keysDir,
 		scanner,
@@ -409,7 +411,7 @@ async function contactPeer(
 	if (removedFromSharing(db, peerDeviceId))
 		return notRun({ pairingInstanceId }, REMOVED_FROM_SHARING_REASON);
 	const held = () => heldBack(db, peerDeviceId, { pairingInstanceId, pinnedFingerprint });
-	const run: Call["run"] = (send, { direct }) => runOver(options, send, { deadline, direct });
+	const run: Call["run"] = (send, { direct }) => runOver(options, send, { deadline, direct, held });
 	const call = { ...options, pairingInstanceId, pinnedFingerprint, deadline, held, run };
 	const attempt = await reachPeer(call).catch((error: unknown) => notRun(call, messageOf(error)));
 	if (!reachability?.signal?.aborted) record(db, peerDeviceId, attempt, pinnedFingerprint);
