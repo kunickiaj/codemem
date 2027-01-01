@@ -18,9 +18,12 @@ import { signedTarget } from "./team-access.js";
  * plans and checks everything. These put names on its answer and say what stopped an approval.
  */
 
-export interface InvitationTeam {
+export interface InvitationGroup {
 	readonly coordinator: Coordinator;
 	readonly groupId: string;
+}
+
+export interface InvitationTeam extends InvitationGroup {
 	readonly teamId: string;
 }
 
@@ -34,7 +37,7 @@ const CHANGED_CODES = new Set([
 ]);
 
 /** What stopped a review or an approval. The coordinator's own advice comes first. */
-function translated(error: unknown): unknown {
+export function translated(error: unknown): unknown {
 	if (!(error instanceof CoordinatorAccessEditError)) return error;
 	if (error.mayHaveApplied)
 		return new Refused("unconfirmed", {
@@ -66,7 +69,7 @@ function asked({ coordinator, groupId, teamId }: InvitationTeam, invitationId: s
 	return { target, person };
 }
 
-async function names({ coordinator, groupId }: InvitationTeam) {
+export async function names({ coordinator, groupId }: InvitationGroup) {
 	const { remoteUrl, adminSecret, work } = coordinator;
 	const admin = { remoteUrl, adminSecret, groupId };
 	const [devices, scopes] = await askWithin(work, () =>
@@ -81,13 +84,14 @@ async function names({ coordinator, groupId }: InvitationTeam) {
 		devices.map((row) => row.device_id),
 	);
 	const enrolled = new Set(devices.map((row) => row.device_id));
-	return { space: (id: string) => spaces.get(id) || "Unnamed Space", device, enrolled };
+	const space = (id: string) => spaces.get(id) || "Unnamed Space";
+	return { space, spaceLabels: spaces, device, enrolled };
 }
 
 const PEOPLE_SQL = "SELECT actor_id, display_name FROM actors";
 
 /** This device's name for a person, and their short ID, which no other person here has. */
-function personLabel({ coordinator }: InvitationTeam, identityId: string) {
+export function personLabel({ coordinator }: InvitationGroup, identityId: string) {
 	const rows = coordinator.store.db.prepare(PEOPLE_SQL).raw().all() as [string, string | null][];
 	return labelsFor(new Map(rows), [identityId], "", shortPersonId)(identityId);
 }

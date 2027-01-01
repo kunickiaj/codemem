@@ -7,17 +7,25 @@ import {
 	TEAM_NAME,
 } from "./coordinator-first-time-invitation-plan-test-harness.js";
 import { FIRST_TIME_SPACE_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation-space-plan.js";
+import { claimedSpace } from "./coordinator-first-time-invitation-space-plan-test-harness.js";
 import { personSignInApp } from "./coordinator-person-invitation-app-test-harness.js";
 import { SPACE_INVITATION_REFUSAL_MESSAGES } from "./coordinator-person-invitation-review.js";
 import {
 	coordinatorApproveInvitedPersonAction,
+	coordinatorApproveInvitedSpaceAction,
 	coordinatorListWaitingApprovalsAction,
 	coordinatorReviewInvitedPersonAction,
+	coordinatorReviewInvitedSpaceAction,
 	type InvitedPersonReviewView,
+	type InvitedSpaceReviewView,
+	type InvitedSpaceTarget,
 } from "./coordinator-person-invitation-review-client.js";
 import type { Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
 import { withSqliteCoordinator } from "./coordinator-person-invitation-sqlite-test-harness.js";
-import { prepare as prepareKnown } from "./coordinator-person-invitation-team-approval-test-harness.js";
+import {
+	lostEarlier,
+	prepare as prepareKnown,
+} from "./coordinator-person-invitation-team-approval-test-harness.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import { connect } from "./db.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
@@ -57,9 +65,8 @@ async function adminDevice(setup: Setup, adminSecret: string): Promise<AccessAdm
 	}
 }
 
-/** One waiting person, and the coordinator that this admin device asks. `change` edits an answer. */
-async function waitingPerson(setup: Setup, kind: Person) {
-	const context = await PREPARE[kind](setup);
+/** The coordinator that this admin device asks. `change` edits an answer. */
+async function asking(setup: Setup) {
 	const { app, secret } = await personSignInApp(setup.storeFactory, { reviews: true });
 	const target = await adminDevice(setup, secret);
 	const edits: { change?: (answer: Answer) => Answer } = {};
@@ -69,6 +76,13 @@ async function waitingPerson(setup: Setup, kind: Person) {
 		const answer = edits.change((await response.json()) as Answer);
 		return Response.json(answer, { status: response.status });
 	});
+	return { target, edits };
+}
+
+/** One waiting person, and the coordinator that this admin device asks. */
+async function waitingPerson(setup: Setup, kind: Person) {
+	const context = await PREPARE[kind](setup);
+	const { target, edits } = await asking(setup);
 	const person = {
 		groupId: "adopted",
 		invitationId: context.id,
@@ -278,3 +292,125 @@ it("calls a coordinator without these requests unavailable", () =>
 		vi.stubGlobal("fetch", async () => new Response("404 Not Found", { status: 404 }));
 		await expect(review()).rejects.toMatchObject({ status: 404, code: "coordinator_unavailable" });
 	}));
+
+const SPACE_ID = "space-active";
+const CLAIMANT = "device-claimant";
+const SPACE_PREPARE = {
+	known: (setup: Setup, before?: (setup: Setup) => Promise<unknown>) =>
+		prepareKnown(setup, before, { kind: "space", id: SPACE_ID }),
+	first_time: claimedSpace,
+};
+
+/** As `waitingPerson`, for a Space invitation. */
+async function waitingForSpace(
+	setup: Setup,
+	kind: Person,
+	before?: (setup: Setup) => Promise<unknown>,
+) {
+	const context = await SPACE_PREPARE[kind](setup, before);
+	const { target, edits } = await asking(setup);
+	const space: InvitedSpaceTarget = {
+		groupId: "adopted",
+		invitationId: context.id,
+		spaceId: SPACE_ID,
+		spaceName: "Field notes",
+	};
+	const review = (returning?: readonly string[]) =>
+		coordinatorReviewInvitedSpaceAction(target, { ...space, ...(returning && { returning }) });
+	const approve = ({ digest, approval, returning }: InvitedSpaceReviewView) =>
+		coordinatorApproveInvitedSpaceAction(target, {
+			...space,
+			returning: returning.map(({ deviceId }) => deviceId),
+			digest,
+			replaces: approval?.approvalId ?? null,
+			adminDevicesUpgraded: true,
+		});
+	return { space, edits, review, approve };
+}
+
+const withSpace = (
+	kind: Person,
+	check: (waiting: Awaited<ReturnType<typeof waitingForSpace>>) => Promise<void>,
+) => withSqliteCoordinator(async (setup) => check(await waitingForSpace(setup, kind)));
+
+describe("a Space invitation", () => {
+	it("reviews and adds a known person", () =>
+		withSpace("known", async ({ space, review, approve }) => {
+			const shown = await review();
+			expect(shown).toMatchObject({
+				invitationId: space.invitationId,
+				person: "known",
+				spaceName: "Field notes",
+				email: expect.stringContaining("@"),
+				returning: [],
+				devices: expect.arrayContaining([
+					{ deviceId: "device-claimant", name: null, access: "gains" },
+				]),
+			});
+			expect(await approve(shown)).toMatchObject({ result: "added" });
+		}));
+
+	it("approves a first-time person, who then waits", () =>
+		withSpace("first_time", async ({ review, approve }) => {
+			const shown = await review();
+			expect(shown).toMatchObject({ person: "first_time", approval: null });
+			expect(await approve(shown)).toMatchObject({ result: "waiting_for_sign_in" });
+			expect((await review()).approval).toMatchObject({ needsApprovalAgain: false });
+		}));
+
+	const scope = (change: Answer) => (answer: Answer) => ({
+		...answer,
+		scopes: [{ ...(answer.scopes as Answer[])[0], ...change }],
+	});
+	const twice = (gains: string[]) => (answer: Answer) => {
+		const [row] = answer.devices as Answer[];
+		return { ...scope({ gains })(answer), devices: [row, row] };
+	};
+	const FOREIGN: readonly [string, (answer: Answer) => Answer][] = [
+		["another invitation", (answer) => ({ ...answer, invitation_id: "other" })],
+		["another Space", (answer) => ({ ...answer, space_id: "other" })],
+		["another Space name", (answer) => ({ ...answer, space_name: "Other" })],
+		["another group", (answer) => ({ ...answer, group_id: "other" })],
+		["the list of another Space", scope({ scope_id: "other" })],
+		["a device losing access", scope({ loses: ["device-other"] })],
+		["someone else getting access", scope({ gains: ["device-claimant", "device-x"] })],
+		["a gaining device left out", scope({ gains: [] })],
+		["one device shown twice in place of another", twice(["device-claimant", "device-hidden"])],
+		["one device listed twice", twice(["device-claimant", "device-claimant"])],
+		[
+			"an unknown kind of access",
+			(answer) => ({
+				...answer,
+				devices: [{ device_id: "device-claimant", name: null, access: "other" }],
+			}),
+		],
+		["no Projects", (answer) => ({ ...answer, projects: [] })],
+		["an approval of a known person", (answer) => ({ ...answer, approval: {} })],
+	];
+	it.each(FOREIGN)("refuses a review of %s", (_, change) =>
+		withSpace("known", async ({ edits, review }) => {
+			edits.change = change;
+			await expect(review()).rejects.toMatchObject({ code: "coordinator_response_invalid" });
+		}),
+	);
+
+	it("brings back the claiming device that lost the Space earlier", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { review, approve } = await waitingForSpace(setup, "known", lostEarlier(CLAIMANT));
+			const shown = await review();
+			expect(shown.returning).toMatchObject([{ deviceId: CLAIMANT, endedAt: expect.any(String) }]);
+			const without = await review([]);
+			expect(without.returning).toEqual([]);
+			expect(without.canReturn).toMatchObject([{ deviceId: CLAIMANT }]);
+			expect(await approve(shown)).toMatchObject({ result: "added" });
+		}));
+
+	it("refuses an answer that doesn't return the devices that were picked", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { edits, review } = await waitingForSpace(setup, "known", lostEarlier(CLAIMANT));
+			edits.change = scope({ returning: [] });
+			await expect(review([CLAIMANT])).rejects.toMatchObject({
+				code: "coordinator_response_invalid",
+			});
+		}));
+});

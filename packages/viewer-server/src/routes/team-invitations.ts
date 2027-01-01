@@ -10,11 +10,25 @@ import {
 	RemoteCoordinatorRequestError,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
-import { answer, coordinatorFor, Refused, type SpaceAccessRouteOptions } from "./space-access.js";
+import {
+	answer,
+	coordinatorFor,
+	groupState,
+	Refused,
+	type SpaceAccessRouteOptions,
+} from "./space-access.js";
+import {
+	approveInvitedToSpace,
+	type InvitationSpace,
+	reviewInvitedToSpace,
+	servesSpaceInvitations,
+	waitingForSpace,
+} from "./space-invitation-review.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 import { managedGroup, signedTarget } from "./team-access.js";
 import {
 	approveInvitedPerson,
+	type InvitationGroup,
 	type InvitationTeam,
 	reviewInvitedPerson,
 } from "./team-invitation-review.js";
@@ -22,12 +36,15 @@ import {
 /*
  * Email invitations to a Team, in a group whose Spaces the coordinator manages. The coordinator
  * sends no email: the admin copies the link and sends it. A link lets its holder open the
- * invitation, so the network guard refuses every request here on a network Viewer.
+ * invitation, so the network guard refuses every request here on a network Viewer. A Space's
+ * invitations can only be reviewed and approved here.
  */
 
 export const TEAM_INVITATIONS_PATH = "/api/sync/team-invitations";
 const ONE = `${TEAM_INVITATIONS_PATH}/:team_id`;
 const INVITATION = `${ONE}/:invitation_id`;
+export const SPACE_INVITATIONS_PATH = "/api/sync/space-invitations";
+const SPACE = `${SPACE_INVITATIONS_PATH}/:group_id/:space_id`;
 const LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
 const REFUSED: Record<string, string> = {
@@ -71,7 +88,7 @@ const withoutInvitations = (error: unknown) =>
 	(error.status === 404 || error.code === "person_invitations_unavailable");
 
 /** The first-time people who are approved and still have to sign in. Null when it can't be read. */
-async function waitingIds({ coordinator, groupId }: Opened): Promise<Set<string> | null> {
+async function waitingIds({ coordinator, groupId }: InvitationGroup): Promise<Set<string> | null> {
 	const target = signedTarget(coordinator);
 	if (!target) return null;
 	try {
@@ -84,20 +101,27 @@ async function waitingIds({ coordinator, groupId }: Opened): Promise<Set<string>
 	}
 }
 
-/** The Team's invitations that haven't ended, newest first. */
-async function list(opened: Opened) {
-	const { coordinator, groupId, teamId } = opened;
+/** The destination's invitations that haven't ended. Null without email invitations. */
+async function openInvitations(opened: InvitationGroup, destination: string, id: string) {
+	const { coordinator, groupId } = opened;
 	const { remoteUrl, adminSecret, work } = coordinator;
 	const target = { remoteUrl, adminSecret, work };
 	const all = await coordinatorListPersonInvitationsAction(target, { groupId }).catch((error) => {
 		if (withoutInvitations(error)) return null;
 		throw error;
 	});
-	if (!all) return { available: false };
-	const open = all.filter(
-		({ destination_kind: kind, destination_id: id, state }) =>
-			kind === "team" && id === teamId && (state === "invited" || state === "claimed"),
+	return (
+		all?.filter(
+			({ destination_kind: kind, destination_id: to, state }) =>
+				kind === destination && to === id && (state === "invited" || state === "claimed"),
+		) ?? null
 	);
+}
+
+/** The Team's invitations that haven't ended, newest first. */
+async function list(opened: Opened) {
+	const open = await openInvitations(opened, "team", opened.teamId);
+	if (!open) return { available: false };
 	// Also says whether anyone can be approved, without which an invitation leads nowhere.
 	const waiting = await waitingIds(opened);
 	const statusOf = (id: string, state: string) => {
@@ -168,6 +192,69 @@ function registerApproval(app: Hono, team: (c: Context, work: AdminWork) => Prom
 	);
 }
 
+/** The people who signed in from a Space's invitations, for the admin to approve. */
+async function signedInToSpace(space: InvitationSpace) {
+	const open = await openInvitations(space, "space", space.spaceId);
+	const claimed = open?.filter(({ state }) => state === "claimed") ?? [];
+	const [first] = claimed;
+	const waiting = first ? await waitingForSpace(space) : null;
+	if (!first || !waiting || !(await servesSpaceInvitations(space, first.invitation_id)))
+		return { available: false };
+	return {
+		available: true,
+		items: claimed.map((item) => ({
+			invitationId: item.invitation_id,
+			email: item.intended_email,
+			expiresAt: item.expires_at,
+			status: waiting.has(item.invitation_id) ? "waiting_for_sign_in" : "needs_approval",
+		})),
+	};
+}
+
+function registerSpaceInvitations(
+	app: Hono,
+	coordinator: (work: AdminWork) => ReturnType<typeof coordinatorFor>,
+) {
+	/** The Space in its adopted group, or null when this device can't approve anyone to it. */
+	const open = async (c: Context, work: AdminWork): Promise<InvitationSpace | null> => {
+		const groupId = c.req.param("group_id") ?? "";
+		const spaceId = c.req.param("space_id") ?? "";
+		if (!isStrictRecipientPolicyId(groupId) || !isStrictRecipientPolicyId(spaceId))
+			throw new Refused("invalid_input");
+		const configured = coordinator(work);
+		if (!configured?.groups.includes(groupId)) return null;
+		const state = await groupState(configured, groupId);
+		// Nothing says what the group is, as when the coordinator can't be reached.
+		if (!state) throw new Refused("unavailable");
+		return state === "adopted" ? { coordinator: configured, groupId, spaceId } : null;
+	};
+	const requireOpen = async (c: Context, work: AdminWork) => {
+		const opened = await open(c, work);
+		if (!opened) throw new Refused("group_not_adopted");
+		return opened;
+	};
+	app.get(SPACE, (c) =>
+		answer(c, async (work) => {
+			const opened = await open(c, work);
+			return opened ? signedInToSpace(opened) : { available: false };
+		}),
+	);
+	app.post(`${SPACE}/:invitation_id/review`, (c) =>
+		answer(c, async (work) => {
+			const body = await parseViewerJsonBody(c);
+			const space = await requireOpen(c, work);
+			return reviewInvitedToSpace(space, c.req.param("invitation_id"), body);
+		}),
+	);
+	app.post(`${SPACE}/:invitation_id/approve`, (c) =>
+		answer(c, async (work) => {
+			const body = await parseViewerJsonBody(c);
+			const space = await requireOpen(c, work);
+			return approveInvitedToSpace(space, c.req.param("invitation_id"), body);
+		}),
+	);
+}
+
 export function teamInvitationAdminRoutes(
 	getStore: StoreFactory,
 	options: SpaceAccessRouteOptions = {},
@@ -222,5 +309,6 @@ export function teamInvitationAdminRoutes(
 		}),
 	);
 	registerApproval(app, requireOpen);
+	registerSpaceInvitations(app, (work) => coordinatorFor(getStore, options, work));
 	return app;
 }

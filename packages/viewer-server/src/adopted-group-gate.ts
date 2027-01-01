@@ -241,6 +241,9 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	// A review saves nothing.
 	[route("/api/sync/team-invitations/:team_id/:invitation_id/review")]: unrelated,
 	[route("/api/sync/team-invitations/:team_id/:invitation_id/approve")]: adoptedEdit,
+	// A review saves nothing.
+	[route("/api/sync/space-invitations/:group_id/:space_id/:invitation_id/review")]: unrelated,
+	[route("/api/sync/space-invitations/:group_id/:space_id/:invitation_id/approve")]: adoptedEdit,
 	// Sharing a new Project: its Space, who has access to it, then its record.
 	[route("/api/sync/new-project")]: adoptedEdit,
 	[route("/api/sync/new-project/:setup/preview")]: unrelated,

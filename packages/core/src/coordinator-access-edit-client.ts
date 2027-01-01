@@ -329,7 +329,7 @@ const returningDevice = (value: unknown): ReturningDevice => {
 };
 
 /** Fails unless the answer adds back exactly the devices that the edit names. */
-function returnLists(fields: Fields, names: readonly string[] | undefined) {
+export function returnLists(fields: Fields, names: readonly string[] | undefined) {
 	if (!names) return { returning: [], canReturn: [] };
 	const returning = list(fields.returning, returningDevice);
 	const ids = returning.map(({ deviceId }) => deviceId);
@@ -346,7 +346,7 @@ const accessChanges = (fields: Fields): AccessChanges => ({
 	accountChanged: list(fields.account_changed, changedAccount),
 });
 
-const filedProject = (value: unknown): FiledProject => {
+export const filedProject = (value: unknown): FiledProject => {
 	const project = object(value);
 	return { projectName: text(project.project_name), revision: count(project.revision) };
 };
