@@ -786,44 +786,46 @@ const changed = (assignment: string) => (context: Context, id: string) =>
 	context.sql(`UPDATE ${ATTEMPTS} SET ${assignment} WHERE attempt_id = '${id}'`);
 const HASH = "e".repeat(64);
 
-/** Each leaves the selected attempt without proof that it is this claim's ended attempt. */
-const UNPROVEN: [string, (context: Context, attemptId: string) => Promise<unknown>][] = [
-	["another device", changed("device_id = 'another'")],
-	["another key", changed("public_key = 'another'")],
-	["another Identity", changed("identity_id = 'another'")],
-	["another issuer", changed("issuer = 'https://elsewhere.example'")],
-	["another account", changed("state = 'expired', account_subject = 'another'")],
-	["a time before the approval", changed("created_at_ms = 0, expires_at_ms = 600000")],
-	[
-		"a link",
-		changed(`state = 'finalized', link_id = 'link', finalized_at_ms = 1,
-		 account_subject = 'subject-new', browser_transaction_hash = '${HASH}',
-		 completion_secret_hash = '${HASH}'`),
-	],
-	["a claim that was cancelled", cancel],
+const LINKED = `state = 'finalized', link_id = 'link', finalized_at_ms = 1,
+ account_subject = 'subject-new', browser_transaction_hash = '${HASH}',
+ completion_secret_hash = '${HASH}'`;
+
+/** Each leaves an attempt that isn't an ended one with the ID that its own columns make. */
+const UNPROVEN: [string, string][] = [
+	["another group", "group_id = 'another'"],
+	["another device", "device_id = 'another'"],
+	["another key", "public_key = 'another'"],
+	["another Identity", "identity_id = 'another'"],
+	["another issuer", "issuer = 'https://elsewhere.example'"],
+	["another device secret", `runtime_verifier_hash = '${HASH}'`],
+	["another browser secret", "browser_start_hash = NULL"],
+	["another creation time", "created_at_ms = 0, expires_at_ms = 600000"],
+	["a link", LINKED],
 ];
 
 /** Only the invitation cleanup, over the session's hooked backend. */
-const purgeOnly = ({ backend }: Session) =>
+const purgeOnly = ({ backend }: Session, limit = 32) =>
 	purgeEndedInvitationAttempts(backend, {
 		coordinatorId: "coordinator",
 		now: Date.now(),
 		retentionMs: 30 * DAY,
-		limit: 32,
+		limit,
 	});
 
 function registerCleanup(run: Run) {
-	it("deletes only the selected attempt, and the review of an expired claim", () =>
+	it("deletes the replaced and the selected attempt, and the review of an expired claim", () =>
 		cleanup(run, async (s, replaced) => {
 			const selected = (await begun(s)).started.attemptId;
 			vi.setSystemTime(Date.now() + 11 * 60_000);
-			const unselected = ["invite-link:short", `invite-link:${"d".repeat(64)}`];
-			for (const id of unselected) await reservedLooking(s, id);
+			const older = ["invite-link:short", `invite-link:${"d".repeat(64)}`].sort();
+			for (const id of older) await reservedLooking(s, id);
 			await age(s.context);
 			const before = await ids(s.context);
-			expect(before).toEqual(expect.arrayContaining([...unselected, replaced, selected]));
+			expect(before).toEqual(expect.arrayContaining([...older, replaced, selected]));
 			expect(await maintain(s.context)).toMatchObject({ kind: "maintained", more: false });
-			expect(await ids(s.context)).toEqual(before.filter((id) => id !== selected));
+			expect(await ids(s.context)).toEqual(
+				before.filter((id) => id !== selected && id !== replaced),
+			);
 			expect(await reviews(s.context)).toBe(0);
 		}));
 
@@ -838,19 +840,41 @@ function registerCleanup(run: Run) {
 			},
 			90 * DAY,
 		));
+}
 
-	it("keeps a selected attempt until the retention window has passed", () =>
-		cleanup(run, async (s, selected) => {
-			vi.setSystemTime(Date.now() + 29 * DAY);
+function registerRetention(run: Run) {
+	it.each<[string, (s: Session) => Promise<unknown>]>([
+		["was cancelled", ({ context }) => cancel(context)],
+		["had another sign-in since", begun],
+		["expired", async () => vi.setSystemTime(Date.now() + 2 * DAY)],
+	])("deletes an attempt whose invitation %s, once the retention window has passed", (_name, end) =>
+		cleanup(run, async (s, attemptId) => {
+			const created = Date.now();
+			await end(s);
+			vi.setSystemTime(created + 30 * DAY - 1);
 			await maintain(s.context);
-			expect(await ids(s.context)).toContain(selected);
+			expect(await ids(s.context)).toContain(attemptId);
+			vi.setSystemTime(created + 30 * DAY);
+			await maintain(s.context);
+			expect(await ids(s.context)).not.toContain(attemptId);
+		}),
+	);
+
+	it("isn't held up by older rows that it keeps", () =>
+		cleanup(run, async (s, attemptId) => {
+			vi.setSystemTime(Date.now() - 60_000);
+			await reservedLooking(s, `invite-link:${"d".repeat(64)}`);
+			vi.setSystemTime(Date.now() + 60_000);
+			await age(s.context);
+			expect(await purgeOnly(s, 1)).toBe(1);
+			expect(await ids(s.context)).not.toContain(attemptId);
 		}));
 
-	it.each(UNPROVEN)("keeps a selected attempt with %s", (_name, change) =>
+	it.each(UNPROVEN)("keeps an attempt with %s", (_name, assignment) =>
 		cleanup(run, async (s, selected) => {
 			// Ended first, so that only the changed evidence can keep it.
 			await changed("state = 'expired'")(s.context, selected);
-			await change(s.context, selected);
+			await changed(assignment)(s.context, selected);
 			vi.setSystemTime(Date.now() + 31 * DAY);
 			// The ordinary expiry scrubs a subject, so only the invitation cleanup runs here.
 			expect(await purgeOnly(s)).toBe(0);
@@ -862,7 +886,7 @@ function registerCleanup(run: Run) {
 
 function registerCleanupFailures(run: Run) {
 	it.each<[string, string, string]>([
-		["the proof changes", "account_subject = 'another'", "no"],
+		["the attempt gets a link", LINKED, "no"],
 		["the batch fails", "", "fail"],
 	])("deletes nothing when %s before the delete", (_name, assignment, failure) =>
 		cleanup(run, async (s, selected) => {
@@ -910,5 +934,6 @@ export function registerFirstTimeInvitationStartTests(run: Run) {
 	registerBudgets(run);
 	registerNamespace(run);
 	registerCleanup(run);
+	registerRetention(run);
 	registerCleanupFailures(run);
 }

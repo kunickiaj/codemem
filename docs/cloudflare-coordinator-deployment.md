@@ -1555,6 +1555,11 @@ An expired invitation loses these details at the next run, so within about a day
 creates or cancels an invitation in its group. With the cleanup off, it keeps them until an admin does that. A run
 ends at most 1,024 invitations, the longest expired first, and the next run continues from there.
 
+After an admin approves a new person, that person signs in a second time to join. If they start this sign-in and
+don't finish it, the coordinator keeps the device's ID and public key for 30 days, because it limits how often one
+device can start. It deletes the account from it when the sign-in ends or runs out of time. After the 30 days, the
+browser sign-in part deletes the rest, so this needs sign-in to be on.
+
 Each run writes one log line with fixed words and counts. It never holds an address, a name, an ID or the text
 of an error:
 
