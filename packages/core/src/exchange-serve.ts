@@ -26,7 +26,7 @@ import {
 } from "./exchange-serve-write.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { startForWriter } from "./exchange-start-reading.js";
-import { noteMemoriesServed, noteStartAskedFor, owesStartOver } from "./exchange-unsent.js";
+import { noteMemoriesServed, noteRowsRead, owesStartOver } from "./exchange-unsent.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
@@ -293,7 +293,6 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 		const started = startSpaceOver(db, of, { now: today() });
 		// `later` without a Space ends the caller's pass. This one is only about this Space.
 		const answer = started.answer === "later" ? { answer: "start_later" } : started;
-		if (started.answer === "start") noteStartAskedFor(db, peer.deviceId, space);
 		return { ...ok({ ...answer, ...echo }), recheck: stillRefused };
 	}
 	const wait = () => ok({ answer: "wait", ...echo });
@@ -313,8 +312,12 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 			// The reader goes on after a page, so a page that may have changed is made again.
 			const again = changed() ? nextSnapshotPage(db, { ...of, ...starting }) : null;
 			const going = again ?? page;
-			if (going.answer === "snapshot_page")
+			if (going.answer === "snapshot_page") {
 				noteMemoriesServed(db, peer.deviceId, space, going.items);
+				const { others } = starting;
+				const owed = { peerDeviceId: peer.deviceId, scopeId: space, writerDeviceId: localDeviceId };
+				noteRowsRead(db, { ...owed, others });
+			}
 			return again && ok({ ...again, ...echo });
 		},
 	};

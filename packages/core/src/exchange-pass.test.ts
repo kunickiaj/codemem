@@ -1613,34 +1613,34 @@ describe("a stored memory that no request can carry", () => {
 	});
 });
 
-describe("a memory that was left out of a written start over", () => {
-	const unsent = () => readUnsentMemories(caller, { visibleScopeIds: () => SPACES });
-	const startsAsked = () =>
-		JSON.parse(
-			(peer
-				.prepare("SELECT started_at FROM exchange_starts WHERE role = 'reader' AND stream = ?")
-				.pluck()
-				.get(spaceStream(SPACE)) as string | undefined) ?? "[]",
-		).length;
-	/** As if a day had passed: no start counts any more, on either side. */
-	const nextDay = () => {
-		for (const db of [caller, peer]) db.prepare("DELETE FROM exchange_starts").run();
-	};
-	const directFrom = (db: Store) => ({
-		peer: { deviceId: deviceOf(other(db)), publicKey: CANONICAL_PUBLIC_KEY, direct: true },
-		send: sendTo(other(db), { direct: true }),
-	});
-	/** The caller writes the peer a start over that leaves "huge" out. */
-	async function leftOut({ author = CALLER, direct = false } = {}): Promise<void> {
-		forgetPeerPosition();
-		addCopy(caller, author, "huge", { key: "key:a", body: "x".repeat(1_100_000) });
-		addCopy(caller, CALLER, "after it", { key: "key:b" });
-		// Made here, because a server takes a later removal of a position for an older codemem's.
-		await pass(direct ? directFrom(caller) : {});
-		expect(titles(peer)).toContain("after it");
-		expect(titles(peer)).not.toContain("huge");
-	}
+const unsentMemories = () => readUnsentMemories(caller, { visibleScopeIds: () => SPACES });
+const startsAsked = () =>
+	JSON.parse(
+		(peer
+			.prepare("SELECT started_at FROM exchange_starts WHERE role = 'reader' AND stream = ?")
+			.pluck()
+			.get(spaceStream(SPACE)) as string | undefined) ?? "[]",
+	).length;
+/** As if a day had passed: no start counts any more, on either side. */
+const nextDay = () => {
+	for (const db of [caller, peer]) db.prepare("DELETE FROM exchange_starts").run();
+};
+const directFrom = (db: Store) => ({
+	peer: { deviceId: deviceOf(other(db)), publicKey: CANONICAL_PUBLIC_KEY, direct: true },
+	send: sendTo(other(db), { direct: true }),
+});
+/** The caller writes the peer a start over that leaves "huge" out. */
+async function leftOut({ author = CALLER, direct = false } = {}): Promise<void> {
+	forgetPeerPosition();
+	addCopy(caller, author, "huge", { key: "key:a", body: "x".repeat(1_100_000) });
+	addCopy(caller, CALLER, "after it", { key: "key:b" });
+	// Made here, because a server takes a later removal of a position for an older codemem's.
+	await pass(direct ? directFrom(caller) : {});
+	expect(titles(peer)).toContain("after it");
+	expect(titles(peer)).not.toContain("huge");
+}
 
+describe("a memory that was left out of a written start over", () => {
 	it("reaches a peer that calls later, which starts over only once for it", async () => {
 		await leftOut();
 		// In the same day, the written start still counts.
@@ -1650,7 +1650,7 @@ describe("a memory that was left out of a written start over", () => {
 		await passFrom(peer);
 
 		expect(titles(peer)).toContain("huge");
-		expect(unsent()).toEqual([]);
+		expect(unsentMemories()).toEqual([]);
 		expect(startsAsked()).toBe(1);
 	});
 
@@ -1662,7 +1662,7 @@ describe("a memory that was left out of a written start over", () => {
 
 		expect(titles(peer)).toContain("later change");
 		expect(startsAsked()).toBe(1);
-		expect(unsent()).toHaveLength(1);
+		expect(unsentMemories()).toHaveLength(1);
 	});
 
 	it("is listed again when a later written start leaves it out", async () => {
@@ -1673,11 +1673,11 @@ describe("a memory that was left out of a written start over", () => {
 		nextDay();
 
 		await pass();
-		expect(unsent()).toHaveLength(1);
+		expect(unsentMemories()).toHaveLength(1);
 		nextDay();
 		await passFrom(peer);
 
-		expect(unsent()).toEqual([]);
+		expect(unsentMemories()).toEqual([]);
 	});
 
 	it("asks once, also when that start doesn't bring it", async () => {
@@ -1713,7 +1713,7 @@ describe("a memory that was left out of a written start over", () => {
 		expect(spaceResult(await passFrom(peer))).toMatchObject({ in: "done" });
 
 		expect(startsAsked()).toBe(0);
-		expect(unsent()).toHaveLength(1);
+		expect(unsentMemories()).toHaveLength(1);
 	});
 
 	it("asks for no start while the Space holds one that no answer can carry", async () => {
@@ -1727,7 +1727,7 @@ describe("a memory that was left out of a written start over", () => {
 		expect(spaceResult(await passFrom(peer))).toMatchObject({ in: "done" });
 
 		expect(startsAsked()).toBe(0);
-		expect(unsent()).toMatchObject([{ count: 2 }]);
+		expect(unsentMemories()).toMatchObject([{ count: 2 }]);
 	}, 30_000);
 
 	it("of another device comes with a direct call only", async () => {
@@ -1740,6 +1740,62 @@ describe("a memory that was left out of a written start over", () => {
 		await passFrom(peer, directFrom(peer));
 		// Served to it. Without a statement of its author it is listed there, as any such row is.
 		expect(startsAsked()).toBe(1);
-		expect(unsent()).toEqual([]);
+		expect(unsentMemories()).toEqual([]);
+	});
+});
+
+describe("what a caller still owes after a start that didn't bring it", () => {
+	it("still reaches it when the answer with the start got lost", async () => {
+		await leftOut();
+		nextDay();
+		const through = sendTo(caller);
+		const losing: ExchangeSend = async (kind, body, signal, beforeWrite) => {
+			const reply = await through(kind, body, signal, beforeWrite);
+			const text = new TextDecoder().decode(body);
+			if (text.includes('"start_over":true')) throw new Error("the reply got lost");
+			return reply;
+		};
+		expect(spaceResult(await passFrom(peer, { send: losing }))).toMatchObject({ in: "failed" });
+		expect(titles(peer)).not.toContain("huge");
+
+		// The peer forgot its position before it asked, so it asks again.
+		nextDay();
+		await passFrom(peer);
+
+		expect(titles(peer)).toContain("huge");
+		expect(unsentMemories()).toEqual([]);
+	});
+
+	it("still reaches it when an earlier release had synced the Space", async () => {
+		await leftOut();
+		peer
+			.prepare(`INSERT OR REPLACE INTO replication_cursors_v2 (peer_device_id, scope_id,
+			last_applied_cursor, updated_at) VALUES (?, ?, ?, ?)`)
+			.run(CALLER, SPACE, "2026-07-20T14:00:00.000Z|older", NOW);
+		nextDay();
+
+		await passFrom(peer);
+
+		expect(titles(peer)).toContain("huge");
+	});
+
+	it("stays listed after a start that reads only the rows of other devices", async () => {
+		await leftOut();
+		// As if the page the peer had for those rows had expired.
+		const expired = peer
+			.prepare(`UPDATE exchange_positions
+				SET snapshot_others_page = json_array(json_extract(snapshot_others_page, '$[0]'), '')
+				WHERE peer_device_id = ? AND stream = ? AND snapshot_others_page IS NOT NULL`)
+			.run(CALLER, spaceStream(SPACE));
+		expect(expired.changes).toBe(1);
+		nextDay();
+		await passFrom(peer, directFrom(peer));
+		expect(titles(peer)).not.toContain("huge");
+		nextDay();
+
+		await passFrom(peer);
+
+		expect(titles(peer)).toContain("huge");
+		expect(unsentMemories()).toEqual([]);
 	});
 });

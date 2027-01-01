@@ -7,8 +7,8 @@ import type { SyncMemorySnapshotItem } from "./types.js";
  * Memories that a written start over left out, because no request can carry them. An answer can
  * carry far more, so a peer that calls is told to start the Space over, and that start brings them
  * under the checks of any other row. They are kept with the notices that a peer didn't get, under
- * entries that no notice reads. `sent_position` is null until the peer asked for that start,
- * `asked` after it, and `never` for a memory that no answer can carry either.
+ * entries that no notice reads. `sent_position` is null until the peer reads the Space's rows
+ * from their start, `read` after that, and `never` for a memory that no answer can carry either.
  */
 
 export interface UnsentMemory {
@@ -83,11 +83,23 @@ export function owesStartOver(db: Database, owed: OwedStartOver): boolean {
 	return waiting !== undefined && hasStartsToSpare(db, owed);
 }
 
-/** The peer asked for a start in the Space, so it isn't told to again. */
-export function noteStartAskedFor(db: Database, peerDeviceId: string, scopeId: string): void {
-	db.prepare(`UPDATE withheld_notices SET sent_position = 'asked'
-		WHERE peer_device_id = ? AND scope_id = ? AND op_id LIKE 'row:%'
-			AND sent_position IS NULL`).run(peerDeviceId, scopeId);
+/**
+ * The peer is reading one kind of rows from their start, and it goes on to their end, so it isn't
+ * told to start over for one of that kind again. Asking for a start doesn't show as much: it may be
+ * only for the rows of other devices.
+ */
+export function noteRowsRead(
+	db: Database,
+	of: { peerDeviceId: string; scopeId: string; writerDeviceId: string; others: boolean },
+): void {
+	db.prepare(`UPDATE withheld_notices SET sent_position = 'read'
+		WHERE peer_device_id = @peerDeviceId AND scope_id = @scopeId AND op_id LIKE 'row:%'
+			AND sent_position IS NULL AND EXISTS (SELECT 1 FROM memory_items
+				WHERE import_key = withheld_notices.memory_key AND scope_id = @scopeId
+					AND (origin_device_id IS @writerDeviceId) = @own)`).run({
+		...of,
+		own: of.others ? 0 : 1,
+	});
 }
 
 /** What a page of rows carries to the peer is no longer missing there. */
