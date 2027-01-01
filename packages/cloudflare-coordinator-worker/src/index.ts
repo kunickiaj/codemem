@@ -113,7 +113,7 @@ async function bindingAppOptions(
 		| "sourceAttachmentAck"
 		| "sourceAttachmentAdmin"
 		| "personInvitationReviews"
-		| "refusesNewPersonInvitations"
+		| "personInvitationsOff"
 	>
 > {
 	const teamInvitations = servesTeamInvitations(env);
@@ -122,7 +122,7 @@ async function bindingAppOptions(
 		sourceAttachmentAck: projectMoves,
 		sourceAttachmentAdmin: projectMoves,
 		personInvitationReviews: teamInvitations,
-		refusesNewPersonInvitations: !teamInvitations,
+		personInvitationsOff: !teamInvitations,
 		inviteTokenKeys: inviteTokenKeysFromEnv(env as unknown as Readonly<Record<string, unknown>>),
 		relayAdmission: await relayAdmissionFor(request, env),
 		relayHealthInstrumentation: relayHealthInstrumentation(request, env, ctx),

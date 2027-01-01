@@ -109,6 +109,7 @@ const invitations = () =>
 async function steps() {
 	return {
 		create: await invite(),
+		signIn: await call("/v1/person-invitations/sign-ins", {}),
 		waiting: await call(`${ONE}/approvals`, undefined, admin),
 		review: await call(`${ONE}/invitation-a/review`, {}, admin),
 		approve: await call(`${ONE}/invitation-a/approve`, {}, admin),
@@ -121,6 +122,7 @@ async function steps() {
 const MISSING = { status: 404, error: undefined };
 const OFF = {
 	create: { status: 409, error: "person_invitations_off" },
+	signIn: MISSING,
 	waiting: MISSING,
 	review: MISSING,
 	approve: MISSING,
@@ -132,6 +134,7 @@ const UNSIGNED = { status: 401, error: "missing_headers" };
 const INCOMPLETE = { status: 400, error: "invalid_input" };
 const ON = {
 	create: { status: 200, error: undefined },
+	signIn: INCOMPLETE,
 	waiting: UNSIGNED,
 	review: UNSIGNED,
 	approve: UNSIGNED,

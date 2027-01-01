@@ -1609,7 +1609,7 @@ creates no invitation and refuses every later step. An admin who tries reads tha
 
 Leave it off for now, because no released codemem version accepts these links yet.
 
-The one setting covers creating, approving and joining, so the coordinator creates no invitation that it can't finish.
+The one setting covers creating, signing in, approving and joining, so the coordinator creates no invitation that it can't finish.
 Before you turn it on:
 
 1. Apply the migrations `0068` to `0074`, and deploy a Worker that includes them.
@@ -1624,8 +1624,8 @@ Then set the value under `vars` in your Wrangler configuration and deploy.
 To turn invitations off again, change the value and deploy. People who joined keep their access. What happens to open
 invitations:
 
-- Nobody can be approved or join from them. The invited person reads that the coordinator doesn't support the
-  invitation and that they should ask the admin. They can still do the first sign-in, which gives no access.
+- Nobody can sign in, be approved or join from them. The invited person reads that the coordinator doesn't support
+  the invitation and that they should ask the admin.
 - An admin can still list and cancel them. Removing a person from a Team still cancels that person's invitations, and
   the [scheduled cleanup](#scheduled-cleanup) still ends those whose time is up and deletes their details.
 - They work again if you turn the setting on before they expire.
