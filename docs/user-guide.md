@@ -1804,7 +1804,7 @@ status before you start again.
 
 Two devices that share through a coordinator sync each shared Space in both directions in one exchange, directly or through a [relay](relay.md). Devices that you paired without a coordinator sync directly, in the way described under [Manual pairing](#manual-pairing).
 
-If the devices in your groups have to go back to the way they synced before 0.56, set `sync_exchange` to `false` in the codemem config file on each of them. The running service reads the setting before each sync, so you don't need to restart it. Use the same value on both devices of a pair: while they differ, nothing moves between them, and changes wait until they match. The setting is removed in 0.57.
+If the devices in your groups have to go back to the way they synced before 0.56, set `sync_exchange` to `false` in the codemem config file on each of them. The running service reads the setting before each sync, so you don't need to restart it. Use the same value on both devices of a pair: while they differ, nothing moves between them, and changes wait until they match. The setting is removed in a later release.
 
 ### Pruning sync history
 
