@@ -70,7 +70,8 @@ function statusAnswer(status: PersonInvitationStatus, coordinatorId: string): An
 	if (status.kind === "unavailable") return UNAVAILABLE;
 	if (status.kind === "sign_in_needed")
 		return [200, { status: status.kind, sign_in_tried: status.tried }];
-	if (status.kind === "joined") return [200, { status: status.kind }];
+	if (status.kind === "joined")
+		return [200, { status: status.kind, group_id: status.groupId, identity_id: status.identityId }];
 	return [
 		200,
 		{

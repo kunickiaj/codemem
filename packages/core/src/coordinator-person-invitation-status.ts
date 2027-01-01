@@ -65,9 +65,10 @@ export type PersonInvitationStatus =
 	/**
 	 * This device belongs to the person that an admin approved. The approval deletes which device
 	 * claimed, so any of that person's devices on the Team gets this answer, also after the link ran
-	 * out: a device that was offline still has to learn that it joined.
+	 * out: a device that was offline still has to learn that it joined. It names the device's own
+	 * group and person, which the device needs to set itself up.
 	 */
-	| { readonly kind: "joined" }
+	| { readonly kind: "joined"; readonly groupId: string; readonly identityId: string }
 	| { readonly kind: "unavailable" };
 
 interface StoredStatus {
@@ -78,6 +79,8 @@ interface StoredStatus {
 	readonly claimedHere: number;
 	readonly tried: number;
 	readonly joined: number;
+	readonly groupId: string;
+	readonly approvedIdentityId: string | null;
 }
 
 const OWN_SIGN_IN = `SELECT 1 FROM ${SIGN_INS} s WHERE s.invitation_id = p.invitation_id
@@ -111,7 +114,7 @@ SELECT p.invitation_id AS invitationId, p.state AS state, p.expires_at AS expire
  (EXISTS (${OWN_SIGN_IN} AND s.state = 'consumed')
   AND NOT EXISTS (${OWN_SIGN_IN} AND s.state IN ('started', 'pending')
    AND s.expires_at_ms > i.now_ms)) AS tried,
- (${JOINED}) AS joined
+ (${JOINED}) AS joined, p.group_id AS groupId, p.approved_identity_id AS approvedIdentityId
 FROM input i JOIN ${INVITATIONS} p ON p.token_digest = i.token_digest
 WHERE p.${KNOWN_STORAGE_VERSIONS} AND p.coordinator_id = i.coordinator_id`;
 	const [result] = await backend.batch([{ sql, values, read: true }]);
@@ -151,7 +154,8 @@ export async function personInvitationStatus(
 	request: PersonInvitationStatusProof,
 ): Promise<PersonInvitationStatus> {
 	const found = await readStatus(invitations, config, request);
-	if (found?.joined === 1) return { kind: "joined" };
+	if (found?.joined === 1 && found.approvedIdentityId)
+		return { kind: "joined", groupId: found.groupId, identityId: found.approvedIdentityId };
 	if (found?.usable !== 1) return { kind: "unavailable" };
 	if (found.state === "invited") return { kind: "sign_in_needed", tried: found.tried === 1 };
 	if (found.state !== "claimed" || found.claimedHere !== 1) return { kind: "unavailable" };

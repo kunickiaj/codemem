@@ -55,6 +55,13 @@ const SERVED = { reviews: true, joins: true } as const;
 const UNAVAILABLE = { status: 404, body: { error: "invitation_unavailable" } };
 const WAITING = { status: 200, body: { status: "waiting" } };
 const APPROVED = { status: 200, body: { status: "approved" } };
+/** What the claimant's device learns once it joined: its own group and person. */
+async function joinedAnswer({ sql, claimant }: Pick<Context, "sql" | "claimant">) {
+	const own = await sql(`SELECT group_id, identity_id FROM enrolled_devices
+	 WHERE device_id = '${claimant.id}'`);
+	expect(own).toEqual([{ group_id: expect.any(String), identity_id: expect.any(String) }]);
+	return { status: 200, body: { version: 1, status: "joined", ...own[0] } };
+}
 
 /** Sends one request from an address of its own, unless the test keeps one. */
 async function send(t: App, path: string, body: object | string, origin = ORIGIN) {
@@ -225,7 +232,7 @@ function registerJoining(run: Run) {
 				status: 200,
 				body: { ...joined, team_name: null },
 			});
-			expect(await status()).toEqual({ status: 200, body: { version: 1, status: "joined" } });
+			expect(await status()).toEqual(await joinedAnswer(context));
 			expect(await everything(context)).toEqual(after);
 			await noSession(context);
 		}));
@@ -370,7 +377,7 @@ function registerEnds(run: Run) {
 			const status = () => statusOf(t, context.token, context.claimant);
 			expect(await status()).toMatchObject(WAITING);
 			expect((await approve(await shown())).status).toBe(200);
-			expect(await status()).toEqual({ status: 200, body: { version: 1, status: "joined" } });
+			expect(await status()).toEqual(await joinedAnswer(context));
 			const other = { ...newDevice("x"), id: context.claimant.id };
 			expect(await statusOf(t, context.token, other)).toEqual(UNAVAILABLE);
 			vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 7_200_000 });
