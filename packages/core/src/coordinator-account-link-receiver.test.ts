@@ -7,6 +7,7 @@ import {
 	createCoordinatorDeviceRebindReceiver,
 	createCoordinatorDeviceRejoinReceiver,
 	createCoordinatorOwnerEnrollmentReceiver,
+	createPersonInvitationReceiver,
 } from "./coordinator-account-link-receiver.js";
 
 const proof = Buffer.alloc(32, 19).toString("base64url");
@@ -699,4 +700,22 @@ describe("owner-only confirmation delivery", () => {
 			}
 		},
 	);
+});
+
+it("takes an invited person's completion only for the attempt that the coordinator chose", async () => {
+	const receiver = await createPersonInvitationReceiver({});
+	const target = new URL(receiver.destination).pathname + query;
+	try {
+		expect(await request(receiver, target)).toContain(" 400 ");
+		receiver.expect("attempt-b");
+		expect(await request(receiver, target)).toContain(" 400 ");
+		receiver.expect("attempt-a");
+		const page = await request(receiver, target);
+		expect(page).toContain("Return to codemem to see the result.");
+		expect(page).not.toContain(proof);
+		await expect(receiver.completion).resolves.toBe(proof);
+		expect(await request(receiver, target)).toContain(" 410 ");
+	} finally {
+		await receiver.close();
+	}
 });

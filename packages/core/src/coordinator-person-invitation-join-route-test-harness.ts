@@ -159,9 +159,9 @@ async function started({ context, t }: Serving) {
 }
 
 /** The browser's pages from the start link up to the page that asks to join. */
-async function consenting(
-	{ t }: Serving,
-	{ client, attemptId }: Awaited<ReturnType<typeof started>>,
+export async function consenting(
+	{ t }: Pick<Serving, "t">,
+	{ client, attemptId }: { client: { startCode: string }; attemptId: string },
 	{ subject = "subject-new", jar = cookieJar() } = {},
 ) {
 	const url = `${ORIGIN}/auth/link/start`;
