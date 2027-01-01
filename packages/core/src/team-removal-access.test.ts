@@ -8,6 +8,7 @@ import {
 	adoptedCoordinator,
 	claimedInvitation,
 	giveOwner,
+	offerEmailInvitations,
 	storeRoster,
 } from "./adopted-coordinator-test-fixture.js";
 import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
@@ -274,6 +275,23 @@ it("can be run again when the coordinator couldn't check what an earlier removal
 		emailInvitations: { checked: true, cancelled: 1 },
 	});
 	expect(state()).toBe("cancelled");
+});
+
+it("says whether the coordinator offers email invitations, and asks only for the review", async () => {
+	expect("canInviteByEmail" in (await ready())).toBe(false);
+	const asked = offerEmailInvitations(coordinator);
+	const preview = await ready();
+	expect(preview.canInviteByEmail).toBe(true);
+	expect(await commit(preview)).toMatchObject({ state: "removed" });
+	expect(asked()).toBe(1);
+});
+
+it("removes the person when the coordinator can't say whether it offers email invitations", async () => {
+	const asked = offerEmailInvitations(coordinator, 500);
+	const preview = await ready();
+	expect("canInviteByEmail" in preview).toBe(false);
+	expect(asked()).toBe(1);
+	expect(await commit(preview)).toMatchObject({ state: "removed" });
 });
 
 /** Changes what the coordinator says about invitations, in the preview and in the answer. */

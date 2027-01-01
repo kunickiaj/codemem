@@ -5,6 +5,7 @@ import {
 	readCoordinatorGroupAccess,
 } from "./coordinator-actions.js";
 import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
+import { coordinatorListWaitingApprovalsAction } from "./coordinator-person-invitation-review-client.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import {
 	type CoordinatorAdminTarget,
@@ -98,6 +99,8 @@ export interface TeamMemberRemovalPreview {
 	 * coordinator says nothing about them. They can change until the removal, and don't stop it.
 	 */
 	emailInvitations?: EmailInvitations;
+	/** The coordinator offers email invitations. Left out when it doesn't, or didn't say. */
+	canInviteByEmail?: true;
 	/**
 	 * Pass it back with the decisions, so that the coordinator can remember the entries that the
 	 * admin keeps. Left out when it can't.
@@ -267,6 +270,7 @@ interface FoundAccess {
 	readonly digest: string | null;
 	readonly keepReview: string | null;
 	readonly emailInvitations?: EmailInvitations;
+	readonly canInviteByEmail: boolean;
 }
 
 /** The group's Spaces as this device can change them, or null when it can't sign requests. */
@@ -275,6 +279,19 @@ function spaceAccess(db: Database, context: TeamMemberRemovalContext): SpaceAcce
 	if (!deviceId || !signer) return null;
 	const { remoteUrl, adminSecret, work } = coordinator;
 	return { db, target: { remoteUrl, adminSecret, device: { deviceId, ...signer }, work } };
+}
+
+/** Only changes the words of the review, so a coordinator that can't say doesn't stop a removal. */
+async function offersEmailInvitations(
+	target: AccessAdminTarget,
+	groupId: string,
+): Promise<boolean> {
+	try {
+		await coordinatorListWaitingApprovalsAction(target, { groupId });
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** A commit builds the preview again to compare it. It doesn't ask for what only an admin needs. */
@@ -315,8 +332,17 @@ async function findSpacesAccess(
 		const keepReview = context.isCommit
 			? null
 			: await reviewForKeeping(access.target, person, ownEntries);
-		const shown = { ownEntries, teamAccess };
-		return { shown, digest: ending.digest, keepReview, emailInvitations: invitations };
+		const canInviteByEmail =
+			!context.isCommit &&
+			invitations?.checked === true &&
+			(await offersEmailInvitations(access.target, groupId));
+		return {
+			shown: { ownEntries, teamAccess },
+			digest: ending.digest,
+			keepReview,
+			emailInvitations: invitations,
+			canInviteByEmail,
+		};
 	} catch (error) {
 		return unlessLimited(error, "coordinator_unavailable");
 	}
@@ -394,6 +420,7 @@ async function buildPreview(
 			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
 			...access?.shown,
 			...(access?.emailInvitations ? { emailInvitations: access.emailInvitations } : {}),
+			...(access?.canInviteByEmail ? { canInviteByEmail: true } : {}),
 			...(access?.keepReview ? { keepReview: access.keepReview } : {}),
 			expectedDigest,
 		},

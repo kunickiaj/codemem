@@ -10,7 +10,10 @@ import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
-import { PERSON_INVITATION_STORAGE_VERSION } from "./coordinator-person-invitation.js";
+import {
+	PERSON_INVITATION_STORAGE_VERSION,
+	PERSON_INVITATION_VERSION,
+} from "./coordinator-person-invitation.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import { connect, type Database } from "./db.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
@@ -309,4 +312,19 @@ export function claimedInvitation(
 	).run(identityId, id);
 	return () =>
 		db.prepare(`SELECT state FROM ${table} WHERE invitation_id = ?`).pluck().get(id) as string;
+}
+
+/** Makes the coordinator answer as one that offers email invitations. Returns how often it was asked. */
+export function offerEmailInvitations(coordinator: AdoptedCoordinator, status = 200): () => number {
+	const send = coordinator.fetch.getMockImplementation();
+	let asked = 0;
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		if (!/\/person-invitations\/approvals$/u.test(url))
+			return (await send?.(url, init)) as Response;
+		asked += 1;
+		if (status !== 200) return Response.json({ error: "unavailable" }, { status });
+		const request_nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+		return Response.json({ version: PERSON_INVITATION_VERSION, items: [], request_nonce });
+	});
+	return () => asked;
 }

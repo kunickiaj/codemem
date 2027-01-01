@@ -155,8 +155,12 @@ function reportEmailInvitations(
 	preview: TeamMemberRemovalPreview,
 ): void {
 	if (!emailInvitations) return;
-	if (emailInvitations.checked) p.log.info(emailInvitationsDone(emailInvitations), say);
-	else p.log.warn(emailInvitationsUnchecked(personName(preview)), say);
+	if (!emailInvitations.checked) {
+		p.log.warn(emailInvitationsUnchecked(personName(preview)), say);
+		return;
+	}
+	const done = emailInvitationsDone(emailInvitations);
+	if (done) p.log.info(done, say);
 }
 
 function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
