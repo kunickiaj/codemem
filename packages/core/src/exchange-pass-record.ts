@@ -84,12 +84,13 @@ const ENDED: Partial<Record<NonNullable<RecordedExchangePass["ended"]>, SyncFail
 };
 
 /**
- * A stream that will not move on by itself. `waiting` is reported with the waiting changes, a
- * later pass or the peer's own carries on with `more` and `too_large`, and `start_over` starts over.
+ * A stream that isn't where it should be after the pass. `waiting` is reported with the waiting
+ * changes, and a later pass or the peer's own carries on with `more` and `too_large`. `start_over`
+ * is left when the start over couldn't be taken in this pass.
  */
 function stuck(outcome: StreamOutcome | null): Pick<Failure, "category" | "code"> | null {
 	if (outcome === "refused") return { category: "scope", code: "scope_rejected" };
-	if (outcome === "failed" || outcome === "bad_position")
+	if (outcome === "failed" || outcome === "bad_position" || outcome === "start_over")
 		return { category: "other", code: "exchange_failed" };
 	return null;
 }

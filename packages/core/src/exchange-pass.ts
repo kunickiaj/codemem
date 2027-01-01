@@ -92,6 +92,9 @@ export interface ExchangePassResult {
 	deletedMemoryIds: number[];
 }
 
+/** A peer decides how many pages it sends, so it mustn't decide how often records are read. */
+const RECORD_READS_PER_PASS = 10;
+
 const keyOf = (peer: ExchangePeer, space: string) => `${peer.deviceId}\0${space}`;
 
 /** By this device's records, the Spaces that it shares with the peer. */
@@ -211,6 +214,8 @@ function passRun(
 		upsertMemoryIds: result.upsertMemoryIds,
 		deletedMemoryIds: result.deletedMemoryIds,
 		refusedHere: new Set(),
+		direct: peer.direct === true,
+		recordReads: RECORD_READS_PER_PASS,
 	};
 }
 

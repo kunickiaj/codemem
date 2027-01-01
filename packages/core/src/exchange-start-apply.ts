@@ -34,6 +34,8 @@ export interface RowsPageToApply {
 		"authorCheck" | "legacySourceInbound" | "recordsReadSinceArrival"
 	>;
 	scanner?: SecretScanner;
+	/** Whether this device may still store content of the Space. Asked where it is stored. */
+	admit?: () => boolean;
 }
 
 export interface AppliedRowsPage {
@@ -168,6 +170,7 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 	let applied = 0;
 	let stopped: string | null = null;
 	const merge = () => {
+		if (input.admit && !input.admit()) throw new ExchangePositionRefusedError();
 		// A removal that waits for a person was read before this row, so the row would undo it.
 		const unheld = answer.items.filter(
 			({ entity_id }) => !hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: entity_id }),
