@@ -38,7 +38,7 @@ import {
 	routeRelayUpgrade,
 } from "./relay-route.js";
 import { verifyCloudflareCoordinatorRequest } from "./request-verifier.js";
-import { runScheduledCleanup } from "./scheduled-cleanup.js";
+import { refuseScheduledCleanup, runScheduledCleanup } from "./scheduled-cleanup.js";
 
 export interface CloudflareCoordinatorEnv extends CloudflareBrowserAuthEnv, RelayWorkerEnv {
 	COORDINATOR_DB?: D1DatabaseLike;
@@ -341,13 +341,13 @@ function sameBindings(first: readonly unknown[], second: readonly unknown[]): bo
 	return first.length === second.length && first.every((value, index) => value === second[index]);
 }
 
-function configuredBindings(env: CloudflareCoordinatorEnv): readonly unknown[] {
+function configuredBindings(env: CloudflareCoordinatorEnv) {
 	return [
 		env.COORDINATOR_DB,
 		env.CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG,
 		env.CODEMEM_COORDINATOR_OIDC_CLIENT_SECRET,
 		env.CODEMEM_COORDINATOR_BROWSER_CSRF_KEY,
-	];
+	] as const;
 }
 
 async function createWorkerFromSettings(
@@ -411,7 +411,7 @@ async function createWorkerFromSettings(
 	};
 }
 
-type ConfiguredBindingPin = { bindings?: readonly unknown[] };
+type ConfiguredBindingPin = { bindings?: ReturnType<typeof configuredBindings> };
 
 function fetchOwnerQualification(
 	request: Request,
@@ -542,23 +542,37 @@ export function createConfiguredCloudflareCoordinatorWorker() {
 			env: CloudflareCoordinatorEnv,
 			ctx: ExecutionContext,
 		): void {
-			const settings = captureCloudflareBrowserAuthEnv(env);
-			if (settings.kind === "disabled") {
-				runWorkerScheduled(disabledWorker(settings, deviceLimiter), controller, env, ctx);
-				return;
-			}
-			const db = env.COORDINATOR_DB;
-			ctx.waitUntil(
-				configured(env)
-					.catch(() => null)
-					.then((worker) => {
-						if (worker) return runWorkerScheduled(worker, controller, env, ctx);
-						// Expired invitations don't wait for working sign-in settings.
-						return db && runScheduledCleanup(db, null).then(() => undefined);
-					}),
-			);
+			const deps = { configured, pin, deviceLimiter };
+			ctx.waitUntil(runConfiguredScheduled(controller, env, ctx, deps));
 		},
 	};
+}
+
+async function runConfiguredScheduled(
+	controller: ScheduledController,
+	env: CloudflareCoordinatorEnv,
+	ctx: ExecutionContext,
+	deps: {
+		configured: (
+			env: CloudflareCoordinatorEnv,
+		) => Promise<ReturnType<typeof createCloudflareCoordinatorWorker> | null>;
+		pin: ConfiguredBindingPin;
+		deviceLimiter: ReturnType<typeof createInMemoryRequestRateLimiter>;
+	},
+): Promise<void> {
+	const db = env.COORDINATOR_DB;
+	// Browser sign-in refuses a database other than the one it captured, and so does the cleanup.
+	const replaced = () => deps.pin.bindings !== undefined && deps.pin.bindings[0] !== db;
+	if (replaced()) return refuseScheduledCleanup();
+	const settings = captureCloudflareBrowserAuthEnv(env);
+	if (settings.kind === "disabled")
+		return runWorkerScheduled(disabledWorker(settings, deps.deviceLimiter), controller, env, ctx);
+	const worker = await deps.configured(env).catch(() => null);
+	if (worker) return runWorkerScheduled(worker, controller, env, ctx);
+	// A request can capture another database during the wait.
+	if (replaced()) return refuseScheduledCleanup();
+	// Expired invitations don't wait for working sign-in settings.
+	if (db) await runScheduledCleanup(db, null);
 }
 
 async function fetchConfiguredWorker(

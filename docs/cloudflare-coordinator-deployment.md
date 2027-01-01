@@ -1558,6 +1558,8 @@ of an error:
 - `off` means that the part was skipped. For sign-in, it is off and the configuration has no `coordinatorId`, or
   the account change storage is missing. For invitations, the storage from `0068` is missing or was altered.
 - `failed` names the `step`. `settings` means that the browser sign-in settings can't be used.
+  `database` means that the running Worker got another database than browser sign-in started with. The run then
+  cleans neither.
 
 A run makes about 40 D1 queries when there is little to clean, and fewer than 200 with a full backlog.
 

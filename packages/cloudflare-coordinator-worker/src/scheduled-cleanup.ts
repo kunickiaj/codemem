@@ -47,6 +47,21 @@ async function endInvitations(store: D1CoordinatorStore): Promise<CleanupOutcome
 }
 
 /** Rejects when a part failed, because Cloudflare then lists the run as failed. */
+function finish(report: CleanupReport): CleanupReport {
+	if (report.signIn.outcome === "failed" || report.invitations.outcome === "failed") {
+		console.warn("coordinator_cleanup_failed", report);
+		throw new Error("coordinator_cleanup_failed");
+	}
+	console.info("coordinator_cleanup", report);
+	return report;
+}
+
+/** For a database that isn't the one browser sign-in captured. Nothing reads or changes it. */
+export async function refuseScheduledCleanup(): Promise<void> {
+	const refused = { outcome: "failed", step: "database" } as const;
+	finish({ signIn: refused, invitations: refused });
+}
+
 export async function runScheduledCleanup(
 	db: D1DatabaseLike,
 	snapshot: CoordinatorBrowserAuthSnapshot | null,
@@ -55,11 +70,5 @@ export async function runScheduledCleanup(
 	// Sign-in first: an old attempt is deleted only while its invitation still proves what it is.
 	const signIn = await cleanSignIn(store, snapshot);
 	const invitations = await endInvitations(store);
-	const report = { signIn, invitations };
-	if (signIn.outcome === "failed" || invitations.outcome === "failed") {
-		console.warn("coordinator_cleanup_failed", report);
-		throw new Error("coordinator_cleanup_failed");
-	}
-	console.info("coordinator_cleanup", report);
-	return report;
+	return finish({ signIn, invitations });
 }
