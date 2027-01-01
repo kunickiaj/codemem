@@ -98,7 +98,10 @@ const translating = async <T>(run: () => Promise<T>): Promise<T> => {
 };
 
 /** The adopted group that the coordinator connects the Team to, or null when there is none. */
-async function managedGroup(coordinator: Coordinator, teamId: string): Promise<string | null> {
+export async function managedGroup(
+	coordinator: Coordinator,
+	teamId: string,
+): Promise<string | null> {
 	const states = await Promise.all(
 		coordinator.groups.map(async (groupId) => ({
 			groupId,
@@ -115,7 +118,7 @@ async function managedGroup(coordinator: Coordinator, teamId: string): Promise<s
 }
 
 /** How this device asks the coordinator, or null when it has no key to sign with. */
-function signedTarget({ store, remoteUrl, adminSecret, work }: Coordinator) {
+export function signedTarget({ store, remoteUrl, adminSecret, work }: Coordinator) {
 	const identity = daemonSigningIdentity(store);
 	if (!identity) return null;
 	const { localDeviceId: deviceId, keysDir } = identity;
