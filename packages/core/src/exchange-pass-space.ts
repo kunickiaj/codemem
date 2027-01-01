@@ -198,13 +198,18 @@ const leftBehind = (outcome: StreamOutcome): StreamOutcome =>
 async function readNext(
 	read: Read,
 	progress: { ahead: boolean; tooLarge: boolean },
+	{ mayReadAgain }: { mayReadAgain: boolean },
 ): Promise<StreamOutcome | null> {
 	const { run } = read;
 	const saved = openSaved(run, read.reading);
 	// Forgotten, or gone back, since the Space was opened.
 	if (saved.attempt !== read.reading.attempt) return "more";
 	const now = new Date();
-	const step = nextStartOverStep(run.db, read.reading, saved, { direct: run.direct, now });
+	const step = nextStartOverStep(run.db, read.reading, saved, {
+		direct: run.direct,
+		now,
+		...(mayReadAgain && { readAgainFrom: run.inbound.inboundScopeValidation }),
+	});
 	if (step) return takeStartStep(read, step);
 	const next = await readPage(read, { ahead: progress.ahead, place: readPlaceOf(read) });
 	if (next.outcome !== null) return progress.tooLarge ? leftBehind(next.outcome) : next.outcome;
@@ -220,8 +225,10 @@ export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<S
 	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
 		const access = run.access(space.space);
 		if (access === "no") return "refused";
-		progress.ahead ||= access !== "ready" || space.answer !== "ready";
-		const outcome = await readNext(read, progress);
+		const ready = access === "ready" && space.answer === "ready";
+		progress.ahead ||= !ready;
+		// Looked at once in a pass, before anything is read.
+		const outcome = await readNext(read, progress, { mayReadAgain: ready && pages === 0 });
 		if (outcome !== null) return outcome;
 	}
 	return "more";

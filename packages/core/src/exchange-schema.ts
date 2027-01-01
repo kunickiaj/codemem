@@ -162,7 +162,7 @@ export function addReadAgainSchema(db: Database): void {
 	// A hash of the copies that were stored when the change was left out (exchange-skipped.ts).
 	if (!columnExists(db, "unapplied_changes", "copies_state"))
 		db.exec("ALTER TABLE unapplied_changes ADD COLUMN copies_state TEXT");
-	// Why the start over that is being read began. Anything but READ_AGAIN is a normal one.
+	// Why the start over that is being read began. Anything unknown is a normal one.
 	if (!columnExists(db, "exchange_positions", "start_kind"))
 		db.exec("ALTER TABLE exchange_positions ADD COLUMN start_kind TEXT");
 }

@@ -185,7 +185,7 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 	let stopped: string | null = null;
 	const merge = () => {
 		if (input.admit && !input.admit()) throw new ExchangePositionRefusedError();
-		const readAgain = isReadAgain(db, reading);
+		const readAgain = isReadAgain(db, reading, step);
 		const unheld = answer.items.filter((item) => {
 			// A removal that waits for a person was read before this row, so the row would undo it.
 			if (hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: item.entity_id })) return false;

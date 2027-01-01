@@ -15,6 +15,7 @@ import {
 import { addReadAgainSchema } from "./exchange-schema.js";
 import { noteReadAgain, skippedChangeIsFree } from "./exchange-skipped.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
+import { nextStartOverStep, saveStart } from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import {
@@ -98,10 +99,10 @@ function send(op: ReturnType<typeof change>, sender = AUTHOR) {
 	return applied;
 }
 
-const sendRow = (op: ReturnType<typeof change>) =>
+const sendRow = (op: ReturnType<typeof change>, { others = false } = {}) =>
 	applyRowsPage(db, {
 		reading: open(),
-		step: { others: false, mark: "mark" },
+		step: { others, mark: "mark" },
 		answer: {
 			items: [
 				{
@@ -122,6 +123,22 @@ const row = () =>
 		.prepare("SELECT reason, copies_state AS state, copy_ids AS copies FROM unapplied_changes")
 		.all() as Array<{ reason: string; state: string | null; copies: string }>;
 
+/** An entry of the list, as one that was left out for two copies. */
+const list = (key: string, copy: number, sender = AUTHOR) =>
+	db
+		.prepare(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream,
+				change_token, key_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at)
+			VALUES (?, ?, ?, 'change', ?, 'update', 'two_copies', 'incremental', ?, ?, ?)`)
+		.run(
+			sender,
+			readPairingInstanceId(db, sender),
+			NAMED,
+			memoryToken(key),
+			JSON.stringify([copy]),
+			at(1),
+			at(1),
+		);
+
 describe("schema step 59", () => {
 	it("adds both columns to an earlier store, keeps its rows and can run again", () => {
 		hold(db, { title: "stale", space: MINE }, OLD_ID);
@@ -134,7 +151,7 @@ describe("schema step 59", () => {
 		expect(row()).toEqual([
 			{ reason: "copy_in_unshared_space", state: null, copies: expect.any(String) },
 		]);
-		expect(isReadAgain(db, open())).toBe(false);
+		expect(isReadAgain(db, open(), { others: false })).toBe(false);
 	});
 });
 
@@ -218,21 +235,30 @@ describe("a change left out for more than one copy", () => {
 			db.exec("DELETE FROM unapplied_changes; DELETE FROM memory_items");
 			hold(db, { title: "one" });
 			const second = hold(db, { title: "two" });
-			db.prepare(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream,
-					change_token, key_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at)
-				SELECT ?, ?, ?, 'change', ?, 'update', 'two_copies', 'incremental', ?, ?, ?`).run(
-				sender,
-				readPairingInstanceId(db, sender),
-				NAMED,
-				memoryToken(KEY),
-				JSON.stringify([second]),
-				at(1),
-				at(1),
-			);
+			list(KEY, second, sender);
 			expect(isFree(sender)).toBe(false);
 			setCopyAside(db, second, at(5));
 			expect(isFree(sender)).toBe(sender === AUTHOR);
 		}
+	});
+});
+
+describe("a change left out for two copies that were forgotten", () => {
+	it("is free once one of them is gone, and brings none of them back", () => {
+		const kept = hold(db, { title: "forgotten" }, OLD_ID);
+		const second = hold(db, { title: "forgotten too" }, OLD_ID);
+		db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, updated_at = ?, rev = 5").run(
+			at(5),
+			at(5),
+		);
+		list(OLD_ID, kept);
+		expect(isFree()).toBe(false);
+
+		remove(second);
+		expect(isFree()).toBe(true);
+		markReadAgain(db, open());
+		sendRow(change(OLD_ID, "upsert"));
+		expect(left(db)).toMatch(/^nothing/);
 	});
 });
 
@@ -260,6 +286,58 @@ describe("the state of the copies", () => {
 		expect(row()).toHaveLength(1);
 		expect(row()[0]?.state).not.toBe(before[0]?.state);
 		expect(JSON.parse(row()[0]?.copies ?? "")).toEqual([second]);
+	});
+});
+
+describe("how often a start is asked for", () => {
+	const HOUR_MS = 60 * 60 * 1000;
+	const next = (hour: number, position: string | null = "position") => {
+		const reading = open();
+		const saved = {
+			...reading,
+			position,
+			olderCursor: null,
+			snapshotPage: null,
+			snapshotOthersPage: null,
+			lookAhead: null,
+		};
+		return nextStartOverStep(db, reading, saved, {
+			direct: true,
+			now: new Date(Date.parse(at(1)) + hour * HOUR_MS),
+			readAgainFrom: inbound(),
+		});
+	};
+	beforeEach(() => {
+		const blocking = hold(db, { title: "stale", space: MINE }, OLD_ID);
+		send(change(OLD_ID, "upsert"));
+		remove(blocking);
+	});
+
+	it("is once in a day, which leaves the peer's other starts unused", () => {
+		const hours = Array.from({ length: 50 }, (_, hour) => hour).filter((hour) => next(hour));
+		expect(hours).toEqual([0, 24, 48]);
+	});
+
+	it("doesn't make another start wait longer", () => {
+		for (let day = 0; day < 8; day++)
+			expect(next(day * 24)).toEqual({ step: "start", again: true });
+
+		expect(next(7 * 24, null)).toMatchObject({ step: "later" });
+		expect(next(7 * 24 + 1, null)).toEqual({ step: "start" });
+	});
+
+	it("keeps the wait that other starts have reached", () => {
+		for (const hour of [0, 1, 3]) expect(next(hour, null)).toEqual({ step: "start" });
+		expect(next(27)).toEqual({ step: "start", again: true });
+
+		expect(next(30, null)).toMatchObject({ step: "later" });
+		expect(next(31, null)).toEqual({ step: "start" });
+	});
+
+	it("is not within a day of a start for another reason", () => {
+		expect(next(0, null)).toEqual({ step: "start" });
+		expect(next(23)).toBeNull();
+		expect(next(24)).toEqual({ step: "start", again: true });
 	});
 });
 
@@ -296,6 +374,46 @@ describe("a row that deletes a memory whose deletion is listed", () => {
 		sendRow(change(OLD_ID, "delete"));
 
 		expect(left(db)).toMatch(/^nothing/);
+	});
+
+	describe("and comes from another device", () => {
+		const started = { mark: "new", removals_from: "from", page: "own", others_page: "others" };
+		const pendingFrom = (kind: string | null) =>
+			db
+				.prepare("UPDATE exchange_positions SET snapshot_others_page = ?, start_kind = ?")
+				.run(JSON.stringify(["mark", "page"]), kind);
+		const readAgain = () => {
+			saveStart(db, open(), started, { readAgainFrom: inbound() });
+			db.exec("UPDATE exchange_positions SET look_ahead = NULL");
+		};
+
+		it.each([null, "read_again_own_rows"])(
+			"removes them while those rows are pending from a normal start over (%s)",
+			(kind) => {
+				listDeletion();
+				open();
+				pendingFrom(kind);
+				readAgain();
+				sendRow(change(OLD_ID, "delete"));
+				expect(left(db)).toMatch(/^one \+ two, /);
+				sendRow(change(OLD_ID, "delete"), { others: true });
+
+				expect(left(db)).toMatch(/^nothing/);
+			},
+		);
+
+		it.each(["nothing is pending", "they are pending from a start over like this"])(
+			"leaves them when %s",
+			(pending) => {
+				listDeletion();
+				open();
+				if (pending !== "nothing is pending") pendingFrom("read_again");
+				readAgain();
+				sendRow(change(OLD_ID, "delete"), { others: true });
+
+				expect(left(db)).toMatch(/^one \+ two, /);
+			},
+		);
 	});
 
 	it("removes the copy that is left once the copies are settled", () => {

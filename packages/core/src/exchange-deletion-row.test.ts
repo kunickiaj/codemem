@@ -1,7 +1,8 @@
 /*
  * What a deletion removes when it arrives as a change, and as a row of a start over, on a device that
  * stores the memory twice. A row removes older shared copies in its Space that a change leaves for a
- * person's choice or lists. It keeps the copies that a change keeps elsewhere, and private ones.
+ * person's choice or lists. It keeps the copies that a change keeps elsewhere, and private ones. In a
+ * start over that only brings back skipped changes, a row leaves what the change left.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readDeviceAnswers } from "./device-answers.js";
@@ -95,10 +96,14 @@ async function sendChange(deletion: Deletion): Promise<void> {
 }
 
 /** A start over whose removals are read already, up to the page of rows that has the deletion. */
-function sendRow(deletion: Deletion): void {
+function sendRow(deletion: Deletion, { readAgain = false } = {}): void {
 	const { sender } = deletion;
+	const readAgainFrom = {
+		peerDeviceId: sender,
+		pinnedFingerprint: pairedSender(db, sender).admittedFingerprint,
+	};
 	const answer = { mark: "mark", removals_from: "from", page: "page", others_page: "others" };
-	const started = saveStart(db, reading(sender), answer);
+	const started = saveStart(db, reading(sender), answer, readAgain ? { readAgainFrom } : {});
 	const payload = {
 		scope_id: NAMED,
 		origin_device_id: AUTHOR,
@@ -233,6 +238,15 @@ describe("a deletion of a memory that is stored twice", () => {
 				await sendChange(deletion);
 				sendRow(deletion);
 				expect(left()).toBe(expected.rowAfterChange);
+			});
+
+			it("as a change, and later as a row while skipped changes are read again", async () => {
+				await sendChange(deletion);
+				const readAgain = () => sendRow(deletion, { readAgain: true });
+				// Nothing is read again while a person has to choose.
+				if (expected.change.endsWith("waits")) expect(readAgain).toThrow("position_refused");
+				else readAgain();
+				expect(left()).toBe(expected.change);
 			});
 		},
 	);

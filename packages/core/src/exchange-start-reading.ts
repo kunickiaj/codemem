@@ -6,9 +6,14 @@ import {
 	type ExchangeProgress,
 	type ExchangeReading,
 	forgetExchangePositions,
+	markReadAgain,
 	type OpenedExchangeStream,
+	readAgainKind,
 	saveExchangeProgress,
 } from "./exchange-positions.js";
+import { noteReadAgain, skippedChangeIsFree } from "./exchange-skipped.js";
+import { countExchangeWaiting } from "./exchange-waiting.js";
+import type { InboundScopeValidationOptions } from "./sync-replication.js";
 
 /*
  * What a reader does to read a Space again from its start: the removals that are still in the peer's
@@ -34,9 +39,10 @@ const CLOCK_CORRECTION_MS = 5 * 60 * 1000;
 export type StartOverStep =
 	/**
 	 * Ask the peer to start: `start_over: true`. It is counted when this step is given. With
-	 * `others`, only the rows from other devices start again.
+	 * `others`, only the rows from other devices start again. With `again`, a change that was left
+	 * out is free, and the log is read on until the peer has given the start.
 	 */
-	| { step: "start"; others?: true }
+	| { step: "start"; others?: true; again?: true }
 	| { step: "later"; until: string }
 	/** Read with `look_ahead` and `removals_only`. */
 	| { step: "removals"; lookAhead: string }
@@ -72,9 +78,18 @@ function startTimes(db: Database, { peerDeviceId, stream }: StreamOfPeer, now: D
 	return age >= -CLOCK_CORRECTION_MS && age < QUIET_MS ? times : [];
 }
 
-/** Counts a start that is asked for. Unpairing keeps the count. */
-function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void {
-	const times = [...startTimes(db, reading, now), now.getTime()].slice(-KEPT_STARTS);
+/**
+ * Counts a start that is asked for. Unpairing keeps the count. One for changes that were left out
+ * takes the place of the last one, so that it doesn't make the others wait longer and longer.
+ */
+function noteStartAsked(
+	db: Database,
+	reading: ExchangeReading,
+	now: Date,
+	{ again = false }: { again?: boolean } = {},
+): void {
+	const earlier = startTimes(db, reading, now);
+	const times = [...(again ? earlier.slice(0, -1) : earlier), now.getTime()].slice(-KEPT_STARTS);
 	db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
 		VALUES (?, ?, 'reader', ?)
 		ON CONFLICT DO UPDATE SET started_at = excluded.started_at`).run(
@@ -98,12 +113,12 @@ function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverSte
 function takeStart(
 	db: Database,
 	reading: ExchangeReading,
-	{ now, ignoreLimit }: { now: Date; ignoreLimit?: boolean },
+	{ now, ignoreLimit, again }: { now: Date; ignoreLimit?: boolean; again?: boolean },
 ): StartOverStep {
 	return db
 		.transaction(() => {
 			const next: StartOverStep = ignoreLimit ? { step: "start" } : startStep(db, reading, now);
-			if (next.step === "start") noteStartAsked(db, reading, now);
+			if (next.step === "start") noteStartAsked(db, reading, now, { again });
 			return next;
 		})
 		.immediate();
@@ -115,6 +130,27 @@ export interface NextStepOptions {
 	now: Date;
 	/** A person asked for it, as with `codemem sync bootstrap`. The peer's limit still counts. */
 	ignoreLimit?: boolean;
+	/** Who may write, when content of the Space may be read again for a change that was left out. */
+	readAgainFrom?: InboundScopeValidationOptions | null;
+}
+
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * A start because a change that was left out is free now. Not while a change waits, which a start
+ * over would pass, and at most once in a day, whatever the last start was for.
+ */
+function readAgainStep(
+	db: Database,
+	reading: ExchangeReading,
+	{ now, readAgainFrom: sender }: NextStepOptions,
+): StartOverStep | null {
+	if (!sender || countExchangeWaiting(db, reading) > 0) return null;
+	const last = startTimes(db, reading, now).at(-1);
+	if (last !== undefined && now.getTime() - last < DAY_MS) return null;
+	if (!skippedChangeIsFree(db, { reading, sender })) return null;
+	const start = takeStart(db, reading, { now, again: true });
+	return start.step === "start" ? { step: "start", again: true } : null;
 }
 
 /**
@@ -125,8 +161,9 @@ export function nextStartOverStep(
 	db: Database,
 	reading: ExchangeReading,
 	saved: OpenedExchangeStream,
-	{ direct, now, ignoreLimit }: NextStepOptions,
+	options: NextStepOptions,
 ): StartOverStep | null {
+	const { direct, now, ignoreLimit } = options;
 	const { position, olderCursor, snapshotPage, snapshotOthersPage, lookAhead } = saved;
 	if (position === null && snapshotPage === null) {
 		// The first contact after the upgrade goes on from where an earlier release stopped.
@@ -137,7 +174,7 @@ export function nextStartOverStep(
 		if (lookAhead !== null) return { step: "removals", lookAhead };
 		return rowsStep(snapshotPage, false);
 	}
-	if (!direct || snapshotOthersPage === null) return null;
+	if (!direct || snapshotOthersPage === null) return readAgainStep(db, reading, options);
 	const others = rowsStep(snapshotOthersPage, true);
 	if (others.step !== "rows" || others.page !== "") return others;
 	// The log is read while this start waits, so there is no `later` here.
@@ -148,19 +185,46 @@ export function nextStartOverStep(
 /**
  * Saves a start that the peer gave. From here on the reading goes by what is saved. A start for the
  * rows from other devices changes only their page: the position and the peer's own rows are kept.
+ * With `readAgainFrom`, it is a start for changes that were left out.
  */
 export function saveStart(
 	db: Database,
 	reading: ExchangeReading,
 	{ mark, removals_from, page, others_page }: StartedAnswer,
-	{ others = false }: { others?: boolean } = {},
+	{
+		others = false,
+		readAgainFrom: sender,
+	}: { others?: boolean; readAgainFrom?: InboundScopeValidationOptions | null } = {},
 ): ExchangeReading {
 	const snapshotOthersPage = pending(mark, others_page);
 	const to = others
 		? { snapshotOthersPage }
 		: { snapshotPage: pending(mark, page), snapshotOthersPage, lookAhead: removals_from };
-	return db.transaction(() => saveExchangeProgress(db, reading, to)).immediate();
+	return db
+		.transaction(() => {
+			if (!sender) return saveExchangeProgress(db, reading, to);
+			// Since the peer was asked, a change may have begun to wait for a person. Starting over
+			// would forget that, and a row could then remove the copies that they are to choose from.
+			if (countExchangeWaiting(db, reading) > 0) throw new ExchangePositionRefusedError();
+			// The old position counted until now.
+			const kind = readAgainKind(db, reading);
+			forgetForStartOver(db, reading);
+			noteReadAgain(db, { reading, sender });
+			markReadAgain(db, reading, kind);
+			return saveExchangeProgress(db, { ...reading, ...attemptNow(db, reading) }, to);
+		})
+		.immediate();
 }
+
+/** What a reading goes on from after its positions were forgotten. */
+export const attemptNow = (
+	db: Database,
+	{ peerDeviceId, stream }: StreamOfPeer,
+): Pick<ExchangeReading, "attempt" | "savedPages"> =>
+	db
+		.prepare(`SELECT attempt, saved_pages AS savedPages FROM exchange_positions
+			WHERE peer_device_id = ? AND stream = ?`)
+		.get(peerDeviceId, stream) as Pick<ExchangeReading, "attempt" | "savedPages">;
 
 /** A removal that can still be applied by asking again. */
 const removalWaits = (db: Database, { peerDeviceId, stream }: ExchangeReading) =>
@@ -313,10 +377,7 @@ export function acceptStart(
 		.transaction(() => {
 			if (startStep(db, reading, now).step === "later") return "later";
 			if (!others) forgetForStartOver(db, reading);
-			const current = db
-				.prepare(`SELECT attempt, saved_pages AS savedPages FROM exchange_positions
-					WHERE peer_device_id = ? AND stream = ?`)
-				.get(reading.peerDeviceId, reading.stream) as { attempt: number; savedPages: number };
+			const current = attemptNow(db, reading);
 			noteStartAsked(db, reading, now);
 			saveStart(db, { ...reading, ...current }, started, { others });
 			return "started";
