@@ -30,17 +30,23 @@ function asStored(db: Database, change: Change): StoredChange {
 		.get(...texts, revision) as StoredChange;
 }
 
-/** The ID a change was sent with, and what follows its own ID when that one is taken. */
-function idAndSuffix(db: Database, change: Change): { opId: string; suffix: string } {
-	const [opId, ...identity] = asStored(db, change);
-	return {
-		opId,
-		suffix: `~${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`,
-	};
+/** Without every repeat of the suffix at its end. */
+function withoutSuffix(id: string, suffix: string): string {
+	let end = id.length;
+	while (end > suffix.length && id.endsWith(suffix, end)) end -= suffix.length;
+	return id.slice(0, end);
 }
 
-const withoutSuffix = (id: string, suffix: string): string =>
-	id.length > suffix.length && id.endsWith(suffix) ? id.slice(0, -suffix.length) : id;
+/** The only two IDs a change can have in a log: its own, and the one it gets when that is taken. */
+function idsOf(db: Database, change: Change): { own: string; longer: string } {
+	const [opId, ...identity] = asStored(db, change);
+	const suffix = `~${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
+	const own = withoutSuffix(opId, suffix);
+	return { own, longer: own + suffix };
+}
+
+/** Whether an ID ends like a longer one, so it may be the longer ID of another change. */
+const endsInHash = (id: string): boolean => /^~[0-9a-f]{64}$/.test(id.slice(-65));
 
 /**
  * The ID a change has in this device's log, and whether it is there. An ID alone doesn't say which
@@ -49,28 +55,27 @@ const withoutSuffix = (id: string, suffix: string): string =>
  * revision. Otherwise the later change is logged under the ID followed by `~` and a hash of these
  * four. It is found there also once the first change is pruned.
  *
- * The hash covers only what is sent beside the ID. Nobody else's change gets the same one, so the
- * longer ID is free unless a peer chose it on purpose. The hash is then added once more.
+ * The hash covers only what is sent beside the ID. Only its own change is logged under a longer ID:
+ * one that was sent with the longer ID of another change gets a hash of its own behind it. So no
+ * other change can take it.
  *
  * A device logs its own changes by the same rule and sends them under the ID they are logged under.
  * So the same change can come from one device under both IDs, and it counts once.
  */
 export function loggedOpId(db: Database, change: Change): { id: string; logged: boolean } {
-	const { opId, suffix } = idAndSuffix(db, change);
+	const { own, longer } = idsOf(db, change);
 	const isSameChange = db
 		.prepare<unknown[], number>(`SELECT
 			device_id = ? AND entity_id = ? AND op_type = ? AND clock_rev = ?
 			FROM replication_ops WHERE op_id = ?`)
 		.pluck();
 	const { device_id, entity_id, op_type, clock_rev } = change;
-	let free: string | undefined;
-	for (let id = withoutSuffix(opId, suffix); ; id += suffix) {
-		const same = isSameChange.get(device_id, entity_id, op_type, clock_rev, id);
-		if (same) return { id, logged: true };
-		if (same !== undefined || id.length < opId.length) continue;
-		free ??= id;
-		if (id.length > opId.length) return { id: free, logged: false };
-	}
+	const look = (id: string) => isSameChange.get(device_id, entity_id, op_type, clock_rev, id);
+	const atOwn = look(own);
+	if (atOwn) return { id: own, logged: true };
+	if (look(longer)) return { id: longer, logged: true };
+	const ownIsFree = atOwn === undefined && !endsInHash(own);
+	return { id: ownIsFree ? own : longer, logged: false };
 }
 
 /** This change in the log, when its revision isn't known yet. */
@@ -86,20 +91,15 @@ export function loggedRevision(
 				AND device_id = ? AND entity_id = ? AND op_type = ?`)
 		.all(opId, `${opId}~`, `${opId}~g`, device_id, entity_id, op_type)
 		.find(({ id, revision }) => {
-			const { suffix } = idAndSuffix(db, { ...change, clock_rev: revision });
-			return id === opId + suffix.repeat((id.length - opId.length) / suffix.length);
+			const { own, longer } = idsOf(db, { ...change, clock_rev: revision });
+			return id === own || id === longer;
 		});
 	return found ?? null;
 }
 
 /** The ID a device gave a change, without what `loggedOpId` adds when the ID is taken. */
-export function sentOpId(db: Database, change: Change): string {
-	const { opId, suffix } = idAndSuffix(db, change);
-	return withoutSuffix(opId, suffix);
-}
+export const sentOpId = (db: Database, change: Change): string => idsOf(db, change).own;
 
-/** Whether a noted ID is one of the two that this change can be sent with. */
-export function isIdOfChange(db: Database, id: string, change: Change): boolean {
-	const { opId, suffix } = idAndSuffix(db, change);
-	return withoutSuffix(id, suffix) === withoutSuffix(opId, suffix);
-}
+/** Whether a noted ID is one that this change can be sent with. */
+export const isIdOfChange = (db: Database, id: string, change: Change): boolean =>
+	sentOpId(db, { ...change, op_id: id }) === sentOpId(db, change);

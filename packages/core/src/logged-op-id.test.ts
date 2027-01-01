@@ -239,30 +239,47 @@ describe("changes whose ID is taken", () => {
 		expect(loggedOpId(db, other("5"))).not.toEqual(first);
 	});
 
-	it("count once when they arrive under the longer ID after their own", () => {
-		const db = store();
-		send(db, op(SECOND, 1, { id: "text" }));
-		send(db, deletionBySecond(2));
-		const before = [log(db), outcome(db)];
+	it.each([1, 2, 3])(
+		"count once when they arrive later with %i hashes behind their ID",
+		(hashes) => {
+			const db = store();
+			send(db, op(SECOND, 1, { id: "text" }));
+			send(db, deletionBySecond(2));
+			const before = [log(db), outcome(db)];
 
-		const again = deletionBySecond(2, longerIdOf(deletionBySecond(2)));
-		expect(send(db, again)).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+			const hash = longerIdOf(deletionBySecond(2)).slice(SHARED_ID.length);
+			const again = deletionBySecond(2, SHARED_ID + hash.repeat(hashes));
+			expect(send(db, again)).toMatchObject({ applied: 0, skipped: 1, errors: [] });
 
-		expect([log(db), outcome(db)]).toEqual(before);
-	});
+			expect([log(db), outcome(db)]).toEqual(before);
+		},
+	);
 
-	it("are found behind IDs that another device took on purpose", () => {
+	it("keep their longer ID when another device sends a change with it", () => {
 		const db = inUse();
-		const longer = longerIdOf(change);
-		const twice = longer + longer.slice(SHARED_ID.length);
-		for (const [index, id] of [longer, twice].entries()) send(db, op(FIRST, index + 2, { id }));
-
+		const taking = op(FIRST, 2, { id: longerIdOf(change) });
+		expect(send(db, taking).applied).toBe(1);
 		expect(send(db, change).applied).toBe(1);
-		expect(loggedOpId(db, change)).toEqual({
-			id: twice + longer.slice(SHARED_ID.length),
-			logged: true,
-		});
+
+		const logged = (log(db) as ReplicationOp[]).map((entry) => entry.op_id);
+		expect(logged).toEqual([SHARED_ID, longerIdOf(taking), longerIdOf(change)]);
 	});
+
+	it.each(["the first change", "the change that was sent with the longer ID"])(
+		"are found once %s is pruned",
+		(pruned) => {
+			const db = inUse();
+			send(db, op(FIRST, 2, { id: longerIdOf(change) }));
+			send(db, change);
+			db.prepare("DELETE FROM replication_ops WHERE device_id = ? AND clock_rev = ?").run(
+				FIRST,
+				pruned === "the first change" ? 1 : 2,
+			);
+
+			expect(send(db, change)).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+			expect(log(db)).toHaveLength(2);
+		},
+	);
 
 	it("get an ID that says nothing about their text, Space or time", () => {
 		const db = inUse();

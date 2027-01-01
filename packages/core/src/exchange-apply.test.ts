@@ -1193,14 +1193,17 @@ describe("the count of a failing change", () => {
 		expect(changesAfterSaved()).toBe(0);
 	});
 
-	it("counts once under either ID that it can be sent with", async () => {
+	it.each([1, 2])("counts once when it is sent with %i hashes behind its ID", async (hashes) => {
 		const change = broken();
 		await pass(1, 3 * MINUTE);
 
 		const next = page();
 		await pass(1, 0, () => ({
 			...next,
-			ops: next.ops.map((op) => ({ ...op, op_id: longerIdOf(op) })),
+			ops: next.ops.map((op) => ({
+				...op,
+				op_id: op.op_id + longerIdOf(op).slice(op.op_id.length).repeat(hashes),
+			})),
 		}));
 
 		expect(counts()).toEqual([{ opId: change.op, tries: 2 }]);
