@@ -195,6 +195,8 @@ export interface SyncResult {
 	busy?: true;
 	/** This pass made the first copy from the peer. Its errors never block shared saves. */
 	firstContact?: true;
+	/** An error ended this pass, so it says nothing about what an earlier one left blocked. */
+	threw?: true;
 	/** A pass of the single exchange stopped with more to send or read. */
 	more?: true;
 	/**
@@ -284,6 +286,11 @@ export interface SyncPassOptions {
 	/** @internal A selected pass defers address-level diagnostics to its final result. */
 	attemptRecorder?: typeof recordSyncAttempt;
 	reachability?: import("./sync-reachability-pass.js").SyncReachabilityOptions;
+	/**
+	 * Says that the caller stops, also where no route carries its signal. It doesn't cancel the
+	 * pass: an error that ends the pass is then thrown, so that no other peer's pass begins.
+	 */
+	stopSignal?: AbortSignal;
 	limit?: number;
 	keysDir?: string;
 	dbPath?: string;

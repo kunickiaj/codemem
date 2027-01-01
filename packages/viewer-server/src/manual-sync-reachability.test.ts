@@ -85,6 +85,7 @@ function fixture(
 	app.onError(() => new Response("request_failed", { status: 500 }));
 	return {
 		store,
+		peers: () => app.request("/api/sync/peers"),
 		run: (body: object = {}) =>
 			app.request("/api/sync/run", {
 				method: "POST",
@@ -483,4 +484,61 @@ describe("manual sync while this device is removed from sharing", () => {
 		});
 		expect(fetch.mock.calls.filter(([url]) => String(url).includes("peer-a"))).toEqual([]);
 	});
+});
+
+it("shows the device whose pass an error ended as failed, and syncs the next one", async () => {
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, name, pinned_fingerprint, created_at) VALUES ('peer-b', 'Peer B', 'pin', '2026-01-02')",
+	).run();
+	const { runSyncPass: realPass } = await vi.importActual<typeof core>("@codemem/core");
+	runSyncPass.mockImplementation(async (store, peerId) => {
+		if (peerId !== "peer-a") return result;
+		// The first thing that the real pass reads throws.
+		return realPass(store, peerId, {
+			get keysDir(): never {
+				throw new Error("unexpected");
+			},
+		});
+	});
+	const f = fixture();
+
+	const response = await f.run();
+
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		items: [
+			{ peer_device_id: "peer-a", ok: false, error: "unexpected", opsIn: 0, addressErrors: [] },
+			{ peer_device_id: "peer-b", ok: true },
+		],
+	});
+	// What Devices shows after the sync.
+	const peers = await f.peers();
+	expect(peers.status).toBe(200);
+	expect((await peers.json()).items).toMatchObject([
+		{ peer_device_id: "peer-a", has_error: true },
+		{ peer_device_id: "peer-b", has_error: false },
+	]);
+});
+
+it("starts no other device's sync when the Viewer stops during a pass that throws", async () => {
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, created_at) VALUES ('peer-b', 'pin', '2026-01-02')",
+	).run();
+	const { runSyncPass: realPass } = await vi.importActual<typeof core>("@codemem/core");
+	const stop = new AbortController();
+	runSyncPass.mockImplementation(async (store, peerId, options) =>
+		realPass(store, peerId, {
+			...options,
+			get keysDir(): never {
+				stop.abort();
+				throw new Error("unexpected");
+			},
+		}),
+	);
+
+	// No relay route, so only the resolver carries the signal.
+	const response = await fixture(resolver(undefined, stop.signal)).run();
+
+	expect(response.status).toBe(500);
+	expect(runSyncPass).toHaveBeenCalledOnce();
 });

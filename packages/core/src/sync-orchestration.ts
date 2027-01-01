@@ -11,17 +11,69 @@ import {
 	REMOVED_FROM_SHARING_REASON,
 } from "./removed-device-peers.js";
 import * as schema from "./schema.js";
+import { SchemaMigrationFailedError, StoreUpgradeBlockedError } from "./schema-migrations.js";
+import { categorizeSyncFailure } from "./sync-failure-classification.js";
+import { DeviceIdentityError } from "./sync-identity.js";
+import { writeWithoutWaiting } from "./sync-locked-store.js";
 import { recordSyncAttempt, type SyncPassOptions, type SyncResult, syncOnce } from "./sync-pass.js";
 import { runReachableSyncPass } from "./sync-reachability-pass.js";
 import { dropUnsharedScopeErrors } from "./sync-transfer-scope-settle.js";
 
+/** Errors about this device's store or key, which end every other peer's pass too. */
+const SHARED_ERRORS = [DeviceIdentityError, StoreUpgradeBlockedError, SchemaMigrationFailedError];
+/** A lock ends, and one peer's data can cause the others. Any other code is about the store. */
+const ONE_PASS_CODES = /^SQLITE_(?:BUSY|LOCKED|CONSTRAINT|TOOBIG)/;
+
+function concernsEveryPeer(error: unknown): boolean {
+	const code = String((error as { code?: unknown } | null)?.code);
+	if (code.startsWith("SQLITE_")) return !ONE_PASS_CODES.test(code);
+	return SHARED_ERRORS.some((kind) => error instanceof kind);
+}
+
+/** Stores what ended the pass where status and doctor look, without waiting for a locked store. */
+function recordThrownPass(
+	db: Database,
+	peerDeviceId: string,
+	pairingInstanceId: string | null,
+	thrown: unknown,
+): SyncResult {
+	const error = (thrown instanceof Error && thrown.message.trim()) || "the sync pass stopped";
+	const failed = { ok: false, error, failureCategory: categorizeSyncFailure(error) };
+	recordSyncAttempt(db, peerDeviceId, { ...failed, pairingInstanceId });
+	writeWithoutWaiting(db, () => {
+		db.prepare(
+			"UPDATE sync_peers SET last_error = ? WHERE peer_device_id = ? AND pairing_instance_id = ?",
+		).run(error, peerDeviceId, pairingInstanceId);
+	});
+	return { ...failed, threw: true, opsIn: 0, opsOut: 0, addressErrors: [] };
+}
+
 /**
- * Run a sync pass with a peer, resolving addresses from the database.
- *
+ * Run a sync pass with a peer. An error that ends the pass is recorded and returned as that peer's
+ * failure, so that the caller goes on to the next peer. It is thrown when the caller cancelled, or
+ * when it would end every other peer's pass too.
+ */
+export async function runSyncPass(
+	db: Database,
+	peerDeviceId: string,
+	options?: SyncPassOptions,
+): Promise<SyncResult> {
+	// Read before the pass, so that a late failure is never recorded for a later pairing.
+	const pairingInstanceId = readPairingInstanceId(db, peerDeviceId);
+	try {
+		return await passWithPeer(db, peerDeviceId, options);
+	} catch (error) {
+		const stopped = options?.stopSignal?.aborted || options?.reachability?.signal?.aborted;
+		if (stopped || concernsEveryPeer(error)) throw error;
+		return recordThrownPass(db, peerDeviceId, pairingInstanceId, error);
+	}
+}
+
+/**
  * Loads peer addresses from the sync_peers table and delegates to syncOnce. A peer that is synced
  * over the single exchange gets a pass of that instead.
  */
-export async function runSyncPass(
+async function passWithPeer(
 	db: Database,
 	peerDeviceId: string,
 	options?: SyncPassOptions,

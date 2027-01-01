@@ -67,6 +67,7 @@ import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { keepSecretChecked } from "../admin-secret-options.js";
+import { DATABASE_BUSY_MESSAGE, isDatabaseBusyError } from "../database-busy.js";
 import { helpStyle } from "../help-style.js";
 import { isPortOpen } from "../port-probe.js";
 import {
@@ -407,6 +408,15 @@ async function syncPeersOnce(
 	return results;
 }
 
+/** For an error that isn't about one peer, such as a store that can't be used. */
+function reportSyncStopped(error: unknown, opts: { json?: boolean }) {
+	const stopped = error instanceof Error ? error.message : "Sync stopped";
+	const message = isDatabaseBusyError(error) ? DATABASE_BUSY_MESSAGE : stopped;
+	if (opts.json) emitJsonError("sync_failed", message);
+	else p.log.error(message);
+	process.exitCode = 1;
+}
+
 const onceCmd = new Command("once")
 	.configureHelp(helpStyle)
 	.description("Run a single sync pass")
@@ -440,6 +450,8 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 		if (hadFailure) {
 			process.exitCode = 1;
 		}
+	} catch (error) {
+		reportSyncStopped(error, opts);
 	} finally {
 		// This process has no next write. It may wait here, because nothing else runs in it.
 		writeKeptSyncAttempts(store.db);

@@ -109,6 +109,8 @@ export interface SyncTickResult {
 	busy?: true;
 	/** The first copy from the peer. Its errors never block shared saves. */
 	firstContact?: true;
+	/** An error ended the pass, so it says nothing about what an earlier one left blocked. */
+	threw?: true;
 	reason?: string;
 	error?: string;
 	opsIn?: number;
@@ -424,6 +426,7 @@ export async function syncDaemonTick(
 	dbPath?: string,
 	reachability?: SyncDaemonReachability,
 	heldPulls?: HeldPullWaits,
+	signal?: AbortSignal,
 ): Promise<SyncTickResult[]> {
 	const hasPinnedFingerprint = tableColumnExists(db, "sync_peers", "pinned_fingerprint");
 	const rows = db
@@ -448,6 +451,7 @@ export async function syncDaemonTick(
 	syncPassPreflight(db);
 	const refreshScopes = staleScopeRefresh({ config, keysDir, dbPath });
 	const tickRoutes = tickReachability(reachability, refreshScopes);
+	const stopSignal = combinedSignal(signal, reachability?.signal);
 
 	const results: SyncTickResult[] = [];
 	for (const row of rows) {
@@ -470,6 +474,7 @@ export async function syncDaemonTick(
 			limit: opsLimit,
 			scanner,
 			reachability: route,
+			stopSignal,
 			heldPulls,
 		});
 		results.push({
@@ -479,6 +484,7 @@ export async function syncDaemonTick(
 			opsOut: result.opsOut,
 			...(result.busy && { busy: result.busy }),
 			...(result.firstContact && { firstContact: result.firstContact }),
+			...(result.threw && { threw: result.threw }),
 		});
 	}
 
@@ -513,15 +519,24 @@ function attentionPhase(results: SyncTickResult[]): Exclude<SyncDaemonPhase, "id
 	return copyStopped ? "space_copy_incomplete" : null;
 }
 
+function currentPhase(db: Database): SyncDaemonPhase {
+	const unwritten = unwrittenStatus.get(db.name)?.phase;
+	return unwritten === undefined ? getSyncDaemonPhase(db) : unwritten;
+}
+
+/** A pass that an error ended can't show that what an earlier tick held up is over. */
+function phaseKeptByThrow(db: Database, results: SyncTickResult[]) {
+	const current = results.some((r) => r.threw) ? currentPhase(db) : null;
+	return current === "identity_error" ? null : current;
+}
+
 /**
  * A block on saves may come from a peer that this tick didn't try, so a stopped copy doesn't lift
  * it.
  */
 function keepingSaveBlock(db: Database, phase: Exclude<SyncDaemonPhase, null>) {
 	if (phase !== "space_copy_incomplete") return phase;
-	const unwritten = unwrittenStatus.get(db.name)?.phase;
-	const current = unwritten === undefined ? getSyncDaemonPhase(db) : unwritten;
-	return current === "needs_attention" ? current : phase;
+	return currentPhase(db) === "needs_attention" ? "needs_attention" : phase;
 }
 
 /** Records what a finished tick showed about sync. */
@@ -536,6 +551,12 @@ function recordTickOutcome(
 	const phase = attention && keepingSaveBlock(db, attention);
 	if (phase) {
 		writeDaemonStatus(db, { phase, health: undefined }, { wait: true });
+		return;
+	}
+	// Already in place, so a locked store may hold this write up until a later tick.
+	const kept = phaseKeptByThrow(db, results);
+	if (kept) {
+		writeDaemonStatusUnlessLocked(db, { phase: kept, health: undefined });
 		return;
 	}
 	// A callback failure is this tick's health. Only what is still unwritten is tried again.
@@ -573,6 +594,7 @@ function daemonTick(
 			daemonReachability(options),
 			options?.runCoordinatorRefresh,
 			heldPulls,
+			options?.signal,
 		);
 }
 
@@ -763,6 +785,7 @@ export async function runTickOnce(
 	reachability?: SyncDaemonReachability,
 	runCoordinatorRefresh?: SyncDaemonOptions["runCoordinatorRefresh"],
 	heldPulls?: HeldPullWaits,
+	signal?: AbortSignal,
 ): Promise<void> {
 	const resolvedKeysDir = resolveSyncDaemonKeysDir(keysDir);
 	const db = connectUpgraded(dbPath);
@@ -791,6 +814,7 @@ export async function runTickOnce(
 			dbPath,
 			reachability,
 			heldPulls,
+			signal,
 		);
 		recordTickOutcome(db, results, { callbackFailed });
 		unstoredErrors.succeeded(subjectIn(db.name));

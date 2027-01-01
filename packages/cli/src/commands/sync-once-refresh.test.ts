@@ -9,6 +9,8 @@ import {
 	pinLegacySourceTransport,
 } from "../../../core/src/legacy-source-history-store.js";
 
+import { DATABASE_BUSY_MESSAGE } from "../database-busy.js";
+
 const mocks = vi.hoisted(() => ({
 	calls: [] as string[],
 	refresh: vi.fn(),
@@ -210,4 +212,47 @@ it("contacts no peer its coordinator provided while this device is removed from 
 		],
 	});
 	expect(fetch.mock.calls.filter(([url]) => String(url).includes("peer-a"))).toEqual([]);
+});
+
+it("goes on to the next peer when a pass throws, and fails with a plain message", async () => {
+	let db = connect(dbPath);
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, claimed_local_actor, created_at) VALUES ('peer-b', 0, 'now')",
+	).run();
+	db.close();
+	// The real pass, in which the first thing it reads throws.
+	mocks.pass.mockImplementationOnce((store, peer) =>
+		runSyncPass(store, peer, {
+			get keysDir(): never {
+				throw new Error("unexpected");
+			},
+		}),
+	);
+
+	await syncCommand.parseAsync(["once", "--db-path", dbPath], { from: "user" });
+
+	expect(vi.mocked(console.log).mock.calls.map(([line]) => line)).toEqual([
+		"- peer-a: error: unexpected",
+		"- peer-b: ok",
+	]);
+	expect(process.exitCode).toBe(1);
+	db = connect(dbPath);
+	expect(db.prepare("SELECT peer_device_id, error FROM sync_attempts").all()).toEqual([
+		{ peer_device_id: "peer-a", error: "unexpected" },
+	]);
+	db.close();
+});
+
+it.each([
+	["database disk image is malformed", "SQLITE_CORRUPT", "database disk image is malformed"],
+	["database is locked", "SQLITE_BUSY", DATABASE_BUSY_MESSAGE],
+])("prints no stack trace when the store fails with '%s'", async (text, code, message) => {
+	mocks.pass.mockRejectedValue(Object.assign(new Error(text), { code }));
+
+	await once();
+
+	expect(vi.mocked(console.log).mock.calls).toEqual([
+		[JSON.stringify({ error: "sync_failed", message })],
+	]);
+	expect(process.exitCode).toBe(1);
 });
