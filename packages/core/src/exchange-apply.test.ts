@@ -38,6 +38,7 @@ import {
 	waitingLines,
 } from "./exchange-waiting-status.js";
 import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
+import { longerIdOf } from "./logged-op-id-test-fixtures.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
@@ -1199,7 +1200,7 @@ describe("the count of a failing change", () => {
 		const next = page();
 		await pass(1, 0, () => ({
 			...next,
-			ops: next.ops.map((op) => ({ ...op, op_id: `${op.op_id}~${OWNER}` })),
+			ops: next.ops.map((op) => ({ ...op, op_id: longerIdOf(op) })),
 		}));
 
 		expect(counts()).toEqual([{ opId: change.op, tries: 2 }]);

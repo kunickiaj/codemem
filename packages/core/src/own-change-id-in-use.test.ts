@@ -170,7 +170,8 @@ describe.each(KINDS)("%s, whose ID a peer has used", (_name, before, make) => {
 		const unused = await change(false);
 
 		expect(unused.added).toEqual(unused.plain);
-		expect(used.added).toEqual(used.plain.map((id) => `${id}~device-author`));
+		expect(used.added.map((id) => id.replace(/~[0-9a-f]{64}$/, ""))).toEqual(used.plain);
+		for (const id of used.plain) expect(used.added).not.toContain(id);
 		for (const { devices, added } of [used, unused]) {
 			const { ops } = send(devices.author, devices.holder.deviceId);
 			expect(ops.map((op) => op.op_id)).toEqual(expect.arrayContaining(added));

@@ -22,7 +22,7 @@ import {
 	readExchangeWaiting,
 	settleExchangeWaiting,
 } from "./exchange-waiting.js";
-import { loggedOpId, sentOpId } from "./logged-op-id.js";
+import { isIdOfChange, loggedOpId } from "./logged-op-id.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
 	PROJECT_SPACE_RECHECK_ERROR,
@@ -195,15 +195,12 @@ function checkPage({ reading, page: { ops, positions } }: SpacePageToApply): voi
 		throw new Error("exchange_space_page_invalid");
 }
 
-const sameChange = ({ peerDeviceId }: ExchangeReading, opId: string, op: ReplicationOp) =>
-	sentOpId(opId, peerDeviceId) === sentOpId(op.op_id, peerDeviceId);
-
 /** A change that an earlier one in this stream holds up, or that failed only a moment ago. */
 function isHeld(db: Database, reading: ExchangeReading, op: ReplicationOp): boolean {
 	const waiting = readExchangeWaiting(db, waitingKey(reading, op));
 	// An applied change stays applied. It can't overtake the one that waits.
 	if (!waiting || loggedOpId(db, op).logged) return false;
-	if (!sameChange(reading, waiting.opId, op)) return true;
+	if (!isIdOfChange(db, waiting.opId, op)) return true;
 	const age = Date.now() - Date.parse(waiting.triedAt);
 	// A time ahead of the clock, which was set back since, doesn't hold the change.
 	return waiting.reason === "apply_failed" && age >= 0 && age < APPLY_RETRY_MS;
@@ -268,7 +265,7 @@ export function failureDecision(error: string): Decision | "device_failed" {
 function endWait(db: Database, reading: ExchangeReading, op: ReplicationOp): void {
 	const key = waitingKey(reading, op);
 	const waiting = readExchangeWaiting(db, key);
-	if (!waiting || !sameChange(reading, waiting.opId, op)) return;
+	if (!waiting || !isIdOfChange(db, waiting.opId, op)) return;
 	settleExchangeWaiting(db, key);
 	if (countExchangeWaiting(db, reading) > 0) askToGoBack(db, reading);
 }
