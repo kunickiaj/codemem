@@ -152,7 +152,13 @@ export type SnapshotAnswer =
 /** What today's snapshot would give the peer, one page at a time. */
 export function nextSnapshotPage(
 	db: Database,
-	request: StartOverRequest & { mark: string; page: string; others: boolean },
+	request: StartOverRequest & {
+		mark: string;
+		page: string;
+		others: boolean;
+		/** A writer leaves out a memory that it can't send, so its page holds one of any size. */
+		anySize?: boolean;
+	},
 ): SnapshotAnswer {
 	const { scopeId, writer, reader, mark, others, keysDir, legacySourceScopes } = request;
 	const filterHash = exchangeFilterHash(db, reader.deviceId);
@@ -185,7 +191,7 @@ export function nextSnapshotPage(
 			pageToken: cursor || null,
 			limit: SNAPSHOT_PAGE_ITEMS,
 			maxBytes: SPACE_PAGE_BYTES,
-			maxEntryBytes: CHANNEL_MAX_ENTRY_BYTES,
+			maxEntryBytes: request.anySize ? undefined : CHANNEL_MAX_ENTRY_BYTES,
 			projectMoveEvidence: true,
 			maxScanRows: SNAPSHOT_SCAN_ROWS,
 			// A held source can't be admitted here, so the loader pauses it: the answer is `wait`.

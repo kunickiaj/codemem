@@ -12,7 +12,7 @@ import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js"
 import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
 import { AUTHORIZE_SPACE_LIMIT, createExchangeServer } from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
-import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
+import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -22,13 +22,25 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
-import { CHANNEL_MAX_ENTRY_BYTES } from "./sync-entry-size.js";
+import { CHANNEL_MAX_ENTRY_BYTES, type replyStatementsThatFit } from "./sync-entry-size.js";
 import {
 	recordAccessCleanupOp,
 	recordReplicationOp,
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
+
+/** Gives every row of a page an author's statement of this length, as far as it is not 0. */
+const statements = vi.hoisted(() => ({ length: 0 }));
+vi.mock("./sync-entry-size.js", async (original) => {
+	const real = await original<typeof import("./sync-entry-size.js")>();
+	const withStatements: typeof replyStatementsThatFit = (entries, max) => {
+		const author_statement = "x".repeat(statements.length);
+		const fitted = real.replyStatementsThatFit(entries, max);
+		return statements.length ? fitted.map((entry) => ({ ...entry, author_statement })) : fitted;
+	};
+	return { ...real, replyStatementsThatFit: withStatements };
+});
 
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";
@@ -189,7 +201,8 @@ function sendTo(answering: Store, { direct = false } = {}): ExchangeSend {
 		keysDir: join(dir, deviceOf(answering)),
 	});
 	const from = { deviceId: deviceOf(other(answering)), publicKey: CANONICAL_PUBLIC_KEY, direct };
-	return async (kind, body) => {
+	return async (kind, body, _signal, beforeWrite) => {
+		beforeWrite?.();
 		sent.push(kind);
 		const answer = await serve(from, kind, body);
 		const reply = answer.recheck?.() ?? { status: answer.status, body: answer.body };
@@ -254,6 +267,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	statements.length = 0;
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 	caller.close();
@@ -1535,5 +1549,66 @@ describe("a change that no request can carry", () => {
 
 		await passFrom(peer);
 		expect(titles(peer)).toContain("huge");
+	});
+});
+
+describe("a stored memory that no request can carry", () => {
+	const unsent = () => readUnsentMemories(caller, { visibleScopeIds: () => SPACES });
+	const stored = (title: string, added: Added) => addCopy(caller, CALLER, title, added);
+
+	it.each([
+		["a request", 1_100_000],
+		["an answer", CHANNEL_MAX_ENTRY_BYTES],
+	])(
+		"over what %s carries doesn't hold up the rows after it, and is named",
+		async (_what, length) => {
+			forgetPeerPosition();
+			stored("huge", { key: "key:a", body: "x".repeat(length) });
+			stored("after it", { key: "key:b" });
+
+			// In the same pass.
+			expect(spaceResult(await pass())).toMatchObject({ out: "too_large" });
+
+			expect(titles(peer)).toContain("after it");
+			expect(titles(peer)).not.toContain("huge");
+			expect(unsent()).toEqual([{ peer_device_id: PEER, name: PEER, count: 1, titles: ["huge"] }]);
+			expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+			expect(unsent()).toHaveLength(1);
+			expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([]);
+		},
+		30_000,
+	);
+
+	it("is named although the reply to the page without it got lost", async () => {
+		forgetPeerPosition();
+		stored("huge", { key: "key:a", body: "x".repeat(1_100_000) });
+		stored("after it", { key: "key:b" });
+		const through = sendTo(peer);
+		const losing: ExchangeSend = async (kind, body, signal, beforeWrite) => {
+			const reply = await through(kind, body, signal, beforeWrite);
+			const text = new TextDecoder().decode(body);
+			if (text.includes('"items":[]')) throw new Error("the reply got lost");
+			return reply;
+		};
+
+		expect(spaceResult(await pass({ send: losing }))).toMatchObject({ out: "failed" });
+
+		expect(unsent()).toMatchObject([{ titles: ["huge"] }]);
+		await pass();
+		expect(titles(peer)).toContain("after it");
+		expect(unsent()).toMatchObject([{ titles: ["huge"] }]);
+	});
+
+	it("goes without an author's statement that there is no room for", async () => {
+		forgetPeerPosition();
+		stored("first", { key: "key:a" });
+		stored("second", { key: "key:b" });
+		statements.length = 1_100_000;
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+
+		expect(titles(peer)).toContain("first");
+		expect(titles(peer)).toContain("second");
+		expect(unsent()).toEqual([]);
 	});
 });

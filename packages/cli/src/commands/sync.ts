@@ -36,6 +36,7 @@ import {
 	readCoordinatorSyncConfig,
 	readUnappliedChanges,
 	readUndeliveredRemovals,
+	readUnsentMemories,
 	readViewerPidFile,
 	readWaitingChanges,
 	readWaitingSpaces,
@@ -52,6 +53,7 @@ import {
 	type UnappliedReport,
 	unappliedLines,
 	undeliveredRemovalLines,
+	unsentMemoryLines,
 	type WaitingDevice,
 	type WaitingReport,
 	waitingLines,
@@ -529,6 +531,8 @@ async function readDoctorWaiting(
 		visibleScopeIds: () => store.visibleScopeIds(),
 	});
 	if (undelivered.length > 0) issues.push("removals not delivered");
+	const unsent = readUnsentMemories(store.db, { visibleScopeIds: () => store.visibleScopeIds() });
+	if (unsent.length > 0) issues.push("memories too large to send");
 	const lost = missingMemoryAuthorTriggers(store.db);
 	const triggerMissing = lost.length > 0;
 	if (triggerMissing) issues.push("database trigger missing");
@@ -552,6 +556,7 @@ async function readDoctorWaiting(
 		unapplied,
 		waitingChanges,
 		undelivered,
+		unsent,
 		withheld,
 		stale,
 	};
@@ -570,6 +575,8 @@ function printWaiting(
 	if (incomplete) console.log("- Sync is incomplete.");
 	printChangesFromDevices(waiting);
 	for (const line of undeliveredRemovalLines(waiting.undelivered)) console.log(`- ${line}`);
+	for (const line of unsentMemoryLines(waiting.unsent))
+		console.log(line.startsWith(" ") ? line : `- ${line}`);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, incomplete);
 	printKeptLocal(waiting.keptLocal);
@@ -584,6 +591,7 @@ function waitingJson({
 	unapplied,
 	waitingChanges,
 	undelivered,
+	unsent,
 	withheld,
 	stale,
 	keptLocal,
@@ -596,6 +604,7 @@ function waitingJson({
 		unapplied_changes: { ...unapplied, entries: undefined },
 		...(isWaiting(waitingChanges) && { waiting_changes: waitingChanges }),
 		...(undelivered.length > 0 && { undelivered_removals: undelivered }),
+		...(unsent.length > 0 && { unsent_memories: unsent }),
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
 		projects_kept_local: keptLocal,

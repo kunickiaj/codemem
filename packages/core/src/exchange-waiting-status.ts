@@ -95,7 +95,8 @@ export function readUndeliveredRemovals(
 				removal.peer_device_id) AS name, COUNT(*) AS count
 			FROM withheld_notices AS removal JOIN sync_peers AS peers USING (peer_device_id)
 			WHERE removal.scope_id IN (SELECT value FROM json_each(?))
-				AND removal.delivered_at IS NULL AND NOT ${HELD_BACK_SQL}
+				AND removal.delivered_at IS NULL AND removal.op_id NOT LIKE 'row:%'
+				AND NOT ${HELD_BACK_SQL}
 			GROUP BY removal.peer_device_id ORDER BY removal.peer_device_id`)
 		.all(JSON.stringify([...visibleScopeIds()])) as UndeliveredRemovals[];
 }
@@ -104,6 +105,50 @@ export const undeliveredRemovalLines = (removals: readonly UndeliveredRemovals[]
 	removals.map(({ name, count }) => {
 		const what = count === 1 ? "A removal" : `${count} removals`;
 		return `${what} couldn't be delivered to ${printable(name)}.`;
+	});
+
+/** Memories that no request can carry, so that a device that only answers doesn't have them. */
+export interface UnsentMemories {
+	peer_device_id: string;
+	name: string;
+	count: number;
+	titles: string[];
+}
+
+/** Only while the memory is still shared in that Space as it was when it couldn't be sent. */
+export function readUnsentMemories(
+	db: Database,
+	{ visibleScopeIds }: UnappliedReadOptions,
+): UnsentMemories[] {
+	const rows = db
+		.prepare(`SELECT unsent.peer_device_id AS peer, COALESCE(NULLIF(peers.name, ''),
+				unsent.peer_device_id) AS name, (SELECT title FROM memory_items
+					WHERE import_key = unsent.memory_key AND scope_id = unsent.scope_id
+						AND unsent.op_id = 'row:' || rev || ':' || scope_id || ':' || import_key
+						AND ${SHARED_COPY_SQL}) AS title
+			FROM withheld_notices AS unsent JOIN sync_peers AS peers USING (peer_device_id)
+			WHERE unsent.scope_id IN (SELECT value FROM json_each(?)) AND unsent.op_id LIKE 'row:%'
+			ORDER BY unsent.peer_device_id, unsent.memory_key`)
+		.all(JSON.stringify([...visibleScopeIds()])) as {
+		peer: string;
+		name: string;
+		title: string | null;
+	}[];
+	const current = rows.filter((row) => row.title !== null);
+	return [...Map.groupBy(current, ({ peer }) => peer)].map(([peer, memories]) => ({
+		peer_device_id: peer,
+		name: printable((memories[0] as { name: string }).name),
+		count: memories.length,
+		titles: memories.slice(0, DEFAULT_MAX_TITLES).map(({ title }) => printable(title as string)),
+	}));
+}
+
+export const unsentMemoryLines = (unsent: readonly UnsentMemories[]): string[] =>
+	unsent.flatMap(({ name, count, titles }) => {
+		const what = count === 1 ? "A memory is" : `${count} memories are`;
+		const them = count === 1 ? "it" : "them";
+		const line = `${what} too large to send to ${name}. Shorten ${them} to send ${them}.`;
+		return [line, ...titleLines(titles, count)];
 	});
 
 interface Row {
