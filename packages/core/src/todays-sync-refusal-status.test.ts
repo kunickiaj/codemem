@@ -31,6 +31,8 @@ afterEach(() => {
 });
 
 const fail = (error: string) => recordSyncAttempt(db, "peer", { ok: false, error });
+const knownFromGroup = () =>
+	db.prepare("UPDATE sync_peers SET discovered_via_coordinator_id = 'coordinator'").run();
 const reasons = () => mismatchedPeers(db).map(({ reason }) => reason);
 const refusals = (code: string) => {
 	const fetch = `peer ops fetch failed (409: ${code})`;
@@ -70,16 +72,25 @@ describe("a peer that refuses today's sync", () => {
 	it("isn't named once this device would use the exchange with it", () => {
 		exchange(true);
 		fail("peer ops fetch failed (409: exchange_required)");
-		db.prepare("UPDATE sync_peers SET discovered_via_coordinator_id = 'coordinator'").run();
+		knownFromGroup();
 
 		expect(reasons()).toEqual([]);
 	});
 
 	it.each([true, false])("is named when it knows this device from no group (%s)", (on) => {
 		exchange(on);
+		knownFromGroup();
 		for (const error of refusals("other_pair_kind")) {
 			fail(error);
 			expect(reasons(), error).toEqual(["other_pair_kind"]);
+		}
+	});
+
+	it("isn't named when neither device knows the other from a group", () => {
+		exchange(false);
+		for (const error of refusals("other_pair_kind")) {
+			fail(error);
+			expect(reasons(), error).toEqual([]);
 		}
 	});
 

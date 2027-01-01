@@ -1,3 +1,4 @@
+import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import type { Database } from "./db.js";
 import { tableExists } from "./db.js";
 import { exchangeClosedTo } from "./exchange-peer-kind.js";
@@ -136,7 +137,9 @@ export function peerMismatch(
 	if (ended) return ended;
 	const refusal = todaysSyncRefusalCode(error);
 	if (!refusal) return null;
-	if (refusal === "other_pair_kind") return "other_pair_kind";
+	// Two devices that both know no group agree, so nothing differs between them.
+	if (refusal === "other_pair_kind")
+		return deviceHasCoordinatorHistory(db, peerDeviceId) ? "other_pair_kind" : null;
 	// The peer only says that it uses the exchange. Why this device doesn't is its own to know, and
 	// once it does, the refusal is out of date.
 	const closed = exchangeClosedTo(db, peerDeviceId);
