@@ -31,6 +31,8 @@ export interface CreateBetterSqliteCoordinatorAppOptions {
 	spaceCoordinatorId?: CreateCoordinatorAppOptions["spaceCoordinatorId"];
 	sourceAttachmentAck?: boolean;
 	sourceAttachmentAdmin?: boolean;
+	/** Explicit opt-in for an admin's review and approval of invited people. */
+	personInvitationReviews?: boolean;
 	testSourceAttachmentRecovery?: boolean;
 	managedTransfers?: CreateCoordinatorAppOptions["managedTransfers"];
 	/**
@@ -59,6 +61,7 @@ export function createBetterSqliteCoordinatorApp(
 	return createCoordinatorApp({
 		sourceAttachmentAck: opts.sourceAttachmentAck,
 		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
+		personInvitationReviews: opts.personInvitationReviews,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
 		managedTransfers: opts.managedTransfers,
 		spaceCoordinatorId: opts.spaceCoordinatorId,

@@ -10,6 +10,7 @@ import type { CoordinatorDeviceAuthLinkStore } from "./coordinator-device-auth-l
 import { oidcFixture, PROVIDER } from "./coordinator-oidc-test-fixtures.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
+import { verifySignature } from "./sync-auth.js";
 
 export const SIGN_IN_ORIGIN = new URL(PROVIDER.redirectUri).origin;
 const GOOGLE = "https://accounts.google.com";
@@ -21,7 +22,10 @@ export type PersonSignInStore = CoordinatorStore &
 
 export async function personSignInApp(
 	storeFactory: () => PersonSignInStore,
-	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId", string>> = {},
+	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId", string>> & {
+		/** Serves the admin's review and approval, which need signed requests. */
+		reviews?: true;
+	} = {},
 ) {
 	const oidc = oidcFixture({ issuer: GOOGLE });
 	const secret = crypto.randomUUID();
@@ -50,7 +54,10 @@ export async function personSignInApp(
 	const app = createCoordinatorApp({
 		storeFactory,
 		runtime: { adminSecret: () => secret, now: () => new Date().toISOString() },
-		requestVerifier: async () => false,
+		requestVerifier: async (input) =>
+			options.reviews === true &&
+			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
+		personInvitationReviews: options.reviews,
 		requestRateLimit: { mutationLimit: 1000, unauthenticatedMutationLimit: 1000 },
 		browserAuth: {
 			kind: "ready",

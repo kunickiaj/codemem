@@ -27,6 +27,8 @@ export interface CreateD1CoordinatorAppOptions {
 	requestRateLimit?: CoordinatorRequestRateLimitOptions;
 	sourceAttachmentAck?: boolean;
 	sourceAttachmentAdmin?: boolean;
+	/** Explicit opt-in for an admin's review and approval of invited people. */
+	personInvitationReviews?: boolean;
 	testSourceAttachmentRecovery?: boolean;
 	managedTransfers?: CreateCoordinatorAppOptions["managedTransfers"];
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
@@ -58,6 +60,7 @@ export function createD1CoordinatorApp(
 	return createCoordinatorApp({
 		sourceAttachmentAck: opts.sourceAttachmentAck,
 		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
+		personInvitationReviews: opts.personInvitationReviews,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
 		managedTransfers: opts.managedTransfers,
 		relayHealth: createD1HealthMonitor(opts.relayHealth, db) ?? opts.relayHealthInstrumentation,

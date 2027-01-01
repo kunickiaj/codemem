@@ -101,6 +101,7 @@ import {
 } from "./coordinator-membership-effects.js";
 import { registerCoordinatorPeerRevocationCheckRoute } from "./coordinator-peer-revocation-route.js";
 import { registerCoordinatorPersonInvitationRoutes } from "./coordinator-person-invitation.js";
+import { registerCoordinatorPersonInvitationReviewRoutes } from "./coordinator-person-invitation-review-route.js";
 import {
 	createPersonInvitationSignInHandler,
 	PERSON_INVITATION_SIGN_IN_PATH,
@@ -207,6 +208,8 @@ export interface CreateCoordinatorAppOptions {
 	sourceAttachmentAck?: boolean;
 	/** Explicit opt-in for the admin's Space-to-Project attachment route. No default enables it. */
 	sourceAttachmentAdmin?: boolean;
+	/** Explicit opt-in for an admin's review and approval of invited people. No default enables it. */
+	personInvitationReviews?: boolean;
 	/** Explicit test construction for attachment admin routes. No deployed constructor sets this. */
 	testSourceAttachmentRecovery?: boolean;
 	/** Explicit opt-in for disposable coordinators. No deployed constructor supplies it. */
@@ -442,8 +445,8 @@ function registerSpaceRoutes(
 function personInvitationSignIn(opts: CreateCoordinatorAppOptions) {
 	const ready = opts.browserAuth?.kind === "ready" ? opts.browserAuth : undefined;
 	if (!ready?.clientAddress || !ready.auth.storeConfig.enabled) return null;
-	const { redirectUri, coordinatorId } = ready.auth.storeConfig;
-	return { origin: new URL(redirectUri).origin, coordinatorId };
+	const { redirectUri, ...config } = ready.auth.storeConfig;
+	return { origin: new URL(redirectUri).origin, ...config };
 }
 
 function registerCoordinatorAdminAccessRoutes(
@@ -467,6 +470,13 @@ function registerCoordinatorAdminAccessRoutes(
 		storeFactory: () => createStore(),
 		signIn: personInvitationSignIn(opts),
 	});
+	if (opts.personInvitationReviews === true)
+		registerCoordinatorPersonInvitationReviewRoutes(app, {
+			...existingStoreAdmin,
+			authorizeRequest: (store, request) =>
+				authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
+			signIn: personInvitationSignIn(opts),
+		});
 	registerCoordinatorProjectMoveRoutes(app, {
 		...existingStoreAdmin,
 		sourceAttachmentAck: opts.sourceAttachmentAck,

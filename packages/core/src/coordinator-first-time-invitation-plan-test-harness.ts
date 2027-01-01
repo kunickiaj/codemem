@@ -114,6 +114,7 @@ export async function prepare(
 		setup,
 		t,
 		id,
+		admin,
 		claimant,
 		request,
 		sql: (statement: string) => setup.query(statement),

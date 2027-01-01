@@ -173,6 +173,22 @@ const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
 	digest: plan.digest,
 });
 
+/** Everything that a preview shows of a roster change. Its digest leaves out the Projects. */
+export const rosterPreviewJson = (
+	plan: Omit<TeamRosterPlan, "kind">,
+	projects: readonly SpaceFiledProjects[],
+) => ({
+	...planJson(plan),
+	// Outside the digest: a save checks these lists by themselves.
+	projects: projects.map(spaceProjectsJson),
+	warnings: [
+		...accessWarnings(plan.spaces),
+		...(plan.addedIdentityIds.length > 0 ? [PEOPLE_STAY] : []),
+	],
+	needs_upgrade_confirmation: plan.needsUpgradeConfirmation,
+	batch_ms: plan.batchMs,
+});
+
 type Answer = Refusal | { kind: "answer"; json: Fields };
 interface Call extends Pick<AccessCall, "caller" | "body"> {
 	readonly operations: TeamRosterEditOperations;
@@ -192,26 +208,11 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 	if (!edit) return INVALID;
 	const result = await operations.preview(edit);
 	if (result.kind === "refused") return result;
-	const { batchMs: batch_ms, needsUpgradeConfirmation: needs_upgrade_confirmation } = result;
-	const warnings = [
-		...accessWarnings(result.spaces),
-		...(result.addedIdentityIds.length > 0 ? [PEOPLE_STAY] : []),
-	];
 	const projects = await operations.filedProjects(
 		target.groupId,
 		result.spaces.map(({ scopeId }) => scopeId),
 	);
-	return {
-		kind: "answer",
-		json: {
-			...planJson(result),
-			// Outside the digest: a save checks these lists by themselves.
-			projects: projects.map(spaceProjectsJson),
-			warnings,
-			needs_upgrade_confirmation,
-			batch_ms,
-		},
-	};
+	return { kind: "answer", json: rosterPreviewJson(result, projects) };
 }
 
 /** The edit and what the admin reviewed of it, or null when a field has another form. */
