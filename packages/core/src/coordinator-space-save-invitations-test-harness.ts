@@ -149,8 +149,14 @@ function registerCancels(run: Run) {
 		}));
 }
 
-/** Commits with `change` landing after everything was read, just before the write. */
-const commitAfter = ({ setup }: Context, change: () => Promise<unknown>, commit: AudienceCommit) =>
+type Write = () => Promise<unknown>;
+
+/** Commits with `around` in place of the batch that writes the save and cancels invitations. */
+const commitWith = (
+	{ setup }: Context,
+	around: (write: Write) => Promise<unknown>,
+	commit: AudienceCommit,
+) =>
 	withStore(setup, async (store) => {
 		if (!store.personInvitations) throw new Error("The store has no person invitations");
 		const ledger = store.personInvitations.storage().backend;
@@ -159,15 +165,14 @@ const commitAfter = ({ setup }: Context, change: () => Promise<unknown>, commit:
 			return results.map((result) => (result as { results: unknown[] }).results);
 		};
 		const rows = async (statement: AuthLinkStatement) => (await readBatch([statement]))[0] ?? [];
-		let changed = false;
 		const backend = {
 			first: async (statement: AuthLinkStatement) => (await rows(statement))[0] ?? null,
 			all: async (statement: AuthLinkStatement) => ({ results: await rows(statement) }),
 			readBatch,
 			batch: async (statements: AuthLinkStatement[]) => {
-				if (!changed) await change();
-				changed = true;
-				return ledger.batch(statements);
+				const write = () => ledger.batch(statements);
+				const cancels = statements.some(({ sql }) => sql.includes("SET state = 'cancelled'"));
+				return cancels ? around(write) : write();
 			},
 		};
 		return spaceAudienceOperations(backend as never).commit(commit);
@@ -185,11 +190,56 @@ function registerCounts(run: Run) {
 				later = await inviteStranger(context, "other@example.test");
 			};
 
-			const committed = await commitAfter(context, inviteNow, commit);
+			const committed = await commitWith(
+				context,
+				async (write) => {
+					await inviteNow();
+					return write();
+				},
+				commit,
+			);
 
 			expect(preview).toMatchObject({ invitations: counted(2, true) });
 			expect(committed).toMatchObject({ invitations: counted(3, true) });
 			expect(await stateOf(context, later)).toBe("cancelled");
+		}));
+}
+
+/** The person has a device, so the save records that they were taken out. */
+function registerFailedWrites(run: Run) {
+	const takingOut = async (setup: Setup) => {
+		const { context } = await invited(setup);
+		await save(context, "add");
+		const { commit } = await edit(context, "take out");
+		return { context, commit };
+	};
+
+	it("saves without the invitations when the write that cancels them fails", () =>
+		run(async (setup) => {
+			const { context, commit } = await takingOut(setup);
+			const fail = async () => {
+				throw new Error("injected failure");
+			};
+
+			const committed = await commitWith(context, fail, commit);
+
+			const unchecked = { checked: false, may_be_others: false };
+			expect(committed).toMatchObject({ kind: "committed", invitations: unchecked });
+			expect(await stateOf(context, context.id)).toBe("claimed");
+		}));
+
+	it("doesn't call a written save refused when only its answer was lost", () =>
+		run(async (setup) => {
+			const { context, commit } = await takingOut(setup);
+			const lose = async (write: Write) => {
+				await write();
+				throw new Error("answer lost");
+			};
+
+			// The route answers an error with `503 audience_unavailable`: read the audience again.
+			await expect(commitWith(context, lose, commit)).rejects.toThrow("answer lost");
+
+			expect(await stateOf(context, context.id)).toBe("cancelled");
 		}));
 }
 
@@ -275,5 +325,6 @@ export function registerSpaceSaveInvitationTests(run: Run) {
 	registerCancels(run);
 	registerCounts(run);
 	registerUnchecked(run);
+	registerFailedWrites(run);
 	registerRaces(run);
 }

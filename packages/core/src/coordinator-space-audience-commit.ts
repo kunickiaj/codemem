@@ -192,6 +192,9 @@ async function writeRefusal(
 /**
  * Writes the save together with the invitations it cancels. A save that records who it takes out
  * must not fail because of invitations, so it is then written without them.
+ *
+ * A failed batch may still have been written, when only its answer was lost. The second write then
+ * finds the reviewed state gone, and the first error propagates, so the outcome stays unknown.
  */
 async function writeWithInvitations(
 	backend: CommitBackend,
@@ -204,6 +207,7 @@ async function writeWithInvitations(
 	} catch (error) {
 		if (!invitations || invitations.may_be_others || statements.length === 0) throw error;
 		const written = await writeGuarded(backend, guards, writes);
+		if (written !== "committed") throw error;
 		return { written, invitations: { checked: false, may_be_others: false } as const };
 	}
 }
