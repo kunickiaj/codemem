@@ -861,10 +861,10 @@ retirement, sign-in transaction purge, guarded session purge, and guarded
 receipt purge in that order. Each stage gets one to eight batches (default four)
 with its existing row limit; failures stop the run without exposing raw causes.
 Historical controller, account-link, link-attempt, and audit records are not
-deleted. The optional Worker schedules this work with `ctx.waitUntil`; no cron
-trigger or live cleanup is enabled by this change.
-Before enabling a live cron, add sanitized maintenance-result reporting and
-check the batch budget against the deployment's D1 query allowance.
+deleted. The Worker's scheduled handler runs this work first and then ends expired
+invitations, and a failure of one doesn't stop the other. The shipped configuration
+has no cron trigger. The [deployment guide](../cloudflare-coordinator-deployment.md#scheduled-cleanup)
+describes the result that each run logs and how many D1 queries it makes.
 
 Changing configuration or the CSRF key requires a new reviewed Worker instance.
 Before disabling auth, explicitly retire pending provider material; an in-flight

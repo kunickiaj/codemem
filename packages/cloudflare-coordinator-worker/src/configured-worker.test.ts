@@ -120,17 +120,91 @@ it.each([
 
 it.each([
 	undefined,
-	"{",
 	JSON.stringify({ enabled: false }),
 	JSON.stringify({ enabled: false, coordinatorId: " invalid id" }),
-])("skips disabled cleanup with no trusted coordinator pin: %s", async (raw) => {
+	"{",
+])("cleans only expired invitations with no trusted coordinator pin: %s", async (raw) => {
 	const env = environment();
 	env.CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG = raw;
 	if (!env.COORDINATOR_DB) throw new Error("Fixture DB missing");
 	const prepare = vi.spyOn(env.COORDINATOR_DB, "prepare");
-	await runScheduled(createConfiguredCloudflareCoordinatorWorker(), env);
-	expect(prepare).not.toHaveBeenCalled();
+	const run = runScheduled(createConfiguredCloudflareCoordinatorWorker(), env);
+	if (raw === "{") await expect(run).rejects.toThrow("coordinator_cleanup_failed");
+	else await run;
+	expect(prepare).toHaveBeenCalled();
+	for (const [sql] of prepare.mock.calls)
+		expect(sql).not.toMatch(/coordinator_(?:auth|account|browser|owner)_/u);
 	expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+const OFF = JSON.stringify({ enabled: false, coordinatorId: CONFIG.coordinatorId });
+const REVOKE = "/v1/admin/devices/revoke-preview";
+
+/** Another database under the same Worker, and what the Worker asks of it. */
+function replacement(config: string) {
+	const env = environment();
+	env.CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG = config;
+	if (!env.COORDINATOR_DB) throw new Error("Fixture DB missing");
+	return { env, prepare: vi.spyOn(env.COORDINATOR_DB, "prepare") };
+}
+
+it.each([
+	["working", JSON.stringify(CONFIG)],
+	["disabled", OFF],
+	["broken", "{"],
+])("scheduled cleanup refuses a replaced database with %s settings", async (_name, config) => {
+	const worker = createConfiguredCloudflareCoordinatorWorker();
+	await worker.fetch(request("/unknown-path"), environment());
+	const other = replacement(config);
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+	await expect(runScheduled(worker, other.env)).rejects.toThrow("coordinator_cleanup_failed");
+	expect(other.prepare).not.toHaveBeenCalled();
+	const refused = { outcome: "failed", step: "database" };
+	expect(warn.mock.calls).toEqual([
+		["coordinator_cleanup_failed", { signIn: refused, invitations: refused }],
+	]);
+});
+
+it("scheduled cleanup refuses a database that a request replaces while it prepares", async () => {
+	const worker = createConfiguredCloudflareCoordinatorWorker();
+	const other = replacement(JSON.stringify(CONFIG));
+	const run = expect(runScheduled(worker, other.env)).rejects.toThrow("coordinator_cleanup_failed");
+	// This route captures its database before it waits for anything.
+	const captured = worker.fetch(request(REVOKE, { method: "POST" }), environment());
+	await Promise.all([run, captured]);
+	expect(other.prepare).not.toHaveBeenCalled();
+});
+
+// Without a captured database the scheduled cleanup does in the current one what this request does.
+it.each([
+	["working", JSON.stringify(CONFIG)],
+	["disabled", OFF],
+	["broken", "{"],
+])(
+	"an admin's invitation list uses the current database with %s settings",
+	async (_name, config) => {
+		const worker = createConfiguredCloudflareCoordinatorWorker();
+		await worker.fetch(request("/unknown-path"), environment());
+		const { env, prepare } = replacement(config);
+		env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET = "fixture-admin-secret";
+		const headers = { "X-Codemem-Coordinator-Admin": "fixture-admin-secret" };
+		const path = "/v1/admin/person-invitations?group_id=group&version=1";
+		const listed = await worker.fetch(request(path, { headers }), env);
+		expect([listed.status, await listed.json()]).toEqual([200, { version: 1, items: [] }]);
+		const statements = prepare.mock.calls.map(([sql]) => sql);
+		expect(statements.filter((sql) => sql.includes("SET state = 'cancelled'"))).toHaveLength(1);
+	},
+);
+
+it("scheduled cleanup keeps the captured database when the settings break later", async () => {
+	const worker = createConfiguredCloudflareCoordinatorWorker();
+	const env = environment();
+	if (!env.COORDINATOR_DB) throw new Error("Fixture DB missing");
+	await worker.fetch(request("/unknown-path"), env);
+	env.CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG = "{";
+	const prepare = vi.spyOn(env.COORDINATOR_DB, "prepare");
+	await expect(runScheduled(worker, env)).rejects.toThrow("coordinator_cleanup_failed");
+	expect(prepare).toHaveBeenCalled();
 });
 
 it("scheduled disabled cleanup checks V2 capability without querying absent extension tables", async () => {
