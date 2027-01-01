@@ -9,6 +9,7 @@ import { mustStartOverWithEveryPeer } from "./exchange-log.js";
 import { NOTICE_LARGEST_BYTES } from "./exchange-notices.js";
 import { newExchangeMemory, REFUSED_SPACE_WAIT_MS, runExchangePass } from "./exchange-pass.js";
 import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
+import type { ExchangeClosed } from "./exchange-peer-kind.js";
 import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
 import { AUTHORIZE_SPACE_LIMIT, createExchangeServer } from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
@@ -193,8 +194,12 @@ function seed(): void {
 }
 
 /** How `from` reaches the answering side of the other store. */
-function sendTo(answering: Store, { direct = false } = {}): ExchangeSend {
+function sendTo(
+	answering: Store,
+	{ direct = false, closedTo }: { direct?: boolean; closedTo?: () => ExchangeClosed } = {},
+): ExchangeSend {
 	const serve = createExchangeServer({
+		closedTo,
 		db: answering,
 		localDeviceId: deviceOf(answering),
 		localPublicKey: CANONICAL_PUBLIC_KEY,
@@ -273,6 +278,21 @@ afterEach(() => {
 	caller.close();
 	peer.close();
 	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a peer that doesn't answer the exchange", () => {
+	it.each([
+		["off", "peer_off"],
+		["other_pair_kind", "other_pair_kind"],
+	] as const)("ends when the peer answers `%s`, and sends nothing more", async (why, ended) => {
+		written(caller, "from the caller");
+
+		const result = await pass({ send: sendTo(peer, { closedTo: () => why }) });
+
+		expect(result).toMatchObject({ ended, notices: null, spaces: [] });
+		expect(sent).toEqual(["authorize"]);
+		expect(titles(peer)).not.toContain("from the caller");
+	});
 });
 
 describe("a pass", () => {
@@ -678,7 +698,8 @@ describe("whose turn it is", () => {
 		const stored = () => [...titles(peer)].filter((title) => title.startsWith("from the"));
 		const position = () => readPositionForPeer(peer, streamOf(peer)).position;
 
-		expect(spaceResult(await pass({ send: interrupting }))?.out).toBe("refused");
+		// The peer says its content waits, which is no refusal.
+		expect(spaceResult(await pass({ send: interrupting }))?.out).toBe("waiting");
 		expect(stored()).toHaveLength(20);
 		const stopped = position();
 		setAuthority(authority);

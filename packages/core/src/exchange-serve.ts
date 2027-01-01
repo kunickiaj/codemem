@@ -9,6 +9,7 @@ import {
 	type SpacePageContent,
 	type SpaceReadFrom,
 } from "./exchange-page.js";
+import type { ExchangeClosed } from "./exchange-peer-kind.js";
 import { spaceStream } from "./exchange-positions.js";
 import {
 	type CallerNoticePage,
@@ -93,6 +94,8 @@ export interface ExchangeServerOptions {
 	legacySourceScopes?: ReadonlySet<string>;
 	/** The time of day, for how often a device may start over. */
 	today?: () => Date;
+	/** Why this device doesn't answer the exchange for the peer now, asked for each request. */
+	closedTo?: (peerDeviceId: string) => ExchangeClosed | null;
 }
 
 interface Server extends ExchangeServerOptions {
@@ -421,6 +424,10 @@ async function write(server: Server, asked: Asked): Promise<ExchangeAnswer> {
 		if (!pinned()) return unauthorized();
 		return server.access(space, peer) === "no" ? no() : null;
 	};
+	// Content that started to wait while it was stored isn't refused, so the caller hears that.
+	const waits = answer === "no" && !admits() && server.access(space, peer) === "removals_only";
+	if (waits)
+		return { ...ok({ answer: "removals_only", ...echo }), upsertMemoryIds, deletedMemoryIds };
 	// An answer that says no says nothing more, as for a page that is asked for.
 	const reply = answer === "no" ? no() : ok({ answer, ...echo, ...placeOf(server, asked, space) });
 	return { ...reply, upsertMemoryIds, deletedMemoryIds, recheck: refused };
@@ -527,6 +534,9 @@ export function createExchangeServer(options: ExchangeServerOptions) {
 		// in a later pass.
 		const release = take(peer.deviceId);
 		if (!release) return ok({ answer: "later" });
+		// Only to a pinned peer, and it says nothing about Spaces or groups.
+		const closed = server.closedTo?.(peer.deviceId);
+		if (closed) return { ...ok({ answer: closed }), release };
 		try {
 			return { ...(await answerOf(server, { peer, pairingInstanceId, body }, kind)), release };
 		} catch (error) {

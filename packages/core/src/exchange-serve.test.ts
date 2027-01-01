@@ -273,6 +273,40 @@ describe("who is answered", () => {
 	});
 });
 
+describe("a device that doesn't answer the exchange", () => {
+	const body = encode({ spaces: [SPACE] });
+
+	it.each(["off", "other_pair_kind"] as const)(
+		"tells a pinned peer `%s` and no more",
+		async (why) => {
+			const asked: string[] = [];
+			const server = serve({
+				closedTo: (peerDeviceId) => {
+					asked.push(peerDeviceId);
+					return why;
+				},
+			});
+			const before = changes();
+
+			const answer = await server(peer, "authorize", body);
+
+			expect(answer).toMatchObject({ status: 200 });
+			expect(answer.body).toEqual({ answer: why });
+			expect(changes()).toBe(before);
+			expect(asked).toEqual([PEER]);
+			answer.release?.();
+		},
+	);
+
+	it("tells an unknown device nothing about it", async () => {
+		const server = serve({ closedTo: () => "off" });
+
+		const answer = await server({ deviceId: PEER, publicKey: "ssh-ed25519 x" }, "authorize", body);
+
+		expect(answer).toEqual({ status: 401, body: { error: "unauthorized" } });
+	});
+});
+
 describe("request size", () => {
 	it("refuses a request over 1 MiB before reading it", async () => {
 		for (const kind of ["read", "authorize", "snapshot"])

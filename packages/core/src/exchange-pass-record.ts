@@ -35,6 +35,8 @@ export interface RecordedExchangePass {
 		| "unpaired"
 		| "unauthorized"
 		| "protocol"
+		| "peer_off"
+		| "other_pair_kind"
 		| "send_failed"
 		| null;
 	notices: StreamOutcome | null;
@@ -80,6 +82,8 @@ const ENDED: Partial<Record<NonNullable<RecordedExchangePass["ended"]>, SyncFail
 	timeout: "connectivity",
 	unauthorized: "trust",
 	protocol: "compatibility",
+	peer_off: "compatibility",
+	other_pair_kind: "compatibility",
 	send_failed: "connectivity",
 };
 

@@ -62,6 +62,8 @@ export interface CoordinatorSyncConfig {
 	syncProjectsInclude: string[];
 	syncProjectsExclude: string[];
 	syncOpsLimit: number;
+	/** Whether group peers are synced over the single exchange, once this build offers it. */
+	syncExchange: boolean;
 	/** Empty when no coordinator is configured, and when the configured URL is refused. */
 	syncCoordinatorUrl: string;
 	/**
@@ -141,6 +143,7 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncProjectsInclude: parseStringList(raw.sync_projects_include),
 		syncProjectsExclude: parseStringList(raw.sync_projects_exclude),
 		syncOpsLimit: Math.max(1, Math.min(1000, parseIntOr(raw.sync_ops_limit, 500))),
+		syncExchange: parseBoolOr(raw.sync_exchange, true),
 		syncCoordinatorUrl: syncCoordinatorUrlRefusal ? "" : configuredCoordinatorUrl,
 		syncCoordinatorUrlRefusal,
 		syncCoordinatorGroup,
