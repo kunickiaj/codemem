@@ -59,7 +59,7 @@ export interface RequestJsonOptions {
 	 * opens, right before the request is written. Its result replaces `headers`
 	 * and `bodyBytes`. A sender uses it to decide what it may send at that moment.
 	 */
-	prepare?: () => { headers: Record<string, string>; bodyBytes: Uint8Array };
+	prepare?: () => { headers: Record<string, string>; bodyBytes?: Uint8Array };
 	timeoutS?: number;
 	maxResponseBytes?: number;
 	redirect?: "error";

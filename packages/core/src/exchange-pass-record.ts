@@ -125,10 +125,14 @@ function judge({ pass, failure }: ExchangePassRecord): Judged | null {
 	return { receive: streamFailure(pass, "in"), send: streamFailure(pass, "out") };
 }
 
-const pairingStillExists = (
+/** Whether the peer is still paired as it was when the pass began. */
+export const pairingStillExists = (
 	db: Database,
 	peerDeviceId: string,
-	{ pairingInstanceId, pinnedFingerprint }: ExchangePassRecord,
+	{
+		pairingInstanceId,
+		pinnedFingerprint,
+	}: Pick<ExchangePassRecord, "pairingInstanceId" | "pinnedFingerprint">,
 ): boolean =>
 	db
 		.prepare(`SELECT 1 FROM sync_peers
