@@ -347,6 +347,60 @@ const checked = (cancelled: number, { mayBeOthers = false } = {}) => ({
 	mayBeOthers,
 });
 
+const listed = () => [...mount.querySelectorAll(".team-email-address")].map((i) => i.textContent);
+const cancels = (addresses: unknown, cancelled = 3) => ({ ...checked(cancelled), addresses });
+
+describe("the email invitations after a save whose answer was lost", () => {
+	const savedWithoutAnswer = async (invitations: unknown) => {
+		previewing(invitations);
+		answers[`${PATH}/commit`] = () => Response.json({ revision: 4, withoutAnswer: true });
+		await choosePhoneInsteadOfLaptop();
+		await click("Save access");
+		expect(mount.textContent).toContain("Access saved.");
+		expect(sent.filter(([path]) => path.endsWith("/commit"))).toHaveLength(1);
+	};
+
+	it.each([
+		[
+			["a@example.test"],
+			"The invitation to this Space for this address may have been cancelled. Send it again",
+		],
+		[
+			["a@example.test", "b@example.test"],
+			"Invitations to this Space for these addresses may have been cancelled. Send them again",
+		],
+	])("keeps the reviewed addresses after a lost answer (%j)", async (addresses, said) => {
+		await savedWithoutAnswer(cancels(addresses, addresses.length));
+		expect(mount.textContent).toContain(said);
+		expect(listed()).toEqual(addresses);
+		expect(mount.textContent).not.toContain("Cancelled ");
+		expect(mount.textContent).not.toContain("other people");
+	});
+
+	it("says after a lost answer that some of the addresses may be other people's", async () => {
+		await savedWithoutAnswer({ ...cancels(["a@example.test"], 1), mayBeOthers: true });
+		expect(mount.textContent).toContain("so some of these may be for other people.");
+	});
+
+	it.each([
+		[checked(2), "2 pending email invitations to this Space may have been cancelled."],
+		[{ checked: false, mayBeOthers: false }, "Pending ones to this Space may stay open."],
+	])("warns after a lost answer without addresses to list (%j)", async (invitations, said) => {
+		await savedWithoutAnswer(invitations);
+		expect(mount.textContent).toContain(said);
+		expect(listed()).toEqual([]);
+	});
+
+	it.each([
+		["takes nobody out", null],
+		["lists none", { ...cancels([], 0), mayBeOthers: true }],
+	])("says nothing after a lost answer when the review %s", async (_name, invitations) => {
+		await savedWithoutAnswer(invitations);
+		expect(mount.textContent).not.toMatch(/invitation/i);
+		expect(mount.querySelector("ul")).toBeNull();
+	});
+});
+
 describe("the email invitations that saving Space access cancels", () => {
 	it("says how many before the save and after it", async () => {
 		previewing(checked(2));
@@ -358,6 +412,39 @@ describe("the email invitations that saving Space access cancels", () => {
 		expect(mount.textContent).toContain(
 			"Access saved. Cancelled 2 pending email invitations to this Space.",
 		);
+	});
+
+	it("lists the addresses before the save, and keeps those that it cancelled", async () => {
+		previewing(cancels(["a@example.test", "b@example.test", "c@example.test"]));
+		answers[`${PATH}/commit`] = () =>
+			Response.json({
+				revision: 4,
+				invitations: cancels(["a@example.test", "a@example.test", "d\u202e@example.test"]),
+			});
+		await choosePhoneInsteadOfLaptop();
+		expect(listed()).toEqual(["a@example.test", "b@example.test", "c@example.test"]);
+		await click("Save access");
+		expect(listed()).toEqual(["a@example.test", "d\\u{202e}@example.test"]);
+		expect(mount.textContent).not.toContain("couldn't list");
+	});
+
+	it.each([
+		[["a@example.test", "b@example.test"], "codemem couldn't list the address of 1 of them."],
+		[[], "codemem couldn't list the addresses of 3 of them."],
+	])("says how many addresses it couldn't list (%j)", async (addresses, said) => {
+		previewing(cancels(addresses));
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain(said);
+	});
+
+	it.each([
+		["more addresses than invitations", ["a@b.test", "c@d.test"]],
+		["something that isn't a list of addresses", [1]],
+	])("shows no review with %s", async (_name, addresses) => {
+		previewing(cancels(addresses, 1));
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain("Couldn't review the change.");
+		expect(listed()).toEqual([]);
 	});
 
 	it("says when some may have been meant for other people", async () => {

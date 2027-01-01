@@ -370,8 +370,10 @@ Run it on an enrolled device that has the admin secret.
   in its Team. That happens when a device that is listed on its own gets its ownership
   record later. Include the device in the Team, or remove it with `--remove-device`.
 - A change that takes somebody out cancels the pending email invitations to the
-  Space that are recorded for them. The command says how many, before it asks and
-  after it saves. When the person has no device with access, some of the cancelled
+  Space that are recorded for them. The command says how many and lists their
+  addresses, before it asks and after it saves. An older coordinator gives only the
+  number. If the answer to the save is lost, the command lists what it showed before
+  the save, as invitations that may have been cancelled. When the person has no device with access, some of the cancelled
   ones may be for other people, so send those again. When the coordinator can't
   check invitations, it saves no change that takes out a person without a device.
   `--json` has `invitations` (`null` when there is nothing to say).

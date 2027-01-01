@@ -62,6 +62,15 @@ function visible(character: string): string {
 }
 
 /**
+ * An email address as it is, to copy. Hidden characters are written out, so that it can't read as
+ * another address, and a backslash is doubled.
+ */
+export const shownAddress = (address: string) =>
+	Array.from(address.replaceAll("\\", "\\\\"), (character) =>
+		HIDDEN.test(character) ? `\\u{${character.codePointAt(0)?.toString(16)}}` : character,
+	).join("");
+
+/**
  * A Project's name in quotes, so that it can't pass for a list or for the words around it. Hidden
  * characters are written out, so that two different names don't print the same.
  */

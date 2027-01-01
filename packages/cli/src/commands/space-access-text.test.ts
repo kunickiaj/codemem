@@ -1,6 +1,10 @@
 import type { SpaceAccessReview } from "@codemem/core";
 import { expect, it } from "vitest";
-import { spaceReviewText } from "./space-access-text.js";
+import {
+	invitationLines,
+	spaceReviewText,
+	unansweredInvitationLines,
+} from "./space-access-text.js";
 
 const names = { devices: new Map(), people: new Map(), teams: new Map() };
 
@@ -44,4 +48,59 @@ it("says why each device loses access", () => {
 		"  left-out: a Team excludes it",
 		"  new: a Team hasn't reviewed it",
 	]);
+});
+
+const cancels = (addresses?: string[]) => ({
+	checked: true as const,
+	cancelled: 3,
+	mayBeOthers: false,
+	addresses,
+});
+
+it("lists each address of the cancelled invitations once, with hidden characters written out", () => {
+	const addresses = ["a@example.test", "a@example.test", "b\u202e\\c@example.test"];
+
+	expect(invitationLines(cancels(addresses), { saved: true })).toEqual([
+		"Cancelled 3 pending email invitations to this Space.",
+		"  a@example.test",
+		"  b\\u{202e}\\\\c@example.test",
+	]);
+});
+
+it.each([
+	[["a@example.test", "b@example.test"], "codemem couldn't list the address of 1 of them."],
+	[[], "codemem couldn't list the addresses of 3 of them."],
+])("says how many addresses it couldn't list (%j)", (addresses, said) => {
+	expect(invitationLines(cancels(addresses)).at(-1)).toBe(said);
+});
+
+it("shows only the count from an older coordinator", () => {
+	expect(invitationLines(cancels())).toEqual([
+		"Saving cancels 3 pending email invitations to this Space.",
+	]);
+});
+
+it("words what may have been cancelled after a lost answer", () => {
+	const addresses = ["a@example.test", "b@example.test", "c@example.test"];
+
+	expect(unansweredInvitationLines({ ...cancels(addresses), mayBeOthers: true })).toEqual([
+		"Invitations to this Space for these addresses may have been cancelled. Send them again if needed.",
+		"  a@example.test",
+		"  b@example.test",
+		"  c@example.test",
+		"Someone removed had no device with access, so some of these may be for other people.",
+	]);
+	expect(unansweredInvitationLines(cancels())).toEqual([
+		"3 pending email invitations to this Space may have been cancelled. Send them again if needed.",
+	]);
+	expect(unansweredInvitationLines({ checked: false, mayBeOthers: false })).toEqual([
+		"The coordinator couldn't check email invitations. Pending ones to this Space may stay open.",
+	]);
+});
+
+it.each([
+	["takes nobody out", undefined],
+	["lists none", { ...cancels([]), cancelled: 0, mayBeOthers: true }],
+])("says nothing after a lost answer when the review %s", (_name, invitations) => {
+	expect(unansweredInvitationLines(invitations)).toEqual([]);
 });

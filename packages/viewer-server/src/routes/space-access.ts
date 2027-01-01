@@ -608,7 +608,8 @@ export async function commit(
 		const keys = new Map(opened.view.devices.map((d) => [d.deviceId, d.keyFingerprint]));
 		/** The devices that now get access, with the keys that the review showed. */
 		const gained = new Map(space.preview.gains.map((id) => [id, keys.get(id) ?? ""]));
-		return { revision: edit.revision + 1, gained, invitations: outcome.invitations };
+		const { invitations, withoutAnswer } = outcome;
+		return { revision: edit.revision + 1, gained, invitations, withoutAnswer };
 	}
 	if (outcome?.state !== "not_saved") throw new Refused("unconfirmed");
 	// The Space was read again and doesn't have the change, whatever the first answer left open.
@@ -645,8 +646,9 @@ export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRo
 			const body = await parseViewerJsonBody(c);
 			const edit = editFrom(body);
 			const opened = await openSpace(coordinator(work), spaceOf(c));
-			const { revision, invitations } = await commit(opened, edit, body ?? {});
-			return { revision, invitations };
+			const saved = await commit(opened, edit, body ?? {});
+			const { revision, invitations, withoutAnswer } = saved;
+			return { revision, invitations, withoutAnswer };
 		}),
 	);
 	return app;

@@ -9,6 +9,7 @@ import {
 	type DeviceLabel,
 	loadSpaceAccess,
 	type ManagedSpace,
+	NO_ANSWER,
 	previewSpaceAccess,
 	type SpaceAccess,
 	type SpaceAccessCommit,
@@ -34,7 +35,13 @@ import {
 	SpaceInvitationApproval,
 	type SpaceInvitationCalls,
 } from "./space-invitation-approval";
-import { ReviewedInvitations, savedInvitationsText, savesNothing } from "./space-save-invitations";
+import {
+	CancelledAddresses,
+	ReviewedInvitations,
+	savedInvitationsText,
+	savesNothing,
+	unansweredInvitationsText,
+} from "./space-save-invitations";
 
 interface Choices {
 	space: SpaceAccess;
@@ -60,7 +67,12 @@ type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
-	| ({ name: "saved"; invitations?: SpaceSaveInvitations | null } & Pick<Choices, "teamOutcomes">)
+	/** With `unanswered`, `invitations` are the reviewed ones, not what the save did. */
+	| ({
+			name: "saved";
+			invitations?: SpaceSaveInvitations | null;
+			unanswered?: boolean;
+	  } & Pick<Choices, "teamOutcomes">)
 	| ({ name: "failed"; message: string; projects?: readonly string[]; code?: string } & Pick<
 			Choices,
 			"teamOutcomes"
@@ -82,7 +94,7 @@ export interface AccessCalls {
 	commit(
 		change: SpaceAccessCommit,
 		follow: Follow,
-	): Promise<SpaceSaveInvitations | null | undefined>;
+	): Promise<SpaceSaveInvitations | typeof NO_ANSWER | null | undefined>;
 }
 
 /** What the Team saves came to, before anything that is said about the Space's change. */
@@ -220,14 +232,23 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 			run("saving", review, async (follow) => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
-				const invitations = await calls.commit({ ...editOf(review), ...reviewed }, follow);
+				const answer = await calls.commit({ ...editOf(review), ...reviewed }, follow);
 				onSaved();
-				return { name: "saved", teamOutcomes: review.teamOutcomes, invitations };
+				return savedStep(answer, review);
 			}),
 	};
 }
 
 type Flow = ReturnType<typeof useSpaceAccess>;
+
+/** What the saved step says. A lost answer leaves only the reviewed invitations. */
+const savedStep = (
+	answer: Awaited<ReturnType<AccessCalls["commit"]>>,
+	{ teamOutcomes, preview }: Review,
+): Step =>
+	answer === NO_ANSWER
+		? { name: "saved", teamOutcomes, invitations: preview.invitations, unanswered: true }
+		: { name: "saved", teamOutcomes, invitations: answer };
 
 /**
  * For a dialog that closes. A save that waited may be under way again by then, so the page says what
@@ -834,12 +855,22 @@ export function AccessSteps({
 			return <ReviewStep flow={flow} step={step} />;
 		case "saved":
 			return (
-				<p ref={saved} role="status" tabIndex={-1}>
-					{withOutcomes(
-						step.teamOutcomes.filter(({ isKnown }) => !isKnown),
-						["Access saved.", savedInvitationsText(step.invitations)].filter(Boolean).join(" "),
-					)}
-				</p>
+				<div>
+					<p ref={saved} role="status" tabIndex={-1}>
+						{withOutcomes(
+							step.teamOutcomes.filter(({ isKnown }) => !isKnown),
+							[
+								"Access saved.",
+								(step.unanswered ? unansweredInvitationsText : savedInvitationsText)(
+									step.invitations,
+								),
+							]
+								.filter(Boolean)
+								.join(" "),
+						)}
+					</p>
+					<CancelledAddresses invitations={step.invitations} />
+				</div>
 			);
 		case "failed":
 			return (

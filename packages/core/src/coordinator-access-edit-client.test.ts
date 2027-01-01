@@ -445,6 +445,41 @@ describe("answers that can't be trusted", () => {
 	});
 });
 
+describe("the addresses of the invitations that a save cancels", () => {
+	const cancelled = { checked: true, cancelled: 2, may_be_others: false };
+	const saved = (invitations: object) => {
+		const { target } = adminDevice();
+		answer({ ...change, invitations });
+		return coordinatorCommitSpaceAudienceAction(target, reviewed);
+	};
+
+	it.each([
+		["each address", ["a@example.test", "b@example.test"]],
+		["fewer than were cancelled", ["a@example.test"]],
+	])("passes on %s", async (_name, addresses) => {
+		await expect(saved({ ...cancelled, addresses })).resolves.toMatchObject({
+			invitations: { cancelled: 2, addresses },
+		});
+	});
+
+	it("passes on only the count from an older coordinator", async () => {
+		const { invitations } = await saved(cancelled);
+
+		expect(invitations).toEqual({ checked: true, cancelled: 2, mayBeOthers: false });
+	});
+
+	it.each([
+		["more addresses than invitations", ["a@b.test", "c@d.test", "e@f.test"]],
+		["an empty address", [""]],
+		["something that isn't an address", [1]],
+		["something that isn't a list", "a@example.test"],
+	])("doesn't trust %s", async (_name, addresses) => {
+		await expect(saved({ ...cancelled, addresses })).rejects.toMatchObject({
+			code: "coordinator_response_invalid",
+		});
+	});
+});
+
 describe("roster answers that can't be trusted", () => {
 	const rosterEdit = {
 		...team,

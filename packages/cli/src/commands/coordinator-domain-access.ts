@@ -42,6 +42,7 @@ import {
 	NEW_DEVICE_OF_PERSON,
 	spaceAccessText,
 	spaceReviewText,
+	unansweredInvitationLines,
 } from "./space-access-text.js";
 import { waitingWork } from "./waiting-work.js";
 
@@ -237,7 +238,10 @@ export function reviewJson(
 		invitations: preview.invitations
 			? {
 					checked: preview.invitations.checked,
-					...(preview.invitations.checked && { cancelled: preview.invitations.cancelled }),
+					...(preview.invitations.checked && {
+						cancelled: preview.invitations.cancelled,
+						addresses: preview.invitations.addresses,
+					}),
 					may_be_others: preview.invitations.mayBeOthers,
 				}
 			: null,
@@ -272,7 +276,10 @@ async function save(context: SpaceAccessContext, reviewed: AccessReview): Promis
 		adminDevicesUpgraded: needsUpgrade,
 	});
 	if (outcome?.state === "saved") {
-		const lines = invitationLines(outcome.invitations, { saved: true });
+		// A lost answer doesn't say what was cancelled, so say what the review listed.
+		const lines = outcome.withoutAnswer
+			? unansweredInvitationLines(reviewed.spaces[0]?.preview.invitations)
+			: invitationLines(outcome.invitations, { saved: true });
 		return p.log.success(
 			["Saved. Devices get the change the next time they sync.", ...lines].join("\n"),
 			{ output: process.stderr },

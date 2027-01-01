@@ -6,7 +6,13 @@ import type {
 	SpaceAccessReview,
 	SpaceAudienceView,
 } from "@codemem/core";
-import { type AccessNames, nameWithId, plain, quotedProject } from "./access-names.js";
+import {
+	type AccessNames,
+	nameWithId,
+	plain,
+	quotedProject,
+	shownAddress,
+} from "./access-names.js";
 import { returningLines, WHOLE_SPACE } from "./returning-device-text.js";
 
 type Refusal = RefusedHere["refusals"][number];
@@ -178,11 +184,45 @@ const MAY_BE_OTHERS =
 const MAY_HAVE_BEEN_OTHERS =
 	"Someone removed had no device with access, so some of these may have been for other people. Send those again.";
 
+const MAY_BE_UNFAMILIAR =
+	"Someone removed had no device with access, so some of these may be for other people.";
+
 const UNCHECKED_INVITATIONS =
 	"The coordinator couldn't check email invitations. Pending ones to this Space may stay open.";
 
 export const INVITATIONS_UNCHECKED =
 	"Nothing was saved. The coordinator couldn't check email invitations, and it has to before it removes a person who has no device with access. Run the command again. If this keeps happening, update the coordinator.";
+
+type Invitations = NonNullable<SpaceAccessReview["preview"]["invitations"]>;
+
+/** The addresses of the cancelled invitations, each once, and how many couldn't be listed. */
+function addressLines({ cancelled, addresses }: Extract<Invitations, { checked: true }>) {
+	if (!addresses) return [];
+	const listed = [...new Set(addresses)].map((address) => `  ${shownAddress(address)}`);
+	const unlisted = cancelled - addresses.length;
+	if (unlisted === 0) return listed;
+	const which = unlisted === 1 ? "address of 1" : `addresses of ${unlisted}`;
+	return [...listed, `codemem couldn't list the ${which} of them.`];
+}
+
+/** After a save whose answer was lost: what the review listed may have been cancelled. */
+export function unansweredInvitationLines(
+	invitations: SpaceAccessReview["preview"]["invitations"],
+): string[] {
+	if (!invitations) return [];
+	if (!invitations.checked) return [UNCHECKED_INVITATIONS];
+	const { cancelled, addresses, mayBeOthers } = invitations;
+	if (cancelled === 0) return [];
+	const one = cancelled === 1;
+	const which = addresses
+		? `${one ? "The invitation" : "Invitations"} to this Space for ${one ? "this address" : "these addresses"}`
+		: `${invitationCount(cancelled)} to this Space`;
+	return [
+		`${which} may have been cancelled. Send ${one ? "it" : "them"} again if needed.`,
+		...addressLines(invitations),
+		...(mayBeOthers ? [MAY_BE_UNFAMILIAR] : []),
+	];
+}
 
 /** What a save did, or would do, to the pending email invitations to the Space. */
 export function invitationLines(
@@ -196,7 +236,11 @@ export function invitationLines(
 	const count = invitationCount(invitations.cancelled);
 	const cancels = saved ? `Cancelled ${count}` : `Saving cancels ${count}`;
 	const others = saved ? MAY_HAVE_BEEN_OTHERS : MAY_BE_OTHERS;
-	return [`${cancels} to this Space.`, ...(invitations.mayBeOthers ? [others] : [])];
+	return [
+		`${cancels} to this Space.`,
+		...addressLines(invitations),
+		...(invitations.mayBeOthers ? [others] : []),
+	];
 }
 
 /** What a change to one Space does. */
