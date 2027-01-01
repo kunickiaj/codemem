@@ -4987,6 +4987,21 @@
         transition: background var(--duration-fast) var(--ease-standard);
       }
       .settings-save:hover { background: var(--control-hover-bg); }
+      .copy-choice-card { width: min(720px, 100%); line-height: 1.5; overflow-wrap: anywhere; }
+      .copy-choice-card .modal-body > * { flex-shrink: 0; margin: 0; }
+      .copy-choice-card .modal-footer { flex-wrap: wrap; }
+      .copy-choice-card input[type="radio"] { flex: none; margin: 0; }
+      .copy-choice-other, .copy-choice-text { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+      .copy-choice-text > summary { cursor: pointer; }
+      .copy-choice-text > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+      .copy-choice-text[open] > summary { margin-bottom: var(--sp-2); }
+      .copy-choice-text h3 { display: inline; margin: 0; font-size: var(--font-size-md); }
+      .copy-choice-text p, .copy-choice-text dl { margin: 0; }
+      .copy-choice-text dl > div + div { margin-top: var(--sp-2); }
+      .copy-choice-text dt { color: var(--text-secondary); font-size: var(--font-size-sm); }
+      .copy-choice-text dd { margin: 0; white-space: pre-wrap; }
+      .copy-choice-warning { padding-left: var(--sp-3); border-left: 2px solid var(--accent-warm); }
+      .copy-choice-show { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
       .correction-card {
         width: min(640px, 100%);
         font-size: var(--font-size-md);

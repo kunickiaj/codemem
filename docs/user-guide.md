@@ -2062,21 +2062,33 @@ Sync between devices that you paired without a coordinator is not affected.
 
 A device can end up with more than one copy of the same memory, for example in two Spaces. When the
 person who wrote it changes or deletes it, codemem may not be able to tell which copy is meant. You can
-choose the copy that this device uses:
+choose the copy that this device uses, in the Viewer or with a command.
+
+In the Viewer, open the menu of a memory in the Feed and select **Choose a copy…**. It is there only
+when this device has another copy that you can use.
+
+The dialog shows every copy you can read here, with its Space. If the copies differ, it shows them in
+full before you can confirm. If a copy changes in the meantime, nothing is stored and the dialog loads
+the copies again. After you choose, you can take the choice back in the same dialog. Later, use
+`codemem sync duplicates show <id>`.
+
+The Feed offers this only in a Viewer that other computers can't reach.
+
+With the command:
 
 1. Run `codemem sync duplicates --all-spaces` to see the copies and their IDs.
 2. Run `codemem sync duplicates use <id>` with the copy you want to use. The command shows every copy
    and asks you to confirm. If the copies differ, it shows them in full and asks again. It needs a
    terminal, so a script can't choose for you.
 
-This device then shows only that copy. The others don't appear in lists, search or the context that
-your agent gets. They stay stored and keep syncing, and other devices aren't affected. When the author
-changes the memory, the new text goes to the copy in the same Space. If several are there, it goes to
-the one you use. When the author deletes the memory, every shared copy in that Space is removed, also
-one you don't use. The next sync tries the changes again that `codemem sync unapplied` listed because
-of the two copies. If one of them is a deletion, it can remove the memory from this device. Some changes
-can stay on that list, for example one that names a Space without a copy, or a deletion for a memory
-whose Project moved.
+After either way, this device shows only that copy. The others don't appear in lists, search or the
+context that your agent gets. They stay stored and keep syncing, and other devices aren't affected. When
+the author changes the memory, the new text goes to the copy in the same Space. If several are there, it
+goes to the one you use. When the author deletes the memory, every shared copy in that Space is removed,
+also one you don't use. The next sync tries the changes again that `codemem sync unapplied` listed
+because of the two copies. If one of them is a deletion, it can remove the memory from this device. Some
+changes can stay on that list, for example one that names a Space without a copy, or a deletion for a
+memory whose Project moved.
 
 You can't stop using a copy that was written on this device.
 

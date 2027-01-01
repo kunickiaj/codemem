@@ -6,8 +6,10 @@ import { formatDate } from "../../../lib/format";
 import { showGlobalNotice } from "../../../lib/notice";
 import { openSyncConfirmDialog } from "../../sync/sync-dialogs";
 import { shortTitle } from "../data/helpers";
+import { type ChooseCopy, chooseCopyActions } from "./ChooseCopyMenu";
 
 type LocalCopyRemovalMenuProps = {
+	chooseCopy?: ChooseCopy;
 	memoryId: number;
 	/** The version this card shows. The Viewer refuses to remove any other. */
 	revision: string;
@@ -38,7 +40,7 @@ function removalWarning(error: unknown): string {
 	return "Refresh the Feed to check whether the memory was removed.";
 }
 
-/** The only action for a memory someone else shared before Spaces. */
+/** For a memory someone else shared before Spaces, which nothing else on this card can change. */
 export function LocalCopyRemovalMenu(props: LocalCopyRemovalMenuProps) {
 	const { memoryId, revision, title } = props;
 	const [removing, setRemoving] = useState(false);
@@ -78,6 +80,7 @@ export function LocalCopyRemovalMenu(props: LocalCopyRemovalMenuProps) {
 				trigger.current = element;
 			}}
 			actions={[
+				...chooseCopyActions(props.chooseCopy, trigger),
 				{
 					danger: true,
 					disabled: removing,
