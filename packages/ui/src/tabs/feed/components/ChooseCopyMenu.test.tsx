@@ -1,7 +1,7 @@
 import { projectFeedItem } from "@codemem/core/feed-contract";
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../components/primitives/tooltip";
 import { compared, copyOf } from "../../../copy-choice-test-fixtures";
 import { openActionMenu } from "../../../menu-test-utils";
@@ -9,7 +9,9 @@ import type { FeedItem } from "../types";
 import { FeedItemCard } from "./FeedItemCard";
 
 const request = vi.fn<typeof fetch>();
+/** Keeps older cards, so it must not be the one that runs after a choice. */
 const onReload = vi.fn(async () => {});
+const onRestart = vi.fn(async () => {});
 let mount: HTMLDivElement;
 
 beforeEach(() => {
@@ -44,6 +46,7 @@ function renderCards(...items: FeedItem[]) {
 					<FeedItemCard
 						item={item}
 						key={item.id}
+						onContextReload={onRestart}
 						onReload={onReload}
 						onRemove={() => {}}
 						onReplace={() => {}}
@@ -104,29 +107,45 @@ it("returns the focus to the menu, and leaves the Feed alone when nothing was ch
 	await press("Close");
 	expect(document.activeElement).toBe(mount.querySelector(".feed-menu-trigger"));
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
-	expect(onReload).not.toHaveBeenCalled();
+	expect(onRestart).not.toHaveBeenCalled();
 });
 
-it("reloads the Feed after a choice, and moves the focus on when the card is gone", async () => {
-	const copies = compared(false, copyOf(42, "Work", "Same"), copyOf(43, "Home", "Same"));
-	request.mockResolvedValueOnce(Response.json(copies));
-	request.mockResolvedValueOnce(
-		Response.json({ status: "chosen", set_aside: [42], reads_again: false }),
-	);
-	const other = card({ id: 50, owned_by_self: false, title: "Next" });
-	// The focus returns to the card first, which goes away when the Feed was read again.
-	onReload.mockImplementationOnce(async () => {
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		expect(document.activeElement).toBe(mount.querySelector(".feed-menu-trigger"));
-		renderCards(other);
+describe("after a choice", () => {
+	const other = () => card({ id: 50, owned_by_self: false, title: "Next" });
+
+	/** Chooses copy 43. As in the Feed, every card is gone until it was read again. */
+	async function chooseAnother(...cardsAfter: FeedItem[]) {
+		const copies = compared(false, copyOf(42, "Work", "Same"), copyOf(43, "Home", "Same"));
+		request.mockResolvedValueOnce(Response.json(copies));
+		request.mockResolvedValueOnce(
+			Response.json({ status: "chosen", set_aside: [42], reads_again: false }),
+		);
+		onRestart.mockImplementationOnce(async () => {
+			renderCards();
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			renderCards(...cardsAfter);
+		});
+		renderCards(card({ owned_by_self: false }), other());
+		await openChoice();
+		const radio = document.querySelector<HTMLInputElement>('[role="dialog"] input[value="43"]');
+		await act(async () => radio?.click());
+		await press("Use this copy");
+		expect(onRestart).not.toHaveBeenCalled();
+		await press("Close");
+	}
+
+	it("reads the Feed from its start, so that no card of an unused copy stays", async () => {
+		await chooseAnother(other());
+		expect(onRestart).toHaveBeenCalledOnce();
+		expect(onReload).not.toHaveBeenCalled();
 	});
-	renderCards(card({ owned_by_self: false }), other);
-	await openChoice();
-	const radio = document.querySelector<HTMLInputElement>('[role="dialog"] input[value="43"]');
-	await act(async () => radio?.click());
-	await press("Use this copy");
-	expect(onReload).not.toHaveBeenCalled();
-	await press("Close");
-	expect(onReload).toHaveBeenCalledOnce();
-	expect(document.activeElement).toBe(mount.querySelector('[data-key="discovery:50"]'));
+
+	it.each<[string, FeedItem[], string]>([
+		["the same card", [card({ owned_by_self: false }), other()], '[data-key="discovery:42"]'],
+		["the next card when that one is gone", [other()], '[data-key="discovery:50"]'],
+		["the search when both are gone", [], "#feedSearch"],
+	])("moves the focus to %s", async (_name, cardsAfter, target) => {
+		await chooseAnother(...cardsAfter);
+		expect(document.activeElement).toBe(mount.querySelector(target));
+	});
 });

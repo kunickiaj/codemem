@@ -325,21 +325,25 @@ function localCopyRemoval({ cardRef, item, ...input }: CopyRemovalInput) {
 	};
 }
 
+const cardWithKey = (key: string | undefined) =>
+	[...document.querySelectorAll<HTMLElement>(".feed-item")].find(
+		(card) => card.dataset.key === key,
+	);
+
 /** Opens the choice between the memory's copies, or undefined when the Viewer doesn't offer one. */
 function copyChoice({ cardRef, item, ...input }: CopyRemovalInput): ChooseCopy | undefined {
 	if (item.feed?.other_copies !== true) return undefined;
 	return async (trigger) => {
 		const card = cardRef.current;
-		const neighbor = card?.nextElementSibling ?? card?.previousElementSibling;
-		const restoreFocus = () => {
-			const targets = [trigger, neighbor, document.getElementById("feedSearch")];
-			const target = targets.find((element) => element?.isConnected);
-			if (target instanceof HTMLElement) target.focus();
-		};
-		if (!(await openCopyChoiceDialog(input.memoryId, restoreFocus))) return;
+		const keys = [card, card?.nextElementSibling, card?.previousElementSibling].flatMap(
+			(nearby) => (nearby instanceof HTMLElement && nearby.dataset.key) || [],
+		);
+		if (!(await openCopyChoiceDialog(input.memoryId, () => trigger?.focus()))) return;
 		await refreshAfterMutation(input);
-		// The chosen copy can be another one than this card showed, so the card can be gone.
-		if (document.activeElement === document.body) restoreFocus();
+		// Every card was drawn anew. This one is gone when another copy is in use now.
+		if (document.activeElement !== document.body) return;
+		const found = keys.map(cardWithKey).find(Boolean) ?? document.getElementById("feedSearch");
+		found?.focus();
 	};
 }
 
@@ -767,7 +771,8 @@ export function FeedItemCard({
 		expanded: disclosure.expanded,
 		hasDisclosure,
 		isNew: disclosure.isNew,
-		chooseCopy: copyChoice(ofCard),
+		// An ordinary refresh keeps the cards it doesn't get again, also those of copies not in use now.
+		chooseCopy: copyChoice({ ...ofCard, onReload: onContextReload }),
 		copyRemoval,
 		model,
 		onForget: actions.forget,
