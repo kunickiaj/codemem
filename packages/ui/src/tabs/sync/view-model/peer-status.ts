@@ -94,6 +94,20 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 			"This device runs a version of codemem that can't sync with this one. Update codemem on it, and sync resumes by itself.",
 		isWarning: true,
 	},
+	peer_off: {
+		state: "needs-review",
+		badgeLabel: "Settings differ",
+		description:
+			"The other device has sync_exchange turned off and this device has it on, so nothing moves between them. Set sync_exchange to the same value on both.",
+		isWarning: true,
+	},
+	other_pair_kind: {
+		state: "needs-review",
+		badgeLabel: "Coordinator differs",
+		description:
+			"This device knows the other one from a coordinator group, but not the other way round, so nothing moves between them. Check that both use the same coordinator URL and group.",
+		isWarning: true,
+	},
 	noise_required: {
 		state: "needs-review",
 		badgeLabel: "Encrypted sync failed",

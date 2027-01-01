@@ -6,8 +6,8 @@
  */
 
 import { createHash } from "node:crypto";
-import type { Database } from "./db.js";
-import type { UnappliedReason } from "./unapplied-changes.js";
+import { type Database, tableExists } from "./db.js";
+import { listedChangeToken, type UnappliedReason } from "./unapplied-changes.js";
 
 export interface UnappliedSpaceCount {
 	/** Null when the change named no Space and its copies are in more than one. */
@@ -139,14 +139,12 @@ export function readUnappliedChanges(
 		// Only rows need access resolved, and resolving it can read this device's key.
 		const context = readContext(db, rows, rows.length > 0 ? visibleScopeIds() : []);
 		const tallies: Tallies = { current: new Map(), earlier: new Map() };
-		const entries: UnappliedEntry[] = [];
-		let hidden = 0;
-		for (const row of rows) {
-			const place = placeOf(row, context);
-			if (place) entries.push(addRow(tallies, row, { place, context, titleOf }));
-			else if (!row.dismissed_at) hidden += 1;
-		}
-		const marks = addMarks(db, { tallies, rows, entries, context });
+		const { entries, named, hidden } = addRows(tallies, rows, {
+			context,
+			titleOf,
+			waits: waitingAmong(db, context),
+		});
+		const marks = addMarks(db, { tallies, rows, named, context });
 		const { current, earlier } = tallies;
 		return {
 			devices: [...current.values()].map((tally) => describe(tally, context)),
@@ -156,6 +154,24 @@ export function readUnappliedChanges(
 			more: marks.store,
 		};
 	})();
+}
+
+/**
+ * Whether a listed change is also one that the exchange still tries again, such as a removal that
+ * waits for a choice while its Space is read from the start. It is then shown as waiting, and
+ * counts only there.
+ */
+function waitingAmong(db: Database, { peers }: Readable): (row: Row) => boolean {
+	if (!tableExists(db, "exchange_waiting")) return () => false;
+	const waiting = db.prepare("SELECT peer_device_id, op_id FROM exchange_waiting").raw();
+	const changes = new Set(
+		(waiting.all() as [string, string][]).map(
+			([peer, opId]) => `${peer}\0${listedChangeToken(opId)}`,
+		),
+	);
+	return (row) =>
+		peers.get(row.peer_device_id)?.pairing === row.pairing_instance &&
+		changes.has(`${row.peer_device_id}\0${row.change_token}`);
 }
 
 /** For each open change left out for one of these reasons, its device and the copies it is about. */
@@ -184,19 +200,45 @@ function addMarks(
 	{
 		tallies,
 		rows,
-		entries,
+		named,
 		context,
-	}: { tallies: Tallies; rows: Row[]; entries: UnappliedEntry[]; context: Readable },
+	}: { tallies: Tallies; rows: Row[]; named: ReadonlySet<string>; context: Readable },
 ) {
-	const listed = new Set(entries.map((entry) => entry.peer_device_id));
 	const recorded = new Set(rows.map((row) => row.peer_device_id));
 	const { peers, store } = readMarks(db);
 	let unnamed = false;
 	for (const mark of peers) {
-		if (recorded.has(mark.peer) && !listed.has(mark.peer)) unnamed ||= !mark.seen;
+		if (recorded.has(mark.peer) && !named.has(mark.peer)) unnamed ||= !mark.seen;
 		else addMark(tallies, mark, context);
 	}
 	return { store, unnamed, unlisted: store || peers.some((mark) => !mark.seen) };
+}
+
+/** Counts the rows, and names the devices with a row that may be shown, also one that waits. */
+function addRows(
+	tallies: Tallies,
+	rows: readonly Row[],
+	{
+		context,
+		titleOf,
+		waits,
+	}: {
+		context: Readable;
+		titleOf: UnappliedReadOptions["titleOf"];
+		waits: (row: Row) => boolean;
+	},
+): { entries: UnappliedEntry[]; named: Set<string>; hidden: number } {
+	const entries: UnappliedEntry[] = [];
+	const named = new Set<string>();
+	let hidden = 0;
+	for (const row of rows) {
+		const place = placeOf(row, context);
+		if (place) named.add(row.peer_device_id);
+		if (waits(row)) continue;
+		if (place) entries.push(addRow(tallies, row, { place, context, titleOf }));
+		else if (!row.dismissed_at) hidden += 1;
+	}
+	return { entries, named, hidden };
 }
 
 /** Counts one row that may be listed for its device, and returns what may be said about it. */

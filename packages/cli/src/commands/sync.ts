@@ -26,7 +26,9 @@ import {
 	listSetAsideCopies,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
+	type MismatchedPeer,
 	mdnsEnabled,
+	mismatchedPeers,
 	missingMemoryAuthorTriggers,
 	mutateCodememConfigFile,
 	type PeerRemovalResult,
@@ -383,13 +385,24 @@ async function syncPeersOnce(
 	for (const peerDeviceId of peerDeviceIds) {
 		const result = await syncPeerUntilDone(store, peerDeviceId, keysDir);
 		const heldBack = changesHeldBack(result);
+		const mismatch = result.ok
+			? undefined
+			: mismatchedPeers(store.db).find((device) => device.peer_device_id === peerDeviceId);
 		results.push({
 			peer_device_id: peerDeviceId,
 			ok: result.ok,
 			...(result.error ? { error: result.error } : {}),
+			...(mismatch ? { mismatch } : {}),
 			...(heldBack ? { held_back: true } : {}),
 		});
-		if (!json) console.log(formatSyncOnceResult(peerDeviceId, result, { heldBack }));
+		if (!json)
+			console.log(
+				formatSyncOnceResult(
+					peerDeviceId,
+					mismatch ? { ok: false, error: mismatch.message } : result,
+					{ heldBack },
+				),
+			);
 	}
 	return results;
 }
@@ -969,13 +982,16 @@ syncCommand.addCommand(disableCmd);
 /** A peer that last synced without error is only ok when nothing it sent is missing. */
 function peerStatusText({
 	last_error,
+	mismatch,
 	unapplied,
 	waiting,
 }: {
 	last_error: string | null;
+	mismatch?: MismatchedPeer;
 	unapplied?: UnappliedReport["devices"][number];
 	waiting?: WaitingDevice;
 }): string {
+	if (mismatch) return mismatch.message;
 	if (last_error) return last_error;
 	const messages = waiting?.spaces.flatMap(({ changes }) => changes.map((each) => each.message));
 	const texts = [
@@ -999,12 +1015,14 @@ peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => 
 		const canChoose = (copyIds: readonly number[]) => canChooseOneOf(store, copyIds);
 		const options = { ...access, deviceId: store.deviceId, canChoose };
 		const waiting = readWaitingChanges(store.db, options).devices;
+		const mismatched = mismatchedPeers(store.db);
 		const peers = syncPeersWithScopes(store).map(({ peer, scopes }) => ({
 			peer_device_id: peer.peer_device_id,
 			name: peer.name,
 			addresses: peer.addresses,
 			last_sync_at: peer.last_sync_at,
 			last_error: peer.last_error,
+			mismatch: mismatched.find((device) => device.peer_device_id === peer.peer_device_id),
 			unapplied: devices.find((device) => device.peer_device_id === peer.peer_device_id),
 			waiting: waiting.find((device) => device.peer_device_id === peer.peer_device_id),
 			scopes,

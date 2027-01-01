@@ -10,6 +10,7 @@ import {
 	recordSyncTransferObservation,
 } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { recordExchangePass } from "../../core/src/exchange-pass-record.js";
 import { createApp } from "./index.js";
 
 const peerId = "fixture-peer";
@@ -201,6 +202,24 @@ it("names a peer that needs an update from its latest attempt, with no error on 
 		direct_sync_refusal: "peer_outdated",
 	});
 });
+
+it.each(["peer_off", "other_pair_kind"] as const)(
+	"reports %s from the latest attempt, until the device needs an update",
+	async (ended) => {
+		const f = fixture();
+		f.store.db.prepare("UPDATE sync_peers SET pairing_instance_id = 'now'").run();
+		recordExchangePass(f.store.db, peerId, {
+			pass: { ended, notices: null, spaces: [] },
+			transport: "direct",
+			pairingInstanceId: "now",
+			pinnedFingerprint: pin,
+		});
+		expect(await f.status()).toMatchObject({ has_error: true, direct_sync_refusal: ended });
+
+		noteOlderPeerVersion(f.store.db, peerId);
+		expect(await f.status()).toMatchObject({ direct_sync_refusal: "peer_outdated" });
+	},
+);
 
 it("names a peer that dialed with an earlier protocol, also while it can't be reached", async () => {
 	const f = fixture();

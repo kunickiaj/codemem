@@ -1,6 +1,8 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { noteExchangeWaiting } from "./exchange-waiting.js";
 import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
+import { listedChangeToken } from "./unapplied-changes.js";
 import {
 	dismissUnappliedChange,
 	dismissUnlistedChanges,
@@ -472,4 +474,70 @@ it("keeps counting a change that was marked as seen in its Space's total", () =>
 	expect(unappliedLines(everything())[1]).toBe(
 		`  Team notes: 2 changes since ${FIRST}, 1 marked as seen`,
 	);
+});
+
+describe("a listed removal that the exchange still tries again", () => {
+	const waits = ({ opId = "op-1", peerDeviceId = PEER } = {}) =>
+		noteExchangeWaiting(db, {
+			peerDeviceId,
+			stream: "space:team",
+			memoryKey: "key",
+			opId,
+			opType: "delete",
+			reason: "two_copies",
+		});
+	/** Lists a removal with this ID the way sync does. */
+	function list(opId: string, options: Parameters<typeof record>[0] = {}) {
+		record({ kind: "deletion", ...options });
+		db.prepare("UPDATE unapplied_changes SET change_token = ? WHERE change_token = ?").run(
+			listedChangeToken(opId),
+			`change-${changes}`,
+		);
+	}
+
+	it("counts only as waiting, and is listed again once nothing tries it", () => {
+		list("op-1");
+		list("op-2");
+		waits();
+
+		expect(everything()).toMatchObject({ devices: [{ open: 1 }], hidden: { count: 0 } });
+
+		db.prepare("DELETE FROM exchange_waiting").run();
+		expect(everything()).toMatchObject({ devices: [{ open: 2 }] });
+	});
+
+	it.each([
+		["another change waits", {}, { opId: "op-2" }],
+		["the change waits from another device", {}, { peerDeviceId: "peer-b" }],
+		["it was listed under an earlier pairing", { pairing: "before" }, {}],
+	])("stays listed when %s", (_when, listed, waiting) => {
+		insertTestPeer(db, "peer-b");
+		list("op-1", listed);
+		waits(waiting);
+
+		expect(everything().entries).toHaveLength(1);
+	});
+
+	it("isn't counted among the hidden ones, and its device isn't named by a warning", () => {
+		list("op-1", { stream: "secret", copies: [copy("secret")] });
+		waits();
+		mark(PEER);
+
+		expect(read("team")).toMatchObject({ devices: [], hidden: { count: 0, more: true } });
+	});
+
+	it("keeps its device's own warning", () => {
+		list("op-1");
+		waits();
+		mark(PEER);
+
+		expect(everything()).toMatchObject({ devices: [{ peer_device_id: PEER, more: true }] });
+	});
+
+	it("is listed in a store from before changes could wait", () => {
+		list("op-1");
+		db.exec("DROP TABLE exchange_waiting");
+
+		expect(everything().entries).toHaveLength(1);
+	});
 });

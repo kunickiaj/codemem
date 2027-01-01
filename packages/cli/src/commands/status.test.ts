@@ -629,3 +629,22 @@ describe("status semantic index projection", () => {
 			expect(String(url)).not.toContain("coordinator.invalid");
 	});
 });
+
+it("says what to do about a device that syncs in a different way, unless sync is off", async () => {
+	const snapshot = structuredClone(healthySnapshot);
+	snapshot.sync.mismatched_peers = ["Set both to the same value."];
+	const attention = async (enabled: boolean) => {
+		const readConfig = () => ({ sync_enabled: enabled });
+		const { command, stdout } = harness({ snapshot, readConfig });
+		await command.parseAsync(["--json"], { from: "user" });
+		return (JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport).attention;
+	};
+	const named = {
+		code: "peer_syncs_differently",
+		severity: "warning",
+		message: "Set both to the same value.",
+	};
+
+	expect(await attention(true)).toContainEqual(named);
+	expect(await attention(false)).not.toContainEqual(named);
+});
