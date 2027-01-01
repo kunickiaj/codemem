@@ -654,12 +654,27 @@ function store(db: Database, frame: Frame): void {
 	}
 }
 
-/** False when the list has no room, which it then says. Today's sync gives no state of the copies. */
+/** The reasons that the copies stored here are to blame for. */
+export const ABOUT_COPIES: readonly UnappliedReason[] = [
+	"copy_in_unshared_space",
+	"two_copies",
+	"several_copies",
+	"copies_not_settled",
+	"unclear_move",
+	"unclear_placement",
+];
+
+/**
+ * False when the list has no room, which it then says. A change that is listed again gets what its
+ * copies are to blame for now. Another reason doesn't take the place of that one, because the copies
+ * can still be unclear. Today's sync gives no state of the copies.
+ */
 function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
 	const copyIds = JSON.stringify(seen.copyIds);
 	const known = db
 		.prepare(`UPDATE unapplied_changes SET last_seen_at = ?, copy_ids = ?,
+				reason = COALESCE(?, reason),
 				copies_state = COALESCE(?, copies_state),
 				version_token = COALESCE(?, version_token)
 			WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
@@ -667,6 +682,7 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 		.run(
 			now,
 			copyIds,
+			ABOUT_COPIES.includes(seen.reason) ? seen.reason : null,
 			seen.copiesState ?? null,
 			seen.versionToken ?? null,
 			...identity,

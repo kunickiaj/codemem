@@ -35,6 +35,7 @@ import {
 import type { SyncMemorySnapshotItem } from "./types.js";
 import {
 	memoryToken,
+	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnappliedWithin,
 } from "./unapplied-changes.js";
@@ -488,6 +489,93 @@ describe("a row that deletes a memory whose deletion is listed", () => {
 
 		expect(left(db)).toMatch(/^one \+ two, /);
 	});
+});
+
+describe("a listed deletion whose copies are unclear for another reason now", () => {
+	let op: ReturnType<typeof change>;
+	/** The copy that was in the way is in the deletion's Space now, beside the other one. */
+	beforeEach(() => {
+		hold(db, { title: "one" }, OLD_ID);
+		const blocking = hold(db, { title: "two", space: MINE }, OLD_ID);
+		op = change(OLD_ID, "delete");
+		send(op);
+		expect(left(db)).toBe("one + two, copy_in_unshared_space");
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(NAMED, blocking);
+		expect(isFree()).toBe(true);
+	});
+
+	it("is listed for that reason when it is left out again, and its row leaves the copies", () => {
+		markReadAgain(db, open());
+		send(op);
+		expect(left(db)).toBe("one + two, copies_not_settled");
+		sendRow(op);
+
+		expect(left(db)).toBe("one + two, copies_not_settled");
+		expect(isFree()).toBe(false);
+	});
+
+	it("keeps its copies when only the row arrives, as from a pruned log", () => {
+		markReadAgain(db, open());
+		sendRow(op);
+
+		expect(left(db)).toMatch(/^one \+ two, /);
+		expect(isFree()).toBe(false);
+	});
+
+	it("keeps its reason when it could not be applied for one that isn't about copies", () => {
+		send(op);
+		const source = { peerDeviceId: AUTHOR, stream: NAMED, path: "pull" as const };
+		db.transaction(() =>
+			recordingUnappliedWithin(db, () => noteUnappliedOp(db, source, op, "failed_repeatedly"), {
+				isWaiting: () => false,
+			}),
+		)();
+		expect(left(db)).toBe("one + two, copies_not_settled");
+		markReadAgain(db, open());
+		sendRow(op);
+
+		expect(left(db)).toBe("one + two, copies_not_settled");
+	});
+
+	it("is taken from the row once one copy is left", () => {
+		send(op);
+		db.exec("DELETE FROM memory_items WHERE title = 'two'");
+		expect(isFree()).toBe(true);
+		markReadAgain(db, open());
+		sendRow(op);
+
+		expect(left(db)).toMatch(/^nothing/);
+	});
+
+	it("keeps a copy beside one that came into a Space that isn't shared", () => {
+		send(op);
+		db.prepare("UPDATE memory_items SET scope_id = ? WHERE title = 'two'").run(MINE);
+		markReadAgain(db, open());
+		sendRow(op);
+
+		expect(left(db)).toMatch(/^one \+ two, /);
+	});
+});
+
+it("keeps a deletion listed while the only copy is in a Space that isn't shared", () => {
+	hold(db, { title: "unshared", space: MINE }, OLD_ID);
+	send(change(OLD_ID, "delete"));
+	markReadAgain(db, open());
+	sendRow(change(OLD_ID, "delete"));
+
+	expect(left(db)).toBe("unshared, copy_in_unshared_space");
+});
+
+it("takes the author's deletion when the other copy was set aside in a Space that isn't shared", () => {
+	hold(db, { title: "one" });
+	const second = hold(db, { title: "set aside", space: MINE });
+	list(KEY, second);
+	db.exec("UPDATE unapplied_changes SET kind = 'deletion'");
+	setCopyAside(db, second, at(5));
+	markReadAgain(db, open());
+	sendRow(change(KEY, "delete"));
+
+	expect(left(db)).toMatch(/^set aside/);
 });
 
 describe("the old side of a move, while skipped changes are read again", () => {

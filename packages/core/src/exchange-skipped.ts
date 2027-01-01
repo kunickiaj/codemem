@@ -6,6 +6,7 @@ import { allAreCreator } from "./memory-placement.js";
 import { copiesSenderMayNotWrite, type InboundScopeValidationOptions } from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 import {
+	ABOUT_COPIES,
 	MOVE_OLD_SIDE,
 	memoryToken,
 	type UnappliedReason,
@@ -18,15 +19,6 @@ import {
  * Space is read from that peer again from the start, which brings the change back. An entry gives
  * no permission: what arrives then goes through every check again.
  */
-
-const ABOUT_COPIES: readonly UnappliedReason[] = [
-	"copy_in_unshared_space",
-	"two_copies",
-	"several_copies",
-	"copies_not_settled",
-	"unclear_move",
-	"unclear_placement",
-];
 
 /** The peer's stream, and who may write, as for a change that arrives from it now. */
 export interface SkippedFrom {
@@ -74,6 +66,17 @@ function copiesNow(
 	// Without the pairing that the change came under, nothing can be said.
 	if (refused === null) return { blocked: true, state };
 	return { blocked: ids.filter(counts).length > (unshared ? 0 : 1), state };
+}
+
+/**
+ * Whether it is unclear which copy a deletion is for, whatever it was listed for. The copies can have
+ * changed since, and a deletion that the peer's log no longer has isn't left out and listed again.
+ */
+function copiesUnclear(db: Database, from: SkippedFrom, key: string): boolean {
+	if (copiesNow(db, from, { key, reason: "copies_not_settled" }).blocked) return true;
+	// The author's own changes are never left out for a copy in another Space.
+	if (allAreCreator(db, key, [from.reading.peerDeviceId])) return false;
+	return copiesNow(db, from, { key, reason: "copy_in_unshared_space" }).blocked;
 }
 
 /** What is stored with a change when it is left out. */
@@ -159,12 +162,12 @@ export function passesListedDeletion(
 ): boolean {
 	const key = item.entity_id;
 	const keyToken = memoryToken(key);
-	const blocked = entriesOf(db, from)
+	const listed = entriesOf(db, from)
 		.filter((entry) => entry.kind === "deletion" && entry.keyToken === keyToken)
 		.filter((entry) => entry.versionToken !== MOVE_OLD_SIDE)
-		.filter((entry) => says === "deleted" || entry.versionToken === versionToken(item))
-		.map(({ id, reason }) => ({ id, ...copiesNow(db, from, { key, reason }) }))
-		.filter((entry) => entry.blocked);
-	for (const { id, state } of blocked) saveState(db, id, state);
-	return blocked.length > 0;
+		.filter((entry) => says === "deleted" || entry.versionToken === versionToken(item));
+	if (listed.length === 0 || !copiesUnclear(db, from, key)) return false;
+	for (const { id, reason } of listed)
+		saveState(db, id, copiesNow(db, from, { key, reason }).state);
+	return true;
 }

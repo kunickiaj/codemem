@@ -318,6 +318,32 @@ it("keeps nothing from the peer while it has no access, and goes on once it has"
 	expect(copies()).toContain("from the peer in managed");
 });
 
+describe("a listed deletion whose blocking copy moves beside the other one", () => {
+	it.each([
+		["the log still has it", false],
+		["the log is pruned", true],
+	])("leaves both copies when %s", async (_how, isPruned) => {
+		const blocking = await leaveOut("deletion");
+		if (isPruned) {
+			write("later", "later");
+			await pass();
+			expect(pruneReplicationOps(peer, { scopeId: SPACE }).deleted).toBeGreaterThan(0);
+			write("last", "last");
+		}
+		here.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(SPACE, blocking);
+		await pass();
+
+		expect(asked).toContain("start_over");
+		expect(copies()).toEqual(
+			expect.arrayContaining(["from the peer in managed", "stale in managed"]),
+		);
+		expect(listed()).toHaveLength(1);
+		aDayLater();
+		await pass();
+		expect(asked).toEqual(["log"]);
+	});
+});
+
 describe("how often a Space is read again", () => {
 	it("isn't read twice for the same copies, and once more when another one goes", async () => {
 		const first = store(here, OLD_ID, "stale too", { space: MINE });
