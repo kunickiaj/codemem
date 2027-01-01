@@ -203,6 +203,36 @@ function useShowAgain(loaded: LoadedCopies | null) {
 	return { busy, message, show, status };
 }
 
+/** Nothing once the last copy is shown again, when only the message about it is left. */
+function NotUsedList({
+	busy,
+	copies,
+	onShow,
+}: {
+	busy: boolean;
+	copies: readonly SetAsideCopy[];
+	onShow: (copy: SetAsideCopy) => void;
+}) {
+	if (copies.length === 0) return null;
+	return (
+		<ul className="devices-join-requests-list">
+			{copies.map((copy) => (
+				<NotUsedRow busy={busy} copy={copy} key={copy.id} onShow={onShow} />
+			))}
+		</ul>
+	);
+}
+
+function MoreNotUsed({ count }: { count: number }) {
+	if (count <= 0) return null;
+	return (
+		<p>
+			{count === 1 ? "1 more copy isn't" : `${count} more copies aren't`} listed here. To see all of
+			them, run <code>codemem sync duplicates --set-aside</code>.
+		</p>
+	);
+}
+
 /**
  * The latest copies that the person doesn't use on this device. Shows nothing without any. A Viewer
  * that other computers can reach gets none, because its Feed doesn't show them either.
@@ -212,7 +242,6 @@ export function CopiesNotUsed() {
 	const { busy, message, show, status } = useShowAgain(loaded);
 	const { copies = [], total = 0 } = loaded?.copies?.not_used ?? {};
 	if (copies.length === 0 && !message) return null;
-	const more = total - copies.length;
 	return (
 		<section aria-labelledby="devices-copies-heading" className="devices-join-requests">
 			<h3 id="devices-copies-heading">Copies not used on this device</h3>
@@ -231,19 +260,8 @@ export function CopiesNotUsed() {
 			>
 				{message}
 			</p>
-			{copies.length > 0 ? (
-				<ul className="devices-join-requests-list">
-					{copies.map((copy) => (
-						<NotUsedRow busy={busy} copy={copy} key={copy.id} onShow={(one) => void show(one)} />
-					))}
-				</ul>
-			) : null}
-			{more > 0 ? (
-				<p>
-					{more === 1 ? "1 more copy isn't" : `${more} more copies aren't`} listed here. To see all
-					of them, run <code>codemem sync duplicates --set-aside</code>.
-				</p>
-			) : null}
+			<NotUsedList busy={busy} copies={copies} onShow={(copy) => void show(copy)} />
+			<MoreNotUsed count={total - copies.length} />
 		</section>
 	);
 }

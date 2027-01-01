@@ -46,19 +46,23 @@ function ChangesForOneCause({
 	titlesBelow: ReadonlySet<string>;
 	change: WaitingSpace["changes"][number];
 }) {
-	const more = count - titles.length;
 	const listed = titles.filter((title) => !titlesBelow.has(title));
 	return (
 		<>
 			<p>{message}</p>
-			{listed.length > 0 ? (
-				<ul>
-					{listed.map((title, index) => (
-						<li key={`${title}:${index}`}>{title}</li>
-					))}
-					{more > 0 ? <li>and {more} more</li> : null}
-				</ul>
-			) : null}
+			<Titles more={count - titles.length} titles={listed} />
 		</>
+	);
+}
+
+function Titles({ more, titles }: { more: number; titles: readonly string[] }) {
+	if (titles.length === 0) return null;
+	return (
+		<ul>
+			{titles.map((title, index) => (
+				<li key={`${title}:${index}`}>{title}</li>
+			))}
+			{more > 0 ? <li>and {more} more</li> : null}
+		</ul>
 	);
 }
