@@ -161,6 +161,16 @@ const person = (identityId: string, name: string) =>
 		)
 		.run(identityId, name);
 
+/** This device has one more device as the person's. */
+const recordHere = (deviceId: string, identityId: string) =>
+	db
+		.prepare(
+			`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
+			 revision, migration_state, idempotency_key, created_at, updated_at)
+			 VALUES (?, ?, ?, 'active', 'test', 'r1', 'user_managed', ?, 'then', 'then')`,
+		)
+		.run(deviceId, identityId, deviceId, deviceId);
+
 const membership = (status: string, identityId = ZOE) =>
 	db
 		.prepare(
@@ -318,6 +328,18 @@ it("doesn't list a device that the coordinator also has as somebody else's", asy
 		.run(ZOE);
 	expect((await ready()).devices.map(({ deviceId }) => deviceId)).toEqual(["phone"]);
 	expect((await ready("ada")).devices.map(({ deviceId }) => deviceId)).not.toContain("spare");
+});
+
+it("leaves out a device recorded here as the person's that the coordinator has as another's", async () => {
+	recordHere("other", "ada");
+	recordHere("spare", "ada");
+	giveOwner(coordinator, "other", ZOE);
+	const devices = async (identityId: string) =>
+		(await ready(identityId)).devices.map(({ deviceId }) => deviceId);
+
+	// The coordinator has nobody for the spare one, so nothing contradicts the record here.
+	expect(await devices("ada")).toEqual(["laptop", "spare"]);
+	expect(await devices(ZOE)).toEqual(["other", "phone"]);
 });
 
 it("lists the coordinator's devices for somebody whose record here has none", async () => {

@@ -42,7 +42,8 @@ import {
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 import { type RosterMember, readRosterMembers } from "./team-member-removal-roster.js";
 import {
-	devicesOfPerson,
+	type DevicesThere,
+	devicesThere,
 	isDeviceOfPerson,
 	type LostThroughTeam,
 	lostThroughTeam,
@@ -264,11 +265,15 @@ function readSubject(
 	return { teamName, link, displayName: record.display_name, devices, alreadyRemoved };
 }
 
-/** The person's devices here, and the others that the coordinator has as theirs. */
+/**
+ * The person's devices here, and the others that the coordinator has as theirs. A record here can
+ * be out of date, so a device that the coordinator has as somebody else's is left out.
+ */
 function devicesOf(subject: Subject, access: FoundAccess | null): readonly NamedDevice[] {
-	const here = new Set(subject.devices.map(({ deviceId }) => deviceId));
-	const others = access?.devices.filter(({ deviceId }) => !here.has(deviceId)) ?? [];
-	return [...subject.devices, ...others]
+	const here = subject.devices.filter(({ deviceId }) => !access?.devices.othersIds.has(deviceId));
+	const known = new Set(here.map(({ deviceId }) => deviceId));
+	const added = access?.devices.theirs.filter(({ deviceId }) => !known.has(deviceId)) ?? [];
+	return [...here, ...added]
 		.map(({ deviceId, displayName }) => ({
 			deviceId,
 			displayName: readableName(displayName) || deviceId,
@@ -298,8 +303,7 @@ type SpacesAccess = Required<Pick<TeamMemberRemovalPreview, "ownEntries" | "team
 
 interface FoundAccess {
 	readonly shown: SpacesAccess;
-	/** The devices that the coordinator has as the person's. */
-	readonly devices: readonly NamedDevice[];
+	readonly devices: DevicesThere;
 	/** The coordinator's name for everything that the removal ends, when it gives one. */
 	readonly digest: string | null;
 	readonly keepReview: string | null;
@@ -374,7 +378,7 @@ async function findSpacesAccess(
 			(await offersEmailInvitations(access.target, groupId));
 		return {
 			shown: { ownEntries, teamAccess },
-			devices: devicesOfPerson(enrolled, input.identityId),
+			devices: devicesThere(enrolled, input.identityId),
 			digest: ending.digest,
 			keepReview,
 			emailInvitations: invitations,
