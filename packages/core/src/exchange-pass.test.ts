@@ -1255,6 +1255,62 @@ describe("what a start over that a caller writes is held to", () => {
 	});
 });
 
+describe("a page of rows that arrives over relay", () => {
+	/** Says that `author` wrote every row that the page carries. */
+	function namingAuthor(items: { payload_json: string }[], author: string): void {
+		for (const item of items)
+			item.payload_json = JSON.stringify({
+				...JSON.parse(item.payload_json),
+				origin_device_id: author,
+			});
+	}
+	/** A peer whose rows name `author`, whether it writes them or answers with them. */
+	function rowsNaming(author: string, direct = false): ExchangeSend {
+		const send = sendTo(peer, { direct });
+		return async (kind, body) => {
+			const asked = JSON.parse(new TextDecoder().decode(body));
+			if (kind === "write" && asked.snapshot) namingAuthor(asked.snapshot.items, author);
+			const reply = await send(kind, new TextEncoder().encode(JSON.stringify(asked)));
+			if (reply.body.answer === "snapshot_page")
+				namingAuthor(reply.body.items as { payload_json: string }[], author);
+			return reply;
+		};
+	}
+	const listed = (db: Store) => db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+	const rowsLeft = (db: Store) =>
+		db
+			.prepare("SELECT snapshot_page FROM exchange_positions WHERE stream = ?")
+			.pluck()
+			.get(spaceStream(SPACE));
+
+	it.each([
+		["written to this device", forgetPeerPosition, () => storedHere("only stored"), () => peer],
+		["this device asks for", forgetOlderPosition, () => stored("only stored"), () => caller],
+	])("takes nothing of a page %s that names another author", async (_how, forget, make, reader) => {
+		forget();
+		make();
+
+		await pass({ send: rowsNaming("third-device") }).catch(() => {});
+
+		expect(titles(reader())).not.toContain("only stored");
+		expect(listed(reader())).toEqual([]);
+		// The page is still to come.
+		expect(rowsLeft(reader())).toEqual(expect.any(String));
+	});
+
+	it("takes the peer's own memory that another device changed last", async () => {
+		forgetOlderPosition();
+		const id = stored("only stored");
+		peer
+			.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+			.run(toJson({ clock_device_id: "third-device" }), id);
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+
+		expect(titles(caller)).toContain("only stored");
+	});
+});
+
 describe("rows of other devices that a caller hasn't written yet", () => {
 	it("is started again on the rows of other devices when they change before they went", async () => {
 		forgetPeerPosition();

@@ -254,7 +254,8 @@ async function take(reader: Device, reading: ExchangeReading, step: StartOverSte
 	if (step.step === "rows") {
 		const answer = nextSnapshotPage(author.db, { ...request(reader), ...step });
 		if (answer.answer !== "snapshot_page") throw new Error(`no rows: ${answer.answer}`);
-		applyRowsPage(db, { reading, step, answer, options: pairedSnapshotSender(db, id, AUTHOR) });
+		const options = pairedSnapshotSender(db, id, AUTHOR);
+		applyRowsPage(db, { reading, step, answer, options, direct: true });
 	}
 }
 

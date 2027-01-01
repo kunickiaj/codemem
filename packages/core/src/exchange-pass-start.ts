@@ -117,6 +117,7 @@ async function storeRows(read: Read, step: RowsStep, reply: Record<string, unkno
 		answer,
 		options: { authorCheck: { localDeviceId, sender } },
 		scanner,
+		direct: run.direct,
 		admit: () => admits(run, space.space, true),
 	};
 	const mayRead = () => run.recordReads-- > 0;

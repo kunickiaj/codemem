@@ -136,6 +136,7 @@ async function storeRows(
 		answer: part.answer,
 		options: { authorCheck: { localDeviceId, sender } },
 		scanner,
+		direct: peer.direct === true,
 		admit,
 	};
 	const mayRead = () => server.mayReadRecords(peer.deviceId);

@@ -202,6 +202,7 @@ const ARRIVES: Record<string, (op: ReplicationOp) => unknown> = {
 	"a row of the exchange": (op) =>
 		applyRowsPage(db, {
 			reading: reading(),
+			direct: true,
 			step: { others: false, mark: "mark" },
 			answer: {
 				items: [asItem(op, op.op_type === "delete" ? "deleted" : undefined)],

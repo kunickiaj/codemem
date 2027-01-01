@@ -2000,6 +2000,12 @@ The coordinator settings can also come from the environment. A command in your s
 
 Sync between devices that you paired without a coordinator is not affected.
 
+### Reading a Space from its start again
+
+Sometimes a device has to read a Space from its start again, for example because a Project moved away and came back. The first time happens right away. If it has to happen again within two days, the device waits until an hour after the last time, then 2, 4, 8 or 16 hours, and at most a day. Changes in that Space from the other device arrive after the wait.
+
+`codemem sync bootstrap <peer-device-id>` doesn't wait, but a device lets another device start a Space over at most four times a day.
+
 ### Autostart
 
 - codemem does not ship a `sync install` helper in the TS CLI.

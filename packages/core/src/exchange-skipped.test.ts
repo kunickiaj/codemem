@@ -111,6 +111,7 @@ const sendRow = (op: ReturnType<typeof change>, { others = false } = {}) =>
 	applyRowsPage(db, {
 		reading: open(),
 		localDeviceId: LOCAL,
+		direct: true,
 		step: { others, mark: "mark" },
 		answer: {
 			items: [op as unknown as SyncMemorySnapshotItem],
