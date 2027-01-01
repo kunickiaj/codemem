@@ -27,7 +27,7 @@ import {
 } from "./exchange-positions.js";
 import { REQUEST_BODY_LIMIT, type SpaceAccess } from "./exchange-serve.js";
 import { type PlaceForWriter, placeForWriter, writesContent } from "./exchange-serve-write.js";
-import { nextStartOverStep, type WritersStart } from "./exchange-start-reading.js";
+import { mayStartNow, nextStartOverStep, type WritersStart } from "./exchange-start-reading.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { SyncEntryTooLargeError } from "./sync-entry-size.js";
@@ -160,7 +160,7 @@ async function readPage(read: Read, asked: Page): Promise<PageResult> {
 	const { db, localDeviceId, scanner } = run;
 	const answer = await requestPage(read, asked);
 	if (!answer.page) return noPage(read, answer.outcome, asked);
-	const { page, heldBack } = answer;
+	const { page, heldBack, startAgain } = answer;
 	const applied = await applySpacePage(db, {
 		reading,
 		page,
@@ -179,7 +179,11 @@ async function readPage(read: Read, asked: Page): Promise<PageResult> {
 	if (!page.more) {
 		// Reading has reached the end, so what waits is tried again from the position, in order.
 		goBackIfDue(db, reading);
-		return { outcome: waits || asked.ahead ? "waiting" : "done" };
+		if (waits || asked.ahead) return { outcome: "waiting" };
+		// Not before the log is read, and only when the start can be asked for right away.
+		if (!startAgain || !mayStartNow(db, read.reading, new Date())) return { outcome: "done" };
+		startOver(read);
+		return { outcome: null, ahead: false };
 	}
 	const ahead = asked.ahead || waits;
 	if (ahead === asked.ahead && samePlace(asked.place, readPlaceOf(read), ahead))

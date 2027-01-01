@@ -71,7 +71,8 @@ export async function requestPage(read: Read, { ahead, place }: Page) {
 	const page = readWrittenPage(reply);
 	if (!page || reply.space !== space.space || reply.attempt !== reading.attempt)
 		throw new PassEndedError("protocol");
-	return { page, heldBack: reply.held_back === true };
+	const startAgain = reply.start_again === true;
+	return { page, heldBack: reply.held_back === true, startAgain };
 }
 
 /** How the Space ends when the page wasn't applied to its end. */

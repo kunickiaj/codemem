@@ -46,6 +46,26 @@ export interface StartOverRequest {
 	legacySourceScopes?: ReadonlySet<string>;
 }
 
+/** The starts given to the device in the Space that still count. */
+function recentStarts(db: Database, of: string[], now: Date): string[] {
+	const stored = db
+		.prepare(`SELECT started_at FROM exchange_starts
+			WHERE peer_device_id = ? AND stream = ? AND role = 'writer'`)
+		.pluck()
+		.get(...of) as string | undefined;
+	return (JSON.parse(stored ?? "[]") as string[]).filter((time) => {
+		const age = now.getTime() - Date.parse(time);
+		return age >= -CLOCK_CORRECTION_MS && age < DAY_MS;
+	});
+}
+
+/** Whether another start leaves one over here, and so also at the peer, which counts the same. */
+export const hasStartsToSpare = (
+	db: Database,
+	{ peerDeviceId, scopeId, now }: { peerDeviceId: string; scopeId: string; now: Date },
+): boolean =>
+	recentStarts(db, [peerDeviceId, spaceStream(scopeId)], now).length < STARTS_PER_DAY - 1;
+
 /**
  * Counts one start, unless the device used up its starts for the Space. A small correction of the
  * clock forgets no start. A time further ahead than that doesn't count, so a clock that jumped
@@ -58,15 +78,7 @@ function takeStart(
 	const of = [peerDeviceId, spaceStream(scopeId)];
 	return db
 		.transaction(() => {
-			const stored = db
-				.prepare(`SELECT started_at FROM exchange_starts
-					WHERE peer_device_id = ? AND stream = ? AND role = 'writer'`)
-				.pluck()
-				.get(...of) as string | undefined;
-			const recent = (JSON.parse(stored ?? "[]") as string[]).filter((time) => {
-				const age = now.getTime() - Date.parse(time);
-				return age >= -CLOCK_CORRECTION_MS && age < DAY_MS;
-			});
+			const recent = recentStarts(db, of, now);
 			if (recent.length >= STARTS_PER_DAY) return false;
 			db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
 				VALUES (?, ?, 'writer', ?)

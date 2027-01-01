@@ -1,11 +1,11 @@
-import { recordUnsentMemory } from "./exchange-notices.js";
 import { ask, encodeRequest, PageWithdrawnError, PassEndedError } from "./exchange-pass-link.js";
 import { admits } from "./exchange-pass-read.js";
 import type { StreamOutcome, Write } from "./exchange-pass-space.js";
 import { REQUEST_BODY_LIMIT } from "./exchange-serve.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import type { WritersStart } from "./exchange-start-reading.js";
-import { statementsThatFit } from "./sync-entry-size.js";
+import { recordUnsentMemory } from "./exchange-unsent.js";
+import { CHANNEL_MAX_ENTRY_BYTES, statementsThatFit, syncEntryBytes } from "./sync-entry-size.js";
 import { watchSending } from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
@@ -108,7 +108,12 @@ function rowsRequest(
 	if (body.byteLength <= REQUEST_BODY_LIMIT) return { body };
 	const [item, second] = snapshot.items;
 	if (!item || second) return null;
-	const left = { memoryKey: item.entity_id, scopeId: write.space.space, rev: item.clock_rev };
+	const left = {
+		memoryKey: item.entity_id,
+		scopeId: write.space.space,
+		rev: item.clock_rev,
+		fitsAnswer: syncEntryBytes(item) <= CHANNEL_MAX_ENTRY_BYTES,
+	};
 	return { body: encode(write, { snapshot: { ...snapshot, items: [] } }), left };
 }
 

@@ -122,6 +122,7 @@ export function readUnsentMemories(
 						AND ${SHARED_COPY_SQL}) AS title
 			FROM withheld_notices AS unsent JOIN sync_peers AS peers USING (peer_device_id)
 			WHERE unsent.scope_id IN (SELECT value FROM json_each(?)) AND unsent.op_id LIKE 'row:%'
+				AND unsent.delivered_at IS NULL
 			ORDER BY unsent.peer_device_id, unsent.memory_key`)
 		.all(JSON.stringify([...visibleScopeIds()])) as {
 		peer: string;

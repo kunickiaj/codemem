@@ -26,6 +26,7 @@ import {
 } from "./exchange-serve-write.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { startForWriter } from "./exchange-start-reading.js";
+import { noteMemoriesServed, noteStartAskedFor, owesStartOver } from "./exchange-unsent.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
@@ -292,6 +293,7 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 		const started = startSpaceOver(db, of, { now: today() });
 		// `later` without a Space ends the caller's pass. This one is only about this Space.
 		const answer = started.answer === "later" ? { answer: "start_later" } : started;
+		if (started.answer === "start") noteStartAskedFor(db, peer.deviceId, space);
 		return { ...ok({ ...answer, ...echo }), recheck: stillRefused };
 	}
 	const wait = () => ok({ answer: "wait", ...echo });
@@ -309,7 +311,11 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 				return ok({ answer: "wait", mark, page: asked, ...echo });
 			}
 			// The reader goes on after a page, so a page that may have changed is made again.
-			return changed() ? ok({ ...nextSnapshotPage(db, { ...of, ...starting }), ...echo }) : null;
+			const again = changed() ? nextSnapshotPage(db, { ...of, ...starting }) : null;
+			const going = again ?? page;
+			if (going.answer === "snapshot_page")
+				noteMemoriesServed(db, peer.deviceId, space, going.items);
+			return again && ok({ ...again, ...echo });
 		},
 	};
 }
@@ -344,13 +350,22 @@ function read(server: Server, asked: Asked): ExchangeAnswer {
 	});
 	if (page.answer !== "page") return { ...ok({ ...page, ...echo }), recheck: stillRefused };
 	reply.carries({ ops: page.ops, options: {} });
+	// A start of the peer's own would bring memories that were left out of what was written to it.
+	const owed = owesStartOver(db, {
+		peerDeviceId: peer.deviceId,
+		scopeId: space,
+		writerDeviceId: localDeviceId,
+		direct: peer.direct === true,
+		now: server.today?.() ?? new Date(),
+	});
+	const about = owed ? { ...echo, start_again: true } : echo;
 	return {
-		...pageBody(echo, page),
+		...pageBody(about, page),
 		recheck: () => {
 			const refused = stillRefused();
 			if (refused) return refused;
 			const revision = reply.revision();
-			return revision && pageBody(echo, cutPage(page, revision));
+			return revision && pageBody(about, cutPage(page, revision));
 		},
 	};
 }
