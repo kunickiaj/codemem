@@ -3,6 +3,7 @@
  * never connected to anyone, and the device and key have no earlier owner. Each condition reads its
  * values from one JSON value named `q.j`, so that a later write can run it as a guard.
  */
+import { AUTH_DEVICE_CLAIM_LEGACY_NEW_IDENTITY_SQL } from "./coordinator-auth-device-claim-eligibility.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { type AtomicReader, readSnapshot, snapshotGuard } from "./coordinator-auth-read-set.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
@@ -286,6 +287,14 @@ const NAMED_REMOVAL = none(
      WHERE k.key = r.public_key AND k.value = ${KEY_ID})`,
 );
 
+/**
+ * An admin's review of an older Team didn't exclude this device or key or give it to somebody, and
+ * gave no device to the prospective Identity.
+ */
+const NO_LEGACY_DECISION = `(SELECT ${AUTH_DEVICE_CLAIM_LEGACY_NEW_IDENTITY_SQL}
+  FROM (SELECT ${value("coordinator_id")} AS coordinator_id, ${DEVICE} AS device_id,
+   ${value("key_fingerprint")} AS fingerprint, ${PROSPECTIVE} AS identity_id) p)`;
+
 const deviceConditions = (installed: ReadonlySet<string>): readonly Condition[] => [
 	// Any removal, lifted ones and other groups' included.
 	["device_previously_removed", NAMED_REMOVAL],
@@ -293,6 +302,7 @@ const deviceConditions = (installed: ReadonlySet<string>): readonly Condition[] 
 	["device_history_unverified", `NOT EXISTS (${CLAIMED_REMOVAL})`],
 	["device_not_eligible", UNOWNED_ENROLLMENT_ONLY],
 	["device_previously_recorded", NO_HIDDEN_ACCESS],
+	["device_previously_recorded", NO_LEGACY_DECISION],
 	...DEVICE_RECORDS.filter(({ table }) => isInstalled(table, installed)).map(noEarlierOwner),
 ];
 
@@ -394,7 +404,7 @@ export interface FirstTimeValues {
 	readonly claim: object;
 	/** The same with the Identity that the person will get in place of the claim's. */
 	readonly prospective: object;
-	/** The same for the history of the device and key, with `readRecordedKeyIds`. */
+	/** The same for the history of the device and key, with its fingerprint and `readRecordedKeyIds`. */
 	readonly history: object;
 }
 

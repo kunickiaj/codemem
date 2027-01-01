@@ -420,7 +420,53 @@ const secondClaim =
 	};
 const sameKeyElsewhere = secondClaim(({ claimant }) => ({ ...claimant, id: "device-elsewhere" }));
 
+/** What an admin decided about a device when an older Team was set up. */
+export const legacyDecision =
+	(decision: (context: Context) => object): Change =>
+	async (context) => {
+		const mine = { device_id: CLAIMANT, identity_id: null, decision: "included", enabled: true };
+		const manifest = {
+			coordinator_id: "coordinator",
+			device_decisions: [{ ...mine, ...decision(context) }],
+		};
+		await context.sql(`INSERT INTO coordinator_legacy_team_completions
+		 (group_id, candidate_ref, manifest_version, manifest_json, completed_at, created_at)
+		 VALUES ('open', 'older-team', 1, '${JSON.stringify(manifest)}', '${AT}', '${AT}')`);
+	};
+const OTHER_PERSON = { identity_id: "identity-other", identity_evidence: "self" };
+
+/** Another device's decision names the Identity that the invited person would get. */
+export const legacyIdentity: Change = async (context) => {
+	const { identityId } = await planned(context);
+	const other = { device_id: "device-old", identity_id: identityId, identity_evidence: "self" };
+	await legacyDecision(() => other)(context);
+};
+
 const REFUSALS: [string, string, Change][] = [
+	[
+		"an older Team's review gave another device to the new Identity",
+		"device_previously_recorded",
+		legacyIdentity,
+	],
+	[
+		"an older Team's review excluded the device",
+		"device_previously_recorded",
+		legacyDecision(() => ({ decision: "excluded" })),
+	],
+	[
+		"an older Team's review gave the device to somebody",
+		"device_previously_recorded",
+		legacyDecision(() => OTHER_PERSON),
+	],
+	[
+		"an older Team's review gave the key to somebody under another device ID",
+		"device_previously_recorded",
+		legacyDecision(({ claimant }) => ({
+			...OTHER_PERSON,
+			device_id: "device-old",
+			key_fingerprint: fingerprintPublicKey(claimant.publicKey),
+		})),
+	],
 	["a connected person removed an old device", "account_already_linked", linkedWithOldDevice],
 	[
 		"another claim holds the key for another device",
@@ -524,6 +570,7 @@ const REFUSALS: [string, string, Change][] = [
 
 /** Each lands after the plan, and has to stop the write that would use it. */
 const DRIFT: [string, Change][] = [
+	["an older Team's review", legacyDecision(() => ({ decision: "excluded" }))],
 	["another claim holding the key", (context) => sameKeyElsewhere(context)],
 	["the Team's revision", sql("UPDATE coordinator_teams SET revision = revision + 1")],
 	["the device mode", sql("UPDATE coordinator_teams SET device_mode = 'reviewed_allowlist'")],
@@ -584,6 +631,17 @@ function registerPlan(run: Run) {
 }
 
 function registerEnrolledDevice(run: Run) {
+	it("doesn't count an owner that another device only guessed, or another coordinator's review", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			const { digest } = await planned(context);
+			await legacyDecision(() => ({ ...OTHER_PERSON, identity_evidence: "label" }))(context);
+			expect((await planned(context)).digest).toBe(digest);
+			await context.sql(`UPDATE coordinator_legacy_team_completions SET manifest_json =
+			 '{"coordinator_id":"other","device_decisions":[{"device_id":"${CLAIMANT}","decision":"excluded"}]}'`);
+			expect((await planned(context)).digest).toBe(digest);
+		}));
+
 	it("shows the Spaces that an enrolled device without an owner already uses", () =>
 		run(async (setup) => {
 			const context = await prepare(setup);
@@ -702,7 +760,27 @@ function registerDrift(run: Run) {
 	);
 }
 
+function registerTooLarge(run: Run) {
+	it("refuses a plan with more Projects in one Space than D1 can check", () =>
+		run(async (setup) => {
+			const context = await prepare(setup);
+			const file = (from: number, to: number) =>
+				context.sql(`INSERT INTO coordinator_project_spaces (group_id, project_name, scope_id,
+				 approved_remotes_json, revision, updated_at)
+				 WITH RECURSIVE n(i) AS (SELECT ${from} UNION ALL SELECT i + 1 FROM n WHERE i < ${to})
+				 SELECT 'adopted', printf('%0250d', i), '${SPACE}', '[]', 1, '${AT}' FROM n`);
+			await file(1, 5_000);
+			expect(await plan(context)).toMatchObject({ kind: "planned" });
+			await file(5_001, 5_600);
+			expect(await plan(context)).toMatchObject({
+				reason: "approval_too_large",
+				message: expect.stringContaining("Take Projects or devices out of the Team's Spaces"),
+			});
+		}));
+}
+
 export function registerFirstTimeInvitationPlanTests(run: Run) {
+	registerTooLarge(run);
 	registerPlan(run);
 	registerEnrolledDevice(run);
 	registerStaleDigest(run);

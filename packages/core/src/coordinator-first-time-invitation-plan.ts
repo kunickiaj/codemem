@@ -12,6 +12,7 @@ import {
 	checkFirstTimeInvitation,
 	readRecordedKeyIds,
 } from "./coordinator-first-time-invitation-checks.js";
+import { fitsOneWrite, teamWrites } from "./coordinator-first-time-invitation-team-writes.js";
 import { isInvitationTeamName } from "./coordinator-invitation-team-name.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
@@ -53,6 +54,8 @@ const MESSAGES: Record<string, string> = {
 	review_storage_unavailable:
 		"The coordinator can't save this approval yet. Ask the coordinator operator to update the coordinator, then approve again.",
 	space_approval_unsupported: "Space invitations can't be approved yet.",
+	approval_too_large:
+		"This Team's Spaces hold too many devices or Projects to add someone by invitation. Take Projects or devices out of the Team's Spaces, then approve again.",
 	account_already_linked:
 		"This account is already connected to a person. Add that person to the Team instead.",
 	account_previously_linked:
@@ -228,13 +231,28 @@ async function checkedClaim(context: Context, request: PersonTeamApprovalRequest
 		{
 			claim: values,
 			prospective: { ...values, claim_identity_id: identityId },
-			history: { ...values, removal_key_ids: recorded },
+			history: {
+				...values,
+				removal_key_ids: recorded,
+				key_fingerprint: fingerprintPublicKey(claim.claim_public_key),
+			},
 		},
 		context.options.checkTemp === true,
 	);
 	if (checked.reason) return refuse(checked.reason);
 	const owner = { claim, identityId, keyId: bound.key_id };
 	return { kind: "checked" as const, owner, device, guards: checked.guards };
+}
+
+/** Whether D1 can later write this plan behind its guards. */
+function fitsCompletion(
+	{ signedBy }: FirstTimeTeamRequest,
+	plan: TeamRosterPlan,
+	guards: readonly AuthLinkStatement[],
+) {
+	// Completion has its own ID and time, of the same size.
+	const commit = { commitId: globalThis.crypto.randomUUID(), now: new Date(0).toISOString() };
+	return fitsOneWrite([...guards, ...teamWrites(plan, { ...commit, signedBy: signedBy.deviceId })]);
 }
 
 async function planTeamInvitation(
@@ -274,6 +292,11 @@ async function planTeamInvitation(
 		...[plan.digest, plan.needsUpgradeConfirmation, identityId, claim, spaceFacts(seen, plan)],
 		...[reviewedProjects, currentSpaces, teamName],
 	];
+	const filed = reviewedProjects.map(({ scopeId, projects }) =>
+		filedProjectsGuard({ groupId, scopeId }, projects),
+	);
+	const guards = [...checked.guards, access.guards.current, ...planned.guards, ...filed];
+	if (!fitsCompletion(request, plan, guards)) return refuse("approval_too_large");
 	return {
 		kind: "planned",
 		destinationKind: "team",
@@ -284,14 +307,7 @@ async function planTeamInvitation(
 		plan,
 		reviewedProjects,
 		currentSpaces,
-		guards: [
-			...checked.guards,
-			access.guards.current,
-			...planned.guards,
-			...reviewedProjects.map(({ scopeId, projects }) =>
-				filedProjectsGuard({ groupId, scopeId }, projects),
-			),
-		],
+		guards,
 	};
 }
 

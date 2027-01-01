@@ -16,7 +16,7 @@ import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import {
 	filedProjectsGuard,
 	filedProjectsProblem,
-	readFiledProjects,
+	readFiledProjectsOf,
 	type SpaceFiledProjects,
 } from "./coordinator-filed-projects.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
@@ -243,11 +243,10 @@ export const filedProjectsOf = (
 	groupId: string,
 	{ spaces }: TeamRosterPlan,
 ): Promise<SpaceFiledProjects[]> =>
-	Promise.all(
-		spaces.map(async ({ scopeId }) => ({
-			scopeId,
-			projects: await readFiledProjects(backend, { groupId, scopeId }),
-		})),
+	readFiledProjectsOf(
+		backend,
+		groupId,
+		spaces.map(({ scopeId }) => scopeId),
 	);
 
 /** Everything a preview shows and a write needs, or why this invitation can't be approved. */
