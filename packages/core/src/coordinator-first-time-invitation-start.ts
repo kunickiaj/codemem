@@ -32,7 +32,7 @@ import {
 	type FirstTimeInvitationReviewOperations,
 	firstTimeInvitationReviewOperations,
 } from "./coordinator-first-time-invitation-review.js";
-import { newInvitationAttemptId } from "./coordinator-invitation-link-attempt-id.js";
+import { invitationAttemptId } from "./coordinator-invitation-link-attempt-id.js";
 import { verifyOwnerEnrollmentSignature } from "./coordinator-owner-enrollment-proof.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
@@ -343,8 +343,18 @@ async function startSignIn(
 	const existing = await repeated(context, claim, review, start);
 	if (existing) return existing;
 	if (!(await allowed(context, claim))) return { kind: "try_again_later" };
-	const attemptId = newInvitationAttemptId();
 	const now = context.clock();
+	const attemptId = await invitationAttemptId({
+		coordinatorId: context.config.coordinatorId,
+		groupId: claim.groupId,
+		identityId: review.identityId,
+		deviceId: claim.deviceId,
+		publicKey: claim.publicKey,
+		issuer: context.config.issuer,
+		runtimeVerifierHash: start.runtimeVerifierHash,
+		browserStartHash: start.browserStartHash,
+		createdAtMs: now,
+	});
 	const written = await select(context, { claim, review, start, attemptId, now });
 	if (written === "committed")
 		return { kind: "started", attemptId, expiresAtMs: now + AUTH_LINK_ATTEMPT_TTL_MS };
