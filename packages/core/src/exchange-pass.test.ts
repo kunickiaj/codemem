@@ -2056,6 +2056,34 @@ describe("a row of a start over that is left out", () => {
 		expect(starts()).toBe(2);
 	});
 
+	it("keeps its place when the row can't be listed, and reads the row again", async () => {
+		forgetOlderPosition();
+		stored("peer text");
+		stored("beside it");
+		blockingCopy("peer text");
+		caller.exec(`CREATE TEMP TRIGGER no_list BEFORE INSERT ON unapplied_changes
+			WHEN NEW.reason = 'copy_in_unshared_space' BEGIN SELECT RAISE(ABORT, 'not now'); END`);
+		const { passes, starts } = counting();
+
+		await passes(2);
+
+		// The page isn't taken, and the list says so without the row.
+		expect(listedHere()).toEqual([{ reason: "unclear_placement", kind: "snapshot" }]);
+		expect(liveHere("beside it")).toBe(0);
+
+		caller.exec("DROP TRIGGER no_list");
+		await passes(1);
+
+		// The note about the page stays until someone marks it as seen.
+		expect(listedHere()).toContainEqual({ reason: "copy_in_unshared_space", kind: "content" });
+		expect(liveHere("beside it")).toBe(1);
+
+		aDayLater();
+		await passes(3);
+
+		expect(starts()).toBe(1);
+	});
+
 	it("isn't listed when this Space already holds that version", async () => {
 		forgetOlderPosition();
 		stored("peer text");
@@ -2105,41 +2133,41 @@ describe("a row of a start over that is left out", () => {
 	});
 });
 
-describe("a deletion row of a start over that is held back", () => {
-	/** The peer joins the Space of the copy that blocks, so it may write that copy. */
-	async function shareBlockingSpace(): Promise<void> {
+/** The peer joins the Space of the copy that blocks, so it may write that copy. */
+async function shareBlockingSpace(): Promise<void> {
+	caller
+		.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+			VALUES ('third', 'third', 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`)
+		.run(GROUP, NOW, NOW);
+	for (const deviceId of [CALLER, PEER])
 		caller
-			.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
-					coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
-				VALUES ('third', 'third', 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`)
-			.run(GROUP, NOW, NOW);
-		for (const deviceId of [CALLER, PEER])
-			caller
-				.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
-						membership_epoch, updated_at) VALUES ('third', ?, 'member', 'active', 1, ?)`)
-				.run(deviceId, NOW);
-		await refreshTestScopeRows(caller, {}, { keysDir: join(dir, CALLER) });
-	}
-	/** As `forget` on the peer, which keeps proof of the deletion also without its log. */
-	function forgotten(id: number): void {
-		remove(peer, id);
-		const { import_key, rev, updated_at } = peer
-			.prepare("SELECT import_key, rev, updated_at FROM memory_items WHERE id = ?")
-			.get(id) as { import_key: string; rev: number; updated_at: string };
-		retainPersonMoveDelete(peer, {
-			key: import_key,
-			scopeId: SPACE,
-			author: PEER,
-			clock: [rev, updated_at, PEER],
-			verified: true,
-		});
-	}
-	const copiesOf = (title: string) =>
-		caller
-			.prepare("SELECT scope_id, active FROM memory_items WHERE import_key = ? ORDER BY scope_id")
-			.all(`key:${title}`);
-	const HELD_DELETION = { reason: "copy_in_unshared_space", kind: "deletion" };
+			.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+					membership_epoch, updated_at) VALUES ('third', ?, 'member', 'active', 1, ?)`)
+			.run(deviceId, NOW);
+	await refreshTestScopeRows(caller, {}, { keysDir: join(dir, CALLER) });
+}
+/** As `forget` on the peer, which keeps proof of the deletion also without its log. */
+function forgotten(id: number): void {
+	remove(peer, id);
+	const { import_key, rev, updated_at } = peer
+		.prepare("SELECT import_key, rev, updated_at FROM memory_items WHERE id = ?")
+		.get(id) as { import_key: string; rev: number; updated_at: string };
+	retainPersonMoveDelete(peer, {
+		key: import_key,
+		scopeId: SPACE,
+		author: PEER,
+		clock: [rev, updated_at, PEER],
+		verified: true,
+	});
+}
+const copiesOf = (title: string) =>
+	caller
+		.prepare("SELECT scope_id, active FROM memory_items WHERE import_key = ? ORDER BY scope_id")
+		.all(`key:${title}`);
+const HELD_DELETION = { reason: "copy_in_unshared_space", kind: "deletion" };
 
+describe("a deletion row of a start over that is held back", () => {
 	it.each([
 		["is still in the peer's log", "applies it", []],
 		// A row removes a copy in another Space only when this device knows who made the memory.
@@ -2174,6 +2202,16 @@ describe("a deletion row of a start over that is held back", () => {
 			expect(listedHere()).toEqual(listedAfter);
 			expect(liveHere("stale copy")).toBe(listedAfter.length);
 			expect(starts()).toBe(2);
+
+			// A later start over sends the row again, which changes nothing about the two copies.
+			changePeerFilter("another");
+			aDayLater();
+			await passes(3);
+			aDayLater();
+			await passes(3);
+
+			expect(listedHere()).toEqual(listedAfter);
+			expect(starts()).toBe(3);
 		},
 	);
 
@@ -2215,5 +2253,53 @@ describe("a deletion row of a start over that is held back", () => {
 		expect(
 			caller.prepare("SELECT since FROM unapplied_change_marks WHERE peer_device_id = ?").get(PEER),
 		).toBeDefined();
+	});
+});
+
+describe("a deletion row that was held back before the two devices were paired again", () => {
+	const PAIRED_AGAIN = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+	const listedIn = (pairing: string) =>
+		caller
+			.prepare(`SELECT reason, kind FROM unapplied_changes
+				WHERE pairing_instance = ? AND reason != 'author_not_checked'`)
+			.all(pairing);
+
+	/** The peer's log no longer has the deletion, which was listed in the earlier pairing. */
+	async function heldBeforePairingAgain() {
+		forgetOlderPosition();
+		forgotten(written(peer, "gone"));
+		peer.prepare("DELETE FROM replication_ops").run();
+		const copy = blockingCopy("gone");
+		const { passes } = counting();
+		await passes(2);
+		expect(listedHere()).toEqual([HELD_DELETION]);
+		caller
+			.prepare("UPDATE sync_peers SET pairing_instance_id = ? WHERE peer_device_id = ?")
+			.run(PAIRED_AGAIN, PEER);
+		aDayLater();
+		return { copy, passes };
+	}
+
+	it("lists the deletion again, and stores it once the copy that blocks it is gone", async () => {
+		const { copy, passes } = await heldBeforePairingAgain();
+		await passes(3);
+		expect(listedIn(PAIRED_AGAIN)).toEqual([HELD_DELETION]);
+		expect(copiesOf("gone")).toEqual([{ scope_id: "third", active: 1 }]);
+
+		removeCopy(copy);
+		aDayLater();
+		await passes(3);
+
+		expect(copiesOf("gone")).toEqual([{ scope_id: SPACE, active: 0 }]);
+		expect(listedHere()).toEqual([]);
+	});
+
+	it("still lists a copy that the peer may write by then, and that the row leaves", async () => {
+		const { passes } = await heldBeforePairingAgain();
+		await shareBlockingSpace();
+		await passes(3);
+
+		expect(liveHere("stale copy")).toBe(1);
+		expect(listedIn(PAIRED_AGAIN)).toEqual([{ reason: "copies_not_settled", kind: "deletion" }]);
 	});
 });

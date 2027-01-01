@@ -151,7 +151,7 @@ import {
 	endAlreadyHere,
 	endArrivedMove,
 	endDeleted,
-	isDeletionHeldByCopy,
+	listedDeletions,
 	listUnappliedSnapshotItems,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
@@ -1665,17 +1665,24 @@ function mergeDeletionRow(
 ): number {
 	const { db, scopeId } = target;
 	const source = snapshotSource(target);
-	const wasHeld = isDeletionHeldByCopy(db, source, item.entity_id);
+	// An entry that already says "stored twice" goes on only while the row changes nothing here.
+	const isHere = isLiveHere(db, item.entity_id, scopeId);
+	const wasListed = listedDeletions(db, source, item.entity_id).some(
+		(entry) => entry.reason === "copy_in_unshared_space" || !isHere,
+	);
 	if (scopeId && deletesUnsharedCopy(target, item)) {
 		const merged = mergeIntoStoredCopy(target, item, scopeId, merge);
 		// After the merge, which ends the entries that this Space no longer needs.
-		if (!isDeletionHeldByCopy(db, source, item.entity_id))
-			listSkipped(target, [item], "copy_in_unshared_space");
+		const held = listedDeletions(db, source, item.entity_id).some(
+			(entry) => entry.current && entry.reason === "copy_in_unshared_space",
+		);
+		if (!held) listSkipped(target, [item], "copy_in_unshared_space");
 		return merged;
 	}
 	const merged = merge();
-	// A row removes a copy in another Space only when this device knows who made the memory.
-	if (wasHeld && isLiveElsewhere(db, item.entity_id, scopeId))
+	// A row removes a copy in another Space only when this device knows who made the memory. The
+	// merge ends the entry also when a later start sends the row again, so it is listed anew.
+	if (wasListed && isLiveElsewhere(db, item.entity_id, scopeId))
 		listSkipped(target, [item], "copies_not_settled");
 	return merged;
 }
@@ -1698,6 +1705,12 @@ function mergeIntoStoredCopy(
 	recordDeletionWithoutRow(target.db, { key: item.entity_id, scopeId, clock });
 	return 0;
 }
+
+const isLiveHere = (db: Database, entityId: string, scopeId: string | null): boolean =>
+	db
+		.prepare(`SELECT 1 FROM memory_items
+			WHERE import_key = ? AND scope_id IS ? AND active = 1`)
+		.get(entityId, scopeId) !== undefined;
 
 const isLiveElsewhere = (db: Database, entityId: string, scopeId: string | null): boolean =>
 	db
