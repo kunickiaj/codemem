@@ -9,6 +9,7 @@ import type { Database } from "./db.js";
 import { SHARED_COPY_SQL } from "./exchange-notices.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { storedPlacementId } from "./memory-placement.js";
+import { endedAccessCheck } from "./scope-visibility.js";
 import { ACCESS_CLEANUP_OP_TYPE } from "./sync-replication.js";
 import {
 	printable,
@@ -53,7 +54,12 @@ export interface WaitingReport {
 	hidden: number;
 }
 
-export interface WaitingReadOptions extends UnappliedReadOptions {
+interface AccessOptions extends Pick<UnappliedReadOptions, "visibleScopeIds"> {
+	/** This device. Without it, no access counts as ended, so fewer choices are offered. */
+	deviceId?: string;
+}
+
+export interface WaitingReadOptions extends UnappliedReadOptions, AccessOptions {
 	/** How many titles are listed for changes that wait for the same cause. */
 	maxTitles?: number;
 	/** Whether one of these copies can be chosen. Without it, every choice counts as possible. */
@@ -142,23 +148,59 @@ export function readWaitingChanges(db: Database, options: WaitingReadOptions): W
  */
 export const readCopiesOfWaitingChoices = (
 	db: Database,
-	options: Pick<UnappliedReadOptions, "visibleScopeIds">,
+	options: AccessOptions,
 ): Array<{ peer: string; ids: number[] }> =>
 	readPlaced(db, options)
 		.placed.filter(waitsForChoice)
 		.map(({ peer, copies }) => ({ peer, ids: copies.map(({ id }) => id) }));
 
-function readPlaced(
-	db: Database,
-	{ visibleScopeIds }: Pick<UnappliedReadOptions, "visibleScopeIds">,
-): { placed: Placed[]; hidden: number } {
+/**
+ * The keys of the memories for which a person can't end the wait by choosing a copy now, because this
+ * device doesn't know its access to the Space of another one.
+ */
+export function memoriesWaitingForAccess(db: Database, options: AccessOptions): Set<string> {
+	return db.transaction(() => {
+		const rows = readRows(db).filter(
+			({ stream, reason }) => stream !== "notices" && OVER_COPIES.includes(reason),
+		);
+		if (rows.length === 0) return new Set<string>();
+		const access = readAccess(db, options);
+		const copies = Map.groupBy(readCopies(db), ({ key }) => key);
+		const waits = rows.filter((row) => waitsForAccess(row, copies.get(row.key) ?? [], access));
+		return new Set(waits.map(({ key }) => key));
+	})();
+}
+
+interface Access {
+	visible: ReadonlySet<string>;
+	hasEnded: (spaceId: string) => boolean;
+}
+
+const readAccess = (db: Database, { visibleScopeIds, deviceId = "" }: AccessOptions): Access => ({
+	visible: new Set(visibleScopeIds()),
+	hasEnded: endedAccessCheck(db, deviceId),
+});
+
+function readPlaced(db: Database, options: AccessOptions): { placed: Placed[]; hidden: number } {
 	const rows = readRows(db);
 	if (rows.length === 0) return { placed: [], hidden: 0 };
+	const access = readAccess(db, options);
 	const copies = Map.groupBy(readCopies(db), ({ key }) => key);
-	const visible = new Set(visibleScopeIds());
-	const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
+	const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], access));
 	return { placed, hidden: rows.length - placed.length };
 }
+
+/**
+ * Whether a copy in a Space with unknown access still counts for a text, whichever one a person
+ * chooses. A deletion changes only copies in its own Space, so none of the others count for it.
+ */
+const waitsForAccess = (
+	{ opType }: Row,
+	copies: readonly Copy[],
+	{ visible, hasEnded }: Access,
+): boolean =>
+	opType !== "delete" &&
+	copies.some(({ space, setAside }) => !setAside && !visible.has(space) && !hasEnded(space));
 
 /** Picking a copy doesn't end the wait of a notice, which is a removal outside the Spaces. */
 const waitsForChoice = (change: Placed): boolean =>
@@ -194,11 +236,14 @@ const readCopies = (db: Database): Copy[] => {
 
 /**
  * Empty when the change involves a Space that is hidden now, or when nothing shows its Space. When
- * the other copies alone make a person choose, the change is shown as if those were all.
+ * a choice between the other copies can end the wait, the change is shown as if those were all.
  */
-function place(row: Row, all: readonly Copy[], visible: ReadonlySet<string>): Placed[] {
+function place(row: Row, all: readonly Copy[], access: Access): Placed[] {
+	const { visible } = access;
 	const seen = all.filter(({ space }) => visible.has(space));
-	const copies = row.stream !== "notices" && seen.length > 1 ? seen : all;
+	const canChoose =
+		row.stream !== "notices" && seen.length > 1 && !waitsForAccess(row, all, access);
+	const copies = canChoose ? seen : all;
 	const spaces = [...new Set(copies.map(({ space }) => space))];
 	if (spaces.some((space) => !visible.has(space))) return [];
 	if (row.stream === "notices") {

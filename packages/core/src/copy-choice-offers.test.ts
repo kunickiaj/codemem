@@ -50,6 +50,11 @@ const twice = (key: string) =>
 
 const hide = (id: number) =>
 	store.db.prepare("UPDATE memory_items SET scope_id = 'space-secret' WHERE id = ?").run(id);
+/** Until then, this device doesn't know its access to that Space. */
+const endAccess = () =>
+	store.db.exec(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+		membership_epoch, status, created_at, updated_at)
+		VALUES ('space-secret', 'Secret', 'team', 'coordinator', 0, 'archived', 'now', 'now')`);
 const forget = (id: number) =>
 	store.db
 		.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE id = ?")
@@ -174,16 +179,18 @@ describe("the memories to choose for under a device", () => {
 	});
 
 	it.each([
-		["the same for a change that waits", true],
-		["none for one that is listed", false],
-	])("are %s, when a third copy is hidden here", (_what, waits) => {
+		["the same for a change that waits, once access ended", { waits: true, ended: true }],
+		["none for one that waits while access isn't known", { waits: true, ended: false }],
+		["none for one that is listed", { waits: false, ended: true }],
+	])("are %s, when a third copy is hidden here", (_what, { waits, ended }) => {
 		const ids = [...twice("key"), hold(store.db, { title: "Title of key" }, "key")];
 		if (waits) wait("key");
 		else list(ids);
 		const without = offered();
 		expect(without).toHaveLength(1);
 		hide(ids[2] as number);
-		expect(offered()).toEqual(waits ? without : []);
+		if (ended) endAccess();
+		expect(offered()).toEqual(waits && ended ? without : []);
 	});
 
 	it("name no copy that was set aside, while two others are undecided", () => {

@@ -11,7 +11,9 @@ import {
 	chooseCopy,
 	compareCopies,
 	type MemoryStore,
+	memoriesWaitingForAccess,
 	newestSetAsideCopies,
+	type OtherCopies,
 	readDeviceCopyChoices,
 	readOtherCopies,
 	type ShowCopyResult,
@@ -31,7 +33,10 @@ const memory_id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const showRequest = z.object({ memory_id }).strict();
 const useRequest = z.object({ memory_id, shown: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 
-/** The memories on a Feed page that have another copy to choose. Empty where nothing can be chosen. */
+/**
+ * The memories on a Feed page that have another copy to choose. Empty where nothing can be chosen. One
+ * with a change that would still wait after the choice follows once the access is known again.
+ */
 export function memoriesWithOtherCopies(
 	store: MemoryStore,
 	page: ReadonlyArray<Record<string, unknown>>,
@@ -42,7 +47,13 @@ export function memoriesWithOtherCopies(
 		store,
 		page.map(({ id }) => Number(id)),
 	);
-	return new Set([...copies].filter(([, { usable }]) => usable).map(([id]) => id));
+	if (copies.size === 0) return new Set();
+	const { db, deviceId } = store;
+	const visibleScopeIds = () => store.visibleScopeIds();
+	const waiting = memoriesWaitingForAccess(db, { visibleScopeIds, deviceId });
+	const isOffered = ({ key, usable, undecided }: OtherCopies) =>
+		usable && !(undecided && waiting.has(key));
+	return new Set([...copies].filter(([, other]) => isOffered(other)).map(([id]) => id));
 }
 
 type Refused = Exclude<CopyChoiceResult["status"], "chosen"> | "not_set_aside";

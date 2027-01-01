@@ -538,6 +538,7 @@ function reopenReader<T>(use: (store: MemoryStore) => T): T {
 function shownAbout(store: MemoryStore): string {
 	const options = {
 		visibleScopeIds: () => store.visibleScopeIds(),
+		deviceId: READER,
 		titleOf: (id: number) => store.get(id)?.title ?? null,
 	};
 	const waits = readWaitingChanges(store.db, options);
@@ -552,6 +553,57 @@ function shownAbout(store: MemoryStore): string {
 	]);
 }
 
+/** Applies pages until the owner has nothing more, as the passes do. */
+async function applyAll(): Promise<void> {
+	while (changesAfterSaved() > 0) {
+		const before = saved().position;
+		await apply();
+		if (saved().position === before) return;
+	}
+}
+
+/** Uses this copy, as the person does in the dialog. */
+function use(store: MemoryStore, keepId: number): void {
+	const found = previewCopyChoice(store, keepId);
+	if (found.status !== "choice") throw new Error(found.status);
+	const { shown } = found.choice;
+	expect(chooseCopy(store, { keepId, shown, now: NOW }).status).toBe("chosen");
+}
+
+it("asks for a choice only once this device knows its access again, and that one applies the text", async () => {
+	await shareThirdSpace();
+	const here = addMemory(reader, TWO, "copy here", SPACE);
+	addMemory(reader, TWO, "copy in the third Space", THIRD_SPACE);
+	addMemory(reader, TWO, "copy in the other Space", OTHER_SPACE);
+	reader.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(TWO);
+	reader
+		.prepare("DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ?")
+		.run(OTHER_SPACE);
+	written("new text", TWO);
+	await applyAll();
+	expect(waiting(TWO)?.reason).toBe("two_copies");
+	const unknown = reopenReader(shownAbout);
+	expect(unknown).toMatch(/1 change is waiting in a Space not available on this device/);
+	expect(unknown).not.toMatch(/choice|other|third|cop(y|ies)/);
+
+	await refreshTestScopeRows(reader, {}, { keysDir: join(dir, READER) });
+	await confirmRecords(reader);
+	await applyAll();
+	expect(waiting(TWO)?.reason).toBe("two_copies");
+	const known = reopenReader((store) => {
+		const shown = shownAbout(store);
+		use(store, here);
+		return shown;
+	});
+	expect(known).toMatch(/Waiting for your choice/);
+
+	expect(goBackIfDue(reader, { peerDeviceId: OWNER, stream }, Date.now())).toBe(true);
+	await applyAll();
+	expect(titles()).toContain("new text");
+	expect(waiting(TWO)).toBeUndefined();
+	expect(listed()).toEqual([]);
+});
+
 describe("a change that no choice of a copy would settle", () => {
 	const forgetCopies = () =>
 		reader
@@ -562,14 +614,6 @@ describe("a change that no choice of a copy would settle", () => {
 			.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ? AND active = 1")
 			.pluck()
 			.get(TWO);
-	/** Applies pages until the owner has nothing more, as the passes do. */
-	async function applyAll(): Promise<void> {
-		while (changesAfterSaved() > 0) {
-			const before = saved().position;
-			await apply();
-			if (saved().position === before) return;
-		}
-	}
 
 	it("lets everything behind it arrive, also what is on a later page", async () => {
 		twoCopies(TWO);
@@ -626,11 +670,7 @@ describe("a change that no choice of a copy would settle", () => {
 		const { before, after } = reopenReader((store) => {
 			const before = shownAbout(store);
 			const [offer] = readDeviceCopyChoices(store, 10);
-			const keepId = offer?.choices[0]?.memory_id as number;
-			const found = previewCopyChoice(store, keepId);
-			if (found.status !== "choice") throw new Error(found.status);
-			const { shown } = found.choice;
-			expect(chooseCopy(store, { keepId, shown, now: NOW }).status).toBe("chosen");
+			use(store, offer?.choices[0]?.memory_id as number);
 			return { before, after: shownAbout(store) };
 		});
 		expect(before).toMatch(/Waiting for your choice/);

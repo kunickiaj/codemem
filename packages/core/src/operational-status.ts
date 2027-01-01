@@ -303,7 +303,10 @@ function collectUnapplied(db: Database): UnappliedReport | undefined {
 function collectWaiting(db: Database): WaitingReport | undefined {
 	if (!tableExists(db, "exchange_waiting")) return undefined;
 	try {
-		const report = readWaitingChanges(db, { visibleScopeIds: () => visibleSpaces(db) });
+		const report = readWaitingChanges(db, {
+			visibleScopeIds: () => visibleSpaces(db),
+			deviceId: thisDevice(db).deviceId,
+		});
 		return isWaiting(report) ? report : undefined;
 	} catch {
 		return undefined;

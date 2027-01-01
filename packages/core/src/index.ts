@@ -837,6 +837,7 @@ export {
 } from "./eval-scenarios.js";
 export {
 	isWaiting,
+	memoriesWaitingForAccess,
 	readUndeliveredRemovals,
 	readWaitingChanges,
 	undeliveredRemovalLines,
@@ -1230,7 +1231,12 @@ export {
 	isDerivedFactRow,
 	readArtifactClass,
 } from "./memory-quality.js";
-export { inOneSnapshot, readOtherCopies, withoutDedupKey } from "./memory-reads.js";
+export {
+	inOneSnapshot,
+	type OtherCopies,
+	readOtherCopies,
+	withoutDedupKey,
+} from "./memory-reads.js";
 export { probeRequiredNativeRuntime } from "./native-runtime.js";
 export type { ObserverAuthMaterial } from "./observer-auth.js";
 export {

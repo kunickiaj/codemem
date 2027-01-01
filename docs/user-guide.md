@@ -2078,6 +2078,10 @@ In the Viewer, select **Choose a copy…** in one of these places:
 - In Devices, below the device whose changes wait for your choice or weren't applied because of the
   copies. If more than ten memories need a choice, the next ones appear after you choose.
 
+Sometimes a change first has to wait until this device knows its access to a Space again, for example
+because the coordinator couldn't be reached. Until then, neither place offers the choice, and Devices
+only counts the change.
+
 The dialog shows every copy you can read here, with its Space. If the copies differ, it shows them in
 full before you can confirm. If a copy changes in the meantime, nothing is stored and the dialog loads
 the copies again. After you choose, you can take the choice back in the same dialog. Later, use
