@@ -593,6 +593,9 @@ jobs:
           - name: Sharing Domains
             script: e2e:sharing-domains
             artifact: sharing-domains
+          - name: Team Invitation
+            script: e2e:team-invitation
+            artifact: team-invitation
           - name: Viewer Onboarding
             script: e2e:viewer-onboarding
             artifact: viewer-onboarding

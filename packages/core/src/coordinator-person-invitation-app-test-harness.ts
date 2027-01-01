@@ -22,7 +22,7 @@ export type PersonSignInStore = CoordinatorStore &
 
 export async function personSignInApp(
 	storeFactory: () => PersonSignInStore,
-	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId", string>> & {
+	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId" | "adminSecret", string>> & {
 		/** Serves the admin's review and approval, which need signed requests. */
 		reviews?: true;
 		/** False as on a coordinator whose Team invitations are turned off. */
@@ -33,8 +33,9 @@ export async function personSignInApp(
 		perAddress?: number;
 	} = {},
 ) {
-	const oidc = options.oidc ?? oidcFixture({ issuer: GOOGLE });
-	const secret = crypto.randomUUID();
+	const redirectUri = options.redirectUri ?? PROVIDER.redirectUri;
+	const oidc = options.oidc ?? oidcFixture({ issuer: GOOGLE, redirectUri });
+	const secret = options.adminSecret ?? crypto.randomUUID();
 	// Each sign-in comes from its own client, so rate limits don't join unrelated checks.
 	const client = { id: 0 };
 	const clientKey = () => `client-${client.id}`;
@@ -45,7 +46,7 @@ export async function personSignInApp(
 			issuer: GOOGLE,
 			clientId: PROVIDER.clientId,
 			clientSecret: PROVIDER.clientSecret,
-			redirectUri: options.redirectUri ?? PROVIDER.redirectUri,
+			redirectUri,
 			revision: options.revision ?? "a".repeat(64),
 		},
 		csrfKey: await importBrowserCsrfKey(new Uint8Array(32).fill(7)),

@@ -25,11 +25,14 @@ function projectNameForScenario(name: string): string {
 	return `codemem-e2e-${name.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}`;
 }
 
-export function createScenarioContext(name: string): ScenarioContext {
+export function createScenarioContext(
+	name: string,
+	extraComposeFiles: readonly string[] = [],
+): ScenarioContext {
 	const artifactsDir = createArtifactDir(name);
 	mkdirSync(resolve(artifactsDir, "db"), { recursive: true });
 	const compose = new ComposeManager({
-		composeFiles: [resolve("docker-compose.e2e.yml")],
+		composeFiles: [resolve("docker-compose.e2e.yml"), ...extraComposeFiles],
 		artifactsDir,
 		projectName: projectNameForScenario(name),
 	});

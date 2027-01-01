@@ -99,7 +99,10 @@ export async function ownerTitlesWith(
 }
 
 /** The first device of a new coordinator, which the ADR still sets up with the CLI. */
-export function setUpFirstDevice(ctx: ScenarioContext): void {
+export function setUpFirstDevice(
+	ctx: ScenarioContext,
+	options: { coordinatorUrl?: string; env?: readonly string[] } = {},
+): void {
 	readPeerIdentity(ctx, OWNER, "03-owner-identity-before-seed");
 	seedPeer(ctx.compose, ctx.artifactsDir, OWNER, "fixture-small", "04-seed-owner");
 	writePeerConfig(
@@ -110,7 +113,7 @@ export function setUpFirstDevice(ctx: ScenarioContext): void {
 			sync_host: "0.0.0.0",
 			sync_port: 7337,
 			sync_interval_s: 5,
-			sync_coordinator_url: COORDINATOR_URL,
+			sync_coordinator_url: options.coordinatorUrl ?? COORDINATOR_URL,
 			sync_coordinator_group: GROUP_ID,
 			sync_coordinator_admin_secret: ADMIN_SECRET,
 			sync_advertise: "http://peer-a:7337",
@@ -120,7 +123,7 @@ export function setUpFirstDevice(ctx: ScenarioContext): void {
 		"05-owner-config",
 	);
 	const cli = (service: string, args: string[], artifact: string) => {
-		const result = ctx.compose.exec(service, [...CLI_PREFIX, ...args], artifact, 120_000);
+		const result = ctx.compose.exec(service, ["env", ...(options.env ?? []), ...CLI_PREFIX, ...args], artifact, 120_000);
 		assertStatus(result.status, 0, `${artifact} failed`);
 	};
 	const sync = ["sync", "enable", "--db-path", "/data/mem.sqlite", "--host", "0.0.0.0", "--port", "7337", "--interval", "5"];

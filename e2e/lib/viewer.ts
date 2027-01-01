@@ -5,11 +5,17 @@ import { waitFor } from "./wait.js";
 
 /** Viewer and sync service helpers shared by scenarios that drive the Viewer API. */
 
+export interface ServerOptions {
+	env?: readonly string[];
+	/** The account routes only answer a Viewer on this computer's own address. */
+	host?: "0.0.0.0" | "127.0.0.1";
+}
+
 export function startServer(
 	ctx: ScenarioContext,
 	service: string,
 	artifact: string,
-	options: { env?: readonly string[] } = {},
+	options: ServerOptions = {},
 ): void {
 	const staticResult = ctx.compose.exec(
 		service,
@@ -34,7 +40,7 @@ export function startServer(
 		"--db-path",
 		"/data/mem.sqlite",
 		"--host",
-		"0.0.0.0",
+		options.host ?? "0.0.0.0",
 		"--port",
 		"38888",
 	];
@@ -46,10 +52,11 @@ export function restartServer(
 	ctx: ScenarioContext,
 	service: string,
 	artifact: string,
+	options: ServerOptions = {},
 ): void {
 	const restarted = ctx.compose.restart(service, `${artifact}-container`);
 	assertStatus(restarted.status, 0, `${service} container failed to restart`);
-	startServer(ctx, service, `${artifact}-start`);
+	startServer(ctx, service, `${artifact}-start`, options);
 }
 
 export function readConfig(
@@ -84,6 +91,24 @@ export async function request<T>(
 			? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
 			: {},
 	)}); const text = await response.text(); console.log(JSON.stringify({ status: response.status, body: text ? JSON.parse(text) : null }));`;
+	const result = ctx.compose.exec(service, ["node", "--input-type=module", "-e", script], artifact, 60_000);
+	assertStatus(result.status, 0, `${service} request ${path} failed`);
+	return parseJson<{ status: number; body: T }>(result.stdout, artifact);
+}
+
+/** One of the Viewer's account requests, with the session token and origin that its page sends. */
+export function accountRequest<T>(
+	ctx: ScenarioContext,
+	service: string,
+	path: string,
+	artifact: string,
+	body?: Record<string, unknown>,
+): { status: number; body: T } {
+	const origin = "http://127.0.0.1:38888";
+	const sent = body ? { method: "POST", body: JSON.stringify(body) } : {};
+	const script = `const { csrfToken } = await (await fetch("${origin}/api/account/session")).json(); const response = await fetch(${JSON.stringify(
+		`${origin}${path}`,
+	)}, { ...${JSON.stringify(sent)}, headers: { "Content-Type": "application/json", Origin: "${origin}", "X-Codemem-Account-Csrf": csrfToken ?? "" } }); const text = await response.text(); console.log(JSON.stringify({ status: response.status, body: text.startsWith("{") ? JSON.parse(text) : text }));`;
 	const result = ctx.compose.exec(service, ["node", "--input-type=module", "-e", script], artifact, 60_000);
 	assertStatus(result.status, 0, `${service} request ${path} failed`);
 	return parseJson<{ status: number; body: T }>(result.stdout, artifact);

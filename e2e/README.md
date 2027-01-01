@@ -16,6 +16,7 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 - pre-sync-share scenario covering sharing memories written before sync was set up (`pnpm run e2e:pre-sync-share`)
 - project-moves scenario covering an older Team scope with three Projects and memories without a Project on four devices, one with a store upgraded from 0.49.1: nothing syncs until the admin device records each Project with its remote, then the Projects' memories reach every device while the pre-upgrade memories stay on their device, and after a restart sync continues and no Project moves (`pnpm run e2e:project-moves`)
 - sharing-domain scenario covering Personal/Work/OSS boundaries and hostile/legacy peers
+- team-invitation scenario covering an email invitation to a Team, for someone who has never used codemem: opening the link, signing in, waiting over a restart, the admin's approval, joining, and memories syncing in both directions (`pnpm run e2e:team-invitation`). Its coordinator signs in with a made-up Google (`e2e/scripts/team-invitation-coordinator.ts`), and it turns invitation links on in its own containers only
 - viewer-onboarding scenario covering ADR 0007 flows 1, 2 and 5 through the Viewer: sharing a Project with a teammate, adding a second device, and a teammate joining a Team on a new machine, plus a device approved from an older code receiving nothing (`pnpm run e2e:viewer-onboarding`)
 - bootstrap scenario plus dirty-local refusal validation
 - seed modes: `empty`, `fixture-small`, `fixture-large`, `local-import`
@@ -196,7 +197,7 @@ This scenario verifies hard sharing-domain boundaries, Project filters that only
 
 ## CI execution
 
-Normal CI runs `smoke` on pull requests, pushes to `main`, and release `workflow_call` runs. On `main` and release runs it also runs the specialized matrix: `coordinator-free`, `legacy-team-migration`, `pre-sync-share`, `project-sharing`, `project-withdrawal`, `sharing-domains`, and `viewer-onboarding`.
+Normal CI runs `smoke` on pull requests, pushes to `main`, and release `workflow_call` runs. On `main` and release runs it also runs the specialized matrix: `coordinator-free`, `legacy-team-migration`, `pre-sync-share`, `project-sharing`, `project-withdrawal`, `sharing-domains`, `team-invitation`, and `viewer-onboarding`.
 
 The dedicated `Full E2E` workflow runs smoke and the same specialized scenarios on its daily `03:17 UTC` schedule and on manual dispatch. On pull requests it skips its duplicate smoke job and runs the specialized scenarios only while the existing `ci:full` label is present. Opening, reopening, updating, labeling, or unlabeling a pull request reevaluates that policy; the newest run cancels older `Full E2E` runs for the same pull request so label removal cannot leave stale work running.
 
