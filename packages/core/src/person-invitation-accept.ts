@@ -144,14 +144,16 @@ const browserUrl = (origin: string, path: string, attemptId: string, startCode: 
 	return `${origin}${path}?${query}`;
 };
 
+/** The person may have removed or replaced it meanwhile, also in another process. */
+const isStillOpen = ({ key }: AcceptedInvitation, { store }: InvitedDevice) =>
+	Boolean(readAcceptedInvitation(store.db, key)?.token);
+
 /** Prepares for a request that can add this device's key. Gives the reason when it must not be sent. */
 function refusalBeforeJoining(
 	invitation: AcceptedInvitation,
 	device: InvitedDevice,
 ): InvitationFailure | null {
-	// The person may have removed it meanwhile, also in another process.
-	if (!readAcceptedInvitation(device.store.db, invitation.key)?.token)
-		return { kind: "failed", reason: "sign_in_again" };
+	if (!isStillOpen(invitation, device)) return { kind: "failed", reason: "sign_in_again" };
 	try {
 		prepareToJoin(device, invitation);
 		return null;
@@ -176,6 +178,8 @@ export async function startInvitationSignIn(
 		browserStartHash: await hashCoordinatorAuthProofBytes32(startCode),
 	});
 	if (answer.kind === "failed") return answer;
+	// The person went on to something else meanwhile.
+	if (device.signal?.aborted) return { kind: "failed", reason: "sign_in_again" };
 	// An earlier sign-in with another account no longer counts.
 	updateAcceptedInvitation(device.store.db, invitation.key, { state: "sign_in_needed" });
 	const { origin } = invitation;
@@ -215,9 +219,11 @@ export async function refreshInvitation(
 	});
 	if (invitation.token === null) return { invitation, problem: null };
 	const answer = await (await requests(invitation, device)).status();
-	// Meanwhile, the person may have given the invitation up, or another process may have ended it.
+	// Meanwhile, the person may have given the invitation up or gone on to the next step, or another
+	// process may have ended it.
 	const current = readAcceptedInvitation(db, key);
-	if (!current?.token) return { invitation: current ?? invitation, problem: null };
+	if (!current?.token || device.signal?.aborted)
+		return { invitation: current ?? invitation, problem: null };
 	if (answer.kind === "failed")
 		return answer.reason === "invitation_unavailable"
 			? save({ state: endedState(current, (device.now ?? Date.now)()) })
@@ -260,9 +266,10 @@ export type JoinInvitationResult =
 
 type Requests = Awaited<ReturnType<typeof requests>>;
 
-/** Repeats the same request while nobody knows whether it was saved. */
+/** Repeats the same request while nobody knows whether it was saved and the link is still open here. */
 async function joinUntilAnswered(
 	send: Requests["join"],
+	isOpen: () => boolean,
 	...proof: Parameters<Requests["join"]>
 ): Promise<PersonInvitationJoinAnswer | PersonInvitationFailure> {
 	let answer = await send(...proof);
@@ -270,6 +277,7 @@ async function joinUntilAnswered(
 		if (answer.kind !== "failed") break;
 		if (answer.reason !== "unknown" && answer.reason !== "try_again_later") break;
 		await delay(pause);
+		if (!isOpen()) break;
 		answer = await send(...proof);
 	}
 	return answer;
@@ -310,7 +318,8 @@ async function confirmInBrowser(
 		const late = refusalBeforeJoining(invitation, device);
 		if (late) return late;
 		const runtimeVerifier = encodeCoordinatorAuthProof32(verifier);
-		return await joinUntilAnswered(ask.join, invitation, {
+		const isOpen = () => isStillOpen(invitation, device);
+		return await joinUntilAnswered(ask.join, isOpen, invitation, {
 			attemptId,
 			runtimeVerifier,
 			completionSecret,

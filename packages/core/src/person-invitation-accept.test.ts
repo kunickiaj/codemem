@@ -47,6 +47,7 @@ import {
 	InvitationReplacementRequiredError,
 	listAcceptedInvitations,
 	readOpenInvitation,
+	updateAcceptedInvitation,
 } from "./person-invitation-store.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -295,7 +296,7 @@ describe("accepting a Team invitation on this device", () => {
 	);
 });
 
-describe("joining when something goes wrong", () => {
+describe("joining after the person gave the invitation up", () => {
 	it("leaves this device alone when its person gave up while the answer was on its way", () =>
 		withSqliteCoordinator(async (setup) => {
 			const { t, device, approve } = await waiting(setup);
@@ -350,6 +351,22 @@ describe("joining when something goes wrong", () => {
 			expect(await context.sql(enrolled)).toEqual([]);
 		}));
 
+	it("doesn't repeat the join after the person removed the invitation", () =>
+		withSqliteCoordinator(async (setup) => {
+			const lost = vi.fn(() => {
+				forgetAcceptedInvitation(device.store.db, approved.key);
+				return Response.json({}, { status: 503 });
+			});
+			const { t, device, approve } = await waiting(setup, lost);
+			const approved = await approve();
+			const before = config();
+			await joinApprovedInvitation(approved, device, confirming(t));
+			expect(lost).toHaveBeenCalledOnce();
+			expect([config(), device.store.actorId]).toEqual([before, PERSON]);
+		}));
+});
+
+describe("joining when something goes wrong", () => {
 	it("records that its key joins a coordinator before a request can add the key", () =>
 		withSqliteCoordinator(async (setup) => {
 			const marked: unknown[] = [];
@@ -362,6 +379,28 @@ describe("joining when something goes wrong", () => {
 			await joinApprovedInvitation(approved, device, confirming(t));
 			expect(marked).toEqual([true]);
 		}));
+
+	it("saves no answer that arrives after its request was cancelled", async () => {
+		const controller = new AbortController();
+		const answers = [
+			{ version: 1, sign_in_id: "sign-in-a" },
+			{ version: 1, status: "sign_in_needed", sign_in_tried: false },
+		];
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+			const answer = Response.json(answers.shift());
+			controller.abort();
+			return answer;
+		});
+		const installation = installed(newDevice("device-new"), fetch);
+		const link = { origin: SIGN_IN_ORIGIN, token: "t".repeat(43) };
+		const { db } = installation.store;
+		const { key } = openPersonInvitation(link, installation, CONFIRMED);
+		const shown = updateAcceptedInvitation(db, key, { state: "wrong_account" });
+		if (!shown) throw new Error("not open");
+		const cancelled = { ...installation, signal: controller.signal };
+		expect((await startInvitationSignIn(shown, cancelled)).kind).toBe("failed");
+		expect(listAcceptedInvitations(db)).toEqual([shown]);
+	});
 
 	it("sends no first sign-in from a device that can't join", async () => {
 		const fetch = vi.fn<typeof globalThis.fetch>(async () => {

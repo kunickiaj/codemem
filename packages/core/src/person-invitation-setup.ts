@@ -51,7 +51,11 @@ export function prepareToJoin(
 type Joined = { readonly groupId: string; readonly identityId: string };
 const attemptOf = ({ key }: AcceptedInvitation) => `person-invitation:${key}`;
 
-/** False when this device already has the right person. */
+/**
+ * False when this device already has the right person. Once this is recorded, the setup finishes even
+ * if the link is removed in between: the coordinator has put the person on the Team, so removing the
+ * link from then on is the same as removing it after joining.
+ */
 function startSwitch(
 	{ store, configPath }: InvitedInstallation,
 	invitation: AcceptedInvitation,
