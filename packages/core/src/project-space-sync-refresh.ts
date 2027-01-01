@@ -46,12 +46,15 @@ async function readsEnded(db: Database, signal?: AbortSignal): Promise<void> {
 	over.abort();
 }
 
-/** Reads every group's records after the reads before it, so that no two run at once. */
+/**
+ * Reads every group's records after the reads before it, so that no two run at once. Null when it
+ * was stopped before it began.
+ */
 async function readRecords(db: Database, config: CoordinatorSyncConfig, options: ReadOptions) {
 	const store = storeOf(db);
 	const read = readsEnded(db, options.signal).then(() => {
-		// Stopped while it waited, so the read before it still runs.
-		options.signal?.throwIfAborted();
+		// Stopped while it waited, so the read before it can still run.
+		if (options.signal?.aborted) return null;
 		return refreshConfiguredProjectSpaceCache(db, config, options);
 	});
 	// A read that was stopped while it waited leaves the one before it running.
@@ -112,8 +115,9 @@ async function refileOwnMemories(
 function recordsUnchanged(
 	db: Database,
 	config: CoordinatorSyncConfig,
-	groups: ReadonlyMap<string, ProjectSpaceRefreshResult>,
+	groups: ReadonlyMap<string, ProjectSpaceRefreshResult> | null,
 ): (() => boolean) | null {
+	if (!groups) return null;
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
 	const reads: Array<{ groupId: string; readAt: string }> = [];
 	for (const [groupId, result] of groups) {

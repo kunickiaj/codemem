@@ -9,6 +9,7 @@ import { loadProjectSpaceRules } from "./project-space-send.js";
 import {
 	refreshProjectSpacesForSync,
 	rereadDueProjectSpaces,
+	rereadProjectSpaces,
 } from "./project-space-sync-refresh.js";
 import { confirmTestProjectSpaces, testProjectSpacesPage } from "./project-space-test-fixtures.js";
 import type { signedCoordinatorGet } from "./signed-coordinator-get.js";
@@ -168,8 +169,9 @@ describe("a read of the Project records that can't go on", () => {
 
 		await rereadDueProjectSpaces(db, { signal: AbortSignal.timeout(10) });
 		// A pass's first read was asked for while the other one runs, and stops as it waits.
-		const stopped = refreshProjectSpacesForSync(db, { signal: AbortSignal.timeout(10) });
-		await expect(stopped).rejects.toThrow("timeout");
+		const stopped = await rereadProjectSpaces(db, { signal: AbortSignal.timeout(10) });
+		// Nothing was read, so nothing counts as read since an arrival.
+		expect(stopped).toBeNull();
 		const next = rereadDueProjectSpaces(db);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(coordinator).toMatchObject({ asked: 1, running: 1 });
