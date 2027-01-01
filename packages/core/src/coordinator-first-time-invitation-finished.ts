@@ -63,15 +63,19 @@ const RECEIPT_SQL = `SELECT p.destination_kind AS destinationKind, p.destination
 const LINK_SQL = `SELECT EXISTS (SELECT 1 FROM coordinator_auth_account_links l
  WHERE l.coordinator_id = ? AND l.link_id = ? AND ${CURRENT_LINK_SQL}) AS holds`;
 
+/** That no removal or block names the device or its key. Each argument is a SQL expression. */
+export const notBlockedSql = (device: string, keyId: string) => `NOT EXISTS (SELECT 1
+  FROM main.coordinator_device_removals r
+  WHERE r.lifted_at IS NULL AND (r.device_id = ${device} OR r.key_id = ${keyId}))
+ AND NOT EXISTS (SELECT 1 FROM main.coordinator_device_revocations r
+  WHERE (r.subject_kind = 'device_id' AND r.subject_value = ${device})
+   OR (r.subject_kind = 'ed25519_key' AND r.subject_value = ${keyId}))`;
+
 const DEVICE_SQL = `SELECT EXISTS (SELECT 1 FROM coordinator_auth_device_claims d
   JOIN main.enrolled_devices e JOIN coordinator_device_ownership_bindings b ON ${OWNED_DEVICE_SQL}
   JOIN main.groups g ON g.group_id = d.group_id AND g.archived_at IS NULL
   WHERE d.coordinator_id = ? AND d.claim_id = ?)
- AND NOT EXISTS (SELECT 1 FROM coordinator_device_removals r
-  WHERE r.lifted_at IS NULL AND (r.device_id = ? OR r.key_id = ?))
- AND NOT EXISTS (SELECT 1 FROM coordinator_device_revocations r
-  WHERE (r.subject_kind = 'device_id' AND r.subject_value = ?)
-   OR (r.subject_kind = 'ed25519_key' AND r.subject_value = ?)) AS holds`;
+ AND ${notBlockedSql("?", "?")} AS holds`;
 
 const MEMBER_SQL = `SELECT EXISTS (SELECT 1 FROM main.coordinator_team_members m
   WHERE m.team_id = ? AND m.identity_id = ?)
@@ -87,12 +91,25 @@ const SPACES_SQL = `SELECT count(*) AS spaces, count(r.device_id) AS admitted,
  WHERE s.status = 'active' AND s.scope_id IN (SELECT n.scope_id
   FROM main.coordinator_space_audience_entries n WHERE n.kind = 'team' AND n.subject_id = ?)`;
 
-/** The person's own entry on the active Space, and this device's membership in it now. */
-const PLACE_SQL = `SELECT EXISTS (SELECT 1 FROM main.coordinator_space_audience_entries n
-  JOIN main.coordinator_scopes s ON s.scope_id = n.scope_id AND s.status = 'active' AND s.group_id = ?
-  JOIN main.coordinator_scope_memberships r ON r.scope_id = s.scope_id AND r.device_id = ?
+/**
+ * That the person has their own entry on the active Space of an active group, and this device is a
+ * member of it now. Each value is a SQL expression, and parameters bind in the order listed.
+ */
+export const spacePlaceSql = ({
+	group,
+	device,
+	space,
+	identity,
+}: Record<"group" | "device" | "space" | "identity", string>) =>
+	`EXISTS (SELECT 1 FROM main.coordinator_space_audience_entries n
+  JOIN main.coordinator_scopes s ON s.scope_id = n.scope_id AND s.status = 'active'
+   AND s.group_id = ${group}
+  JOIN main.groups g ON g.group_id = s.group_id AND g.archived_at IS NULL
+  JOIN main.coordinator_scope_memberships r ON r.scope_id = s.scope_id AND r.device_id = ${device}
    AND r.status = 'active' AND r.membership_epoch >= s.membership_epoch AND ${FROM_ITS_SPACE}
-  WHERE n.scope_id = ? AND n.kind = 'identity' AND n.subject_id = ?) AS holds`;
+  WHERE n.scope_id = ${space} AND n.kind = 'identity' AND n.subject_id = ${identity})`;
+
+const PLACE_SQL = `SELECT ${spacePlaceSql({ group: "?", device: "?", space: "?", identity: "?" })} AS holds`;
 
 export interface FirstTimeFinishedJoin {
 	/** Whether the link, the device and the place on the Team or Space are all still there. */

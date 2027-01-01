@@ -4,6 +4,7 @@
  */
 import { expect, it } from "vitest";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import {
 	block,
 	removePerson,
@@ -356,15 +357,25 @@ const membership = (assignment: string) =>
 const ARCHIVED = sql(
 	`UPDATE coordinator_scopes SET status = 'archived' WHERE scope_id = '${SPACE}'`,
 );
-/** What ends the access, and whether the person still has their place on the Space then. */
-const ENDED: [string, Change, "joined" | "unavailable"][] = [
-	["the person was taken out of the Space", takeOut, "unavailable"],
-	["the Space was archived", ARCHIVED, "unavailable"],
+const blockKey: Change = async ({ context }) =>
+	context.sql(`INSERT INTO coordinator_device_revocations VALUES ('ed25519_key',
+	 '${await ed25519KeyId(context.claimant.publicKey)}', 'r', 'adopted', 'elsewhere', 'k', 'f',
+	 NULL, '${AT}')`);
+const removal = (device: string, keyId: string | null) =>
+	sql(`INSERT INTO coordinator_device_removals
+	 (removal_id, group_id, device_id, public_key, fingerprint, key_id, removed_at)
+	 VALUES ('removal', 'elsewhere', '${device}', 'k', 'f', ${keyId ? `'${keyId}'` : "NULL"}, '${AT}')`);
+const removeKey: Change = async (s) =>
+	removal("elsewhere", await ed25519KeyId(s.context.claimant.publicKey))(s);
+
+/** What ends the asking device's access after it joined. */
+const ENDED: [string, Change][] = [
+	["the person was taken out of the Space", takeOut],
+	["the Space was archived", ARCHIVED],
 	[
 		"someone else has their place on the Space, though the membership is still there",
 		sql(`UPDATE coordinator_space_audience_entries SET subject_id = 'identity-other'
 		 WHERE scope_id = '${SPACE}' AND kind = 'identity'`),
-		"unavailable",
 	],
 	[
 		"the Space and the membership moved to another group",
@@ -374,27 +385,32 @@ const ENDED: [string, Change, "joined" | "unavailable"][] = [
 			);
 			await membership("group_id = 'elsewhere'")(s);
 		},
-		"unavailable",
 	],
-	["the device was blocked", ({ context }) => block(context), "joined"],
+	[
+		"the group was archived",
+		sql(`UPDATE "groups" SET archived_at = '${AT}' WHERE group_id = 'adopted'`),
+	],
+	["the device was blocked", ({ context }) => block(context)],
+	["the device's key was blocked", blockKey],
+	["the device was removed", removal(CLAIMANT, null)],
+	["the device's key was removed", removeKey],
 	[
 		"the device was turned off",
 		sql(`UPDATE enrolled_devices SET enabled = 0 WHERE device_id = '${CLAIMANT}'`),
-		"unavailable",
 	],
-	["the membership was revoked", membership("status = 'revoked'"), "joined"],
-	["the membership is from before a reset", membership("membership_epoch = -1"), "joined"],
-	["the membership names another source", membership("manifest_hash = 'elsewhere'"), "joined"],
+	["the membership was revoked", membership("status = 'revoked'")],
+	["the membership is from before a reset", membership("membership_epoch = -1")],
+	["the membership names another source", membership("manifest_hash = 'elsewhere'")],
 ];
 
 function registerEndedSince(run: Run) {
-	it.each(ENDED)("never reports access in a retry after %s", (_name, end, status) =>
+	it.each(ENDED)("reports no access to a retry or the status check after %s", (_name, end) =>
 		finishing(run, async (c) => {
 			expect(await c.complete(c.request)).toEqual(JOINED);
 			expect(await statusOf(c)).toBe("joined");
 			await end(c);
 			expect(await c.complete(c.request)).toEqual({ kind: "joined_but_ended" });
-			expect(await statusOf(c)).toBe(status);
+			expect(await statusOf(c)).toBe("unavailable");
 		}),
 	);
 }
