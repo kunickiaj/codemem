@@ -3,7 +3,7 @@
  * It only names memories that this device can read more than one undecided copy of, so an offer never
  * leads to "nothing to choose".
  */
-import { type NamedCopy, readWaitingChanges } from "./exchange-waiting-status.js";
+import { readCopiesOfWaitingChoices } from "./exchange-waiting-status.js";
 import { type OtherCopies, readOtherCopies } from "./memory-reads.js";
 import type { MemoryStore } from "./store.js";
 import type { UnappliedReason } from "./unapplied-changes.js";
@@ -11,6 +11,12 @@ import { printable, readCopiesOfOpenChanges } from "./unapplied-changes-status.j
 
 /** Entries of other kinds stay listed, whichever copy a person uses. */
 export const SETTLED_BY_COPY_CHOICE: readonly UnappliedReason[] = ["two_copies", "several_copies"];
+
+/** A copy in use, with its title. */
+export interface NamedCopy {
+	memory_id: number;
+	title: string;
+}
 
 export interface DeviceCopyChoices {
 	peer_device_id: string;
@@ -21,7 +27,7 @@ export interface DeviceCopyChoices {
 
 export function readDeviceCopyChoices(store: MemoryStore, limit: number): DeviceCopyChoices[] {
 	return store.db.transaction(() => {
-		const changes = copiesByChange(store, limit + 1);
+		const changes = copiesByChange(store);
 		if (changes.length === 0) return [];
 		const copies = readOtherCopies(
 			store,
@@ -65,21 +71,10 @@ function nameUpTo(
 }
 
 /** One entry per change, also when several changes are about the same memory. */
-function copiesByChange(
-	store: MemoryStore,
-	maxTitles: number,
-): Array<{ peer: string; ids: readonly number[] }> {
+function copiesByChange(store: MemoryStore): Array<{ peer: string; ids: readonly number[] }> {
 	const visibleScopeIds = () => store.visibleScopeIds();
-	const titleOf = (id: number) => store.get(id)?.title ?? null;
-	const waiting = readWaitingChanges(store.db, { visibleScopeIds, titleOf, maxTitles });
 	return [
-		...waiting.devices.flatMap(({ peer_device_id: peer, spaces }) =>
-			spaces.flatMap(({ changes }) =>
-				changes.flatMap(({ choices }) =>
-					choices.map(({ memory_id }) => ({ peer, ids: [memory_id] })),
-				),
-			),
-		),
+		...readCopiesOfWaitingChoices(store.db, { visibleScopeIds }),
 		...readCopiesOfOpenChanges(store.db, { visibleScopeIds, reasons: SETTLED_BY_COPY_CHOICE }),
 	];
 }

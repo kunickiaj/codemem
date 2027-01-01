@@ -92,7 +92,7 @@ describe("the memories of a page that have another copy", () => {
 });
 
 describe("the memories to choose for under a device", () => {
-	const wait = (key: string) =>
+	const wait = (key: string, change: Partial<Parameters<typeof noteExchangeWaiting>[1]> = {}) =>
 		noteExchangeWaiting(store.db, {
 			peerDeviceId: AUTHOR,
 			stream: spaceStream(NAMED),
@@ -100,6 +100,7 @@ describe("the memories to choose for under a device", () => {
 			opId: `op-${key}`,
 			opType: "upsert",
 			reason: "two_copies",
+			...change,
 		});
 
 	function list(ids: readonly number[], reason = "two_copies", dismissedAt: string | null = null) {
@@ -137,6 +138,16 @@ describe("the memories to choose for under a device", () => {
 		}
 		expect(offered(3)).toMatchObject([{ choices: [{}, {}, {}], more: false }]);
 		expect(offered(2)).toMatchObject([{ choices: [{}, {}], more: true }]);
+	});
+
+	it("aren't pushed out by waiting changes with nothing to choose", () => {
+		for (const key of ["a", "b", "c", "d"]) {
+			for (const id of twice(key)) forget(id);
+			wait(key);
+		}
+		const [last] = twice("last");
+		wait("last");
+		expect(offered(2)).toMatchObject([{ choices: [{ memory_id: last }], more: false }]);
 	});
 
 	it("name the next memory once a copy of the first was picked, and read no title too many", () => {
@@ -203,6 +214,10 @@ describe("the memories to choose for under a device", () => {
 	});
 
 	it("are none for a change that a choice doesn't settle, or that was marked as seen", () => {
+		twice("removal");
+		wait("removal", { stream: "notices", opType: "access_cleanup" });
+		twice("failed");
+		wait("failed", { reason: "apply_failed" });
 		list(twice("moved"), "unclear_move");
 		list(twice("unsettled"), "copies_not_settled");
 		list(twice("seen"), "two_copies", at(5));

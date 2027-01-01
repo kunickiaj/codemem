@@ -25,14 +25,6 @@ export interface WaitingChanges {
 	message: string;
 	/** Titles of several changes, up to `maxTitles`. The message itself names a single one. */
 	titles: string[];
-	/** The memories that a person can choose a copy of, up to `maxTitles`. Empty for other causes. */
-	choices: NamedCopy[];
-}
-
-/** A copy in use, with its title. */
-export interface NamedCopy {
-	memory_id: number;
-	title: string;
 }
 
 export interface WaitingSpace {
@@ -116,19 +108,44 @@ interface Placed extends Row {
 
 export function readWaitingChanges(db: Database, options: WaitingReadOptions): WaitingReport {
 	return db.transaction(() => {
-		const rows = readRows(db);
-		if (rows.length === 0) return { devices: [], hidden: 0 };
-		const copies = Map.groupBy(readCopies(db), ({ key }) => key);
-		const visible = new Set(options.visibleScopeIds());
-		const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
+		const { placed, hidden } = readPlaced(db, options);
+		if (placed.length === 0) return { devices: [], hidden };
 		const labels = readSpaceLabels(db);
 		const devices = [...Map.groupBy(placed, ({ peer }) => peer).values()];
 		return {
 			devices: devices.map((changes) => describeDevice(changes, { labels, options })),
-			hidden: rows.length - placed.length,
+			hidden,
 		};
 	})();
 }
+
+/**
+ * For each change that waits for a person's choice, its device and the copies it is about. It isn't
+ * cut off, because only the caller can tell which of them a person can still choose between.
+ */
+export const readCopiesOfWaitingChoices = (
+	db: Database,
+	options: Pick<UnappliedReadOptions, "visibleScopeIds">,
+): Array<{ peer: string; ids: number[] }> =>
+	readPlaced(db, options)
+		.placed.filter(waitsForChoice)
+		.map(({ peer, copies }) => ({ peer, ids: copies.map(({ id }) => id) }));
+
+function readPlaced(
+	db: Database,
+	{ visibleScopeIds }: Pick<UnappliedReadOptions, "visibleScopeIds">,
+): { placed: Placed[]; hidden: number } {
+	const rows = readRows(db);
+	if (rows.length === 0) return { placed: [], hidden: 0 };
+	const copies = Map.groupBy(readCopies(db), ({ key }) => key);
+	const visible = new Set(visibleScopeIds());
+	const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
+	return { placed, hidden: rows.length - placed.length };
+}
+
+/** Picking a copy doesn't settle a notice, which is a removal outside the Spaces. */
+const waitsForChoice = (change: Placed): boolean =>
+	change.stream !== "notices" && causeOf(change) === "two_copies";
 
 /** Without a pairing, nothing reads the change again, so it doesn't wait. */
 const readRows = (db: Database) =>
@@ -181,14 +198,10 @@ function describeDevice(changes: readonly Placed[], context: Context): WaitingDe
 	const spaces = [
 		...Map.groupBy(changes, ({ stream, spaceId }) => `${stream}\0${spaceId}`).values(),
 	];
-	// Picking a copy doesn't settle a notice, which is a removal outside the Spaces.
-	const forChoice = changes.some(
-		(change) => change.stream !== "notices" && causeOf(change) === "two_copies",
-	);
 	return {
 		peer_device_id: peer,
 		name: from,
-		label: forChoice ? "Waiting for your choice" : "Incomplete",
+		label: changes.some(waitsForChoice) ? "Waiting for your choice" : "Incomplete",
 		count: changes.length,
 		spaces: spaces.map((inSpace) => describeSpace(inSpace, from, context)),
 	};
@@ -245,18 +258,14 @@ function describeAlike(
 	const cause = causeOf(first);
 	const why = whyWaiting(cause, { one: !second, ended: accessEnded(first) });
 	const { titleOf, maxTitles = DEFAULT_MAX_TITLES } = context.options;
-	const choices =
-		cause === "two_copies" && first.stream !== "notices"
-			? changes.slice(0, maxTitles).flatMap((change) => namedCopy(change, titleOf) ?? [])
-			: [];
 	if (!second) {
 		const what = whatWaits(first, titleFor(first, titleOf));
 		const message = `${what} from ${from} is waiting${why}`;
-		return { cause, count: 1, message, titles: [], choices };
+		return { cause, count: 1, message, titles: [] };
 	}
 	const titles = changes.slice(0, maxTitles).flatMap((change) => titleFor(change, titleOf) ?? []);
 	const message = `${changes.length} changes from ${from}${place} are waiting${why}`;
-	return { cause, count: changes.length, message, titles, choices };
+	return { cause, count: changes.length, message, titles };
 }
 
 /**
@@ -279,16 +288,13 @@ function whatWaits({ opType, stream }: Row, title: string | null): string {
 }
 
 /** From a copy in use only, so that the title of a forgotten one isn't shown again. */
-function namedCopy({ copies }: Placed, titleOf: WaitingReadOptions["titleOf"]): NamedCopy | null {
+function titleFor({ copies }: Placed, titleOf: WaitingReadOptions["titleOf"]): string | null {
 	for (const { id, live } of copies) {
 		const title = live ? titleOf?.(id) : null;
-		if (title) return { memory_id: id, title: printable(title) };
+		if (title) return printable(title);
 	}
 	return null;
 }
-
-const titleFor = (change: Placed, titleOf: WaitingReadOptions["titleOf"]): string | null =>
-	namedCopy(change, titleOf)?.title ?? null;
 
 /** The report in words, the same in every output that prints text. */
 export function waitingLines({ devices, hidden }: WaitingReport): string[] {

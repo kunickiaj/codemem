@@ -123,7 +123,6 @@ describe("what waits", () => {
 		]);
 		// Picking a copy settles an update or a deletion, not a removal outside the Spaces.
 		expect(read().devices[0]?.label).toBe("Incomplete");
-		expect(read().devices[0]?.spaces[0]?.changes[0]?.choices).toEqual([]);
 	});
 
 	it.each([
@@ -169,25 +168,6 @@ describe("what waits", () => {
 });
 
 describe("a choice between copies", () => {
-	it("names a copy in use of each memory that a person can choose for", () => {
-		for (const key of ["a", "b", "c"]) {
-			copies(key, ["work", "old"]);
-			waits({ key });
-		}
-		copies("d", ["old"]);
-		waits({ key: "d", reason: "apply_failed" });
-		db.prepare("UPDATE memory_items SET active = 0 WHERE id = 1").run();
-
-		const [device] = read({ maxTitles: 2 }).devices;
-		expect(device?.spaces[0]?.changes.map(({ choices }) => choices)).toEqual([
-			[
-				{ memory_id: 2, title: "Title of a" },
-				{ memory_id: 3, title: "Title of b" },
-			],
-			[],
-		]);
-	});
-
 	it("no longer asks for a choice once one copy was picked", () => {
 		copies("key", ["work", "old", "work"]);
 		waits();

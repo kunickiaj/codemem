@@ -11,7 +11,9 @@ import {
 } from "../../core/src/space-denial-test-fixtures.js";
 import { createApp } from "./index.js";
 
-const ORIGIN = "http://127.0.0.1:38888";
+const HOST = "127.0.0.1:38888";
+const ORIGIN = `http://${HOST}`;
+const HEADERS = { host: HOST, origin: ORIGIN };
 /** Asks the npm registry, and reads nothing from the store. */
 const NOT_ASKED = new Set(["/api/update-status"]);
 /** Answer with sizes, durations or a progress that change by themselves, without a Project filter. */
@@ -58,8 +60,15 @@ beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "codemem-viewer-routes-"));
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	fixture = await openDeniableStore(dir);
-	app = createApp({ storeFactory: () => fixture.store });
-	const profile = await (await app.request(`${ORIGIN}/api/prompt-pack-profile`)).json();
+	// Some routes give out texts only where the Viewer listens on this machine alone.
+	const here = { host: "127.0.0.1", port: 38_888, address: "127.0.0.1" };
+	app = createApp({
+		storeFactory: () => fixture.store,
+		viewerAuthority: { getListenerAddress: () => here },
+	});
+	const profile = await (
+		await app.request(`${ORIGIN}/api/prompt-pack-profile`, { headers: HEADERS })
+	).json();
 	identityTarget = profile.identity_target;
 	const { store, spaces } = fixture;
 	const run = (sql: string, ...values: unknown[]) => store.db.prepare(sql).run(...values);
@@ -72,6 +81,7 @@ beforeEach(async () => {
 		spaces.unauthorizedId,
 	);
 	run("UPDATE memory_items SET body_text = 'findme' WHERE id <> ?", spaces.unauthorizedId);
+	addSecondCopy(spaces.unauthorizedId);
 	run(
 		`UPDATE sessions SET project = 'markproject', cwd = '/markfolder',
 			git_remote = 'https://example.test/markremote/repo.git', git_branch = 'markbranch' WHERE id = ?`,
@@ -123,6 +133,19 @@ afterEach(() => {
 	fixture.store.close();
 	rmSync(dir, { recursive: true, force: true });
 });
+
+/** Only with a second copy is there something to compare. */
+function addSecondCopy(id: number) {
+	const { db } = fixture.store;
+	db.prepare("UPDATE memory_items SET import_key = 'key:two', dedup_key = NULL WHERE id = ?").run(
+		id,
+	);
+	const copy = db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id) as object;
+	const columns = Object.keys(copy).filter((name) => name !== "id");
+	db.prepare(
+		`INSERT INTO memory_items (${columns}) SELECT ${columns} FROM memory_items WHERE id = ?`,
+	).run(id);
+}
 
 function getRoutes(): string[] {
 	const paths = app.routes
@@ -190,7 +213,7 @@ const statuses = new Map<string, number>();
 /** Which marked words each request answers with. Words of the request itself don't count. */
 async function shownMarkers(): Promise<Record<string, string[]>> {
 	const shown: Record<string, string[]> = {};
-	const headers = { origin: ORIGIN, "content-type": "application/json" };
+	const headers = { ...HEADERS, "content-type": "application/json" };
 	const ask = async (name: string, asked: string, init: RequestInit) => {
 		const response = await app.request(`${ORIGIN}${name}`, init);
 		const text = await response.text();
@@ -233,6 +256,7 @@ it.each(LOSSES)(
 		const words = new Set(Object.values(before).flat());
 		expect([...words].sort()).toEqual(SHOWN_WORDS);
 		expect(Object.keys(before)).toContain("/api/sync/space-placement");
+		expect(before["/api/memories/copies"]).toContain("markbody");
 		lose();
 		expect(await shownMarkers()).toEqual({});
 	},
@@ -248,12 +272,11 @@ it("knows which routes don't answer here, so that they don't count as showing no
 it("doesn't tell by a filter that a withheld session belongs to a Project", async () => {
 	fixture.deny();
 	vi.useFakeTimers({ toFake: ["Date"] });
-	const headers = { origin: ORIGIN };
 	const told: string[] = [];
 	for (const route of getRoutes().filter((path) => !CHANGING.has(path))) {
 		const answers: string[] = [];
 		for (const url of getRequests(route, ["markproject", "otherproject"])) {
-			const text = await (await app.request(`${ORIGIN}${url}`, { headers })).text();
+			const text = await (await app.request(`${ORIGIN}${url}`, { headers: HEADERS })).text();
 			answers.push(text.replaceAll(/markproject|otherproject/g, "project"));
 		}
 		if (answers[0] !== answers[1]) told.push(route);
