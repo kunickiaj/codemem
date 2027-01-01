@@ -2,8 +2,8 @@
  * Plans what an admin's approval would give a person whose account was never connected and who
  * claimed a Space invitation: that person on the Space's audience, and access for the claimed
  * device. It writes nothing and gives no access. The Identity and the device's enrollment exist
- * only in this plan. A write has to run the guards in its own batch. Nothing routes here yet, and
- * the caller authenticates the admin.
+ * only in this plan. A write has to run the guards in its own batch. The caller authenticates the
+ * admin.
  */
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { readSnapshot, requireReadBatch } from "./coordinator-auth-read-set.js";

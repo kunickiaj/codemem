@@ -8,6 +8,7 @@ import {
 } from "./coordinator-first-time-invitation-plan-test-harness.js";
 import { FIRST_TIME_SPACE_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation-space-plan.js";
 import { personSignInApp } from "./coordinator-person-invitation-app-test-harness.js";
+import { SPACE_INVITATION_REFUSAL_MESSAGES } from "./coordinator-person-invitation-review.js";
 import {
 	coordinatorApproveInvitedPersonAction,
 	coordinatorListWaitingApprovalsAction,
@@ -240,6 +241,26 @@ describe("answers that don't fit the request", () => {
 				const error = await approve(shown, false).catch((thrown: unknown) => thrown);
 				expect(error).toMatchObject({ code: reason, guidance: message });
 			}),
+	);
+
+	it.each(Object.entries(SPACE_INVITATION_REFUSAL_MESSAGES))(
+		"passes on the text for a Space invitation's refusal %s",
+		(reason, message) =>
+			withPerson("known", async ({ edits, review, approve }) => {
+				const shown = await review();
+				edits.change = () => ({ error: reason, message });
+				const error = await approve(shown, false).catch((thrown: unknown) => thrown);
+				expect(error).toMatchObject({ code: reason, guidance: message });
+			}),
+	);
+
+	it.each(["audience_invalid", "space_not_found"])("passes on the Space reason %s", (reason) =>
+		withPerson("known", async ({ edits, review, approve }) => {
+			const shown = await review();
+			edits.change = () => ({ error: reason });
+			const error = await approve(shown, false).catch((thrown: unknown) => thrown);
+			expect(error).toMatchObject({ code: reason });
+		}),
 	);
 
 	it("passes on neither the reason nor the text of an unknown refusal", () =>

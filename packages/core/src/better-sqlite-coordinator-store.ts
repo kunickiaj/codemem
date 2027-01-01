@@ -1830,12 +1830,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			this.personInvitations,
 			{ checkTemp: true },
 		);
-		this.personInvitationReviews = personInvitationReviewOperations(rawAuthBackend, this, layout);
 		this.personSpaceApprovals = personSpaceApprovalOperations(
 			rawAuthBackend,
 			this.personInvitations,
 			{ checkTemp: true },
 		);
+		this.personInvitationReviews = personInvitationReviewOperations(rawAuthBackend, this, layout);
 		this.inviteTokens = new InviteTokenStorage(rawAuthBackend, tokenKeys, tokenDigest);
 		const authBackend = withCoordinatorAuthSchema(rawAuthBackend);
 		this.accountChangeBackend = withCoordinatorAuthSchema(rawAuthBackend, { connections: true });

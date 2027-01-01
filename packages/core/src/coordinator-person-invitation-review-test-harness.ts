@@ -31,6 +31,7 @@ import {
 	removeWithoutCancelling,
 	type Setup,
 } from "./coordinator-person-invitation-sign-in-test-harness.js";
+import { personSpaceApprovalOperations } from "./coordinator-person-invitation-space-approval.js";
 import { personTeamApprovalOperations } from "./coordinator-person-invitation-team-approval.js";
 import {
 	ENDED,
@@ -93,15 +94,15 @@ async function sendTo(
 }
 
 /** The admin's side of one waiting invitation. */
-export async function adminOf(context: Context, app?: App) {
+export async function adminOf(context: Context, app?: App, destination?: object) {
 	const { setup, id, admin } = context;
 	const served = app ?? (await personSignInApp(setup.storeFactory, { reviews: true }));
-	const team = { version: 1, team_id: TEAM, team_name: TEAM_NAME };
+	const named = destination ?? { version: 1, team_id: TEAM, team_name: TEAM_NAME };
 	const P = pathOf("adopted");
 	const send = (path: string, body?: object, sending?: Sending) =>
 		sendTo(served, sending?.device ?? admin, [path, body], sending);
 	const review = (body: object = {}, sending?: Sending) =>
-		send(`${P}/${id}/review`, { ...team, ...body }, sending);
+		send(`${P}/${id}/review`, { ...named, ...body }, sending);
 	const shown = async (sending?: Sending) => {
 		const { status, body } = await review({}, sending);
 		expect([status, body.error]).toEqual([200, undefined]);
@@ -110,7 +111,7 @@ export async function adminOf(context: Context, app?: App) {
 	/** Approves what `seen` showed, as the viewer does. */
 	const approve = (seen: Json, body: object = {}, sending?: Sending) => {
 		const replaces = (seen.approval as Json | null)?.approval_id ?? null;
-		const approval = { ...team, digest: seen.digest, replaces, admin_devices_upgraded: true };
+		const approval = { ...named, digest: seen.digest, replaces, admin_devices_upgraded: true };
 		return send(`${P}/${id}/approve`, { ...approval, ...body }, sending);
 	};
 	const waiting = async () => (await send(`${P}/approvals`)).body.items;
@@ -272,6 +273,7 @@ const racing = (context: FirstTimeContext, seen: Json, beforeSave: () => Promise
 		const store = {
 			personInvitations: invitations,
 			personTeamApprovals: personTeamApprovalOperations(backend, invitations, options),
+			personSpaceApprovals: personSpaceApprovalOperations(backend, invitations, options),
 		};
 		const operations = hooked(backend, { beforeSave });
 		const reviews = personInvitationReviewOperations(operations, store, options);

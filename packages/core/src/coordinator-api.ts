@@ -483,15 +483,15 @@ function registerCoordinatorAdminAccessRoutes(
 	registerCoordinatorTeamMemberRemovalRoutes(app, existingStoreAdmin);
 	registerCoordinatorTeamGroupBindingRoutes(app, existingStoreAdmin);
 	registerCoordinatorInviteTokenRoutes(app, existingStoreAdmin);
+	const spaceInvitations =
+		opts.browserAuth?.kind === "ready" && opts.browserAuth.auth.spaceInvitations === true;
 	// Not existing-only: creating an invitation may create the SQLite token key file.
 	registerCoordinatorPersonInvitationRoutes(app, {
 		...existingStoreAdmin,
 		storeFactory: () => createStore(),
 		signIn: personInvitationSignIn(opts),
 		refusesNew: opts.personInvitationsOff === true,
-		refusesSpaces: !(
-			opts.browserAuth?.kind === "ready" && opts.browserAuth.auth.spaceInvitations === true
-		),
+		refusesSpaces: !spaceInvitations,
 	});
 	if (opts.personInvitationReviews === true)
 		registerCoordinatorPersonInvitationReviewRoutes(app, {
@@ -499,6 +499,7 @@ function registerCoordinatorAdminAccessRoutes(
 			authorizeRequest: (store, request) =>
 				authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
 			signIn: personInvitationSignIn(opts),
+			spaces: spaceInvitations,
 		});
 	registerCoordinatorProjectMoveRoutes(app, {
 		...existingStoreAdmin,

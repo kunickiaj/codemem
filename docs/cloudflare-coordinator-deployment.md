@@ -1639,7 +1639,7 @@ Inviting someone to one Space by email has a second setting, `CODEMEM_SPACE_INVI
 it only when that value and `CODEMEM_TEAM_INVITATIONS_ENABLED` are both exactly `"true"`. Turning Team invitations on
 doesn't turn Space invitations on.
 
-Leave it off for now. The coordinator has no way yet for an admin to approve a Space invitation.
+Leave it off for now. The Viewer and CLI have no screen or command yet for an admin to approve a Space invitation.
 
 While it is off, no Space invitation is created, and nobody can sign in or join from one. An admin can still list and
 cancel them, removals still cancel them, and the scheduled cleanup still ends those whose time is up.

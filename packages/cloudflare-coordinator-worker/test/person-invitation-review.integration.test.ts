@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe } from "vitest";
 import { registerPersonInvitationReviewTests } from "../../core/src/coordinator-person-invitation-review-test-harness.js";
 import type { Setup } from "../../core/src/coordinator-person-invitation-sign-in-test-harness.js";
+import { registerSpaceInvitationReviewTests } from "../../core/src/coordinator-person-invitation-space-review-route-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { coordinatorDatabaseReset } from "./empty-coordinator-database.js";
 
@@ -24,4 +25,5 @@ describe("native D1 review and approval of invited people", () => {
 	};
 
 	registerPersonInvitationReviewTests(run);
+	registerSpaceInvitationReviewTests(run);
 });

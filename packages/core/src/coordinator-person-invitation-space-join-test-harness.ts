@@ -1,18 +1,13 @@
 /**
  * A first-time person's Space invitation over the coordinator's own routes, on both stores: with
- * Space invitations on, and turned off while Team invitations stay on. No route approves a Space
- * invitation yet, so a case saves the approval itself.
+ * Space invitations on, and turned off while Team invitations stay on.
  */
 import { expect, it, vi } from "vitest";
 import { importBrowserCsrfKey } from "./coordinator-browser-csrf.js";
 import { form } from "./coordinator-first-time-invitation-browser-test-harness.js";
 import { prepare } from "./coordinator-first-time-invitation-plan-test-harness.js";
-import { firstTimeInvitationReviewOperations } from "./coordinator-first-time-invitation-review.js";
 import { firstTimeInvitationRoutes } from "./coordinator-first-time-invitation-routes.js";
-import {
-	claimedSpace,
-	spaceRequest,
-} from "./coordinator-first-time-invitation-space-plan-test-harness.js";
+import { claimedSpace } from "./coordinator-first-time-invitation-space-plan-test-harness.js";
 import {
 	ORIGIN,
 	proofs,
@@ -50,6 +45,7 @@ import {
 	newDevice,
 	type Setup,
 } from "./coordinator-person-invitation-sign-in-test-harness.js";
+import { SPACE_DESTINATION } from "./coordinator-person-invitation-space-review-route-test-harness.js";
 import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 type Run = (test: (setup: Setup) => Promise<void>) => Promise<void>;
@@ -61,31 +57,17 @@ const NOT_SERVED = { status: 404, body: { error: "not_found" } };
 const LINK = `${ORIGIN}/auth/link`;
 const SIGN_IN_PAGE = `${ORIGIN}/auth/person-invitations/start`;
 
-async function approveSpace({ setup, ...context }: Awaited<ReturnType<typeof claimedSpace>>) {
-	const storage = setup.storeFactory().firstTimeInvitationStorage?.();
-	if (!storage) throw new Error("no storage");
-	const reviews = firstTimeInvitationReviewOperations(storage.backend, storage.invitations, {
-		...storage.options,
-		enabled: true,
-	});
-	const request = spaceRequest({ setup, ...context });
-	const shown = await reviews.previewSpace(request);
-	if (shown.kind !== "planned") throw new Error(`refused: ${shown.reason}`);
-	const { digest, replaces } = shown;
-	const staged = await reviews.stageSpace({
-		...request,
-		digest,
-		replaces,
-		adminDevicesUpgraded: true,
-	});
-	expect(staged).toMatchObject({ kind: "staged" });
+/** The admin's approval, over the coordinator's own route. */
+async function approveSpace(context: Awaited<ReturnType<typeof claimedSpace>>, app: App) {
+	const { shown, approve } = await adminOf(context, app, SPACE_DESTINATION);
+	expect((await approve(await shown())).status).toBe(200);
 }
 
 /** An approved claim on a Space, and the coordinator that serves Space invitations. */
 async function serving(setup: Setup) {
 	const context = await claimedSpace(setup);
 	const t = await personSignInApp(setup.storeFactory, { reviews: true });
-	await approveSpace(context);
+	await approveSpace(context, t);
 	const status = (app: App = t) => statusOf(app, context.token, context.claimant);
 	return { setup, context, t, status };
 }
@@ -258,17 +240,22 @@ async function noneSignsIn(setup: Setup, spaces: Spaces) {
 	expect(await setup.query(state)).toEqual([{ state: "invited" }]);
 }
 
-async function noneReviewed(setup: Setup) {
+/** With Team invitations on, neither form of the request reaches a Space invitation. */
+async function noneReviewed(setup: Setup, spaces: Spaces) {
 	const context = await claimedSpace(setup);
-	const team = { team_id: SPACE.id, team_name: NAME };
-	for (const spaces of [true, false]) {
-		const app = await personSignInApp(setup.storeFactory, { reviews: true, spaces });
-		const { review, approve } = await adminOf(context, app);
-		const approval = await approve({ digest: "a".repeat(64), approval: null }, team);
-		for (const answer of [await review(team), approval])
-			expect([answer.status, answer.body.error]).toEqual([409, "claim_not_approvable"]);
+	const off = await spacesOff(setup, spaces);
+	const approval = { digest: "a".repeat(64), approval: null };
+	const asTeam = { version: 1, team_id: SPACE.id, team_name: NAME };
+	for (const [destination, status, reason] of [
+		[asTeam, 409, "claim_not_approvable"],
+		[SPACE_DESTINATION, 400, "invalid_input"],
+	] as const) {
+		const { review, approve } = await adminOf(context, off, destination);
+		for (const answer of [await review(), await approve(approval)])
+			expect([answer.status, answer.body.error]).toEqual([status, reason]);
 	}
-	expect(await setup.query("SELECT * FROM coordinator_invitation_link_reviews")).toEqual([]);
+	const reviews = "SELECT * FROM coordinator_invitation_link_reviews";
+	expect(await setup.query(reviews)).toEqual([]);
 }
 
 /** Without the device's requests, nobody could finish a Space invitation, so none is created. */
@@ -301,8 +288,9 @@ function registerOffBeforeClaim(run: Run) {
 	it.each(OFF)("lets no device or browser sign in for a Space with the switch at %j", (spaces) =>
 		run((setup) => noneSignsIn(setup, spaces)),
 	);
-	it("has no admin route that reviews or approves a Space invitation, on or off", () =>
-		run(noneReviewed));
+	it.each(OFF)("lets no admin route review or approve a Space with the switch at %j", (spaces) =>
+		run((setup) => noneReviewed(setup, spaces)),
+	);
 }
 
 /** Every request that could take an approved, confirmed sign-in further. */
@@ -388,7 +376,7 @@ const BAD_SIGNATURE = "x".repeat(86);
 async function named(setup: Setup, kind: "team" | "space") {
 	const context = kind === "team" ? await prepare(setup) : await claimedSpace(setup);
 	const on = await personSignInApp(setup.storeFactory, { reviews: true });
-	if (kind === "space") await approveSpace(context);
+	if (kind === "space") await approveSpace(context, on);
 	else {
 		const { shown, approve } = await adminOf(context, on);
 		expect((await approve(await shown())).status).toBe(200);

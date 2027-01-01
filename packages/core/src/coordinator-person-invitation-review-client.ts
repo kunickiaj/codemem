@@ -24,7 +24,11 @@ import { FIRST_TIME_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation
 import { FIRST_TIME_SPACE_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation-space-plan.js";
 import { PERSON_INVITATION_VERSION } from "./coordinator-person-invitation.js";
 import { INVITATION_ENDED_MESSAGE } from "./coordinator-person-invitation-approval.js";
-import { INVITED_PERSON_REFUSAL_MESSAGES } from "./coordinator-person-invitation-review.js";
+import {
+	INVITED_PERSON_REFUSAL_MESSAGES,
+	SPACE_INVITATION_REFUSAL_MESSAGES,
+} from "./coordinator-person-invitation-review.js";
+import type { PersonSpaceApprovalRefusal } from "./coordinator-person-invitation-space-approval.js";
 import {
 	type PersonTeamApprovalRefusal,
 	TEAM_APPROVAL_REFUSAL_MESSAGES,
@@ -113,14 +117,24 @@ const KNOWN_PERSON: Record<PersonTeamApprovalRefusal["reason"], true> = {
 	audience_projects_changed: true,
 	upgrade_confirmation_required: true,
 };
+/** Why a known person can't be approved for a Space, where a Team's approval has no such reason. */
+const KNOWN_PERSON_SPACE: Record<
+	Exclude<PersonSpaceApprovalRefusal["reason"], keyof typeof KNOWN_PERSON>,
+	true
+> = {
+	audience_invalid: true,
+	space_not_found: true,
+	audience_revision_conflict: true,
+	coordinator_clock_wrong: true,
+};
 const REASONS = [
 	...Object.keys(KNOWN_PERSON),
+	...Object.keys(KNOWN_PERSON_SPACE),
 	...Object.keys(FIRST_TIME_REFUSAL_MESSAGES),
 	...Object.keys(FIRST_TIME_SPACE_REFUSAL_MESSAGES),
 	"invitation_approved",
 	"review_changed",
 	"audience_plan_changed",
-	"coordinator_clock_wrong",
 	"invalid_input",
 	"unsupported_version",
 	"person_invitations_unavailable",
@@ -133,6 +147,7 @@ const REFUSAL_TEXTS: ReadonlySet<string> = new Set([
 	...Object.values(FIRST_TIME_SPACE_REFUSAL_MESSAGES),
 	...Object.values(TEAM_APPROVAL_REFUSAL_MESSAGES),
 	...Object.values(INVITED_PERSON_REFUSAL_MESSAGES),
+	...Object.values(SPACE_INVITATION_REFUSAL_MESSAGES),
 	INVITATION_ENDED_MESSAGE,
 ]);
 

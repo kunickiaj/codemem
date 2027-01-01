@@ -5,7 +5,7 @@
  * authenticates the admin and verifies the claimant.
  *
  * A review that reads as current is not permission to finish: the write that completes it has to
- * run its guards. A Space review needs 0074. No route stages one yet.
+ * run its guards. A Space review needs 0074.
  */
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
