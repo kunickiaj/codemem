@@ -159,6 +159,35 @@ describe("Add people, by name or email address", () => {
 		expect(button("Confirm cancellation")).toBeUndefined();
 	});
 
+	it("doesn't offer a created invitation again when the list can't be read", async () => {
+		vi.spyOn(teamInvitationCalls, "load")
+			.mockResolvedValueOnce({ canInvite: true, items: [] })
+			.mockRejectedValue(new SpaceAccessError("Couldn't read the invitations."));
+		await open();
+
+		await type("alex@example.test");
+		await press("Invite alex@example.test");
+
+		expect(button("Invite alex@example.test")?.disabled).toBe(true);
+	});
+
+	it("offers an address again once its invitation is cancelled here", async () => {
+		const created = { ...invited, email: "alex@example.test" };
+		vi.spyOn(teamInvitationCalls, "load")
+			.mockResolvedValueOnce({ canInvite: true, items: [] })
+			.mockResolvedValueOnce({ canInvite: true, items: [created] })
+			.mockResolvedValue({ canInvite: true, items: [] });
+		vi.spyOn(teamInvitationCalls, "cancel").mockResolvedValue(undefined);
+		await open();
+
+		await type("alex@example.test");
+		await press("Invite alex@example.test");
+		await press("Cancel invitation");
+		await press("Confirm cancellation");
+
+		expect(button("Invite alex@example.test")?.disabled).toBe(false);
+	});
+
 	it("asks for the whole address", async () => {
 		await open();
 

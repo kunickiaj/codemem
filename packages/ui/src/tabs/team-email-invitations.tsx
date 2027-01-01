@@ -67,8 +67,18 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 	const [error, setError] = useState("");
 	const [link, setLink] = useState<Link | null>(null);
 	const [busy, setBusy] = useState(false);
-	/** Sent without an answer. These can't be sent again while this stays open. */
-	const [unsure, setUnsure] = useState<ReadonlySet<string>>(new Set());
+	/**
+	 * Created, or sent without an answer. The list may not show them, so they can't be sent again
+	 * while this stays open, unless their invitation is cancelled here.
+	 */
+	const [held, setHeld] = useState<ReadonlySet<string>>(new Set());
+	const hold = (email: string, on: boolean) =>
+		setHeld((before) => {
+			const next = new Set(before);
+			if (on) next.add(addressKey(email));
+			else next.delete(addressKey(email));
+			return next;
+		});
 	const open = useRef(true);
 	const load = async () => {
 		try {
@@ -109,14 +119,15 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 	};
 	const invite = async (email: string) => {
 		const outcome = await change(async () => show(email, await calls.create(teamId, email)));
-		if (outcome === "unsure" && open.current)
-			setUnsure((before) => new Set(before).add(addressKey(email)));
+		if (outcome !== "refused" && open.current) hold(email, true);
 	};
 	const copy = ({ invitationId, email }: TeamInvitation) =>
 		change(async () => show(email, await calls.copy(teamId, invitationId)));
-	const cancel = ({ invitationId }: TeamInvitation) =>
-		change(() => calls.cancel(teamId, invitationId));
-	return { list, loadError, error, link, busy, unsure, load, invite, copy, cancel };
+	const cancel = async ({ invitationId, email }: TeamInvitation) => {
+		const outcome = await change(() => calls.cancel(teamId, invitationId));
+		if (outcome === "done" && open.current) hold(email, false);
+	};
+	return { list, loadError, error, link, busy, held, load, invite, copy, cancel };
 }
 
 export type Invitations = ReturnType<typeof useInvitations>;

@@ -21,7 +21,7 @@ export function InviteAddress({ query, state, onReview }: Props) {
 		<div className="team-email-invite">
 			<button
 				className="settings-button"
-				disabled={state.busy || state.unsure.has(key)}
+				disabled={state.busy || state.held.has(key)}
 				onClick={() => void state.invite(address)}
 				type="button"
 			>
