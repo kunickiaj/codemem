@@ -5,7 +5,12 @@ import type { ExchangeReading } from "./exchange-positions.js";
 import { allAreCreator } from "./memory-placement.js";
 import { copiesSenderMayNotWrite, type InboundScopeValidationOptions } from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
-import { memoryToken, type UnappliedReason, writerTokenOf } from "./unapplied-changes.js";
+import {
+	MOVE_OLD_SIDE,
+	memoryToken,
+	type UnappliedReason,
+	versionToken,
+} from "./unapplied-changes.js";
 
 /*
  * Changes that a peer's log is past because of the copies that this device stores. Each is listed
@@ -82,9 +87,7 @@ interface Entry {
 	keyToken: string;
 	reason: UnappliedReason;
 	kind: string;
-	version: number | null;
-	changedAt: string | null;
-	writerToken: string | null;
+	versionToken: string | null;
 	copyIds: string;
 	state: string | null;
 }
@@ -92,8 +95,7 @@ interface Entry {
 /** The listed changes of this peer, pairing and Space that are about copies, also those marked as seen. */
 const entriesOf = (db: Database, from: SkippedFrom): Entry[] =>
 	db
-		.prepare(`SELECT id, key_token AS keyToken, reason, kind, version,
-				changed_at AS changedAt, writer_token AS writerToken, copy_ids AS copyIds,
+		.prepare(`SELECT id, key_token AS keyToken, reason, kind, version_token AS versionToken, copy_ids AS copyIds,
 				copies_state AS state
 			FROM unapplied_changes WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
 				AND key_token IS NOT NULL AND reason IN (SELECT value FROM json_each(?)) ORDER BY id`)
@@ -143,17 +145,12 @@ interface DeletionRow {
 	says: "deleted" | "inactive";
 }
 
-const isSameVersion = ({ version, changedAt, writerToken }: Entry, item: SyncMemorySnapshotItem) =>
-	version === item.clock_rev &&
-	changedAt === item.clock_updated_at &&
-	writerToken === writerTokenOf(item.clock_device_id);
-
 /**
  * Whether to pass a row that deletes a memory, because its deletion is listed while its copies are
  * still unclear. As a row, it would remove copies that the same deletion left as a change. Once the
  * peer's log is pruned, its row may no longer say that it is a deletion. Then it has to be the very
- * version that is listed. Only for a start over that this module asked for. The entry keeps the
- * state that the copies have now.
+ * version that is listed. What was listed as the old side of a move is no deletion. Only for a
+ * start over that this module asked for. The entry keeps the state that the copies have now.
  */
 export function passesListedDeletion(
 	db: Database,
@@ -164,7 +161,8 @@ export function passesListedDeletion(
 	const keyToken = memoryToken(key);
 	const blocked = entriesOf(db, from)
 		.filter((entry) => entry.kind === "deletion" && entry.keyToken === keyToken)
-		.filter((entry) => says === "deleted" || isSameVersion(entry, item))
+		.filter((entry) => entry.versionToken !== MOVE_OLD_SIDE)
+		.filter((entry) => says === "deleted" || entry.versionToken === versionToken(item))
 		.map(({ id, reason }) => ({ id, ...copiesNow(db, from, { key, reason }) }))
 		.filter((entry) => entry.blocked);
 	for (const { id, state } of blocked) saveState(db, id, state);

@@ -33,7 +33,11 @@ import {
 	openSharingStore,
 } from "./two-copies-test-fixtures.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
-import { memoryToken } from "./unapplied-changes.js";
+import {
+	memoryToken,
+	noteUnappliedSnapshotItem,
+	recordingUnappliedWithin,
+} from "./unapplied-changes.js";
 
 /** An ID that names no creator, as early releases made them. */
 const OLD_ID = "an-old-id";
@@ -141,6 +145,7 @@ describe("schema step 59", () => {
 		hold(db, { title: "stale", space: MINE }, OLD_ID);
 		send(change(OLD_ID, "upsert"));
 		db.exec("ALTER TABLE unapplied_changes DROP COLUMN copies_state");
+		db.exec("ALTER TABLE unapplied_changes DROP COLUMN version_token");
 		db.exec("ALTER TABLE exchange_positions DROP COLUMN start_kind");
 		db.exec("ALTER TABLE exchange_starts DROP COLUMN read_again_at");
 		addReadAgainSchema(db);
@@ -358,14 +363,47 @@ describe("how often a start is asked for", () => {
 	});
 });
 
-describe("a row that deletes a memory whose deletion is listed", () => {
-	function listDeletion() {
-		hold(db, { title: "one" }, OLD_ID);
-		hold(db, { title: "two" }, OLD_ID);
-		send(change(OLD_ID, "delete"));
-		expect(left(db)).toMatch(/^one \+ two, /);
-	}
+function listDeletion(as: Partial<ReturnType<typeof change>> = {}) {
+	hold(db, { title: "one" }, OLD_ID);
+	hold(db, { title: "two" }, OLD_ID);
+	send({ ...change(OLD_ID, "delete"), ...as });
+	expect(left(db)).toMatch(/^one \+ two, /);
+}
 
+describe("a row that no longer says that it deletes a memory whose deletion is listed", () => {
+	/** As early releases wrote it, which is other text for the same time. */
+	const earlyTime = (rev: number) => at(rev).replace("Z", "+00:00");
+	const sendInactive = (deletion: ReturnType<typeof change>) => {
+		markReadAgain(db, open());
+		const payload = { ...JSON.parse(deletion.payload_json), inactive_kind: "inactive" };
+		sendRow({ ...deletion, payload_json: JSON.stringify(payload) });
+	};
+
+	it.each([at(4), earlyTime(4)])("leaves the copies when it is what is listed (%s)", (time) => {
+		listDeletion({ clock_updated_at: time });
+		sendInactive({ ...change(OLD_ID, "delete"), clock_updated_at: time });
+		expect(left(db)).toMatch(/^one \+ two, /);
+	});
+
+	it.each([
+		["a later version", { clock_rev: 5 }],
+		["another spelling of the time", { clock_updated_at: earlyTime(4) }],
+		["a version by another device", { clock_device_id: OWN }],
+	])("removes them when it is %s", (_name, other) => {
+		listDeletion();
+		sendInactive({ ...change(OLD_ID, "delete"), ...other });
+		expect(left(db)).toMatch(/^nothing/);
+	});
+
+	it("removes them when the entry is from before the version was kept", () => {
+		listDeletion();
+		db.exec("UPDATE unapplied_changes SET version_token = NULL");
+		sendInactive(change(OLD_ID, "delete"));
+		expect(left(db)).toMatch(/^nothing/);
+	});
+});
+
+describe("a row that deletes a memory whose deletion is listed", () => {
 	it("leaves the copies in a start over for what was left out", () => {
 		listDeletion();
 		markReadAgain(db, open());
@@ -433,17 +471,62 @@ describe("a row that deletes a memory whose deletion is listed", () => {
 		);
 	});
 
-	it.each([
-		["leaves the copies", "is the listed one", 4, /^one \+ two, /],
-		["removes the copies", "is another version", 5, /^nothing/],
-	])("%s when it no longer says that it is a deletion and %s", (_does, _which, rev, expected) => {
+	it("removes the copy that is left once the copies are settled", () => {
 		listDeletion();
 		markReadAgain(db, open());
-		const deletion = change(OLD_ID, "delete", rev);
-		const payload = { ...JSON.parse(deletion.payload_json), inactive_kind: "inactive" };
-		sendRow({ ...deletion, payload_json: JSON.stringify(payload) });
+		db.exec("DELETE FROM memory_items WHERE title = 'two'");
+		sendRow(change(OLD_ID, "delete"));
 
-		expect(left(db)).toMatch(expected);
+		expect(left(db)).toMatch(/^nothing/);
+	});
+
+	it("removes both copies of a memory whose own deletion isn't listed", () => {
+		listDeletion();
+		for (const title of ["other", "other too"]) hold(db, { title }, "another-old-id");
+		markReadAgain(db, open());
+		sendRow(change("another-old-id", "delete"));
+
+		expect(left(db)).toMatch(/^one \+ two, /);
+	});
+});
+
+describe("the old side of a move, while skipped changes are read again", () => {
+	it.each(["deleted", "inactive"])(
+		"is taken when an early release's old side of a move is listed, and says %s",
+		(kind) => {
+			const results = [true, false].map((readAgain) => {
+				db.exec("DELETE FROM unapplied_changes; DELETE FROM memory_items");
+				listDeletion({ op_id: `~scope-reassign:${++made}` });
+				forgetExchangePositions(db, { peerDeviceId: AUTHOR });
+				if (readAgain) markReadAgain(db, open());
+				const deletion = change(OLD_ID, "delete");
+				const payload = { ...JSON.parse(deletion.payload_json), inactive_kind: kind };
+				sendRow({ ...deletion, payload_json: JSON.stringify(payload) });
+				return left(db);
+			});
+			expect(results[0]).toBe(results[1]);
+			expect(results[0]).toMatch(/^nothing/);
+		},
+	);
+
+	it("is taken when what is listed came as a row for the old side of a move", () => {
+		for (const title of ["one", "two"]) hold(db, { title }, OLD_ID);
+		const moved = change(OLD_ID, "delete");
+		const payload = { ...JSON.parse(moved.payload_json), inactive_kind: "retracted" };
+		const item = { ...moved, op_id: undefined, payload_json: JSON.stringify(payload) };
+		const source = { peerDeviceId: AUTHOR, stream: NAMED, path: "snapshot" as const };
+		db.transaction(() =>
+			recordingUnappliedWithin(
+				db,
+				() => noteUnappliedSnapshotItem(db, source, item, "copies_not_settled"),
+				{ isWaiting: () => false },
+			),
+		)();
+		expect(row()).toHaveLength(1);
+		markReadAgain(db, open());
+		sendRow(change(OLD_ID, "delete"));
+
+		expect(left(db)).toMatch(/^nothing/);
 	});
 
 	it("takes the old side of a move, as any other start over does", () => {
@@ -466,23 +549,5 @@ describe("a row that deletes a memory whose deletion is listed", () => {
 		sendRow({ ...moved, payload_json: JSON.stringify(payload) });
 
 		expect(left(db)).toMatch(/^nothing/);
-	});
-
-	it("removes the copy that is left once the copies are settled", () => {
-		listDeletion();
-		markReadAgain(db, open());
-		db.exec("DELETE FROM memory_items WHERE title = 'two'");
-		sendRow(change(OLD_ID, "delete"));
-
-		expect(left(db)).toMatch(/^nothing/);
-	});
-
-	it("removes both copies of a memory whose own deletion isn't listed", () => {
-		listDeletion();
-		for (const title of ["other", "other too"]) hold(db, { title }, "another-old-id");
-		markReadAgain(db, open());
-		sendRow(change("another-old-id", "delete"));
-
-		expect(left(db)).toMatch(/^one \+ two, /);
 	});
 });

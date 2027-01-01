@@ -48,6 +48,7 @@ export interface UnappliedSource {
 
 /** The parts of a replication op or snapshot item that identify a change. */
 export interface UnappliedItem {
+	op_id?: string;
 	entity_id: string;
 	op_type: string;
 	clock_rev: number;
@@ -71,6 +72,8 @@ interface Observation {
 	version: number | null;
 	changedAt: string | null;
 	copyIds: number[];
+	/** Which version it is, as `versionToken` names it. */
+	versionToken?: string | null;
 	/** The state of the copies, for a change that the exchange may ask for again. */
 	copiesState?: string | null;
 }
@@ -503,7 +506,8 @@ function itemFields(
 		reason,
 		copiesState: frames.get(db)?.copiesState?.({ key: item.entity_id, reason }),
 		key: memoryToken(item.entity_id),
-		writer: writerTokenOf(item.clock_device_id),
+		writer: token("writer", item.clock_device_id),
+		versionToken: isMoveOldSide(item) ? MOVE_OLD_SIDE : versionToken(item),
 		kind: itemKind(item),
 		version: Number.isSafeInteger(item.clock_rev) && item.clock_rev >= 0 ? item.clock_rev : null,
 		changedAt: fixedTime(item.clock_updated_at),
@@ -553,7 +557,11 @@ function itemKind({ op_type, payload_json }: UnappliedItem): UnappliedKind {
 	return payload.deleted_at == null ? "content" : "deletion";
 }
 
-function storedPayload(text: string | null | undefined): { side?: unknown; deleted_at?: unknown } {
+function storedPayload(text: string | null | undefined): {
+	side?: unknown;
+	deleted_at?: unknown;
+	inactive_kind?: unknown;
+} {
 	try {
 		const parsed: unknown = JSON.parse(text ?? "null");
 		return parsed && typeof parsed === "object" ? parsed : {};
@@ -562,9 +570,24 @@ function storedPayload(text: string | null | undefined): { side?: unknown; delet
 	}
 }
 
-/** How the list names a memory, and the device that wrote a version of it. */
+/** How the list names a memory. */
 export const memoryToken = (key: string): string => token("key", key);
-export const writerTokenOf = (deviceId: string): string => token("writer", deviceId);
+
+/**
+ * How the list names a version, by the text that it was written with. Two spellings of one time are
+ * different versions, as they are when versions are compared.
+ */
+export const versionToken = (item: UnappliedItem): string =>
+	token("version", JSON.stringify([item.clock_rev, item.clock_updated_at, item.clock_device_id]));
+
+/** Listed in place of the version when what was left out only says that the memory moved away. */
+export const MOVE_OLD_SIDE = "move_old_side";
+
+/** Whether a removal is the old side of a move: a row that says so, or an early release's change. */
+const isMoveOldSide = ({ op_type, op_id, payload_json }: UnappliedItem): boolean =>
+	op_type === "delete" &&
+	(op_id?.startsWith("~scope-reassign:") === true ||
+		storedPayload(payload_json).inactive_kind === "retracted");
 
 /** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
 function token(field: string, value: string): string {
@@ -633,10 +656,18 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const copyIds = JSON.stringify(seen.copyIds);
 	const known = db
 		.prepare(`UPDATE unapplied_changes SET last_seen_at = ?, copy_ids = ?,
-				copies_state = COALESCE(?, copies_state)
+				copies_state = COALESCE(?, copies_state),
+				version_token = COALESCE(?, version_token)
 			WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
 				AND change_token IN (?, ?)`)
-		.run(now, copyIds, seen.copiesState ?? null, ...identity, seen.earlierChange ?? seen.change);
+		.run(
+			now,
+			copyIds,
+			seen.copiesState ?? null,
+			seen.versionToken ?? null,
+			...identity,
+			seen.earlierChange ?? seen.change,
+		);
 	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
 	const count = (sql: string, ...values: string[]) =>
 		db
@@ -652,8 +683,8 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 	}
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
 			change_token, key_token, writer_token, kind, reason, path, version, changed_at, copy_ids,
-			copies_state, first_seen_at, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+			copies_state, version_token, first_seen_at, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
 		...identity,
 		seen.key,
 		seen.writer,
@@ -664,6 +695,7 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 		seen.changedAt,
 		copyIds,
 		seen.copiesState ?? null,
+		seen.versionToken ?? null,
 		now,
 		now,
 	);
