@@ -453,8 +453,16 @@ describe("the limits of the record", () => {
 		db
 			.prepare("SELECT peer_device_id, since IS NOT NULL AS marked FROM unapplied_change_marks")
 			.all();
-	const flood = (from: number, count: number) =>
-		pull(Array.from({ length: count }, (_, index) => change(`flood-${from + index}`)));
+	/**
+	 * One pass with this many changes. Applying a change takes about a millisecond, so only the last
+	 * two are applied. The others are noted in the same pass, as applying them would do.
+	 */
+	const flood = (first: number, count: number, target = db) =>
+		recordingUnapplied(target, () => {
+			const ops = Array.from({ length: count }, (_, index) => change(`flood-${first + index}`));
+			for (const op of ops.slice(0, -2)) noteUnappliedOp(target, from(PEER), op, "two_copies");
+			return pull(ops.slice(-2), target);
+		});
 
 	it("stops listing at 1,000 changes a peer, across pairings, and marks that once", () => {
 		twoCopies();
@@ -500,12 +508,13 @@ describe("the limits of the record", () => {
 		const failing = device();
 		twoCopies();
 		twoCopies(failing);
-		failUnappliedRecording(failing);
-		vi.spyOn(console, "warn").mockImplementation(() => {});
-		const ops = Array.from({ length: 1_002 }, (_, index) => change(`flood-${index}`));
+		failUnappliedRecording(failing, ["unapplied_change_marks"]);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-		expect(pull(ops, failing)).toEqual(pull(ops));
+		expect(flood(0, 1_002, failing)).toEqual(flood(0, 1_002));
 
+		expect(warn).toHaveBeenCalledOnce();
+		expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: true });
 		expect(state(failing)).toEqual(state(db));
 		expect(countUnappliedChanges(failing)).toEqual({ count: 0, more: false });
 		// Two pulls of over 1,000 changes each have run past 10 seconds on a busy CI runner.
