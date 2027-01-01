@@ -1,8 +1,13 @@
 import { readDeviceAnswers } from "./device-answers.js";
 import { goBackIfDue } from "./exchange-apply.js";
-import { applyNoticePage, nextNoticePage } from "./exchange-notices.js";
+import {
+	applyNoticePage,
+	carriesAll,
+	nextNoticePage,
+	noteNoticesDelivered,
+} from "./exchange-notices.js";
 import { exchangeFilterHash } from "./exchange-page.js";
-import { ask, PassEndedError } from "./exchange-pass-link.js";
+import { ask, PageWithdrawnError, PassEndedError, type PassLink } from "./exchange-pass-link.js";
 import { countSent, type PassRun, type StreamOutcome } from "./exchange-pass-space.js";
 import {
 	ExchangePositionRefusedError,
@@ -52,22 +57,24 @@ const streamOf = ({ link }: PassRun) =>
 		stream: "notices",
 	}) as const;
 
-/** The peer only takes notices that this device wrote itself. */
+/** This device's page for the next request. */
 function ownPage(run: PassRun, peerRead: PeerRead) {
 	const { db, localDeviceId, logId, link } = run;
-	const next = nextNoticePage(db, {
-		writer: { deviceId: localDeviceId, pairingInstanceId: link.pairingInstanceId },
-		reader: { deviceId: link.peer.deviceId, pairingInstanceId: run.peerPairingInstanceId },
-		position: peerRead.from,
-		filterHash: exchangeFilterHash(db, link.peer.deviceId),
-		limit: SERVED_NOTICE_LIMIT,
-		inRequest: true,
-	});
+	const build = (unsent?: readonly ReplicationOp[]) =>
+		nextNoticePage(db, {
+			writer: { deviceId: localDeviceId, pairingInstanceId: link.pairingInstanceId },
+			reader: { deviceId: link.peer.deviceId, pairingInstanceId: run.peerPairingInstanceId },
+			position: peerRead.from,
+			applied: peerRead.position,
+			filterHash: exchangeFilterHash(db, link.peer.deviceId),
+			limit: SERVED_NOTICE_LIMIT,
+			inRequest: true,
+			unsent,
+		});
+	const next = build();
 	if (next.answer === "not_paired") throw new PassEndedError("unpaired");
 	if (next.answer !== "page") return { outcome: next.answer };
-	const ops = next.ops.filter(
-		(op) => op.device_id === localDeviceId && op.clock_device_id === localDeviceId,
-	);
+	const { ops } = next;
 	const page: CallerNoticePage = {
 		ops,
 		position: next.position,
@@ -75,7 +82,9 @@ function ownPage(run: PassRun, peerRead: PeerRead) {
 		logId,
 		attempt: peerRead.attempt,
 	};
-	return { page, more: next.more };
+	// Asked again once the connection is open, because the memory can be shared again by then.
+	const stillSendable = () => ops.length === 0 || carriesAll(build(ops), ops);
+	return { page, more: next.more, stillSendable };
 }
 
 const wire = ({ logId, ...page }: CallerNoticePage) => ({ ...page, log_id: logId });
@@ -144,6 +153,20 @@ function takeList(run: PassRun, reading: ExchangeReading, value: unknown): Strea
 	return typeof list === "string" ? list : applyList(run, reading, list);
 }
 
+/** Null when the request's page may no longer go. Nothing was written then. */
+async function askForNotices(
+	link: PassLink,
+	body: Record<string, unknown>,
+	stillSendable: (() => boolean) | undefined,
+): Promise<Record<string, unknown> | null> {
+	try {
+		return await ask(link, "notices", body, stillSendable);
+	} catch (error) {
+		if (error instanceof PageWithdrawnError) return null;
+		throw error;
+	}
+}
+
 /** Sends one request and takes in its answer. */
 async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 	const { db, link } = run;
@@ -161,16 +184,23 @@ async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 	};
 	const own = state.peerRead && state.mine === null ? ownPage(run, state.peerRead) : null;
 	if (own && !own.page) state.mine = own.outcome;
-	const reply = await ask(link, "notices", {
+	const body = {
 		pairing_instance_id: link.pairingInstanceId,
 		position: opened.lookAhead ?? opened.position,
+		applied: opened.position,
 		...(own?.page && { page: wire(own.page) }),
-	});
+	};
+	const reply = await askForNotices(link, body, own?.page ? own.stillSendable : undefined);
+	// The next round builds the page by what is true then.
+	if (!reply) return;
 	if (reply.answer !== "notices") throw new PassEndedError("protocol");
 	state.theirs = takeList(run, reading, reply.list);
 	state.peerRead = readPeerRead(reply.read);
 	if (!own?.page) return;
-	if (state.peerRead.position === own.page.position) countSent(run, own.page.ops);
+	if (state.peerRead.position === own.page.position) {
+		countSent(run, own.page.ops);
+		noteNoticesDelivered(db, link.peer.deviceId, own.page.position);
+	}
 	state.mine = afterSent(own, state.peerRead);
 }
 

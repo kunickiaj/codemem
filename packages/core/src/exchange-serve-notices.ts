@@ -1,7 +1,12 @@
 import type { Database } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
 import { goBackIfDue } from "./exchange-apply.js";
-import { applyNoticePage, type NoticePage, nextNoticePage } from "./exchange-notices.js";
+import {
+	applyNoticePage,
+	carriesAll,
+	type NoticePage,
+	nextNoticePage,
+} from "./exchange-notices.js";
 import { exchangeFilterHash } from "./exchange-page.js";
 import {
 	ExchangePositionRefusedError,
@@ -38,6 +43,8 @@ export interface NoticesRequest {
 	readerPairing: string;
 	/** The caller's place in this device's list, or null for its start. */
 	position: string | null;
+	/** The place up to which the caller has applied everything. */
+	applied?: string | null;
 	page: CallerNoticePage | null;
 }
 
@@ -122,6 +129,7 @@ function ownList(
 		writer: { deviceId: localDeviceId, pairingInstanceId },
 		reader: { deviceId: peer.deviceId, pairingInstanceId: request.readerPairing },
 		position: request.position,
+		applied: request.applied,
 		filterHash: exchangeFilterHash(db, peer.deviceId),
 		limit: SERVED_NOTICE_LIMIT,
 		unsent,
@@ -140,9 +148,7 @@ export function recheckOwnList(
 ): NoticePage | null {
 	if (list.answer !== "page") return null;
 	const again = ownList(server, asked, request, list.ops);
-	if (again.answer !== "page") return again;
-	const goes = new Set(again.ops.map((op) => op.op_id));
-	return list.ops.every((op) => goes.has(op.op_id)) ? null : again;
+	return carriesAll(again, list.ops) ? null : again;
 }
 
 export function exchangeNotices(

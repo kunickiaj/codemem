@@ -775,28 +775,26 @@ describe("access that ended", () => {
 	});
 });
 
+/** A copy that `holder` has of the other's memory, and the notice that removes it. */
+function noticed(holder: Store, key: string): void {
+	const writer = other(holder);
+	addCopy(holder, deviceOf(writer), "to remove", { key });
+	notice(writer, key);
+}
+
+function notice(writer: Store, key: string): void {
+	const opId = recordAccessCleanupOp(writer, {
+		importKey: key,
+		deviceId: deviceOf(writer),
+		cleanupScopeId: SPACE,
+		targetPeerDeviceId: deviceOf(other(writer)),
+		clockRev: 2,
+		clockUpdatedAt: NOW,
+	});
+	writer.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?").run(nextTime(), opId);
+}
+
 describe("cleanup notices", () => {
-	/** A copy that `holder` has of the other's memory, and the notice that removes it. */
-	function noticed(holder: Store, key: string): void {
-		const writer = other(holder);
-		addCopy(holder, deviceOf(writer), "to remove", { key });
-		notice(writer, key);
-	}
-
-	function notice(writer: Store, key: string): void {
-		const opId = recordAccessCleanupOp(writer, {
-			importKey: key,
-			deviceId: deviceOf(writer),
-			cleanupScopeId: SPACE,
-			targetPeerDeviceId: deviceOf(other(writer)),
-			clockRev: 2,
-			clockUpdatedAt: NOW,
-		});
-		writer
-			.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?")
-			.run(nextTime(), opId);
-	}
-
 	it("go both ways in the same pass", async () => {
 		noticed(caller, "key:mine");
 		noticed(peer, "key:theirs");
@@ -857,52 +855,128 @@ describe("cleanup notices", () => {
 		expect(waiting()).toBe(0);
 		expect(titles(peer)).not.toContain("copy one");
 	});
+});
 
-	describe("that are too large for a request", () => {
-		const HUGE = `key:${"k".repeat(NOTICE_LARGEST_BYTES)}`;
+describe("a notice for a memory that is shared there again", () => {
+	const listed = () => readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES });
 
-		it("are passed and recorded, and the ones behind them arrive", async () => {
-			noticed(peer, HUGE);
-			addCopy(peer, CALLER, "small", { key: "key:small" });
-			notice(caller, "key:small");
+	it("isn't sent once the connection is open, and goes when it is needed again", async () => {
+		noticed(peer, "key:back");
+		const reach = sendTo(peer);
+		let shared = false;
+		const pages: string[] = [];
 
-			const result = await pass();
-
-			expect(result.ended).toBeNull();
-			expect(titles(peer)).toEqual(new Set(["to remove", "seed-managed"]));
-			expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([
-				{ peer_device_id: PEER, name: PEER, count: 1 },
-			]);
+		await pass({
+			send: (kind, body, _signal, beforeWrite) => {
+				const { page } = JSON.parse(new TextDecoder().decode(body));
+				if (page?.ops.length && !shared) {
+					shared = true;
+					addCopy(caller, CALLER, "shared again", { key: "key:back" });
+				}
+				beforeWrite?.();
+				if (page?.ops.length) pages.push(kind);
+				return reach(kind, body);
+			},
 		});
 
-		it("each get their turn when this device answers", async () => {
-			noticed(peer, HUGE);
-			noticed(peer, `${HUGE}-2`);
-			await pass();
-			const left = () =>
-				peer
-					.prepare("SELECT COUNT(*) FROM memory_items WHERE title = 'to remove' AND active = 1")
-					.pluck()
-					.get();
-			expect(left()).toBe(2);
-			memory = newExchangeMemory();
+		expect(shared).toBe(true);
+		expect(pages).toEqual([]);
+		expect(titles(peer)).toContain("to remove");
+		expect(listed()).toEqual([]);
 
-			await passFrom(peer);
-			await passFrom(peer);
+		caller.prepare("UPDATE memory_items SET active = 0 WHERE title = 'shared again'").run();
+		expect(listed()).toHaveLength(1);
+		await pass();
 
-			expect(left()).toBe(0);
-		});
+		expect(titles(peer)).not.toContain("to remove");
+		expect(listed()).toEqual([]);
+	});
+});
 
-		it("go when this device answers instead", async () => {
-			noticed(peer, HUGE);
-			await pass();
-			expect(titles(peer)).toContain("to remove");
-			memory = newExchangeMemory();
+describe("a notice that isn't stored under this device's ID", () => {
+	it("is never sent, so nothing waits for it, and it stays listed", async () => {
+		noticed(peer, "key:old");
+		caller
+			.prepare("UPDATE replication_ops SET device_id = 'local' WHERE entity_id = 'key:old'")
+			.run();
+		const listed = () => readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES });
 
-			await passFrom(peer);
+		await pass();
+		expect(listed()).toHaveLength(1);
+		memory = newExchangeMemory();
+		const result = await passFrom(peer);
 
-			expect(titles(peer)).not.toContain("to remove");
-		});
+		expect(result.notices).toBe("done");
+		expect(titles(peer)).toContain("to remove");
+		expect(countExchangeWaiting(peer, streamOf(peer, "notices"))).toBe(0);
+		expect(listed()).toHaveLength(1);
+	});
+});
+
+describe("cleanup notices that are too large for a request", () => {
+	const HUGE = `key:${"k".repeat(NOTICE_LARGEST_BYTES)}`;
+
+	it("are passed and recorded, and the ones behind them arrive", async () => {
+		noticed(peer, HUGE);
+		addCopy(peer, CALLER, "small", { key: "key:small" });
+		notice(caller, "key:small");
+
+		const result = await pass();
+
+		expect(result.ended).toBeNull();
+		expect(titles(peer)).toEqual(new Set(["to remove", "seed-managed"]));
+		expect(readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES })).toEqual([
+			{ peer_device_id: PEER, name: PEER, count: 1 },
+		]);
+	});
+
+	it("each get their turn when this device answers", async () => {
+		noticed(peer, HUGE);
+		noticed(peer, `${HUGE}-2`);
+		await pass();
+		const left = () =>
+			peer
+				.prepare("SELECT COUNT(*) FROM memory_items WHERE title = 'to remove' AND active = 1")
+				.pluck()
+				.get();
+		expect(left()).toBe(2);
+		memory = newExchangeMemory();
+
+		await passFrom(peer);
+		await passFrom(peer);
+
+		expect(left()).toBe(0);
+	});
+
+	it("go when this device answers instead", async () => {
+		noticed(peer, HUGE);
+		await pass();
+		expect(titles(peer)).toContain("to remove");
+		memory = newExchangeMemory();
+
+		await passFrom(peer);
+
+		expect(titles(peer)).not.toContain("to remove");
+	});
+
+	it("are listed until the other side has applied them, also while they wait there", async () => {
+		addCopy(peer, CALLER, "copy one", { key: HUGE });
+		const second = addCopy(peer, CALLER, "copy two", { key: HUGE });
+		notice(caller, HUGE);
+		await pass();
+		memory = newExchangeMemory();
+		const listed = () => readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES });
+		await passFrom(peer);
+		await passFrom(peer);
+		// Two copies could be meant, so the notice waits there.
+		expect(listed()).toHaveLength(1);
+
+		peer.prepare("DELETE FROM memory_items WHERE id = ?").run(second);
+		peer.prepare("UPDATE exchange_waiting SET tried_at = ?").run("2026-01-01T00:00:00.000Z");
+		for (let n = 0; n < 3; n++) await passFrom(peer);
+
+		expect(titles(peer)).not.toContain("copy one");
+		expect(listed()).toEqual([]);
 	});
 });
 

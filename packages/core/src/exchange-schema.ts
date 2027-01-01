@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { columnExists } from "./schema-lookups.js";
 
 /*
  * Tables for the sync exchange that will replace today's direct and relay passes. Nothing outside
@@ -65,7 +66,8 @@ export function addExchangeWaitingSchema(db: Database): void {
 			tried_at TEXT NOT NULL,
 			PRIMARY KEY (peer_device_id, stream, memory_key)
 		) STRICT, WITHOUT ROWID;
-		-- Notices that this device doesn't send, because it shares the memory in that Space again.
+		-- Notices that a peer didn't get with the list: held back because the memory is shared there
+		-- again, too large for a request, or not one that a peer can apply.
 		CREATE TABLE IF NOT EXISTS withheld_notices (
 			peer_device_id TEXT NOT NULL,
 			op_id TEXT NOT NULL,
@@ -138,6 +140,18 @@ export function addExchangeStartsSchema(db: Database): void {
 			PRIMARY KEY (peer_device_id, stream, role)
 		) STRICT, WITHOUT ROWID;
 	`);
+}
+
+/**
+ * Adds what shows that a peer has a withheld notice. Running it again changes nothing. Earlier
+ * releases ignore both columns.
+ */
+export function addWithheldDeliverySchema(db: Database): void {
+	// The position sealed with the last answer that carried the notice.
+	if (!columnExists(db, "withheld_notices", "sent_position"))
+		db.exec("ALTER TABLE withheld_notices ADD COLUMN sent_position TEXT");
+	if (!columnExists(db, "withheld_notices", "delivered_at"))
+		db.exec("ALTER TABLE withheld_notices ADD COLUMN delivered_at TEXT");
 }
 
 /** Adds the two tables and the triggers. Running it again changes nothing. */

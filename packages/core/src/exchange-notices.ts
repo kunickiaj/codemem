@@ -58,6 +58,11 @@ export interface NoticeRequest {
 	reader: PositionBinding["reader"];
 	/** The position that the reader saved, or null for the start of the list. */
 	position: string | null;
+	/**
+	 * The position up to which the reader says that it has applied everything. It stays behind
+	 * `position` while a notice waits there.
+	 */
+	applied?: string | null;
 	/** The filter that decides now what this reader gets. */
 	filterHash: string;
 	limit?: number;
@@ -100,6 +105,7 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 				if (checked.answer !== "good") return checked;
 				after = checked.place;
 			}
+			noteDelivered(db, request);
 			const scanned = scanLocalOnlyLog(db, writer.deviceId, after, { limit, scanLimit });
 			// As in today's pull, the position stays in front of a notice that is only held for now,
 			// for example by an unfinished move from 0.51. Later notices of the page still go.
@@ -112,7 +118,7 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 				},
 			});
 			const { goes, carried } = noticesToCarry(db, request, allowed);
-			const ops = carried.slice(0, fitting(carried));
+			const ops = carried.slice(0, Math.min(limit, fitting(carried)));
 			takeTurns(
 				db,
 				reader.deviceId,
@@ -123,13 +129,15 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
 			// The next page starts in front of the first notice that had no room on this one.
 			const cut = placeBeforeDropped(scanned.ops, after, carried.slice(ops.length), ops);
 			const binding = { ...pair, purpose: "position", stream: "notices" } as const;
+			const position = sealPosition(db, binding, {
+				place: earlierPlace(held, cut) ?? scanned.place,
+				filterHash,
+			});
+			noteCarried(db, request, ops, position);
 			return {
 				answer: "page",
 				ops,
-				position: sealPosition(db, binding, {
-					place: earlierPlace(held, cut) ?? scanned.place,
-					filterHash,
-				}),
+				position,
 				// Nothing further is reached until the hold ends, so the reader isn't to ask again at once.
 				more: held === null && (cut !== null || scanned.more),
 			};
@@ -142,18 +150,26 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
  * request couldn't carry.
  */
 function noticesToCarry(db: Database, request: NoticeRequest, allowed: readonly ReplicationOp[]) {
-	const { reader } = request;
+	const { writer, reader, inRequest } = request;
 	const sendable = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
+	// A peer applies only what this device wrote under its own ID. Others are never sent.
+	const own = (op: ReplicationOp) =>
+		op.device_id === writer.deviceId && op.clock_device_id === writer.deviceId;
+	const fits = (op: ReplicationOp) => own(op) && (!inRequest || !tooLargeForRequest(op));
+	const goes = sendable.filter(fits);
+	for (const op of sendable) if (!fits(op)) recordWithheld(db, reader.deviceId, op);
 	// Behind the others, so that one of them only goes when the page has room for it.
-	if (!request.inRequest)
-		return {
-			goes: sendable,
-			carried: [...sendable, ...passedOver(db, request, sendable)],
-		};
-	const goes = sendable.filter((op) => !tooLargeForRequest(op));
-	for (const op of sendable) if (tooLargeForRequest(op)) recordWithheld(db, reader.deviceId, op);
-	return { goes, carried: goes };
+	return { goes, carried: [...goes, ...passedOver(db, request, sendable).filter(fits)] };
 }
+
+const holdsAll = (page: readonly ReplicationOp[], ops: readonly ReplicationOp[]) => {
+	const held = new Set(page.map((op) => op.op_id));
+	return ops.every((op) => held.has(op.op_id));
+};
+
+/** True while every notice of `ops` is on the page that was decided again. */
+export const carriesAll = (again: NoticePage, ops: readonly ReplicationOp[]): boolean =>
+	again.answer === "page" && holdsAll(again.ops, ops);
 
 /**
  * Only one notice that large fits a page. Puts those that went behind the others that wait for an
@@ -170,6 +186,44 @@ function takeTurns(db: Database, peerDeviceId: string, went: readonly Replicatio
 		"UPDATE withheld_notices SET withheld_at = ? WHERE peer_device_id = ? AND op_id = ?",
 	);
 	for (const op of went) move.run(turn, peerDeviceId, op.op_id);
+}
+
+/**
+ * A reader that asks from the start gets every withheld notice again. One that has applied
+ * everything up to an answer has the notices that went in it. A page that is only decided again is
+ * not another request of the reader's.
+ */
+function noteDelivered(db: Database, { reader, position, applied, unsent }: NoticeRequest): void {
+	if (unsent) return;
+	if (position === null)
+		db.prepare(`UPDATE withheld_notices SET sent_position = NULL, delivered_at = NULL
+			WHERE peer_device_id = ?`).run(reader.deviceId);
+	else if (applied) noteNoticesDelivered(db, reader.deviceId, applied);
+}
+
+/** The peer has applied everything up to `applied`, a position that this device sealed. */
+export function noteNoticesDelivered(db: Database, peerDeviceId: string, applied: string): void {
+	db.prepare(`UPDATE withheld_notices SET delivered_at = ?
+		WHERE peer_device_id = ? AND sent_position = ? AND delivered_at IS NULL`).run(
+		new Date().toISOString(),
+		peerDeviceId,
+		applied,
+	);
+}
+
+/** Notes the page that carries a withheld notice, by the position sealed with it. */
+function noteCarried(
+	db: Database,
+	{ reader, unsent }: NoticeRequest,
+	carried: readonly ReplicationOp[],
+	position: string,
+): void {
+	// A page that is decided again replaces the first only when it leaves out one of its notices.
+	if (unsent && holdsAll(carried, unsent)) return;
+	const note = db.prepare(
+		"UPDATE withheld_notices SET sent_position = ? WHERE peer_device_id = ? AND op_id = ?",
+	);
+	for (const op of carried) note.run(position, reader.deviceId, op.op_id);
 }
 
 /** How many of the notices fit a page. At least one goes, so that the list moves on. */
@@ -310,6 +364,10 @@ export function isRemovalNotice(op: ReplicationOp): boolean {
 	}
 }
 
+/** A memory_items row that this device shares in its Space. */
+export const SHARED_COPY_SQL = `active = 1 AND deleted_at IS NULL
+	AND (visibility = 'shared' OR scope_id LIKE 'personal:%')`;
+
 /**
  * A notice without a placement could delete the copy that this device shares in that Space again.
  * It is noted and not sent.
@@ -320,8 +378,7 @@ function holdBack(db: Database, op: ReplicationOp, peerDeviceId: string): boolea
 	if (!scopeId || placementId) return false;
 	const sharedAgain = db
 		.prepare(`SELECT 1 FROM memory_items
-			WHERE import_key = ? AND scope_id = ? AND active = 1 AND deleted_at IS NULL
-				AND (visibility = 'shared' OR scope_id LIKE 'personal:%')`)
+			WHERE import_key = ? AND scope_id = ? AND ${SHARED_COPY_SQL}`)
 		.get(op.entity_id, scopeId);
 	if (!sharedAgain) return false;
 	recordWithheld(db, peerDeviceId, op);
@@ -349,8 +406,8 @@ const tooLargeForRequest = (op: ReplicationOp) =>
 	Buffer.byteLength(JSON.stringify(op)) > NOTICE_LARGEST_BYTES;
 
 /**
- * The notices that a request of this device's couldn't carry, decided again, the one that waited
- * longest first. The reader is past them in the list, so an answer adds them.
+ * The withheld notices that may go now, decided again, the one that waited longest first. The reader
+ * is past them in the list, so a page adds them until the reader has them.
  */
 function passedOver(
 	db: Database,
@@ -358,8 +415,8 @@ function passedOver(
 	listed: readonly ReplicationOp[],
 ): ReplicationOp[] {
 	const recorded = db
-		.prepare(`SELECT op_id, memory_key FROM withheld_notices WHERE peer_device_id = ?
-			ORDER BY withheld_at, op_id`)
+		.prepare(`SELECT op_id, memory_key FROM withheld_notices
+			WHERE peer_device_id = ? AND delivered_at IS NULL ORDER BY withheld_at, op_id`)
 		.all(reader.deviceId) as { op_id: string; memory_key: string }[];
 	if (!recorded.length) return [];
 	const entries = db
@@ -387,9 +444,7 @@ function passedOver(
 	const onPage = new Set(unsent?.map((op) => op.op_id));
 	const rank = (op: ReplicationOp) => (onPage.has(op.op_id) ? -1 : (turns.get(op.op_id) as number));
 	return allowed
-		.filter(
-			(op) => turns.has(op.op_id) && tooLargeForRequest(op) && !holdBack(db, op, reader.deviceId),
-		)
+		.filter((op) => turns.has(op.op_id) && !holdBack(db, op, reader.deviceId))
 		.sort((a, b) => rank(a) - rank(b));
 }
 

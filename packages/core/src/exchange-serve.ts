@@ -407,12 +407,14 @@ function readNoticesRequest(
 	peer: ExchangePeer,
 ): NoticesRequest | null {
 	if (!body) return null;
-	const { pairing_instance_id: readerPairing, position = null } = body;
+	const { pairing_instance_id: readerPairing, position = null, applied = null } = body;
 	if (!isText(readerPairing, ID_LENGTH)) return null;
-	if (!(position === null || isText(position, POSITION_LENGTH))) return null;
-	if (body.page === undefined) return { readerPairing, position, page: null };
+	const isPlace = (place: unknown): place is string | null =>
+		place === null || isText(place, POSITION_LENGTH);
+	if (!isPlace(position) || !isPlace(applied)) return null;
+	if (body.page === undefined) return { readerPairing, position, applied, page: null };
 	const page = callerPage(body.page, peer);
-	return page && { readerPairing, position, page };
+	return page && { readerPairing, position, applied, page };
 }
 
 /** The pairing and this device's own notices are decided again before the answer is written. */
