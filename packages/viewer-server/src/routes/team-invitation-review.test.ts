@@ -5,7 +5,7 @@ import * as core from "@codemem/core";
 import { CoordinatorAccessEditError, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addTeam, adoptedCoordinator } from "../../../core/src/adopted-coordinator-test-fixture.js";
-import { teamInvitationRoutes } from "./team-invitations.js";
+import { teamInvitationAdminRoutes } from "./team-invitations.js";
 
 vi.mock("@codemem/core", async (original) => {
 	const actual = await original<typeof core>();
@@ -22,7 +22,7 @@ const ONE = "/api/sync/team-invitations/team-a/invitation-a";
 
 let directory: string;
 let store: MemoryStore;
-let app: ReturnType<typeof teamInvitationRoutes>;
+let app: ReturnType<typeof teamInvitationAdminRoutes>;
 
 beforeEach(async () => {
 	directory = mkdtempSync(join(tmpdir(), "team-invitation-review-"));
@@ -38,7 +38,7 @@ beforeEach(async () => {
 	const { device, remoteUrl, adminSecret } = coordinator.target;
 	vi.stubEnv("CODEMEM_KEYS_DIR", device.keysDir);
 	store = new MemoryStore(device.dbPath);
-	app = teamInvitationRoutes(() => store, {
+	app = teamInvitationAdminRoutes(() => store, {
 		readCoordinatorConfig: () =>
 			({
 				syncCoordinatorUrl: remoteUrl,

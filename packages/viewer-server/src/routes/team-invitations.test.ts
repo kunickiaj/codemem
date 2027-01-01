@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addTeam, adoptedCoordinator } from "../../../core/src/adopted-coordinator-test-fixture.js";
-import { teamInvitationRoutes } from "./team-invitations.js";
+import { teamInvitationAdminRoutes } from "./team-invitations.js";
 
 const TEAM = "/api/sync/team-invitations/team-a";
 const AT = "2027-01-01T00:00:00.000Z";
@@ -12,7 +12,7 @@ const LINK = `https://coordinator.example.test/person-invitations/v1#${"t".repea
 
 let directory: string;
 let store: MemoryStore;
-let app: ReturnType<typeof teamInvitationRoutes>;
+let app: ReturnType<typeof teamInvitationAdminRoutes>;
 /** What the coordinator answers on its invitation routes, by method and path ending. */
 let replies: Map<string, () => Response>;
 /** The invitation requests that reached it. */
@@ -65,7 +65,7 @@ beforeEach(async () => {
 		const body = (await response.json()) as object;
 		return json(response.status, { ...body, request_nonce: nonce })();
 	});
-	app = teamInvitationRoutes(() => store, {
+	app = teamInvitationAdminRoutes(() => store, {
 		readCoordinatorConfig: () =>
 			({
 				syncCoordinatorUrl: remoteUrl,
@@ -232,7 +232,7 @@ describe("a Team's invitations", () => {
 	});
 
 	it("offers nothing on a device without the admin secret", async () => {
-		app = teamInvitationRoutes(() => store, { readCoordinatorConfig: () => ({}) as never });
+		app = teamInvitationAdminRoutes(() => store, { readCoordinatorConfig: () => ({}) as never });
 
 		await expect(call("GET", TEAM)).resolves.toMatchObject({ body: { available: false } });
 		await expect(call("POST", TEAM, { email: "person@example.test" })).resolves.toMatchObject({
