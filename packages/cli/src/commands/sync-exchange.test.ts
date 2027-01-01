@@ -176,3 +176,24 @@ it("names sync doctor for a copy while a change waits on this device", async () 
 		error: expect.stringContaining("Run `codemem sync doctor` to see why."),
 	});
 }, 60_000);
+
+it("names sync once for a copy that stopped, and sync once finishes it", async () => {
+	const { f, bootstrap, once, titles } = await devices();
+	f.seed("remote", "from B");
+	const addresses = f.client.db.prepare("SELECT addresses_json FROM sync_peers").pluck().get();
+	const reach = (value: unknown) =>
+		f.client.db.prepare("UPDATE sync_peers SET addresses_json = ?").run(value);
+	// Nothing listens there, so the copy stops before it has brought anything.
+	reach(JSON.stringify(["127.0.0.1:1"]));
+
+	const stopped = await bootstrap();
+
+	expect(stopped).toMatchObject({
+		ok: false,
+		error: expect.stringContaining(`codemem sync once --peer ${f.remote.localDeviceId}`),
+	});
+	reach(addresses);
+	await once();
+	// Only a read from the start brings the change from before the earlier release's position.
+	expect(titles()).toEqual(expect.arrayContaining(["0 before, remote", "from B"]));
+}, 60_000);

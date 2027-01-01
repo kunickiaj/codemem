@@ -267,9 +267,13 @@ async function passesWithPeer(store: MemoryStore, peerDeviceId: string, keysDir?
 }
 
 /** What is still to come here after the last pass, as the command says it, or null for nothing. */
-function missingAfter({ ok, more, error, waiting }: Awaited<ReturnType<typeof passesWithPeer>>) {
+function missingAfter(
+	{ ok, more, error, waiting }: Awaited<ReturnType<typeof passesWithPeer>>,
+	peerDeviceId: string,
+) {
+	// Starting the command again would start every Space over, so it names what goes on instead.
 	if (!ok || more)
-		return `Not copied completely: ${error ?? "not everything has arrived"}. Run the command again.`;
+		return `Not copied completely: ${error ?? "not everything has arrived"}. Background sync continues the copy. To continue it now, run \`codemem sync once --peer ${peerDeviceId}\`.`;
 	if (!waiting?.incoming) return null;
 	const why = waiting.here
 		? "Run `codemem sync doctor` to see why."
@@ -300,7 +304,7 @@ async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBoots
 	readPeerFromStart(store.db, peerDeviceId);
 	const result = await passesWithPeer(store, peerDeviceId, opts.keysDir);
 	const { applied } = result;
-	const missing = missingAfter(result);
+	const missing = missingAfter(result, peerDeviceId);
 	const complete = missing === null;
 	const summary = missing ?? `Done. ${applied} added, updated or removed.`;
 	if (!complete) process.exitCode = 1;

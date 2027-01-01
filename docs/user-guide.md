@@ -2067,7 +2067,9 @@ Sometimes a device has to read a Space from its start again, for example because
   start. A newer version or deletion from that device applies. Nothing is removed only because the
   device doesn't have it, and a memory you hid stays hidden. A memory with the same version on both
   devices is not overwritten, so the command doesn't repair a damaged copy. It says when some changes
-  are still being held back. If it says that not everything arrived, run it again.
+  are still being held back. If it says that not everything arrived, background sync continues the
+  copy from where it stopped, and `codemem sync once --peer <peer-device-id>` does so right away.
+  Running `bootstrap` again starts over.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
   coordinator advertises a different key, relay pauses for that group and sync stays direct until
   you check the new key with the coordinator operator and run
