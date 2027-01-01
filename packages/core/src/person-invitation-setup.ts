@@ -4,6 +4,7 @@
  * run again, so a stop in the middle is finished by the next try, or by the start of the Viewer.
  */
 import {
+	assertInviteConfigCompatibility,
 	prepareStoreForJoin,
 	readInviteConfig,
 	updateInviteConfig,
@@ -15,7 +16,7 @@ import {
 	readOpenLocalIdentitySwitch,
 	recordLocalIdentitySwitch,
 } from "./local-identity-switch.js";
-import type { AcceptedInvitation } from "./person-invitation-store.js";
+import { type AcceptedInvitation, readAcceptedInvitation } from "./person-invitation-store.js";
 import type { MemoryStore } from "./store.js";
 import { loadPublicKey } from "./sync-identity.js";
 
@@ -34,19 +35,39 @@ export const joiningDevice = ({ store, keysDir }: InvitedInstallation) => ({
 	keysDir,
 });
 
-function switchPerson(
-	{ store, keysDir, configPath }: InvitedInstallation,
-	{ key, origin, createdAt }: AcceptedInvitation,
-	{ groupId, identityId }: { groupId: string; identityId: string },
+/**
+ * Has to come before each request that can add this device's key to the coordinator: its answer can
+ * get lost. The person agreed to it when they opened the link. Throws when this device can't join.
+ */
+export function prepareToJoin(
+	installation: InvitedInstallation,
+	{ origin }: AcceptedInvitation,
 ): void {
+	const config = readInviteConfig(installation.configPath);
+	assertInviteConfigCompatibility(config, { coordinatorUrl: origin });
+	prepareStoreForJoin({ device: joiningDevice(installation), confirmed: true, config });
+}
+
+type Joined = { readonly groupId: string; readonly identityId: string };
+const attemptOf = ({ key }: AcceptedInvitation) => `person-invitation:${key}`;
+
+/** False when this device already has the right person. */
+function startSwitch(
+	{ store, configPath }: InvitedInstallation,
+	invitation: AcceptedInvitation,
+	{ groupId, identityId }: Joined,
+): boolean {
 	const { db, deviceId } = store;
-	const attemptId = `person-invitation:${key}`;
+	const { key, origin, createdAt } = invitation;
+	const attemptId = attemptOf(invitation);
 	const context = { configPath };
-	if (readOpenLocalIdentitySwitch(db)?.attemptId !== attemptId) {
-		if (store.actorId === identityId) return;
-		const people = { deviceId, previousIdentityId: store.actorId, targetIdentityId: identityId };
-		// The coordinator has already saved this, so the switch never waits for an answer.
-		db.transaction(() => {
+	const people = { deviceId, previousIdentityId: store.actorId, targetIdentityId: identityId };
+	return db
+		.transaction(() => {
+			// Another process may have removed or replaced the link since the coordinator was asked.
+			if (!readAcceptedInvitation(db, key)?.token) throw new Error("person_invitation_removed");
+			if (store.actorId === identityId) return false;
+			// The coordinator has already saved this, so the switch never waits for an answer.
 			recordLocalIdentitySwitch(
 				db,
 				{
@@ -67,13 +88,27 @@ function switchPerson(
 				enrollmentCount: 1,
 				finalizedAtMs: Date.now(),
 			});
-		}).immediate();
-	}
+			return true;
+		})
+		.immediate();
+}
+
+function switchPerson(
+	installation: InvitedInstallation,
+	invitation: AcceptedInvitation,
+	joined: Joined,
+): void {
+	const { store, keysDir, configPath } = installation;
+	const { db } = store;
+	const { identityId } = joined;
+	const attemptId = attemptOf(invitation);
+	const started = readOpenLocalIdentitySwitch(db)?.attemptId === attemptId;
+	if (!started && !startSwitch(installation, invitation, joined)) return;
 	const expectedPublicKey = loadPublicKey(keysDir) ?? "";
 	applyLocalIdentitySwitch(
 		db,
 		{ attemptId, displayName: store.actorDisplayName, expectedPublicKey },
-		context,
+		{ configPath },
 	);
 	completeLocalIdentitySwitch(db, { attemptId, configPath });
 	if (!store.refreshPersistedLocalIdentity(identityId))
@@ -84,15 +119,10 @@ function switchPerson(
 export function setUpJoinedDevice(
 	installation: InvitedInstallation,
 	invitation: AcceptedInvitation,
-	joined: { groupId: string; identityId: string },
+	joined: Joined,
 ): void {
-	// The person agreed to this when they opened the link. It waits until now, because an invitation
-	// that nobody approves must not turn off sync with the devices that are paired today.
-	prepareStoreForJoin({
-		device: joiningDevice(installation),
-		confirmed: true,
-		config: readInviteConfig(installation.configPath),
-	});
+	// Checks the config too, before anything here changes.
+	prepareToJoin(installation, invitation);
 	switchPerson(installation, invitation, joined);
 	updateInviteConfig({
 		configPath: installation.configPath,

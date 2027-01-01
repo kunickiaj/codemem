@@ -35,6 +35,7 @@ import {
 import {
 	type InvitedInstallation,
 	joiningDevice,
+	prepareToJoin,
 	setUpJoinedDevice,
 } from "./person-invitation-setup.js";
 import {
@@ -60,7 +61,14 @@ export interface InvitedDevice
 export type InvitationProblem =
 	| PersonInvitationFailure["reason"]
 	/** The person joined, but something on this device stopped the setup. Asking again retries it. */
-	| "setup_failed";
+	| "setup_failed"
+	/** This device can't join right now, so nothing was sent. */
+	| "device_not_ready";
+
+export interface InvitationFailure {
+	readonly kind: "failed";
+	readonly reason: InvitationProblem;
+}
 
 export interface InvitationProgress {
 	readonly invitation: AcceptedInvitation;
@@ -78,7 +86,10 @@ const requests = (invitation: AcceptedInvitation, { store, ...device }: InvitedD
 };
 
 export interface InvitationConfirmations {
-	/** Joining permanently turns off sync without a coordinator for this device's key. */
+	/**
+	 * Starting the first sign-in permanently turns off sync without a coordinator for this device's
+	 * key, even if nobody approves the person. Opening the link doesn't.
+	 */
 	readonly confirmCoordinatorJoin: boolean;
 	/** The new link takes the place of the one that is open here. */
 	readonly replaceOpen: boolean;
@@ -99,15 +110,15 @@ export function openPersonInvitation(
 	assertInviteConfigCompatibility(config, { coordinatorUrl: link.origin });
 	const { store, keysDir } = installation;
 	const { db } = store;
+	// Nobody has to confirm the same link twice.
+	const confirmed =
+		confirmCoordinatorJoin || readAcceptedInvitation(db, personInvitationKey(link)) !== null;
+	// Comes first, so that a person who says no leaves this device as it was.
+	assertJoinConfirmed(db, { device: joiningDevice(installation), confirmed, config });
 	// A codemem that never synced has no key and no person yet.
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
 	store.adoptEnsuredDeviceIdentity(deviceId);
 	if (!ensureLocalActorRecord(store)) throw new Error("device_adoption_actor_conflict");
-	const device = joiningDevice(installation);
-	// Nobody has to confirm the same link twice.
-	const confirmed =
-		confirmCoordinatorJoin || readAcceptedInvitation(db, personInvitationKey(link)) !== null;
-	assertJoinConfirmed(db, { device, confirmed, config });
 	return saveAcceptedInvitation(db, link, { replaceOpen });
 }
 
@@ -133,17 +144,40 @@ const browserUrl = (origin: string, path: string, attemptId: string, startCode: 
 	return `${origin}${path}?${query}`;
 };
 
-/** The first sign-in. The browser finishes it alone, and `refresh` then says what came of it. */
+/** Prepares for a request that can add this device's key. Gives the reason when it must not be sent. */
+function refusalBeforeJoining(
+	invitation: AcceptedInvitation,
+	device: InvitedDevice,
+): InvitationFailure | null {
+	// The person may have removed it meanwhile, also in another process.
+	if (!readAcceptedInvitation(device.store.db, invitation.key)?.token)
+		return { kind: "failed", reason: "sign_in_again" };
+	try {
+		prepareToJoin(device, invitation);
+		return null;
+	} catch {
+		return { kind: "failed", reason: "device_not_ready" };
+	}
+}
+
+/**
+ * The first sign-in. The browser finishes it alone, and `refresh` then says what came of it. Someone
+ * whom the coordinator already knows joins with it.
+ */
 export async function startInvitationSignIn(
 	invitation: AcceptedInvitation,
 	device: InvitedDevice,
-): Promise<{ readonly kind: "open_browser"; readonly url: string } | PersonInvitationFailure> {
+): Promise<{ readonly kind: "open_browser"; readonly url: string } | InvitationFailure> {
+	const refusal = refusalBeforeJoining(invitation, device);
+	if (refusal) return refusal;
 	const startCode = randomBytes(32);
 	const answer = await (await requests(invitation, device)).startSignIn({
 		deviceName: invitedDevice(device).name,
 		browserStartHash: await hashCoordinatorAuthProofBytes32(startCode),
 	});
 	if (answer.kind === "failed") return answer;
+	// An earlier sign-in with another account no longer counts.
+	updateAcceptedInvitation(device.store.db, invitation.key, { state: "sign_in_needed" });
 	const { origin } = invitation;
 	const url = browserUrl(origin, PERSON_INVITATION_BROWSER_PATH, answer.signInId, startCode);
 	return { kind: "open_browser", url };
@@ -192,7 +226,10 @@ export async function refreshInvitation(
 	try {
 		setUpJoinedDevice(device, current, answer);
 	} catch {
-		return { invitation: current, problem: "setup_failed" };
+		const left = readAcceptedInvitation(db, key);
+		return left?.token
+			? { invitation: left, problem: "setup_failed" }
+			: { invitation: left ?? current, problem: null };
 	}
 	return save({ state: "joined" });
 }
@@ -219,7 +256,7 @@ export type JoinInvitationResult =
 			readonly progress: InvitationProgress;
 	  }
 	| { readonly kind: "joined_but_ended" | "browser_stopped" }
-	| PersonInvitationFailure;
+	| InvitationFailure;
 
 type Requests = Awaited<ReturnType<typeof requests>>;
 
@@ -242,7 +279,9 @@ async function confirmInBrowser(
 	invitation: AcceptedInvitation & ApprovedPersonInvitation,
 	device: InvitedDevice,
 	openBrowser: (url: string) => void | Promise<void>,
-): Promise<PersonInvitationJoinAnswer | PersonInvitationFailure | { kind: "browser_stopped" }> {
+): Promise<PersonInvitationJoinAnswer | InvitationFailure | { kind: "browser_stopped" }> {
+	const refusal = refusalBeforeJoining(invitation, device);
+	if (refusal) return refusal;
 	const verifier = randomBytes(32);
 	const startCode = randomBytes(32);
 	const signal = AbortSignal.any([
@@ -268,6 +307,8 @@ async function confirmInBrowser(
 		} catch {
 			return { kind: "browser_stopped" };
 		}
+		const late = refusalBeforeJoining(invitation, device);
+		if (late) return late;
 		const runtimeVerifier = encodeCoordinatorAuthProof32(verifier);
 		return await joinUntilAnswered(ask.join, invitation, {
 			attemptId,
