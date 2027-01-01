@@ -1,4 +1,5 @@
 import { render } from "preact";
+import { useEffect } from "preact/hooks";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Follow } from "../lib/api/admin-work";
@@ -6,6 +7,7 @@ import { SpaceAccessError } from "../lib/api/space-access";
 import type { ManagedTeam, TeamAccessPreview } from "../lib/api/team-access";
 import { ManagedTeamBody, type ManagedTeamCalls, useManagedTeam } from "./managed-team-devices";
 import { RecipientPolicyTeamDevices } from "./recipient-policy-team-devices";
+import { teamInvitationCalls } from "./team-email-invitations";
 
 const laptop = { name: "Laptop", shortId: "device-l" };
 const team: ManagedTeam = {
@@ -554,5 +556,57 @@ describe("Devices dialog of a Team", () => {
 		answer(copy);
 		await flush();
 		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(false);
+	});
+});
+
+const invitedPerson = {
+	person: "known" as const,
+	identityId: "identity-grace",
+	name: "Grace",
+	device: { name: "Tablet", shortKey: "SHA256:aaaa...bbbb" },
+	digest: "digest",
+	approval: null,
+	replaces: null,
+	reviewedDevicesOnly: false,
+	spaces: [],
+	currentSpaces: [],
+	archivedSpaces: [],
+	warnings: [],
+	needsUpgradeConfirmation: false,
+};
+
+describe("approving an invited person from the Team", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it("reads the Team's devices again once they are added", async () => {
+		const item = { invitationId: "one", email: "grace@example.test" };
+		vi.spyOn(teamInvitationCalls, "load").mockResolvedValue({
+			canInvite: true,
+			items: [{ ...item, expiresAt: "2027-01-08T00:00:00.000Z", status: "needs_approval" }],
+		});
+		vi.spyOn(teamInvitationCalls, "review").mockResolvedValue(invitedPerson);
+		vi.spyOn(teamInvitationCalls, "approve").mockResolvedValue("added");
+		const tablet = { ...team.devices[0], deviceId: "device-t", name: "Tablet", shortId: "t" };
+		const load = vi
+			.fn()
+			.mockResolvedValueOnce(team)
+			.mockResolvedValue({ ...team, devices: [...team.devices, tablet] });
+		function Harness() {
+			const state = useManagedTeam("team-a", { load } as unknown as ManagedTeamCalls);
+			useEffect(() => void state.reload(), []);
+			return state.team ? <ManagedTeamBody state={state} team={state.team} /> : null;
+		}
+		await act(async () => render(<Harness />, mount));
+		const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+		// The Team is read first, and its invitations after that.
+		await settle();
+		await settle();
+		act(() => button("Review for grace@example.test")?.click());
+		await settle();
+		act(() => button("Approve")?.click());
+		await settle();
+
+		expect(load).toHaveBeenCalledTimes(2);
+		expect(button("Exclude Tablet (t)")).toBeDefined();
 	});
 });

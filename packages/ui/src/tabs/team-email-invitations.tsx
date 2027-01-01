@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { SpaceAccessError } from "../lib/api/space-access";
 import {
+	approveTeamInvitation,
 	cancelTeamInvitation,
 	copyTeamInvitationLink,
 	createTeamInvitation,
 	loadTeamInvitations,
+	reviewTeamInvitation,
 	type TeamInvitation,
 	type TeamInvitations,
 } from "../lib/api/team-invitations";
 import { formatTimestamp } from "../lib/format";
+import { TeamInvitationApproval } from "./team-invitation-approval";
 
 /* Inviting someone to a Team by email, in a group whose Spaces the coordinator manages. */
 
@@ -17,6 +20,8 @@ export const teamInvitationCalls = {
 	create: createTeamInvitation,
 	copy: copyTeamInvitationLink,
 	cancel: cancelTeamInvitation,
+	review: reviewTeamInvitation,
+	approve: approveTeamInvitation,
 };
 
 export type TeamInvitationCalls = typeof teamInvitationCalls;
@@ -27,6 +32,9 @@ const STATUS: Record<TeamInvitation["status"], string> = {
 	waiting_for_sign_in: "Approved, waiting for them to sign in",
 	signed_in: "Signed in",
 };
+
+/** `unsure`: the request may have created the invitation. */
+type Outcome = "done" | "refused" | "unsure";
 
 const textOf = (cause: unknown) =>
 	cause instanceof SpaceAccessError ? cause.message : "Couldn't finish the request.";
@@ -72,17 +80,20 @@ function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 		};
 	}, []);
 	/** One change at a time. The list is read again whether or not the change was confirmed. */
-	const change = async (work: () => Promise<void>) => {
+	const change = async (work: () => Promise<void>): Promise<Outcome> => {
+		let outcome: Outcome = "done";
 		setBusy(true);
 		setError("");
 		setLink(null);
 		try {
 			await work();
 		} catch (cause) {
+			outcome = cause instanceof SpaceAccessError && cause.isRefusal ? "refused" : "unsure";
 			if (open.current) setError(textOf(cause));
 		}
 		await load();
 		if (open.current) setBusy(false);
+		return outcome;
 	};
 	const show = async (email: string, url: string) => {
 		const next = { email, url, copied: await copied(url) };
@@ -101,31 +112,33 @@ type State = ReturnType<typeof useInvitations>;
 
 const BUTTON = "settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24";
 
+/** The address stays until its invitation is created. */
 function InviteForm({ state }: { state: State }) {
 	const [email, setEmail] = useState("");
+	/** Sent without an answer. It has to be changed before it can be sent again. */
+	const [unsure, setUnsure] = useState("");
 	const address = email.trim();
-	const submit = (event: Event) => {
+	const blocked = state.busy || !address.includes("@") || address === unsure;
+	const submit = async (event: Event) => {
 		event.preventDefault();
-		if (state.busy || !address.includes("@")) return;
-		setEmail("");
-		void state.invite(address);
+		if (blocked) return;
+		const outcome = await state.invite(address);
+		if (outcome === "done") setEmail("");
+		setUnsure(outcome === "unsure" ? address : "");
 	};
 	return (
-		<form onSubmit={submit}>
+		<form className="team-email-invite" onSubmit={(event) => void submit(event)}>
 			<label className="field">
 				<span>Email address</span>
 				<input
 					autoComplete="off"
 					onInput={(event) => setEmail(event.currentTarget.value)}
+					readOnly={state.busy}
 					type="email"
 					value={email}
 				/>
 			</label>
-			<button
-				className="settings-button"
-				disabled={state.busy || !address.includes("@")}
-				type="submit"
-			>
+			<button className="settings-button" disabled={blocked} type="submit">
 				Invite
 			</button>
 		</form>
@@ -133,12 +146,12 @@ function InviteForm({ state }: { state: State }) {
 }
 
 function SentLink({ link }: { link: Link }) {
+	const sent = link.copied
+		? `Link copied. Send it to ${link.email}.`
+		: `Copy this link and send it to ${link.email}.`;
 	return (
-		<div>
-			<p role="status">
-				{link.copied ? "Link copied." : "Copy this link."} Send it to {link.email}. codemem doesn't
-				send email.
-			</p>
+		<div className="team-email-link">
+			<p role="status">{sent} codemem doesn't send email.</p>
 			<label className="field">
 				<span>Invitation link</span>
 				<input onFocus={(event) => event.currentTarget.select()} readOnly value={link.url} />
@@ -147,37 +160,53 @@ function SentLink({ link }: { link: Link }) {
 	);
 }
 
-/** Cancelling asks once more, in place of the row's other buttons. */
-function RowActions({ item, state }: { item: TeamInvitation; state: State }) {
+interface RowProps {
+	item: TeamInvitation;
+	state: State;
+	onReview: () => void;
+}
+
+/** The link is of use before they sign in, and again once they are approved. */
+const HAS_LINK = new Set<TeamInvitation["status"]>(["invited", "waiting_for_sign_in"]);
+const HAS_REVIEW = new Set<TeamInvitation["status"]>(["needs_approval", "waiting_for_sign_in"]);
+
+type RowButton = (label: string, run: () => void, off?: boolean) => preact.JSX.Element;
+
+/*
+ * Asked on a line of its own, so that the row's buttons don't move and a double click on
+ * "Cancel invitation" lands on that button again.
+ */
+function ConfirmCancel({ action, onKeep, onCancel }: ConfirmProps) {
+	const keep = useRef<HTMLDivElement>(null);
+	useEffect(() => keep.current?.querySelector("button")?.focus(), []);
+	return (
+		<div className="recipient-policy-team-device-confirm" ref={keep}>
+			{action("Keep invitation", onKeep)}
+			{action("Confirm cancellation", onCancel)}
+		</div>
+	);
+}
+
+interface ConfirmProps {
+	action: RowButton;
+	onKeep: () => void;
+	onCancel: () => void;
+}
+
+function InvitationRow({ item, state, onReview }: RowProps) {
 	const [confirming, setConfirming] = useState(false);
-	const action = (label: string, run: () => void) => (
+	const { email, status, expiresAt } = item;
+	const action: RowButton = (label, run, off = false) => (
 		<button
-			aria-label={`${label} for ${item.email}`}
+			aria-label={`${label} for ${email}`}
 			className={BUTTON}
-			disabled={state.busy}
+			disabled={state.busy || off}
 			onClick={run}
 			type="button"
 		>
 			{label}
 		</button>
 	);
-	if (confirming)
-		return (
-			<div className="team-access-actions">
-				{action("Keep invitation", () => setConfirming(false))}
-				{action("Confirm cancellation", () => void state.cancel(item))}
-			</div>
-		);
-	return (
-		<div className="team-access-actions">
-			{action("Copy link", () => void state.copy(item))}
-			{action("Cancel invitation", () => setConfirming(true))}
-		</div>
-	);
-}
-
-function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) {
-	const { email, status, expiresAt } = item;
 	return (
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
@@ -187,8 +216,19 @@ function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) 
 						{STATUS[status]} · Expires {formatTimestamp(expiresAt)}
 					</span>
 				</div>
-				<RowActions item={item} state={state} />
+				<div className="team-access-actions">
+					{HAS_REVIEW.has(status) ? action("Review", onReview) : null}
+					{HAS_LINK.has(status) ? action("Copy link", () => void state.copy(item)) : null}
+					{action("Cancel invitation", () => setConfirming(true), confirming)}
+				</div>
 			</div>
+			{confirming ? (
+				<ConfirmCancel
+					action={action}
+					onCancel={() => void state.cancel(item)}
+					onKeep={() => setConfirming(false)}
+				/>
+			) : null}
 		</li>
 	);
 }
@@ -196,12 +236,16 @@ function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) 
 export function TeamEmailInvitations({
 	teamId,
 	calls = teamInvitationCalls,
+	onAdded,
 }: {
 	teamId: string;
 	calls?: TeamInvitationCalls;
+	/** The person is, or may now be, in the Team. */
+	onAdded?: () => void;
 }) {
 	const state = useInvitations(teamId, calls);
 	const { list, loadError, error, link } = state;
+	const [reviewing, setReviewing] = useState<TeamInvitation | null>(null);
 	if (loadError && !list)
 		return (
 			<div>
@@ -212,6 +256,14 @@ export function TeamEmailInvitations({
 			</div>
 		);
 	if (!list || (!list.canInvite && list.items.length === 0)) return null;
+	const back = () => {
+		setReviewing(null);
+		void state.load();
+	};
+	if (reviewing) {
+		const shown = { calls, item: reviewing, teamId, onAdded };
+		return <TeamInvitationApproval {...shown} onBack={back} />;
+	}
 	return (
 		<section>
 			<h4>Email invitations</h4>
@@ -221,7 +273,12 @@ export function TeamEmailInvitations({
 			{link ? <SentLink link={link} /> : null}
 			<ul className="recipient-policy-team-devices">
 				{list.items.map((item) => (
-					<InvitationRow item={item} key={item.invitationId} state={state} />
+					<InvitationRow
+						item={item}
+						key={item.invitationId}
+						onReview={() => setReviewing(item)}
+						state={state}
+					/>
 				))}
 			</ul>
 		</section>
