@@ -1,11 +1,11 @@
 /**
- * An admin's staged review of a first-time Team invitation. The row names who approved which plan
+ * An admin's staged review of a first-time Team or Space invitation. The row names who approved which plan
  * for which claim, until the invitation expires. It gives no access: it enrolls no device, links no
  * account and changes no ownership, Team or Space. Off unless a caller turns it on. The caller
  * authenticates the admin and verifies the claimant.
  *
  * A review that reads as current is not permission to finish: the write that completes it has to
- * run its guards.
+ * run its guards. A Space review needs 0074, and its person can't finish it yet.
  */
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
@@ -26,9 +26,16 @@ import {
 	refuse,
 } from "./coordinator-first-time-invitation-plan.js";
 import {
+	type FirstTimeSpacePlan,
+	type FirstTimeSpaceRequest,
+	firstTimeSpaceInvitationPlanner,
+	refuseSpace,
+} from "./coordinator-first-time-invitation-space-plan.js";
+import {
 	INVITATION_LINK_REVIEW_PRESENT_SQL,
 	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
+import { invitationSpacesPresent } from "./coordinator-invitation-space-migration.js";
 import {
 	deleteEndedTeamNames,
 	INVITATION_TEAM_NAME_TABLE,
@@ -42,7 +49,8 @@ import {
 import type { PersonTeamApprovalRequest } from "./coordinator-person-invitation-team-approval.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
-export interface FirstTimeReviewRequest extends FirstTimeTeamRequest {
+/** What the admin confirmed on top of the request that showed them the plan. */
+export interface ReviewConfirmation {
 	/** The plan that the admin reviewed. */
 	readonly digest: string;
 	/** The staged review that the admin saw and replaces, or null when there was none. */
@@ -50,6 +58,9 @@ export interface FirstTimeReviewRequest extends FirstTimeTeamRequest {
 	/** The admin confirmed that every admin device is updated. Needed when the plan says so. */
 	readonly adminDevicesUpgraded?: boolean;
 }
+
+export type FirstTimeReviewRequest = FirstTimeTeamRequest & ReviewConfirmation;
+export type FirstTimeSpaceReviewRequest = FirstTimeSpaceRequest & ReviewConfirmation;
 
 /** Who signed in, on which device, as the caller has verified it. */
 export interface FirstTimeReviewClaimant {
@@ -94,13 +105,17 @@ export interface WaitingApproval {
 	readonly expiresAt: string;
 }
 
-export interface FirstTimeReviewPreview extends FirstTimeTeamPlan {
+export interface ReviewState {
 	readonly approval: WaitingApproval | null;
 	/** The staged review that staging this plan would replace. */
 	readonly replaces: string | null;
 	/** For the admin: that review no longer matches, so it can't be finished. */
 	readonly needsApprovalAgain: boolean;
 }
+
+export type FirstTimeReviewPreview = FirstTimeTeamPlan & ReviewState;
+export type FirstTimeSpaceReviewPreview = FirstTimeSpacePlan & ReviewState;
+type Staged = (FirstTimeStagedReview & { readonly kind: "staged" }) | FirstTimeTeamRefusal;
 
 export interface FirstTimeInvitationReviewOperations {
 	/** Writes nothing. */
@@ -110,9 +125,13 @@ export interface FirstTimeInvitationReviewOperations {
 	 * that it selected, in the same write, so nothing that started on it can finish on the new one.
 	 * An error from the write means that its outcome is unknown.
 	 */
-	stage(
-		request: FirstTimeReviewRequest,
-	): Promise<(FirstTimeStagedReview & { readonly kind: "staged" }) | FirstTimeTeamRefusal>;
+	stage(request: FirstTimeReviewRequest): Promise<Staged>;
+	/** As `preview`, for a Space invitation. */
+	previewSpace(
+		request: FirstTimeSpaceRequest,
+	): Promise<FirstTimeSpaceReviewPreview | FirstTimeTeamRefusal>;
+	/** As `stage`, for a Space invitation. */
+	stageSpace(request: FirstTimeSpaceReviewRequest): Promise<Staged>;
 	/**
 	 * The review of this exact claimant's waiting claim. Null doesn't tell a missing, expired,
 	 * cancelled or concurrently replaced review from another claimant's.
@@ -140,9 +159,29 @@ export interface FirstTimeReviewOptions extends StorageLayoutOptions {
 interface Context {
 	readonly backend: Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 	readonly invitations: PersonInvitationOperations;
-	readonly planner: ReturnType<typeof firstTimeInvitationPlanner>;
 	/** Aborts a batch unless the tables for reviews and Team names are exactly as shipped. */
 	readonly storageGuard: AuthLinkStatement;
+}
+
+/** What a review needs of a plan, whatever its destination. */
+interface Reviewable {
+	readonly kind: "planned";
+	readonly identityId: string;
+	readonly digest: string;
+	readonly plan: { readonly needsUpgradeConfirmation: boolean };
+	readonly guards: readonly AuthLinkStatement[];
+}
+
+/** A Team or a Space, as far as staging a review differs between them. */
+interface Destination<Plan extends Reviewable> {
+	/** Abort a batch unless this destination's reviews can be stored. */
+	readonly storageGuards: readonly AuthLinkStatement[];
+	/** Why they can't be, or null when they can. */
+	unavailable(): Promise<FirstTimeTeamRefusal | null>;
+	plan(
+		approval: PersonTeamApprovalRequest,
+		name: string | null,
+	): Promise<Plan | FirstTimeTeamRefusal>;
 }
 
 const TABLE = "main.coordinator_invitation_link_reviews";
@@ -189,34 +228,36 @@ interface Reviewed {
 }
 
 /** The fresh plan, while the stored approver still qualifies and it is what that admin reviewed. */
-async function matchingPlan(
-	context: Context,
+async function matchingPlan<Plan extends Reviewable>(
+	destination: Destination<Plan>,
 	target: Omit<PersonTeamApprovalRequest, "signedBy">,
 	review: Reviewed,
 	approver: { publicKey: string } | undefined,
 ) {
 	if (!approver) return null;
 	const signedBy = { deviceId: review.approvedByDeviceId, publicKey: approver.publicKey };
-	const plan = await context.planner.plan({
-		...target,
-		signedBy,
-		teamName: review.teamName,
-	});
+	const plan = await destination.plan({ ...target, signedBy }, review.teamName);
 	if (plan.kind === "refused") return null;
 	const same = plan.digest === review.digest && plan.identityId === review.identityId;
 	return same ? plan : null;
 }
 
-async function previewReview(context: Context, request: FirstTimeTeamRequest) {
-	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
-	const plan = await context.planner.plan(request);
+async function previewReview<Plan extends Reviewable>(
+	context: Context,
+	destination: Destination<Plan>,
+	request: PersonTeamApprovalRequest,
+	name: string | null,
+): Promise<(Plan & ReviewState) | FirstTimeTeamRefusal> {
+	const unavailable = await destination.unavailable();
+	if (unavailable) return unavailable;
+	const plan = await destination.plan(request, name);
 	if (plan.kind === "refused") return plan;
 	const stored = await storedReview(context, request.invitationId);
 	if (!stored) return { ...plan, approval: null, replaces: null, needsApprovalAgain: false };
 	const seen = await readSnapshot<{ approver: { publicKey: string }[] }>(context.backend, {
 		approver: approverRead(request.invitationId),
 	});
-	const matching = await matchingPlan(context, request, stored, seen.rows.approver[0]);
+	const matching = await matchingPlan(destination, request, stored, seen.rows.approver[0]);
 	const { approvalId, digest, approvedByDeviceId, approvedAt, expiresAt } = stored;
 	const { invitationId } = request;
 	const approval = { invitationId, approvalId, digest, approvedByDeviceId, approvedAt, expiresAt };
@@ -242,7 +283,7 @@ async function waitingApprovals(context: Context, groupId: string) {
 }
 
 /** Only the review that the admin saw may be replaced. */
-function replaceable({ invitationId, replaces }: FirstTimeReviewRequest) {
+function replaceable({ invitationId, replaces }: PersonTeamApprovalRequest & ReviewConfirmation) {
 	if (replaces === null)
 		return snapshotGuard({
 			sql: `NOT EXISTS (SELECT 1 FROM ${TABLE} WHERE invitation_id = ?)`,
@@ -261,7 +302,8 @@ interface NewReview extends FirstTimeStagedReview {
 }
 
 function reviewStatements(
-	{ invitationId, replaces, config, teamName }: FirstTimeReviewRequest,
+	{ invitationId, replaces, config }: PersonTeamApprovalRequest & ReviewConfirmation,
+	name: string | null,
 	review: NewReview,
 ) {
 	const { coordinatorId } = config;
@@ -295,28 +337,37 @@ function reviewStatements(
 		{ sql: `DELETE FROM ${TEAM_NAMES} WHERE invitation_id = ?`, values: [invitationId] },
 		{
 			sql: `INSERT INTO ${TEAM_NAMES} (invitation_id, team_name) VALUES (?, ?)`,
-			values: [invitationId, teamName],
+			values: [invitationId, name],
 		},
 		changedRows(),
 	];
 }
 
 /** Why a write whose checks failed was refused, judged again from what is stored now. */
-async function lostWrite(context: Context, request: FirstTimeReviewRequest) {
-	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
-	const plan = await context.planner.plan(request);
+async function lostWrite<Plan extends Reviewable>(
+	context: Context,
+	destination: Destination<Plan>,
+	request: PersonTeamApprovalRequest & ReviewConfirmation,
+	name: string | null,
+) {
+	const unavailable = await destination.unavailable();
+	if (unavailable) return unavailable;
+	const plan = await destination.plan(request, name);
 	if (plan.kind === "refused") return plan;
 	const stored = await storedReview(context, request.invitationId);
 	if ((stored?.approvalId ?? null) !== request.replaces) return refuse("review_changed");
 	return refuse("approval_plan_changed");
 }
 
-async function stageReview(
+async function stageReview<Plan extends Reviewable>(
 	context: Context,
-	request: FirstTimeReviewRequest,
-): ReturnType<FirstTimeInvitationReviewOperations["stage"]> {
-	if (!(await storageReady(context))) return refuse("review_storage_unavailable");
-	const plan = await context.planner.plan(request);
+	destination: Destination<Plan>,
+	request: PersonTeamApprovalRequest & ReviewConfirmation,
+	name: string | null,
+): Promise<Staged> {
+	const unavailable = await destination.unavailable();
+	if (unavailable) return unavailable;
+	const plan = await destination.plan(request, name);
 	if (plan.kind === "refused") return plan;
 	// A smaller plan is stale too: the admin approves exactly what completion will write.
 	if (plan.digest !== request.digest) return refuse("approval_plan_changed");
@@ -339,10 +390,11 @@ async function stageReview(
 	const review = { ...staged, approvedByKeyId, approvedAt, claimedAt: evidence.claim.claimed_at };
 	const written = await writeGuarded(
 		context.backend,
-		[context.storageGuard, replaceable(request), ...plan.guards],
-		reviewStatements(request, review),
+		[...destination.storageGuards, replaceable(request), ...plan.guards],
+		reviewStatements(request, name, review),
 	);
-	return written === "committed" ? { kind: "staged", ...staged } : lostWrite(context, request);
+	if (written === "committed") return { kind: "staged", ...staged };
+	return lostWrite(context, destination, request, name);
 }
 
 interface ReviewRow extends FirstTimeStagedReview {
@@ -390,6 +442,7 @@ async function staleUnlessGone(
 
 async function readReview(
 	context: Context,
+	team: Destination<FirstTimeTeamPlan>,
 	wanted: FirstTimeReviewClaimant,
 ): ReturnType<FirstTimeInvitationReviewOperations["read"]> {
 	if (!(await storageReady(context))) return null;
@@ -402,7 +455,7 @@ async function readReview(
 	if (!row) return null;
 	const { destinationId, teamName, ...review } = row;
 	const target = { groupId, invitationId, config, destinationKind: "team" as const, destinationId };
-	const plan = await matchingPlan(context, target, { ...review, teamName }, seen.rows.approver[0]);
+	const plan = await matchingPlan(team, target, { ...review, teamName }, seen.rows.approver[0]);
 	if (!plan) return staleUnlessGone(context, wanted, review.approvalId);
 	const guards = [context.storageGuard, seen.guards.review, seen.guards.approver, ...plan.guards];
 	// The same rows and the same plan conditions, checked together in one batch.
@@ -433,10 +486,43 @@ async function clearDead(context: Context) {
 const DISABLED: FirstTimeInvitationReviewOperations = {
 	preview: async () => refuse("invitation_review_disabled"),
 	stage: async () => refuse("invitation_review_disabled"),
+	previewSpace: async () => refuse("invitation_review_disabled"),
+	stageSpace: async () => refuse("invitation_review_disabled"),
 	read: async () => null,
 	waiting: async () => null,
 	clearDead: async () => false,
 };
+
+function teamDestination(
+	context: Context,
+	planner: ReturnType<typeof firstTimeInvitationPlanner>,
+): Destination<FirstTimeTeamPlan> {
+	return {
+		storageGuards: [context.storageGuard],
+		unavailable: async () =>
+			(await storageReady(context)) ? null : refuse("review_storage_unavailable"),
+		plan: (approval, teamName) => planner.plan({ ...approval, teamName }),
+	};
+}
+
+/** Its reviews need what 0074 changed, on top of what a Team's need. */
+function spaceDestination(
+	context: Context,
+	planner: ReturnType<typeof firstTimeSpaceInvitationPlanner>,
+	checkTemp: boolean | undefined,
+): Destination<FirstTimeSpacePlan> {
+	const spaces = snapshotGuard({ sql: invitationSpacesPresent(checkTemp), values: [] });
+	const storageGuards = [context.storageGuard, spaces];
+	return {
+		storageGuards,
+		unavailable: async () => {
+			if (!(await storageReady(context))) return refuse("review_storage_unavailable");
+			const held = await guardsHold(context.backend, storageGuards);
+			return held ? null : refuseSpace("space_review_storage_unavailable");
+		},
+		plan: (approval, spaceName) => planner.plan({ ...approval, spaceName }),
+	};
+}
 
 export function firstTimeInvitationReviewOperations(
 	backend: AuthLinkBackend,
@@ -451,17 +537,21 @@ export function firstTimeInvitationReviewOperations(
 	const context = {
 		backend: { ...backend, readBatch: requireReadBatch(backend).readBatch },
 		invitations,
-		planner: firstTimeInvitationPlanner(backend, invitations, options),
 		storageGuard: snapshotGuard({
 			sql: `(SELECT present FROM (${present})) IS 1
 			 AND ${invitationTeamNamesPresent(options.checkTemp)} IS 1`,
 			values: [],
 		}),
 	};
+	const team = teamDestination(context, firstTimeInvitationPlanner(backend, invitations, options));
+	const spaces = firstTimeSpaceInvitationPlanner(backend, invitations, options);
+	const space = spaceDestination(context, spaces, options.checkTemp);
 	return {
-		preview: (request) => previewReview(context, request),
-		stage: (request) => stageReview(context, request),
-		read: (claim) => readReview(context, claim),
+		preview: (request) => previewReview(context, team, request, request.teamName),
+		stage: (request) => stageReview(context, team, request, request.teamName),
+		previewSpace: (request) => previewReview(context, space, request, request.spaceName),
+		stageSpace: (request) => stageReview(context, space, request, request.spaceName),
+		read: (claim) => readReview(context, team, claim),
 		waiting: (groupId) => waitingApprovals(context, groupId),
 		clearDead: () => clearDead(context),
 	};

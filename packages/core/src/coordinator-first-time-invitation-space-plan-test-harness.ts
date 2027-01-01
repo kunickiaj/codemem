@@ -24,7 +24,7 @@ const SPACE = "space-active";
 const SPACE_NAME = "Field notes";
 const CLAIMANT = "device-claimant";
 
-const claimedSpace = (setup: Setup, before?: (setup: Setup) => Promise<unknown>) =>
+export const claimedSpace = (setup: Setup, before?: (setup: Setup) => Promise<unknown>) =>
 	prepare(setup, before, undefined, undefined, { kind: "space", id: SPACE });
 
 function planning<T>(
@@ -42,7 +42,7 @@ function planning<T>(
 	);
 }
 
-const requestOf = (
+export const spaceRequest = (
 	{ request }: Context,
 	changes: Partial<FirstTimeSpaceRequest> = {},
 ): FirstTimeSpaceRequest => {
@@ -57,7 +57,7 @@ const requestOf = (
 };
 
 const plan = (context: Context, changes: Partial<FirstTimeSpaceRequest> = {}) =>
-	planning(context, (planner) => planner.plan(requestOf(context, changes)));
+	planning(context, (planner) => planner.plan(spaceRequest(context, changes)));
 
 async function planned(context: Context) {
 	const result = await plan(context);

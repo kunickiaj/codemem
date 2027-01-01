@@ -40,17 +40,28 @@ import { entryRow } from "./coordinator-space-audience-read.js";
 import { membershipStatements } from "./coordinator-space-membership-write.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
-const MESSAGES: Record<string, string> = {
+/** What the admin can do, where it differs from a Team invitation. */
+export const FIRST_TIME_SPACE_REFUSAL_MESSAGES: Record<string, string> = {
 	space_name_missing:
 		"This device has no name for the Space, so the invitation can't say which Space it is. Approve on a device that shows the Space's name.",
 	space_name_invalid:
 		"The Space's name can't be shown on the invitation. Rename the Space, then approve again.",
 	approval_too_large:
 		"This Space holds too many devices or Projects to add someone by invitation. Take Projects or devices out of the Space, then approve again.",
+	approval_would_change_others:
+		"Approving would also change another person's access to this Space. Save the Space's access first, then approve again.",
+	space_review_storage_unavailable:
+		"The coordinator can't save an approval for a Space yet. Ask the coordinator operator to update the coordinator, then approve again.",
+	account_already_linked:
+		"This account is already connected to a person. Add that person to the Space instead.",
+	account_previously_linked:
+		"This account was connected before. Resolve the existing account, or add the known person to the Space.",
 };
 
-const refuseSpace = (reason: string): FirstTimeTeamRefusal =>
-	MESSAGES[reason] ? { kind: "refused", reason, message: MESSAGES[reason] } : refuse(reason);
+export const refuseSpace = (reason: string): FirstTimeTeamRefusal => {
+	const message = FIRST_TIME_SPACE_REFUSAL_MESSAGES[reason];
+	return message ? { kind: "refused", reason, message } : refuse(reason);
+};
 
 export interface FirstTimeSpaceRequest extends PersonTeamApprovalRequest {
 	/** The Space's name as this admin's device shows it, or null when it has none. */
@@ -150,7 +161,7 @@ async function planInvitation(
 	if (spaceName === null) return refuseSpace("space_name_missing");
 	if (!isInvitationTeamName(spaceName)) return refuseSpace("space_name_invalid");
 	const checked = await checkedClaim(context, request);
-	if (checked.kind === "refused") return checked;
+	if (checked.kind === "refused") return refuseSpace(checked.reason);
 	const { owner, device } = checked;
 	const { identityId, claim } = owner;
 	const audience = await audienceWith(context, request, owner);
