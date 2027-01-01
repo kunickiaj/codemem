@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type RecordedExchangePass, recordExchangePass } from "./exchange-pass-record.js";
 import {
 	mismatchedPeers,
@@ -10,18 +13,38 @@ import {
 import { readPeerSyncActivity, recordSyncTransferObservation } from "./sync-transfer-activity.js";
 import { initTestSchema } from "./test-utils.js";
 
+/** What another process does while a pass is being recorded, before the first write. */
+const meanwhile = vi.hoisted(() => ({ write: null as (() => void) | null }));
+vi.mock("./sync-discovery.js", async (original) => {
+	const real = await original<typeof import("./sync-discovery.js")>();
+	return {
+		...real,
+		recordSyncAttempt: (...args: Parameters<typeof real.recordSyncAttempt>) => {
+			meanwhile.write?.();
+			return real.recordSyncAttempt(...args);
+		},
+	};
+});
+
 let db: Database.Database;
 
 beforeEach(() => {
-	db = new Database(":memory:");
+	open(":memory:");
+});
+
+function open(path: string): void {
+	db = new Database(path);
 	initTestSchema(db);
 	db.prepare(`INSERT INTO sync_peers(peer_device_id, name, pairing_instance_id,
 		pinned_fingerprint, created_at) VALUES ('peer', 'Laptop', 'first', 'key-a', ?)`).run(
 		new Date().toISOString(),
 	);
-});
+}
 
-afterEach(() => db.close());
+afterEach(() => {
+	meanwhile.write = null;
+	db.close();
+});
 
 type Space = RecordedExchangePass["spaces"][number];
 
@@ -312,3 +335,24 @@ it.each(["peer_off", "other_pair_kind"] as const)(
 		]);
 	},
 );
+
+it("records a pass while another process writes to the store", () => {
+	const dir = mkdtempSync(join(tmpdir(), "exchange-pass-record-"));
+	db.close();
+	open(join(dir, "store.sqlite"));
+	db.pragma("journal_mode = WAL");
+	const other = new Database(join(dir, "store.sqlite"), { timeout: 0 });
+	meanwhile.write = () => {
+		try {
+			other.prepare("UPDATE sync_peers SET name = 'Desktop'").run();
+		} catch {
+			// It has to wait while this process holds the write lock.
+		}
+	};
+
+	record(pass());
+
+	expect(attempts()).toEqual([WORKED]);
+	other.close();
+	rmSync(dir, { recursive: true });
+});

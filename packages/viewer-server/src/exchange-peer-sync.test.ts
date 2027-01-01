@@ -803,6 +803,49 @@ describe("a peer that answered at an address", () => {
 	}, 60_000);
 });
 
+describe("a store that stays locked after a pass that worked", () => {
+	/** Another process takes the write lock once the pass has run, and keeps it. */
+	function lockAfterPass(f: Devices) {
+		const other = connect(f.client.db.name);
+		cleanups.push(() => other.close());
+		searching.hook = () => {
+			searching.hook = null;
+			f.client.db.pragma("busy_timeout = 10");
+			other.exec("BEGIN IMMEDIATE");
+		};
+		return () => other.exec("ROLLBACK");
+	}
+
+	it("returns the result of a direct pass, and the next pass records it", async () => {
+		const { f, sync } = await caller();
+		const unlock = lockAfterPass(f);
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: true, transport: "direct" });
+		expect(attempt.error).toBeUndefined();
+		expect(attempts(f)).toEqual([]);
+		unlock();
+		await sync();
+		expect(attempts(f)).toMatchObject([{ ok: 1 }]);
+	}, 60_000);
+
+	it("returns the result of a relay pass", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, CLOSED);
+		const relay = await answerOverRelay(f);
+		lockAfterPass(f);
+
+		const attempt = await sync({
+			reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay },
+		});
+
+		expect(attempt).toMatchObject({ ok: true, transport: "relay" });
+		expect(attempt.error).toBeUndefined();
+		expect(attempts(f)).toEqual([]);
+	}, 60_000);
+});
+
 describe("after an answer", () => {
 	it("updates the search index, and reads the records again when a request asked", async () => {
 		const { f, sync } = await caller((devices) =>

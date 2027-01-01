@@ -214,5 +214,7 @@ export function recordExchangePass(
 			transport: record.transport,
 		});
 		recordDirections(db, peerDeviceId, judged, record);
-	})();
+		// The lock is taken before the read. Another process's write in between would fail this one
+		// at once, however long the busy timeout is.
+	}).immediate();
 }
