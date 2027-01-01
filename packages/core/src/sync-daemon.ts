@@ -1,4 +1,7 @@
-import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
+import {
+	refreshProjectSpacesForSync,
+	rereadDueProjectSpaces,
+} from "./project-space-sync-refresh.js";
 
 /**
  * Sync daemon: periodic background sync with all configured peers.
@@ -649,7 +652,11 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 	return new Promise<void>((resolve) => {
 		const runTick = createSerializedDaemonTickRunner(tick, () => onPhaseChange?.("running"));
 
-		const timer = setInterval(scheduledDaemonTick(runTick, dbPath, keysDir), intervalS * 1000);
+		const renewPresence = createLongTickPresenceRenewal(dbPath, keysDir);
+		const rereadRecords = createLongTickRecordReads({ dbPath, keysDir, signal });
+		const duringLongTick = () => Promise.all([renewPresence(), rereadRecords()]);
+		const scheduled = scheduledDaemonTick(runTick, dbPath, keysDir, duringLongTick);
+		const timer = setInterval(scheduled, intervalS * 1000);
 		setTimeout(runTick, 0).unref?.();
 		const stopMaintenance = startRelayMaintenanceTimer(daemonReachability(options), dbPath);
 
@@ -677,7 +684,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
  * presence lifetime. The coordinator then reports the device unavailable and stops the move.
  * Renewals don't overlap, and a failed one waits for the next interval.
  */
-/** Each interval starts a tick, or renews presence when the last tick is still running. */
+/** Each interval starts a tick, or calls `renewPresence` when the last tick is still running. */
 export function scheduledDaemonTick(
 	runTick: () => boolean,
 	dbPath: string,
@@ -711,6 +718,37 @@ export function createLongTickPresenceRenewal(
 			renewing = null;
 		});
 		return renewing;
+	};
+}
+
+/**
+ * Reads the Project records again while a tick runs past the next interval, for example because a
+ * device that it dials is off. Other devices ask this one for changes meanwhile, and their content
+ * would wait once the last read is too old. Nothing is read after the daemon was told to stop.
+ */
+export function createLongTickRecordReads({
+	dbPath,
+	keysDir,
+	signal,
+}: {
+	dbPath: string;
+	keysDir?: string;
+	signal?: AbortSignal;
+}): () => Promise<void> {
+	let reading = false;
+	return async () => {
+		if (reading || signal?.aborted) return;
+		reading = true;
+		let db: Database | undefined;
+		try {
+			db = connectForWrite(dbPath);
+			await rereadDueProjectSpaces(db, { keysDir, dbPath, signal });
+		} catch {
+			// The next interval or tick tries again.
+		} finally {
+			db?.close();
+			reading = false;
+		}
 	};
 }
 

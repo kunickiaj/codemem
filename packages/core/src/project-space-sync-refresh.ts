@@ -14,7 +14,11 @@ import {
 	refreshConfiguredProjectSpaceCache,
 } from "./project-space-cache.js";
 import { applyProjectSpaceRefiles, hasRefileNotices } from "./project-space-refile.js";
-import { applyProjectSpaceRemovals, takeProjectSpaceRefreshRequest } from "./project-space-send.js";
+import {
+	applyProjectSpaceRemovals,
+	projectSpaceReadIsDue,
+	takeProjectSpaceRefreshRequest,
+} from "./project-space-send.js";
 import { authorityId, refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 
 interface ReadOptions {
@@ -22,6 +26,43 @@ interface ReadOptions {
 	dbPath?: string;
 	/** Stops the reads. */
 	signal?: AbortSignal;
+}
+
+/** For each store, when the reads of its records that this process has started are all over. */
+const reads = new Map<unknown, Promise<unknown>>();
+/** Each connection to a store in memory has a store of its own. */
+const storeOf = (db: Database) => (db.memory ? db : db.name);
+
+/** Waits for the reads that run now, and no longer than until `signal` aborts. */
+async function readsEnded(db: Database, signal?: AbortSignal): Promise<void> {
+	const running = reads.get(storeOf(db));
+	if (!running || signal?.aborted) return;
+	const over = new AbortController();
+	const stopped = new Promise<void>((resolve) => {
+		signal?.addEventListener("abort", () => resolve(), { signal: over.signal });
+	});
+	await Promise.race([running, stopped]);
+	// The daemon's signal lives as long as the process, so it must not keep the listener.
+	over.abort();
+}
+
+/**
+ * Reads every group's records after the reads before it, so that no two run at once. Null when it
+ * was stopped before it began.
+ */
+async function readRecords(db: Database, config: CoordinatorSyncConfig, options: ReadOptions) {
+	const store = storeOf(db);
+	const read = readsEnded(db, options.signal).then(() => {
+		// Stopped while it waited, so the read before it can still run.
+		if (options.signal?.aborted) return null;
+		return refreshConfiguredProjectSpaceCache(db, config, options);
+	});
+	// A read that was stopped while it waited leaves the one before it running.
+	const ended = Promise.allSettled([reads.get(store), read]).then(() => {
+		if (reads.get(store) === ended) reads.delete(store);
+	});
+	reads.set(store, ended);
+	return read;
 }
 
 /**
@@ -38,7 +79,7 @@ export async function refreshProjectSpacesForSync(
 	if (!coordinatorEnabled(config)) return;
 	const read = { keysDir: options.keysDir, dbPath: options.dbPath, signal: options.signal };
 	applyProjectSpaceRemovals(db, config);
-	const groups = await refreshConfiguredProjectSpaceCache(db, config, read);
+	const groups = await readRecords(db, config, read);
 	applyProjectSpaceRemovals(db, config);
 	await refileOwnMemories(db, config, {
 		read,
@@ -74,8 +115,9 @@ async function refileOwnMemories(
 function recordsUnchanged(
 	db: Database,
 	config: CoordinatorSyncConfig,
-	groups: ReadonlyMap<string, ProjectSpaceRefreshResult>,
+	groups: ReadonlyMap<string, ProjectSpaceRefreshResult> | null,
 ): (() => boolean) | null {
+	if (!groups) return null;
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
 	const reads: Array<{ groupId: string; readAt: string }> = [];
 	for (const [groupId, result] of groups) {
@@ -114,7 +156,22 @@ export async function rereadProjectSpaces(
 	options: ReadOptions = {},
 ): Promise<(() => boolean) | null> {
 	const config = readCoordinatorSyncConfig();
-	const groups = await refreshConfiguredProjectSpaceCache(db, config, options);
+	const groups = await readRecords(db, config, options);
 	applyProjectSpaceRemovals(db, config);
 	return recordsUnchanged(db, config, groups);
+}
+
+/**
+ * Reads the records again once an interval went by since the last read. A pass and a daemon tick
+ * can both outlast the time that one read counts for. A failed read is in the cache state, so what
+ * waits goes on waiting. It throws only when the store can't take that down.
+ */
+export async function rereadDueProjectSpaces(
+	db: Database,
+	options: ReadOptions = {},
+): Promise<void> {
+	await readsEnded(db, options.signal);
+	if (options.signal?.aborted) return;
+	if (projectSpaceReadIsDue(db, readCoordinatorSyncConfig()))
+		await rereadProjectSpaces(db, options);
 }

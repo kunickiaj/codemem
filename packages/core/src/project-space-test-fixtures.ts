@@ -19,48 +19,58 @@ export interface TestProjectSpaceChange {
 	entered_scope_id?: string | null;
 }
 
+interface TestProjectSpaces {
+	/** Each Project's Space. */
+	records?: Record<string, string>;
+	/** Each Project's approved remotes, none when left out. */
+	approvedRemotes?: Record<string, string[]>;
+	/** Each record's revision, 1 when left out. */
+	revisions?: Record<string, number>;
+	changes?: TestProjectSpaceChange[];
+}
+
+/** The page with which a coordinator answers the request with this nonce. */
+export function testProjectSpacesPage(
+	nonce: string,
+	{ records = {}, approvedRemotes, revisions, changes = [] }: TestProjectSpaces,
+) {
+	const left = changes.flatMap((change) =>
+		[change.left_scope_id, change.entered_scope_id].filter((scope): scope is string => !!scope),
+	);
+	return {
+		version: 1,
+		scope_ids: [...new Set([...Object.values(records), ...left])],
+		records: Object.entries(records).map(([project_name, scope_id]) => ({
+			project_name,
+			scope_id,
+			approved_remotes: approvedRemotes?.[project_name] ?? [],
+			revision: revisions?.[project_name] ?? 1,
+		})),
+		changes,
+		complete: true,
+		request_nonce: nonce,
+	};
+}
+
 /**
  * Confirms a group's Project records as a refresh from its coordinator would: each Project name
  * maps to its Space, and `changes` lists the Projects that left or entered a Space.
  */
 export function confirmTestProjectSpaces(
 	db: Database,
-	options: {
+	options: TestProjectSpaces & {
 		coordinatorUrl: string;
 		groupId: string;
-		records?: Record<string, string>;
-		/** Each Project's approved remotes, none when left out. */
-		approvedRemotes?: Record<string, string[]>;
-		/** Each record's revision, 1 when left out. */
-		revisions?: Record<string, number>;
-		changes?: TestProjectSpaceChange[];
 		/** Runs while the coordinator's reply is on its way, after the read started. */
 		beforeReply?: () => void;
 	},
 ) {
-	const records = options.records ?? {};
-	const changes = options.changes ?? [];
-	const left = changes.flatMap((change) =>
-		[change.left_scope_id, change.entered_scope_id].filter((scope): scope is string => !!scope),
-	);
 	return refreshProjectSpaceCache(
 		db,
 		{ coordinatorId: authorityId(options.coordinatorUrl), groupId: options.groupId },
 		async ({ nonce }) => {
 			options.beforeReply?.();
-			return {
-				version: 1,
-				scope_ids: [...new Set([...Object.values(records), ...left])],
-				records: Object.entries(records).map(([project_name, scope_id]) => ({
-					project_name,
-					scope_id,
-					approved_remotes: options.approvedRemotes?.[project_name] ?? [],
-					revision: options.revisions?.[project_name] ?? 1,
-				})),
-				changes,
-				complete: true,
-				request_nonce: nonce,
-			};
+			return testProjectSpacesPage(nonce, options);
 		},
 	);
 }

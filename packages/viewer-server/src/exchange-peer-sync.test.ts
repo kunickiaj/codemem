@@ -15,6 +15,9 @@ import {
 	withExchangeRecordRereads,
 } from "../../core/src/exchange-peer-sync.js";
 import { spaceStream } from "../../core/src/exchange-positions.js";
+import { RelayFailure } from "../../core/src/relay-failure-reason.js";
+import { simulatedRelayPairPacing } from "../../core/src/relay-pair-pacing-test-fixtures.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { buildDirectPeerAuthHeaders } from "../../core/src/sync-auth.js";
 import { ensureDeviceIdentity } from "../../core/src/sync-identity.js";
 import { isOutdatedPeerError } from "../../core/src/sync-outdated-peers.js";
@@ -33,7 +36,10 @@ import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 /** What each pass was told about its connection. */
 const passes = vi.hoisted(() => ({ direct: [] as (boolean | undefined)[] }));
 const removed = vi.hoisted(() => ({ peers: new Set<string>() }));
-const refresh = vi.hoisted(() => ({ requested: vi.fn(async () => {}) }));
+const refresh = vi.hoisted(() => ({
+	requested: vi.fn(async () => {}),
+	due: vi.fn(async () => {}),
+}));
 const asked = vi.hoisted(() => ({
 	status: vi.fn(),
 	answer: null as string | null,
@@ -121,6 +127,7 @@ vi.mock("../../core/src/project-space-sync-refresh.js", async (original) => ({
 	refreshProjectSpacesForSync: async (_db: unknown, options: { signal?: AbortSignal }) =>
 		records.read?.(options),
 	refreshRequestedProjectSpaces: refresh.requested,
+	rereadDueProjectSpaces: refresh.due,
 }));
 
 afterEach(async () => {
@@ -135,7 +142,9 @@ afterEach(async () => {
 	records.read = null;
 	records.writeAgain = null;
 	passes.direct.length = 0;
+	vi.restoreAllMocks();
 	refresh.requested.mockClear();
+	refresh.due.mockReset();
 	vi.unstubAllEnvs();
 });
 
@@ -258,6 +267,21 @@ describe("one call with a peer over the exchange", () => {
 		});
 		expect(queuedForSearch(f.client.db)).toContain(idOf(f.client.db, "from B"));
 	}, 60_000);
+
+	it("asks before each page whether its Project records have to be read again", async () => {
+		const { f, sync } = await caller();
+		const stop = new AbortController();
+		const { signal } = stop;
+
+		await sync({ reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, signal } });
+
+		// One page is read, and one written.
+		const calls = refresh.due.mock.calls as unknown as [unknown, { signal: AbortSignal }][];
+		expect(calls.map(([db]) => db)).toEqual([f.client.db, f.client.db]);
+		expect(calls[0]?.[1].signal.aborted).toBe(false);
+		stop.abort();
+		expect(calls[0]?.[1].signal.aborted).toBe(true);
+	});
 
 	it("passes on that the peer should read its memberships again", async () => {
 		const { sync } = await caller();
@@ -780,6 +804,188 @@ describe("one call with a peer that no address reaches", () => {
 
 		expect(attempt.transport).toBe("relay");
 		expect(isOutdatedPeerError(attempt.error ?? null)).toBe(true);
+	}, 60_000);
+});
+
+const PASS_MS = 90_000;
+const MORE = ["second", "third", "fourth", "fifth"];
+
+/** Both devices share four more Spaces, which neither has read yet. */
+async function shareMore(f: Devices): Promise<void> {
+	const keys = {
+		[f.remote.localDeviceId]: f.remote.localPublicKey,
+		[f.remote.peerDeviceId]: f.remote.peerPublicKey,
+	};
+	for (const db of [f.client.db, f.remote.store.db]) {
+		for (const space of MORE)
+			for (const table of ["replication_scopes", "scope_memberships"]) {
+				const rows = db.prepare(`SELECT * FROM ${table} WHERE scope_id = ?`).all(SCOPE);
+				for (const row of rows as Record<string, unknown>[]) {
+					const copy = { ...row, scope_id: space };
+					const names = Object.keys(copy);
+					db.prepare(
+						`INSERT INTO ${table} (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`,
+					).run(...Object.values(copy));
+				}
+			}
+		await refreshTestScopeRows(db, keys);
+	}
+}
+
+/**
+ * B behind a relay that opens a connection for the pair every 6 seconds. Those waits take no real
+ * time. The pass's own clock goes on when the next wait would outlast the pass, or when
+ * `endsAt` says so. Of the last wait, only half a second is really waited for. `late` is what
+ * the relay does with the connections that are asked for from then on. With `ends` as "timeout",
+ * the time of that one request runs out and not the pass's.
+ */
+async function pacedRelay({
+	endsAt,
+	ends = "deadline",
+	late = () => new Promise<void>(() => {}),
+}: {
+	endsAt?: (f: Devices) => boolean;
+	ends?: "deadline" | "timeout";
+	late?: () => Promise<void>;
+} = {}) {
+	const devices = await caller();
+	const { f } = devices;
+	await shareMore(f);
+	saveAddresses(f, CLOSED);
+	const clock = simulatedRelayPairPacing();
+	const now = performance.now.bind(performance);
+	const started = now();
+	const timeout = AbortSignal.timeout.bind(AbortSignal);
+	let ahead = 0;
+	vi.spyOn(performance, "now").mockImplementation(() => now() + ahead);
+	const paced = clock.pairPacing.delay;
+	clock.pairPacing.delay = (...wait) => (ahead ? late() : paced(...wait));
+	// The pass calls this before each page, when no request is on its way.
+	refresh.due.mockImplementation(async () => {
+		const over = endsAt?.(f) ?? clock.pairPacing.monotonicMs() + 6_000 >= PASS_MS;
+		if (ahead || !over) return;
+		ahead = ends === "deadline" ? started + PASS_MS - 500 - now() : 1;
+		if (ends === "timeout") vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout(500));
+	});
+	const relay = await answerOverRelay(f, { clock });
+	const reachability = { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay };
+	f.seed("remote", "from B");
+	const memory = newExchangeMemory();
+	/** For the next pass, which starts with the whole time again. */
+	const startAgain = () => {
+		refresh.due.mockReset();
+		ahead = 0;
+	};
+	return { f, memory, sync: () => devices.sync({ reachability, memory }), startAgain };
+}
+
+/** The Space that a request to B names. */
+const spaceOf = (body: Uint8Array): string => JSON.parse(new TextDecoder().decode(body)).space;
+
+describe("a relay pass that runs out of time", () => {
+	it("is recorded as a sync once a Space had its turn", async () => {
+		const { f, sync } = await pacedRelay();
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ transport: "relay", pass: { ended: "deadline", opsIn: 1 } });
+		expect(attempt.pass?.spaces.length).toBeGreaterThan(0);
+		expect(attempt.error).toBeUndefined();
+		expect(attempts(f)).toMatchObject([{ ok: 1, ops_in: 1, transport: "relay" }]);
+		expect(peerRow(f)).toMatchObject({ last_error: null, last_sync_at: expect.any(String) });
+	}, 60_000);
+
+	it("is recorded as a sync when the cut-off Space was read and not yet written", async () => {
+		const endsAt = ({ exchange }: Devices) =>
+			exchange.mock.calls.some(([, kind, body]) => kind === "read" && spaceOf(body) === SCOPE);
+		const { f, memory, sync } = await pacedRelay({ endsAt });
+		memory.turns.set(`${f.remote.localDeviceId}\0fifth`, -1);
+
+		const attempt = await sync();
+
+		expect(attempt.pass).toMatchObject({ ended: "deadline", cutOff: { in: "done" }, opsIn: 1 });
+		expect(attempt.pass?.spaces.map(({ space }) => space)).toEqual(["fifth"]);
+		expect(attempts(f)).toMatchObject([{ ok: 1, ops_in: 1, transport: "relay" }]);
+	}, 60_000);
+
+	it("is recorded as failed when the relay broke off right before", async () => {
+		let broken = 0;
+		const late = () =>
+			broken++
+				? new Promise<void>(() => {})
+				: Promise.reject(new RelayFailure("relay_unavailable", "Relay connection lost"));
+		const { f, sync } = await pacedRelay({ late });
+
+		const attempt = await sync();
+
+		expect(attempt.pass?.ended).toBe("deadline");
+		expect(attempt.pass?.spaces.length).toBeGreaterThan(0);
+		expect(attempt.error).toContain("relay_unavailable");
+		expect(attempts(f)).toMatchObject([{ ok: 0, transport: "relay" }]);
+		expect(peerRow(f).last_sync_at).toBeNull();
+	}, 60_000);
+
+	it("is recorded as failed when the cut-off Space couldn't be read", async () => {
+		const { f, sync } = await pacedRelay();
+		const answer = f.exchange.getMockImplementation() as ExchangeServer;
+		const asked = new Set<string>();
+		f.exchange.mockImplementation(async (peer, kind, body) => {
+			if (kind === "read") asked.add(spaceOf(body));
+			// The pass's time runs out as the third Space is read.
+			const failing = kind === "read" && asked.size > 2;
+			return failing ? { status: 503, body: {} } : answer(peer, kind, body);
+		});
+
+		const attempt = await sync();
+
+		expect(attempt.pass).toMatchObject({ ended: "deadline", cutOff: { in: "failed" } });
+		expect(attempt.pass?.spaces.every((space) => space.in === "done")).toBe(true);
+		expect(attempt.error).toContain("exchange_request_failed_503");
+		expect(attempts(f)).toMatchObject([{ ok: 0, transport: "relay" }]);
+	}, 60_000);
+
+	it("shows a failure at the next pass when the peer keeps the cut-off Space back", async () => {
+		const { f, sync, startAgain } = await pacedRelay();
+		const first = await sync();
+		const done = new Set(first.pass?.spaces.map(({ space }) => space));
+		const answer = f.exchange.getMockImplementation() as ExchangeServer;
+		const asked: string[] = [];
+		f.exchange.mockImplementation((peer, kind, body) => {
+			if (kind !== "read") return answer(peer, kind, body);
+			asked.push(spaceOf(body));
+			return new Promise(() => {});
+		});
+		startAgain();
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout(Math.min(ms, 1_000)));
+
+		const next = await sync();
+
+		expect(asked).toHaveLength(1);
+		expect(done).not.toContain(asked[0]);
+		expect(next.pass).toMatchObject({ ended: "timeout", spaces: [] });
+		expect(attempts(f).map(({ ok }) => ok)).toEqual([1, 0]);
+	}, 60_000);
+
+	it("is recorded as failed when a request got no answer in its own time", async () => {
+		const { f, sync } = await pacedRelay({ ends: "timeout" });
+
+		const attempt = await sync();
+
+		expect(attempt.pass?.ended).toBe("timeout");
+		expect(attempt.pass?.spaces.length).toBeGreaterThan(0);
+		expect(attempt.error).toContain("relay_expired");
+		expect(attempts(f)).toMatchObject([{ ok: 0, transport: "relay" }]);
+	}, 60_000);
+
+	it("is recorded as failed when the peer answered for no Space", async () => {
+		const { f, sync } = await pacedRelay({ endsAt: () => true });
+
+		const attempt = await sync();
+
+		expect(attempt.pass).toMatchObject({ ended: "deadline", notices: "done", spaces: [] });
+		expect(attempt.error).toContain("relay_expired");
+		expect(attempts(f)).toMatchObject([{ ok: 0, transport: "relay" }]);
 	}, 60_000);
 });
 

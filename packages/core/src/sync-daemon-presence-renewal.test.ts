@@ -11,6 +11,12 @@ import {
 	scheduledDaemonTick,
 } from "./sync-daemon.js";
 
+const reread = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./project-space-sync-refresh.js", async (original) => ({
+	...(await original<object>()),
+	rereadDueProjectSpaces: reread,
+}));
+
 type Register = typeof registerCoordinatorPresence;
 
 let directory: string;
@@ -130,4 +136,29 @@ it.each([
 	await expect(renew()).resolves.toBeUndefined();
 	await renew();
 	expect(register).toHaveBeenCalledTimes(2);
+});
+
+it("reads the Project records while a tick runs past the interval, and not after the stop", async () => {
+	const stop = new AbortController();
+	let finish = () => {};
+	const slow = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	const daemon = runSyncDaemon({
+		dbPath,
+		keysDir: join(directory, "keys"),
+		intervalS: 0.02,
+		signal: stop.signal,
+		onAfterCoordinatorRefresh: () => slow,
+	});
+	try {
+		await vi.waitFor(() => expect(reread).toHaveBeenCalled());
+	} finally {
+		stop.abort();
+		await daemon;
+		finish();
+	}
+	const calls = reread.mock.calls.length;
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	expect(reread).toHaveBeenCalledTimes(calls);
 });

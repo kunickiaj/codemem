@@ -75,6 +75,8 @@ export interface PassRun {
 	peerPairingInstanceId: string;
 	/** By this device's own records, as they are now. */
 	access: (space: string) => SpaceAccess;
+	/** Reads those records again when the last read is too old. Called before each page. */
+	rereadRecords: () => Promise<void>;
 	/** For changes and notices received from this peer. */
 	inbound: ApplyReplicationOpsOptions;
 	pace: ApplyPace;
@@ -223,6 +225,7 @@ export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<S
 	const read = openRead(run, space);
 	const progress = { ahead: false, tooLarge: false };
 	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
+		await run.rereadRecords();
 		const access = run.access(space.space);
 		if (access === "no") return "refused";
 		const ready = access === "ready" && space.answer === "ready";
@@ -424,6 +427,7 @@ async function writePage(write: Write): Promise<StreamOutcome | null> {
 export async function writeSpace(run: PassRun, space: AuthorizedSpace): Promise<StreamOutcome> {
 	const write: Write = { run, space, place: space.place, readPlace: writtenPlace, ahead: false };
 	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
+		await run.rereadRecords();
 		const access = run.access(space.space);
 		if (access === "no") return "refused";
 		write.ahead ||= access !== "ready" || space.answer !== "ready";

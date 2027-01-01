@@ -19,6 +19,7 @@ import { readPairingInstanceId } from "./pairing-instance.js";
 import {
 	refreshProjectSpacesForSync,
 	refreshRequestedProjectSpaces,
+	rereadDueProjectSpaces,
 } from "./project-space-sync-refresh.js";
 import { isRelayPeerClient } from "./relay-peer-client.js";
 import {
@@ -119,8 +120,10 @@ interface Ran {
 	error?: string;
 }
 
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message.trim() || error.constructor.name : "unknown";
+const messageOf = (error: unknown) => {
+	if (typeof error === "string") return error;
+	return error instanceof Error ? error.message.trim() || error.constructor.name : "unknown";
+};
 
 const removedFromSharing = (db: Database, peerDeviceId: string) =>
 	coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId);
@@ -158,6 +161,12 @@ const done = ({ ended, notices, spaces }: ExchangePassResult) =>
 		(outcome) => outcome !== null && UNFINISHED.has(outcome),
 	);
 
+/** Why reading failed in the Space that the pass ended in. It isn't among the pass's Spaces. */
+function cutOffRead({ cutOff }: ExchangePassResult): string | undefined {
+	if (!cutOff || !UNFINISHED.has(cutOff.in)) return undefined;
+	return cutOff.error ?? `exchange_space_${cutOff.in}`;
+}
+
 /**
  * Runs a pass over `send`, and then updates the search index for what it changed. `held` is asked
  * before every request, so a pass that began under a later pairing sends nothing.
@@ -167,15 +176,19 @@ async function runOver(
 	send: ExchangeSend,
 	{ deadline, direct, held: heldBack }: Pick<Call, "deadline" | "held"> & { direct: boolean },
 ): Promise<Ran> {
-	const { db, peerDeviceId, keysDir, scanner, memory, reachability } = options;
+	const { db, peerDeviceId, keysDir, dbPath, scanner, memory, reachability } = options;
 	const stop = reachability?.signal;
 	const publicKey = currentPeerPin(db, peerDeviceId);
 	if (!publicKey) throw new Error(PEER_KEY_MISSING_MESSAGE);
 	const [localDeviceId] = ensureDeviceIdentity(db, { keysDir });
 	const localPublicKey = loadPublicKey(keysDir);
 	if (!localPublicKey) throw new Error("public key missing");
+	const left = Math.max(0, Math.ceil(deadline - performance.now()));
+	const untilDeadline = signalOf(stop, AbortSignal.timeout(left));
 	let answered = false;
 	let thrown: unknown;
+	/** What a request threw after the pass had stopped waiting for it. */
+	let cutOff: unknown;
 	const pass = await runExchangePass({
 		db,
 		localDeviceId,
@@ -202,18 +215,24 @@ async function runOver(
 				return reply;
 			} catch (error) {
 				// A request that was held back says nothing about the connection.
-				if (!stopped) thrown = error;
+				if (stopped) throw error;
+				if (signal?.aborted) cutOff = error;
+				else thrown = error;
 				throw error;
 			}
 		},
 		maySend: () => !stop?.aborted && !heldBack(),
+		rereadRecords: () => rereadDueProjectSpaces(db, { keysDir, dbPath, signal: untilDeadline }),
 		memory,
 		keysDir,
 		scanner,
 		deadline,
 	});
 	const searchError = await updateExchangeSearch(db, pass);
-	const error = searchError ?? (thrown === undefined ? undefined : messageOf(thrown));
+	// Running out of time once a Space had its turn is no failure. What an earlier request met is.
+	const outOfTime = pass.ended === "deadline" && pass.spaces.length > 0;
+	const failure = thrown ?? cutOffRead(pass) ?? (outOfTime ? undefined : cutOff);
+	const error = searchError ?? (failure === undefined ? undefined : messageOf(failure));
 	return { pass, ok: done(pass) && !searchError, answered, ...(error && { error }) };
 }
 

@@ -25,8 +25,8 @@ import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
-import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
-import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { rereadDueProjectSpaces, rereadProjectSpaces } from "./project-space-sync-refresh.js";
+import { confirmTestProjectSpaces, testProjectSpacesPage } from "./project-space-test-fixtures.js";
 import { readStreamAgain } from "./read-again-after-answer.js";
 import {
 	recordTestLocalIdentity,
@@ -53,6 +53,19 @@ vi.mock("./sync-entry-size.js", async (original) => {
 	return { ...real, replyStatementsThatFit: withStatements };
 });
 
+/** What a signed request to the coordinator gets, in place of sending it. */
+const coordinator = vi.hoisted(() => ({
+	answer: null as ((nonce: string) => Record<string, unknown>) | null,
+}));
+vi.mock("./signed-coordinator-get.js", async (original) => {
+	const real = await original<typeof import("./signed-coordinator-get.js")>();
+	const signedCoordinatorGet: typeof real.signedCoordinatorGet = async (...request) =>
+		coordinator.answer
+			? coordinator.answer(request[2].nonce)
+			: real.signedCoordinatorGet(...request);
+	return { ...real, signedCoordinatorGet };
+});
+
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";
 /** The device that runs the pass, and the one that answers it. */
@@ -66,7 +79,16 @@ vi.mock("./project-space-sync-refresh.js", async (original) => {
 const NOW = "2026-07-20T14:00:00.000Z";
 const SPACE = "managed";
 const SECOND = "other";
+/** The Project of each Space. */
+const PROJECTS: Record<string, string> = {
+	[SPACE]: "garden",
+	[SECOND]: "shed",
+	third: "attic",
+	fourth: "cellar",
+};
 const SPACES = [SPACE, SECOND];
+const projectsOf = (spaces: string[]) =>
+	Object.fromEntries(spaces.map((space) => [PROJECTS[space] as string, space]));
 
 type Store = InstanceType<typeof Database>;
 
@@ -81,12 +103,12 @@ const deviceOf = (db: Store) => (db === caller ? CALLER : PEER);
 const other = (db: Store) => (db === caller ? peer : caller);
 const nextTime = () => new Date(Date.parse(NOW) + ++made).toISOString();
 
-async function store(local: string, remote: string): Promise<Store> {
+async function store(local: string, remote: string, spaces = SPACES): Promise<Store> {
 	const db = new Database(":memory:");
 	initTestSchema(db);
 	recordTestLocalIdentity(db, local);
 	insertTestPeer(db, remote);
-	for (const space of SPACES) {
+	for (const space of spaces) {
 		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
 				coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
 			VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
@@ -104,17 +126,17 @@ async function store(local: string, remote: string): Promise<Store> {
 				NOW,
 			);
 	}
-	await confirmRecords(db, join(dir, local));
+	await confirmRecords(db, join(dir, local), spaces);
 	return db;
 }
 
 /** As if the device had just read its memberships and Project records. */
-async function confirmRecords(db: Store, keysDir: string): Promise<void> {
+async function confirmRecords(db: Store, keysDir: string, spaces = SPACES): Promise<void> {
 	await refreshTestScopeRows(db, {}, { keysDir });
 	await confirmTestProjectSpaces(db, {
 		coordinatorUrl: COORDINATOR,
 		groupId: GROUP,
-		records: { garden: SPACE, shed: SECOND },
+		records: projectsOf(spaces),
 	});
 }
 
@@ -127,7 +149,7 @@ interface Added {
 /** A copy of a memory that `author` wrote. */
 function addCopy(db: Store, author: string, title: string, added: Added = {}): number {
 	const { key = `key:${title}`, space = SPACE, body = "body" } = added;
-	const project = space === SPACE ? "garden" : "shed";
+	const project = PROJECTS[space] as string;
 	const session = db
 		.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
 			VALUES (?, '', ?, 'user', 'test', ?)`)
@@ -189,10 +211,10 @@ const titles = (db: Store, space = SPACE) =>
 	);
 
 /** Each side has read the other's log up to one change, as after an upgrade. */
-function seed(): void {
+function seed(spaces = SPACES): void {
 	for (const reader of [caller, peer]) {
 		const writer = other(reader);
-		for (const space of SPACES) {
+		for (const space of spaces) {
 			const opId = record(writer, addCopy(writer, deviceOf(writer), `seed-${space}`, { space }));
 			const createdAt = writer
 				.prepare("SELECT created_at FROM replication_ops WHERE op_id = ?")
@@ -579,6 +601,25 @@ describe("a pass that can't go on", () => {
 		expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
 	});
 
+	it("moves nothing of a Space whose records couldn't be read again, and goes on", async () => {
+		written(caller, "caller first");
+		written(caller, "caller second", { space: SECOND });
+		memory.turns.set(`${PEER}\0${SPACE}`, -1);
+		let calls = 0;
+		const rereadRecords = async () => {
+			// As the first Space is read, and as it is written.
+			if (++calls <= 2) throw new Error("database is locked");
+		};
+
+		const result = await pass({ rereadRecords });
+
+		const failed = { space: SPACE, in: "failed", out: "failed", error: "database is locked" };
+		expect(result.spaces[0]).toEqual(failed);
+		expect(spaceResult(result, SECOND)).toMatchObject({ in: "done", out: "done" });
+		expect(titles(peer)).not.toContain("caller first");
+		expect(titles(peer, SECOND)).toContain("caller second");
+	});
+
 	it("goes on with the next Space when one fails", async () => {
 		written(peer, "second", { space: SECOND });
 		const send = sendTo(peer);
@@ -813,6 +854,193 @@ describe("whose turn it is", () => {
 		time = REFUSED_SPACE_WAIT_MS;
 		expect(spaceResult(await again())?.in).toBe("done");
 		expect(titles(caller)).toContain("refused");
+	});
+});
+
+describe("the turn of a Space that the pass ended in", () => {
+	/** The time is up once the peer has read `space` to this device, before the Space is written. */
+	function cutOffIn(space: string) {
+		const send = sendTo(peer);
+		let time = 0;
+		return pass({
+			now: () => time,
+			deadline: 60_000,
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "read" && reply.body.space === space) time = 60_000;
+				return reply;
+			},
+		});
+	}
+
+	it("starts with the Space that the deadline cut off behind others", async () => {
+		written(caller, "late", { space: SECOND });
+		const first = await cutOffIn(SECOND);
+		const firstTitles = titles(peer, SECOND);
+
+		const next = await pass();
+
+		expect(first).toMatchObject({ ended: "deadline", spaces: [{ space: SPACE }] });
+		expect(firstTitles).not.toContain("late");
+		expect(next.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
+		expect(titles(peer, SECOND)).toContain("late");
+	});
+
+	it("lets the others go first when the deadline cut off the first Space", async () => {
+		const first = await cutOffIn(SPACE);
+
+		const next = await pass();
+
+		expect(first).toMatchObject({ ended: "deadline", spaces: [] });
+		expect(next.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
+	});
+
+	it("counts the turn of a Space whose answer ended the pass", async () => {
+		const send = sendTo(peer);
+		const first = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				const wrong = kind === "read" && reply.body.space === SECOND;
+				return wrong ? { status: 200, body: { answer: "page", space: "another" } } : reply;
+			},
+		});
+
+		const next = await pass();
+
+		expect(first).toMatchObject({ ended: "protocol", spaces: [{ space: SPACE }] });
+		expect(next.spaces.map((entry) => entry.space)).toEqual([SPACE, SECOND]);
+	});
+});
+
+describe("a pass that outlasts its Project records", () => {
+	const FOUR = Object.keys(PROJECTS);
+	let config: string;
+	/** What the coordinator answers, as the caller reads its records. */
+	let records: Record<string, string>;
+	let reads: number;
+	let unreachable: boolean;
+
+	beforeEach(async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		config = process.env.CODEMEM_CONFIG as string;
+		records = projectsOf(FOUR);
+		reads = 0;
+		unreachable = false;
+		caller.close();
+		peer.close();
+		caller = await store(CALLER, PEER, FOUR);
+		peer = await store(PEER, CALLER, FOUR);
+		seed(FOUR);
+		coordinator.answer = (nonce) => {
+			reads++;
+			if (unreachable) throw new Error("unreachable");
+			return testProjectSpacesPage(nonce, { records });
+		};
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		coordinator.answer = null;
+	});
+
+	const syncEvery = (seconds: number) =>
+		writeFileSync(
+			config,
+			JSON.stringify({
+				sync_coordinator_url: COORDINATOR,
+				sync_coordinator_group: GROUP,
+				sync_interval_s: seconds,
+			}),
+		);
+
+	/** Each request waits 6 seconds for its connection, as over a relay. The peer's records stay current. */
+	function pacedPass(before?: (body: string) => void) {
+		const send = sendTo(peer);
+		return pass({
+			rereadRecords: () => rereadDueProjectSpaces(caller, { keysDir: join(dir, CALLER) }),
+			send: async (kind, body, signal, beforeWrite) => {
+				vi.setSystemTime(Date.now() + 6_000);
+				await confirmTestProjectSpaces(peer, {
+					coordinatorUrl: COORDINATOR,
+					groupId: GROUP,
+					records: projectsOf(FOUR),
+				});
+				before?.(new TextDecoder().decode(body));
+				return send(kind, body, signal, beforeWrite);
+			},
+		});
+	}
+
+	it("brings the content of every Space when it runs longer than three intervals", async () => {
+		syncEvery(10);
+		for (const space of FOUR) {
+			written(peer, `peer ${space}`, { space });
+			written(caller, `caller ${space}`, { space });
+		}
+
+		const result = await pacedPass();
+
+		expect(result.spaces.map((space) => [space.in, space.out])).toEqual(
+			FOUR.map(() => ["done", "done"]),
+		);
+		for (const space of FOUR) {
+			expect(titles(caller, space)).toContain(`peer ${space}`);
+			expect(titles(peer, space)).toContain(`caller ${space}`);
+		}
+		expect(reads).toBeGreaterThan(0);
+	});
+
+	it("reads the records only once, before the pass, at the default interval", async () => {
+		for (const space of FOUR) written(caller, `caller ${space}`, { space });
+
+		const result = await pacedPass();
+
+		expect(result.spaces.every((space) => space.out === "done")).toBe(true);
+		expect(reads).toBe(0);
+	});
+
+	it("sends nothing of a Project that the coordinator moved away during the pass", async () => {
+		syncEvery(10);
+		for (const space of FOUR) written(caller, `caller ${space}`, { space });
+		records = { ...projectsOf(FOUR), cellar: SPACE };
+
+		await pacedPass();
+
+		expect(titles(peer, "third")).toContain("caller third");
+		expect(titles(peer, "fourth")).not.toContain("caller fourth");
+	});
+
+	it("holds content when the records can't be read, and starts there next time", async () => {
+		syncEvery(10);
+		for (const space of FOUR) written(caller, `caller ${space}`, { space });
+		const started = Date.now();
+		/** The coordinator goes away while the second Space has its turn. */
+		const goAway = (body: string) => {
+			unreachable ||= body.includes(`"space":"${SPACE}"`);
+		};
+
+		const held = (await pacedPass(goAway)).spaces.filter((space) => space.out === "waiting");
+
+		const names = held.map(({ space }) => space);
+		expect(names).toEqual([SECOND, "third"]);
+		for (const space of names) expect(titles(peer, space)).not.toContain(`caller ${space}`);
+		// At most once an interval.
+		expect(reads).toBeLessThanOrEqual((Date.now() - started) / 10_000);
+
+		unreachable = false;
+		await rereadProjectSpaces(caller, { keysDir: join(dir, CALLER) });
+		const next = await pacedPass();
+		expect(next.spaces.slice(0, names.length).map(({ space }) => space)).toEqual(names);
+		for (const space of FOUR) expect(titles(peer, space)).toContain(`caller ${space}`);
+	});
+
+	it("lets every Space have its turn while no records can be read", async () => {
+		syncEvery(10);
+		caller.prepare("DELETE FROM project_space_cache_state").run();
+
+		const first = await pacedPass();
+		const turns = first.spaces.map(({ space }) => memory.turns.get(`${PEER}\0${space}`));
+
+		expect(turns.every((turn) => turn !== undefined && turn > 0)).toBe(true);
 	});
 });
 
