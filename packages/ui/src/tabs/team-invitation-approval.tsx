@@ -130,8 +130,7 @@ function Person({ review, email }: { review: InvitedPersonReview; email: string 
 			</p>
 			{review.person === "known" ? (
 				<p>
-					They signed in as {email}. This device's records call them <strong>{name}</strong>{" "}
-					<code>{identityId}</code>.
+					This device's records call them <strong>{name}</strong> <code>{identityId}</code>.
 				</p>
 			) : (
 				<p>They are new. Approving adds them as a person.</p>
@@ -168,37 +167,57 @@ function Access({ review }: { review: InvitedPersonReview }) {
 
 type State = ReturnType<typeof useApproval>;
 
-/** Nothing to press while an approval still matches what the admin approved. */
-function Confirm({ review, state }: { review: InvitedPersonReview; state: State }) {
+/** The buttons, and what has to be read or ticked before approving. */
+function Decision({ state, onBack }: { state: State; onBack: () => void }) {
 	const [upgraded, setUpgraded] = useState(false);
-	const { approval, needsUpgradeConfirmation } = review;
-	if (approval && !approval.needsApprovalAgain)
-		return (
-			<p>
-				Approved {formatTimestamp(approval.approvedAt)}. They join when they open the invitation
-				link and sign in again.
-			</p>
-		);
+	const { review, error, busy } = state;
+	const approval = review?.approval;
+	// Nothing to approve while an approval still matches what the admin approved.
+	const pending = review && (!approval || approval.needsApprovalAgain) ? review : null;
+	const needsTick = pending?.needsUpgradeConfirmation === true;
 	return (
 		<>
-			{approval ? (
+			{approval && !pending ? (
+				<p>
+					Approved {formatTimestamp(approval.approvedAt)}. They join when they open the invitation
+					link and sign in again.
+				</p>
+			) : null}
+			{approval && pending ? (
 				<p role="note">Access changed since you approved them, so you need to approve again.</p>
 			) : null}
-			{needsUpgradeConfirmation ? (
+			{needsTick ? (
 				<label className="space-access-device">
 					<input checked={upgraded} onChange={() => setUpgraded(!upgraded)} type="checkbox" />
 					<span>Every admin device runs codemem 0.55 or newer.</span>
 				</label>
 			) : null}
-			<button
-				aria-busy={state.busy ? "true" : "false"}
-				className="settings-button sync-dialog-confirm"
-				disabled={state.busy || (needsUpgradeConfirmation && !upgraded)}
-				onClick={() => void state.approve(upgraded)}
-				type="button"
-			>
-				Approve
-			</button>
+			<div className="recipient-policy-team-device-confirm">
+				<button className="settings-button" onClick={onBack} type="button">
+					Back
+				</button>
+				{error ? (
+					<button
+						className="settings-button"
+						disabled={busy}
+						onClick={() => void state.load()}
+						type="button"
+					>
+						Review again
+					</button>
+				) : null}
+				{pending ? (
+					<button
+						aria-busy={busy ? "true" : "false"}
+						className="settings-button sync-dialog-confirm"
+						disabled={busy || (needsTick && !upgraded)}
+						onClick={() => void state.approve(upgraded)}
+						type="button"
+					>
+						Approve
+					</button>
+				) : null}
+			</div>
 		</>
 	);
 }
@@ -221,24 +240,10 @@ export function TeamInvitationApproval(props: Props) {
 				<>
 					<Person email={email} review={review} />
 					<Access review={review} />
-					<Confirm key={review.digest} review={review} state={state} />
 				</>
 			) : null}
-			<div className="peer-actions">
-				{error ? (
-					<button
-						className="settings-button"
-						disabled={busy}
-						onClick={() => void state.load()}
-						type="button"
-					>
-						Review again
-					</button>
-				) : null}
-				<button className="settings-button" onClick={props.onBack} type="button">
-					Back
-				</button>
-			</div>
+			{/* A new review asks for the confirmation again. */}
+			<Decision key={review?.digest} onBack={props.onBack} state={state} />
 		</section>
 	);
 }
