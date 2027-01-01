@@ -47,7 +47,7 @@ describe("migration 0073", () => {
 		const sql = migration(INVITATION_TEAM_NAME_MIGRATION);
 		expect(sql).toBe(INVITATION_TEAM_NAME_MIGRATION_SQL);
 		expect(createHash("sha256").update(sql).digest("hex")).toBe(
-			"52720ce8a3216d309fb49ee92f96233dfca2071d4b25966f93fadc494fadea3c",
+			"0af44dc5284acee1418c4a77b3ca8725378645d7381e8a62dbdcdbd11e14e122",
 		);
 		expect(readFileSync(new URL("schema.sql", worker), "utf8")).not.toContain(TABLE);
 	});

@@ -44,5 +44,15 @@ WHEN NOT EXISTS (
 )
 BEGIN
  SELECT RAISE(ABORT, ''invitation_team_name_not_pending'');
+END'),
+ ('trigger', 'coordinator_invitation_team_names_pending_only', 'CREATE TRIGGER coordinator_invitation_team_names_pending_only
+BEFORE INSERT ON coordinator_invitation_team_names
+WHEN NOT EXISTS (
+ SELECT 1 FROM coordinator_person_invitations p
+ WHERE p.invitation_id = NEW.invitation_id AND p.version = 2
+  AND p.destination_kind IN (''team'', ''space'') AND p.state IN (''invited'', ''claimed'')
+)
+BEGIN
+ SELECT RAISE(ABORT, ''invitation_team_name_not_pending'');
 END'))
 ) THEN 1 ELSE json('invitation_team_name_schema_conflict') END AS installed;

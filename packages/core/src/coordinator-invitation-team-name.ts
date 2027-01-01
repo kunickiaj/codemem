@@ -100,8 +100,9 @@ const COMMENT = `-- The Team's name as the admin saw it, for the page that the i
 `;
 
 /** The last statement fails the migration where IF NOT EXISTS skipped a taken name. */
+/** Its check accepts the trigger that 0074 puts in place, so 0073 can run again after 0074. */
 export const INVITATION_TEAM_NAME_MIGRATION_SQL = `${COMMENT}${INVITATION_TEAM_NAME_SCHEMA_SQL}
-SELECT CASE WHEN (${presentAs(definitions)}
+SELECT CASE WHEN (${INVITATION_TEAM_NAME_PRESENT_SQL}
 ) THEN 1 ELSE json('invitation_team_name_schema_conflict') END AS installed;
 `;
 

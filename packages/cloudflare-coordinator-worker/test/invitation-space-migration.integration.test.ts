@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { prepare } from "../../core/src/coordinator-first-time-invitation-plan-test-harness.js";
+import { staged } from "../../core/src/coordinator-first-time-invitation-review-test-harness.js";
 import { INVITATION_SPACE_MIGRATION } from "../../core/src/coordinator-invitation-space-destinations.js";
 import { invitationSpacesPresent } from "../../core/src/coordinator-invitation-space-migration.js";
 import { registerInvitationSpaceStorageTests } from "../../core/src/coordinator-invitation-space-migration-test-harness.js";
@@ -26,6 +28,35 @@ describe("native D1 storage for a Space invitation's approval", () => {
 		});
 	});
 
+	const migrate = (named: string) => {
+		const found = env.TEST_MIGRATIONS.find(({ name }) => name === named);
+		if (!found) throw new Error("The migration is missing");
+		return db.batch(found.queries.map((query) => db.prepare(query)));
+	};
+
+	it("lets 0072 to 0074 run again, each alone, keeping the schema and the rows", async () => {
+		await reset();
+		const keys = { inviteTokenKeys: { current } };
+		const setup = { storeFactory: () => new D1CoordinatorStore(db, keys), query: rows };
+		const context = await prepare(setup);
+		await staged(context);
+		const state = async () => [
+			await rows("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE '_cf%' ORDER BY name"),
+			await rows("SELECT * FROM coordinator_invitation_link_reviews"),
+			await rows("SELECT * FROM coordinator_invitation_team_names"),
+		];
+		const before = await state();
+		expect(before[1]).toHaveLength(1);
+		for (const name of [
+			"0072_add_invitation_link_reviews.sql",
+			"0073_add_invitation_team_names.sql",
+			INVITATION_SPACE_MIGRATION,
+		]) {
+			await migrate(name);
+			expect(await state()).toEqual(before);
+		}
+	});
+
 	it("is installed by the migrations, and runs again without changing anything", async () => {
 		await reset();
 		const schema = () =>
@@ -33,9 +64,7 @@ describe("native D1 storage for a Space invitation's approval", () => {
 		const present = () => rows(`SELECT ${invitationSpacesPresent(false)} AS present`);
 		const shipped = await schema();
 		expect(await present()).toEqual([{ present: 1 }]);
-		const found = env.TEST_MIGRATIONS.find(({ name }) => name === INVITATION_SPACE_MIGRATION);
-		if (!found) throw new Error("The migration is missing");
-		await db.batch(found.queries.map((query) => db.prepare(query)));
+		await migrate(INVITATION_SPACE_MIGRATION);
 		expect(await schema()).toEqual(shipped);
 	});
 });

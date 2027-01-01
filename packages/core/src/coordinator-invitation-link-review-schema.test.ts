@@ -27,7 +27,7 @@ const FIRST_TRIGGER = "coordinator_invitation_link_reviews_from_claim";
 it("ships the approved bytes in 0072 and leaves them out of the frozen schema.sql", () => {
 	const sql = read(INVITATION_LINK_REVIEW_MIGRATION);
 	expect(createHash("sha256").update(sql).digest("hex")).toBe(
-		"980ebb9ab4e040e75175861389c050d716d0edffdbb1278be0f41c2e6cfd42af",
+		"add98158d5a0a400d7a72979d946c14ac66c194a27332f1f4bb9b1a770470708",
 	);
 	expect(sql).toBe(INVITATION_LINK_REVIEW_MIGRATION_SQL);
 	expect(readFileSync(new URL("schema.sql", worker), "utf8")).not.toContain(

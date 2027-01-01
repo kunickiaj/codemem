@@ -54,6 +54,53 @@ function withTeamReview(db: Database.Database) {
 const reviews = (db: Database.Database) =>
 	db.prepare("SELECT * FROM coordinator_invitation_link_reviews").all();
 
+const EARLIER = [
+	[
+		"0072_add_invitation_link_reviews.sql",
+		"05d94e511811106dbd0de17367b02e3f69768a00deabd4f7660a42e611c8d164",
+		"coordinator_invitation_link_reviews_from_claim",
+		/invitation_link_review_schema_conflict|malformed JSON/u,
+	],
+	[
+		"0073_add_invitation_team_names.sql",
+		"0e79ff94454f93c485c2f9dca6d503d9373836a053cc26a6890d7faea9b4aaa2",
+		"coordinator_invitation_team_names_pending_only",
+		/invitation_team_name_schema_conflict|malformed JSON/u,
+	],
+] as const;
+
+describe.each(EARLIER)("%s beside 0074", (name, digest, trigger, conflict) => {
+	it("creates what it did before: only its closing check changed", () => {
+		const created = read(name).split("\nSELECT CASE")[0] ?? "";
+		expect(createHash("sha256").update(`${created}\n`).digest("hex")).toBe(digest);
+	});
+
+	it("runs again after 0074 and keeps 0074's trigger", () => {
+		const db = new Database(":memory:");
+		try {
+			apply(db, "", INVITATION_SPACE_MIGRATION);
+			const before = db.prepare(OWN).all();
+			apply(db, name, name);
+			expect(db.prepare(OWN).all()).toEqual(before);
+		} finally {
+			db.close();
+		}
+	});
+
+	it("still fails beside a third text for its trigger", () => {
+		const db = new Database(":memory:");
+		try {
+			apply(db, "", INVITATION_SPACE_MIGRATION);
+			const found = db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").pluck();
+			const third = String(found.get(trigger)).replace("('team', 'space')", "('team', 'other')");
+			db.exec(`DROP TRIGGER ${trigger}; ${third}`);
+			expect(() => apply(db, name, name)).toThrow(conflict);
+		} finally {
+			db.close();
+		}
+	});
+});
+
 describe("migration 0074", () => {
 	it("ships what the code expects", () => {
 		const sql = read(INVITATION_SPACE_MIGRATION);
@@ -90,6 +137,21 @@ describe("migration 0074", () => {
 		} finally {
 			for (const db of [fresh, upgraded, reviewed]) db.close();
 			await started.close();
+		}
+	});
+
+	it("lets 0072 to 0074 run again on a database that has them, without changing it", () => {
+		const db = new Database(":memory:");
+		try {
+			apply(db, "", "0073_z");
+			withTeamReview(db);
+			apply(db, "0074", INVITATION_SPACE_MIGRATION);
+			const schema = () => db.prepare("SELECT type, name, sql FROM sqlite_schema").all();
+			const before = { schema: schema(), reviews: reviews(db) };
+			apply(db, "0072", INVITATION_SPACE_MIGRATION);
+			expect({ schema: schema(), reviews: reviews(db) }).toEqual(before);
+		} finally {
+			db.close();
 		}
 	});
 

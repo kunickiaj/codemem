@@ -158,8 +158,11 @@ export const INVITATION_LINK_REVIEW_TAKEN_SQL = `SELECT count(*) FROM main.sqlit
  WHERE lower(tbl_name) = ${table}
   OR lower(name) IN (${definitions.map(([, name]) => quote(name)).join(", ")})`;
 
-/** The last statement fails the migration where IF NOT EXISTS skipped a taken name. */
+/**
+ * The last statement fails the migration where IF NOT EXISTS skipped a taken name. It accepts the
+ * trigger that 0074 puts in place too, so that 0072 can run again after 0074.
+ */
 export const INVITATION_LINK_REVIEW_MIGRATION_SQL = `${INVITATION_LINK_REVIEW_SCHEMA_SQL}
-SELECT CASE WHEN (${presentAs(definitions)}
+SELECT CASE WHEN (${INVITATION_LINK_REVIEW_PRESENT_SQL}
 ) THEN 1 ELSE json('invitation_link_review_schema_conflict') END AS installed;
 `;
