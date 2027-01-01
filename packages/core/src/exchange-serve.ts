@@ -9,6 +9,7 @@ import {
 	type SpacePageContent,
 	type SpaceReadFrom,
 } from "./exchange-page.js";
+import { spaceStream } from "./exchange-positions.js";
 import {
 	type CallerNoticePage,
 	exchangeNotices,
@@ -16,6 +17,7 @@ import {
 	recheckOwnList,
 	SERVED_NOTICE_LIMIT,
 } from "./exchange-serve-notices.js";
+import { applyWrittenStart, readWrittenStart, recordReadLimit } from "./exchange-serve-start.js";
 import {
 	placeForWriter,
 	readWrittenPage,
@@ -23,6 +25,7 @@ import {
 	writesContent,
 } from "./exchange-serve-write.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
+import { startForWriter } from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
@@ -95,6 +98,7 @@ export interface ExchangeServerOptions {
 interface Server extends ExchangeServerOptions {
 	/** Who may exchange a Space with this device, by the coordinator's records. */
 	access: (scopeId: string, peer: ExchangePeer) => SpaceAccess;
+	mayReadRecords: (peerDeviceId: string) => boolean;
 }
 
 interface Asked {
@@ -163,10 +167,20 @@ function spaceList(value: unknown): string[] | null {
 	return new Set(value).size === value.length ? (value as string[]) : null;
 }
 
-function authorizedSpace(server: Server, { peer, pairingInstanceId }: Asked, space: string) {
-	const answer = server.access(space, peer);
+function authorizedSpace(server: Server, asked: Asked, space: string) {
+	const answer = server.access(space, asked.peer);
 	if (answer === "no") return { space, answer };
-	return { space, answer, ...placeForWriter(server.db, peer.deviceId, pairingInstanceId, space) };
+	return { space, answer, ...placeOf(server, asked, space) };
+}
+
+/** Where the peer goes on when it writes to this device, also with a start over. */
+function placeOf(server: Server, { peer, pairingInstanceId }: Asked, space: string) {
+	const of = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: spaceStream(space) };
+	const now = server.today?.() ?? new Date();
+	return {
+		...placeForWriter(server.db, peer.deviceId, pairingInstanceId, space),
+		...startForWriter(server.db, of, { direct: peer.direct === true, now }),
+	};
 }
 
 /** It only reads, so a peer can't make this device work by asking again. */
@@ -342,9 +356,43 @@ function read(server: Server, asked: Asked): ExchangeAnswer {
 }
 
 /** A page of the caller's log. It is applied as a page that this device asked for. */
+/** A start over that the caller takes for this device: its start, or a page of its rows. */
+async function writeStart(
+	server: Server,
+	asked: Asked,
+	body: Record<string, unknown>,
+): Promise<ExchangeAnswer> {
+	const { peer, pairingInstanceId } = asked;
+	const request = readRequest(body);
+	const part = readWrittenStart(body);
+	const logId = body.log_id;
+	if (!request || request.from || !part || !isText(logId, ID_LENGTH)) return invalid();
+	const { space, attempt } = request;
+	const no = () => ok({ answer: "no", space });
+	const pinned = () => pinnedPairing(server.db, peer) === pairingInstanceId;
+	if (server.access(space, peer) === "no") return no();
+	const admit = () => pinned() && server.access(space, peer) === "ready";
+	const answer = await applyWrittenStart(server, {
+		peer,
+		pairingInstanceId,
+		space,
+		attempt,
+		logId,
+		part,
+		admit,
+	});
+	const refused = () => {
+		if (!pinned()) return unauthorized();
+		return server.access(space, peer) === "no" ? no() : null;
+	};
+	return { ...ok({ answer, space, ...placeOf(server, asked, space) }), recheck: refused };
+}
+
 async function write(server: Server, asked: Asked): Promise<ExchangeAnswer> {
 	const { peer, pairingInstanceId } = asked;
 	const body = parseBody(asked.body);
+	if (body && (body.start !== undefined || body.snapshot !== undefined))
+		return writeStart(server, asked, body);
 	const request = readRequest(body);
 	const page = body && readWrittenPage(body);
 	const logId = body?.log_id;
@@ -374,14 +422,7 @@ async function write(server: Server, asked: Asked): Promise<ExchangeAnswer> {
 		return server.access(space, peer) === "no" ? no() : null;
 	};
 	// An answer that says no says nothing more, as for a page that is asked for.
-	const reply =
-		answer === "no"
-			? no()
-			: ok({
-					answer,
-					...echo,
-					...placeForWriter(server.db, peer.deviceId, pairingInstanceId, space),
-				});
+	const reply = answer === "no" ? no() : ok({ answer, ...echo, ...placeOf(server, asked, space) });
 	return { ...reply, upsertMemoryIds, deletedMemoryIds, recheck: refused };
 }
 
@@ -469,8 +510,13 @@ export type ExchangeServer = ReturnType<typeof createExchangeServer>;
  * Whoever calls it turns an unexpected error into a refusal.
  */
 export function createExchangeServer(options: ExchangeServerOptions) {
-	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
-	const take = createPeerLimits(options.now ?? (() => performance.now()));
+	const clock = options.now ?? (() => performance.now());
+	const server: Server = {
+		...options,
+		access: coordinatorSpaceAccess(options),
+		mayReadRecords: recordReadLimit(clock),
+	};
+	const take = createPeerLimits(clock);
 	// Both write once per store. No request has to write for them.
 	startExchange(server.db);
 	readExchangeLog(server.db);

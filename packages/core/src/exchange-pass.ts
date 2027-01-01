@@ -20,6 +20,7 @@ import {
 	spaceStep,
 	writeSpace,
 } from "./exchange-pass-space.js";
+import { readWritersStart } from "./exchange-pass-write-start.js";
 import { startOverWithEveryPeer } from "./exchange-positions.js";
 import {
 	AUTHORIZE_BODY_LIMIT,
@@ -139,7 +140,8 @@ function readSpaceAnswer(value: unknown): [string, AuthorizedSpace | null] {
 	if (!known || !Number.isSafeInteger(attempt) || !(position === null || isText(position)))
 		throw new PassEndedError("protocol");
 	if (!sealed(look_ahead) || !sealed(older_cursor)) throw new PassEndedError("protocol");
-	const place = { attempt, position, look_ahead, older_cursor } as AuthorizedSpace["place"];
+	const saved = { attempt, position, look_ahead, older_cursor } as AuthorizedSpace["place"];
+	const place = { ...saved, ...readWritersStart(answered) };
 	return [space, { space, answer, place }];
 }
 

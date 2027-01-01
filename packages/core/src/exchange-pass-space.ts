@@ -18,6 +18,7 @@ import {
 	stopReading,
 } from "./exchange-pass-read.js";
 import { startOver, takeStartStep } from "./exchange-pass-start.js";
+import { offerStart, readWritersStart, writeRows } from "./exchange-pass-write-start.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
@@ -26,7 +27,7 @@ import {
 } from "./exchange-positions.js";
 import { REQUEST_BODY_LIMIT, type SpaceAccess } from "./exchange-serve.js";
 import { type PlaceForWriter, placeForWriter, writesContent } from "./exchange-serve-write.js";
-import { nextStartOverStep } from "./exchange-start-reading.js";
+import { nextStartOverStep, type WritersStart } from "./exchange-start-reading.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { SyncEntryTooLargeError } from "./sync-entry-size.js";
@@ -93,7 +94,7 @@ export interface PassRun {
 export interface AuthorizedSpace {
 	space: string;
 	answer: Exclude<SpaceAccess, "no">;
-	place: PlaceForWriter;
+	place: PeerPlace;
 }
 
 const FROM_KINDS = {
@@ -226,10 +227,17 @@ export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<S
 	return "more";
 }
 
-interface Write {
+/** The peer's place, with what a start over of its reading still needs. */
+export type PeerPlace = PlaceForWriter & WritersStart;
+
+export interface Write {
 	run: PassRun;
 	space: AuthorizedSpace;
-	place: PlaceForWriter;
+	place: PeerPlace;
+	/** Reads the place that an answer of the peer names. */
+	readPlace: (reply: Record<string, unknown>) => PeerPlace;
+	/** A start was offered in this pass. */
+	offered?: boolean;
 	/** Only removals are sent, from behind what waits. */
 	ahead: boolean;
 	/** A change can't go in a request, so it waits for the peer to read it. */
@@ -273,19 +281,25 @@ function buildWrite({ run, space, place, ahead }: Write) {
 }
 
 /** The place that the peer's answer names. */
-function writtenPlace(reply: Record<string, unknown>): PlaceForWriter {
+function writtenPlace(reply: Record<string, unknown>): PeerPlace {
 	const { attempt, position, look_ahead, older_cursor } = reply;
 	const text = (value: unknown) => value === undefined || typeof value === "string";
 	if (!Number.isSafeInteger(attempt) || !(position === null || typeof position === "string"))
 		throw new PassEndedError("protocol");
 	if (!text(look_ahead) || !text(older_cursor)) throw new PassEndedError("protocol");
-	return { attempt, position, look_ahead, older_cursor } as PlaceForWriter;
+	const place = { attempt, position, look_ahead, older_cursor } as PlaceForWriter;
+	return { ...place, ...readWritersStart(reply) };
 }
 
 type Built = Exclude<ReturnType<typeof buildWrite>, { outcome: unknown }>["page"];
 
 /** How the Space goes on after the peer stored a page. */
-function afterStored(write: Write, page: Built, next: PlaceForWriter): StreamOutcome | null {
+function afterStored(write: Write, page: Built, next: PeerPlace): StreamOutcome | null {
+	// The removals of a start over are all in, so its rows follow.
+	if (write.place.starting === "removals" && next.starting !== "removals") {
+		write.ahead = false;
+		return null;
+	}
 	const reached = page.positions.findLast((place) => place.kind === "position")?.value;
 	// The peer's position went as far as the page allows, so nothing waits there.
 	const passed = reached !== undefined && next.position === reached && !page.heldBack;
@@ -360,11 +374,24 @@ async function sendPage(write: Write): Promise<SentPage> {
 	}
 }
 
-/** Sends one page. Returns how the Space ended, or null to go on. */
-async function writePage(write: Write): Promise<StreamOutcome | null> {
-	const sent = await sendPage(write);
+/** What a page that wasn't sent leads to. */
+function unsent(
+	write: Write,
+	sent: Exclude<SentPage, { kind: "answered" }>,
+): StreamOutcome | null | Promise<StreamOutcome | null> {
 	if (sent.kind === "too_large") return passTooLarge(write);
-	if (sent.kind === "outcome") return sent.outcome;
+	// The peer can't go on from its position, so this device starts it over.
+	return sent.outcome === "start_over" ? offerStart(write) : sent.outcome;
+}
+
+/** Sends what the peer's place asks for. Returns how the Space ended, or null to go on. */
+async function writePage(write: Write): Promise<StreamOutcome | null> {
+	const { starting } = write.place;
+	if (starting === "others") return offerStart(write, { others: true });
+	if (typeof starting === "object") return writeRows(write, starting);
+	if (starting === "removals") write.ahead = true;
+	const sent = await sendPage(write);
+	if (sent.kind !== "answered") return unsent(write, sent);
 	const { page, reply } = sent;
 	if (reply.answer === "no") return "refused";
 	if (reply.answer === "removals_only") {
@@ -388,7 +415,7 @@ async function writePage(write: Write): Promise<StreamOutcome | null> {
 
 /** Sends this device's changes of one Space. */
 export async function writeSpace(run: PassRun, space: AuthorizedSpace): Promise<StreamOutcome> {
-	const write: Write = { run, space, place: space.place, ahead: false };
+	const write: Write = { run, space, place: space.place, readPlace: writtenPlace, ahead: false };
 	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
 		const access = run.access(space.space);
 		if (access === "no") return "refused";

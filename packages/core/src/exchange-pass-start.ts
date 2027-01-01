@@ -3,7 +3,11 @@ import { ask, PassEndedError } from "./exchange-pass-link.js";
 import { admits, type Read, requestPage, stopReading } from "./exchange-pass-read.js";
 import type { StreamOutcome } from "./exchange-pass-space.js";
 import { writesContent } from "./exchange-serve-write.js";
-import { applyRowsPage, type RowsPageToApply } from "./exchange-start-apply.js";
+import {
+	applyRowsPageWithCurrentRecords,
+	type RowsPageToApply,
+	readRowsPage,
+} from "./exchange-start-apply.js";
 import {
 	forgetForStartOver,
 	type StartedAnswer,
@@ -12,9 +16,6 @@ import {
 	saveRowsPage,
 	saveStart,
 } from "./exchange-start-reading.js";
-import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
-import { SnapshotRecordsOutdatedError } from "./sync-bootstrap.js";
-import type { SyncMemorySnapshotItem } from "./types.js";
 
 /*
  * One step of a start over, as a pass takes it: ask the peer to start, read the removals that are
@@ -96,48 +97,28 @@ async function readRemovals(read: Read, lookAhead: string): Promise<StreamOutcom
 	return !page.more && read.reading === applied.reading ? "waiting" : null;
 }
 
-const isRow = (value: unknown): value is SyncMemorySnapshotItem =>
-	!!value && typeof value === "object" && isText((value as { entity_id?: unknown }).entity_id);
-
-function rowsAnswer(reply: Record<string, unknown>): RowsPageToApply["answer"] {
-	const { items, next, mark } = reply;
-	if (!Array.isArray(items) || !items.every(isRow)) throw new PassEndedError("protocol");
-	if (!(next === null || isText(next)) || !(mark === undefined || isText(mark)))
-		throw new PassEndedError("protocol");
-	return { items, next, mark };
-}
-
-/** Stores the rows. When this device's records refuse one, they are read once and asked again. */
-async function storeRows(read: Read, step: RowsStep, answer: RowsPageToApply["answer"]) {
+/** Stores the rows that the peer sent, under the checks of a page that was read. */
+async function storeRows(read: Read, step: RowsStep, reply: Record<string, unknown>) {
 	const { run, space } = read;
 	const { db, localDeviceId, keysDir, scanner, link, inbound } = run;
+	const answer = readRowsPage(reply);
+	if (!answer) throw new PassEndedError("protocol");
+	const sender = {
+		deviceId: link.peer.deviceId,
+		fingerprint: inbound.admittedFingerprint ?? "",
+		pairingInstanceId: link.pairingInstanceId,
+	};
 	const input: RowsPageToApply = {
 		reading: read.reading,
 		localDeviceId,
 		step,
 		answer,
-		options: {
-			authorCheck: {
-				localDeviceId,
-				sender: {
-					deviceId: link.peer.deviceId,
-					fingerprint: inbound.admittedFingerprint ?? "",
-					pairingInstanceId: link.pairingInstanceId,
-				},
-			},
-		},
+		options: { authorCheck: { localDeviceId, sender } },
 		scanner,
 		admit: () => admits(run, space.space, true),
 	};
-	try {
-		return applyRowsPage(db, input);
-	} catch (error) {
-		if (!(error instanceof SnapshotRecordsOutdatedError) || run.recordReads <= 0) throw error;
-		run.recordReads--;
-		const recordsReadSinceArrival = await rereadProjectSpaces(db, { keysDir });
-		if (!recordsReadSinceArrival) throw error;
-		return applyRowsPage(db, { ...input, options: { ...input.options, recordsReadSinceArrival } });
-	}
+	const mayRead = () => run.recordReads-- > 0;
+	return applyRowsPageWithCurrentRecords(db, input, { keysDir, mayRead });
 }
 
 async function readRows(read: Read, step: RowsStep): Promise<StreamOutcome | null> {
@@ -161,7 +142,7 @@ async function readRows(read: Read, step: RowsStep): Promise<StreamOutcome | nul
 		return "waiting";
 	}
 	if (reply.answer !== "snapshot_page") throw new PassEndedError("protocol");
-	const applied = await storeRows(read, step, rowsAnswer(reply));
+	const applied = await storeRows(read, step, reply);
 	read.reading = applied.reading;
 	run.counts.opsIn += applied.applied;
 	return applied.stopped ? "failed" : null;
