@@ -508,7 +508,8 @@ describe("the limits of the record", () => {
 
 		expect(state(failing)).toEqual(state(db));
 		expect(countUnappliedChanges(failing)).toEqual({ count: 0, more: false });
-	});
+		// Two pulls of over 1,000 changes each have run past 10 seconds on a busy CI runner.
+	}, 30_000);
 
 	it("uses the mark for the whole store when no more peers can have one", () => {
 		twoCopies();
