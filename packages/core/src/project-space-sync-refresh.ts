@@ -49,9 +49,11 @@ async function readsEnded(db: Database, signal?: AbortSignal): Promise<void> {
 /** Reads every group's records after the reads before it, so that no two run at once. */
 async function readRecords(db: Database, config: CoordinatorSyncConfig, options: ReadOptions) {
 	const store = storeOf(db);
-	const read = readsEnded(db, options.signal).then(() =>
-		refreshConfiguredProjectSpaceCache(db, config, options),
-	);
+	const read = readsEnded(db, options.signal).then(() => {
+		// Stopped while it waited, so the read before it still runs.
+		options.signal?.throwIfAborted();
+		return refreshConfiguredProjectSpaceCache(db, config, options);
+	});
 	// A read that was stopped while it waited leaves the one before it running.
 	const ended = Promise.allSettled([reads.get(store), read]).then(() => {
 		if (reads.get(store) === ended) reads.delete(store);

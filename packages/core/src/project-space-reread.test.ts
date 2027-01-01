@@ -30,8 +30,8 @@ vi.mock("./signed-coordinator-get.js", async (original) => ({
 	...(await original<object>()),
 	signedCoordinatorGet: async (...request: Parameters<typeof signedCoordinatorGet>) => {
 		const { nonce } = request[2];
-		request[5]?.signal?.throwIfAborted();
 		coordinator.asked++;
+		request[5]?.signal?.throwIfAborted();
 		coordinator.most = Math.max(coordinator.most, ++coordinator.running);
 		try {
 			await coordinator.wait();
@@ -168,7 +168,8 @@ describe("a read of the Project records that can't go on", () => {
 
 		await rereadDueProjectSpaces(db, { signal: AbortSignal.timeout(10) });
 		// A pass's first read was asked for while the other one runs, and stops as it waits.
-		await refreshProjectSpacesForSync(db, { signal: AbortSignal.timeout(10) });
+		const stopped = refreshProjectSpacesForSync(db, { signal: AbortSignal.timeout(10) });
+		await expect(stopped).rejects.toThrow("timeout");
 		const next = rereadDueProjectSpaces(db);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(coordinator).toMatchObject({ asked: 1, running: 1 });
