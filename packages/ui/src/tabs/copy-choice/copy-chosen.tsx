@@ -34,62 +34,67 @@ export function ChosenBody({ step }: { step: ChosenStep }) {
 	);
 }
 
-/** One other copy is shown again at once. With more of them, the person picks. */
-export function ChosenFooter({
-	busy,
-	onClose,
-	onShow,
-	step: { setAside, shown },
-}: {
+interface Showing {
 	busy: boolean;
-	onClose: () => void;
 	onShow: (copy: NumberedCopy) => void;
 	step: ChosenStep;
-}) {
+}
+
+/** One button for each copy, once the person asks for them. */
+function ShowOneOfThem({ busy, onShow, step: { setAside } }: Showing) {
 	const [picking, setPicking] = useState(false);
-	const [only, ...more] = setAside;
-	const isOnlyOther = only !== undefined && more.length === 0 && !shown;
+	const offered = picking ? setAside : [];
 	return (
-		<>
-			{isOnlyOther ? (
+		<div className="copy-choice-show">
+			<button
+				aria-expanded={picking}
+				className="settings-button"
+				disabled={busy}
+				onClick={() => setPicking(!picking)}
+				type="button"
+			>
+				Show another copy
+			</button>
+			{offered.map((copy) => (
 				<button
 					className="settings-button"
 					disabled={busy}
-					onClick={() => onShow(only)}
+					key={copy.id}
+					onClick={() => onShow(copy)}
 					type="button"
 				>
-					Show the other copy again
+					<span>
+						Show {copy.name}: <bdi>{spaceOf(copy)}</bdi>
+					</span>
 				</button>
-			) : null}
-			{only && !isOnlyOther ? (
-				<div className="copy-choice-show">
-					<button
-						aria-expanded={picking}
-						className="settings-button"
-						disabled={busy}
-						onClick={() => setPicking(!picking)}
-						type="button"
-					>
-						Show another copy
-					</button>
-					{picking
-						? setAside.map((copy) => (
-								<button
-									className="settings-button"
-									disabled={busy}
-									key={copy.id}
-									onClick={() => onShow(copy)}
-									type="button"
-								>
-									<span>
-										Show {copy.name}: <bdi>{spaceOf(copy)}</bdi>
-									</span>
-								</button>
-							))
-						: null}
-				</div>
-			) : null}
-			<button className="settings-save" disabled={busy} onClick={onClose} type="button">
+			))}
+		</div>
+	);
+}
+
+/** One other copy is shown again at once. With more of them, the person picks. */
+function ShowAgain(showing: Showing) {
+	const { setAside, shown } = showing.step;
+	const [only, ...more] = setAside;
+	if (!only) return null;
+	if (more.length > 0 || shown) return <ShowOneOfThem {...showing} />;
+	return (
+		<button
+			className="settings-button"
+			disabled={showing.busy}
+			onClick={() => showing.onShow(only)}
+			type="button"
+		>
+			Show the other copy again
+		</button>
+	);
+}
+
+export function ChosenFooter({ onClose, ...showing }: Showing & { onClose: () => void }) {
+	return (
+		<>
+			<ShowAgain {...showing} />
+			<button className="settings-save" disabled={showing.busy} onClick={onClose} type="button">
 				Close
 			</button>
 		</>

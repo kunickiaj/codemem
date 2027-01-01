@@ -63,24 +63,25 @@ function BetterForSync({ copies, keep }: { copies: readonly NumberedCopy[]; keep
 	);
 }
 
+/** The copies to pick from, or in the second step their texts. */
+function CopiesOfStep({ choice, step: { copies, name } }: { choice: Choice; step: CompareStep }) {
+	const { busy, select, selectedId } = choice;
+	if (name === "texts" && selectedId !== null)
+		return <CopyTexts copies={copies} selectedId={selectedId} />;
+	return (
+		<>
+			<WrittenHere copies={copies} />
+			<CopyPicker copies={copies} disabled={busy} onSelect={select} selectedId={selectedId} />
+		</>
+	);
+}
+
 function CompareBody({ choice, step }: { choice: Choice; step: CompareStep }) {
 	const { copies } = step;
 	const keep = copies.find(({ id }) => id === choice.selectedId);
 	return (
 		<>
-			{step.name === "texts" && keep ? (
-				<CopyTexts copies={copies} selectedId={keep.id} />
-			) : (
-				<>
-					<WrittenHere copies={copies} />
-					<CopyPicker
-						copies={copies}
-						disabled={choice.busy}
-						onSelect={choice.select}
-						selectedId={choice.selectedId}
-					/>
-				</>
-			)}
+			<CopiesOfStep choice={choice} step={step} />
 			{keep ? <BetterForSync copies={copies} keep={keep} /> : null}
 			<Consequences />
 		</>

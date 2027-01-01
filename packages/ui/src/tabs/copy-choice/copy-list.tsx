@@ -28,40 +28,43 @@ function CopySummary({ copy }: { copy: NumberedCopy }) {
 	);
 }
 
-/** Every copy. Only those that can be chosen have a control. */
-export function CopyPicker({
-	copies,
-	disabled,
-	onSelect,
-	selectedId,
-}: {
-	copies: readonly NumberedCopy[];
+interface Picking {
 	disabled: boolean;
 	onSelect: (id: number) => void;
 	selectedId: number | null;
-}) {
+}
+
+/** Only a copy that can be chosen has a control. */
+function PickerCopy({ copy, disabled, onSelect, selectedId }: Picking & { copy: NumberedCopy }) {
+	if (copy.answer !== "choice")
+		return (
+			<div className="copy-choice-other">
+				<CopySummary copy={copy} />
+			</div>
+		);
+	return (
+		<label className="sync-dialog-radio-option">
+			<input
+				checked={copy.id === selectedId}
+				disabled={disabled}
+				name="copyChoice"
+				onChange={() => onSelect(copy.id)}
+				type="radio"
+				value={copy.id}
+			/>
+			<CopySummary copy={copy} />
+		</label>
+	);
+}
+
+/** Every copy, also those that can't be chosen. */
+export function CopyPicker({ copies, ...picking }: Picking & { copies: readonly NumberedCopy[] }) {
 	return (
 		<fieldset className="sync-dialog-radio-list">
 			<legend className="sr-only">Copies of this memory</legend>
-			{copies.map((copy) =>
-				copy.answer === "choice" ? (
-					<label className="sync-dialog-radio-option" key={copy.id}>
-						<input
-							checked={copy.id === selectedId}
-							disabled={disabled}
-							name="copyChoice"
-							onChange={() => onSelect(copy.id)}
-							type="radio"
-							value={copy.id}
-						/>
-						<CopySummary copy={copy} />
-					</label>
-				) : (
-					<div className="copy-choice-other" key={copy.id}>
-						<CopySummary copy={copy} />
-					</div>
-				),
-			)}
+			{copies.map((copy) => (
+				<PickerCopy copy={copy} key={copy.id} {...picking} />
+			))}
 		</fieldset>
 	);
 }
