@@ -286,3 +286,39 @@ describe("a Team invitation that this device follows", () => {
 		expect(dialog()).toContain("Your invitation was approved");
 	});
 });
+
+describe("answers after the person closed the dialog", () => {
+	it("keeps another invitation open when the answer about a removed one is late", async () => {
+		let arrive = () => {};
+		const after = new Promise<void>((resolve) => {
+			arrive = resolve;
+		});
+		answers[`${ROOT}/forget`] = [{ body: viewOf(null), after }];
+		confirm.mockResolvedValue(true);
+		await opened(viewOf("waiting"));
+		await click("Remove invitation");
+		const close = mount.querySelector<HTMLButtonElement>('[aria-label="Close invitation"]');
+		act(() => close?.click());
+		const other = { body: viewOf("approved") };
+		answers[`${ROOT}/open`] = [other];
+		answers[ROOT] = [other];
+		await paste();
+		arrive();
+		await settle();
+		expect(dialog()).toContain("Your invitation was approved");
+	});
+
+	it("shows the result of the second sign-in also after the person closed the dialog", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		await opened(viewOf("approved", { joining: true }));
+		const close = mount.querySelector<HTMLButtonElement>('[aria-label="Close invitation"]');
+		act(() => close?.click());
+		answers[ROOT] = [{ body: viewOf("joined", { joined: { teamName: "Design", access: "all" } }) }];
+		act(() => {
+			vi.advanceTimersByTime(15_000);
+		});
+		await settle();
+		expect(dialog()).toBe("");
+		expect(mount.textContent).toContain("You joined Design");
+	});
+});

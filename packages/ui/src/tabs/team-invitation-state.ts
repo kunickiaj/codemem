@@ -110,7 +110,9 @@ function useInvitationReading({ view, load }: InvitationView, shown: boolean): v
 	const { key, state } = view?.invitation ?? { key: null, state: null };
 	const joining = view?.joining === true;
 	useEffect(() => {
-		if (!shown || !key || !state || invitationEnded(state)) return;
+		// The sign-in goes on in the browser when the person closes the dialog.
+		const waits = shown || joining;
+		if (!waits || !key || !state || invitationEnded(state)) return;
 		const read = () => load(joining ? getTeamInvitation() : refreshTeamInvitation(key));
 		const timer = setInterval(read, joining ? JOINING_POLL_MS : REFRESH_MS);
 		return () => clearInterval(timer);
@@ -186,7 +188,7 @@ function useBrowserSignIn({ view, show, load, turn }: InvitationView, run: Run) 
 
 export function useTeamInvitation() {
 	const current = useInvitationView();
-	const { view, show, turn } = current;
+	const { view, show, load, turn } = current;
 	const [shown, setDialogShown] = useState(false);
 	const setShown = (next: boolean) => {
 		turn.current += 1;
@@ -210,21 +212,27 @@ export function useTeamInvitation() {
 		}
 	};
 
+	/** False when the person turned to something else meanwhile. The newest state is then read again. */
+	const showIfAsked = (next: TeamInvitationView, asked: number): boolean => {
+		if (turn.current === asked) show(next);
+		else load(getTeamInvitation());
+		return turn.current === asked;
+	};
 	const invitation = view?.invitation;
 	const refresh = () =>
 		run(async () => {
 			if (!invitation) return;
 			const asked = turn.current;
 			const next = await refreshTeamInvitation(invitation.key).catch(orCurrent);
-			if (turn.current === asked) show(next);
+			showIfAsked(next, asked);
 		});
 	const remove = async () => {
 		if (!invitation) return;
 		if (!invitationEnded(invitation.state) && (await openSyncConfirmDialog(REMOVE)) !== true)
 			return;
 		await run(async () => {
-			show(await forgetTeamInvitation(invitation.key));
-			setShown(false);
+			const asked = turn.current;
+			if (showIfAsked(await forgetTeamInvitation(invitation.key), asked)) setShown(false);
 		});
 	};
 	return { view, shown, setShown, busy, error, ...browser, open, refresh, remove };
