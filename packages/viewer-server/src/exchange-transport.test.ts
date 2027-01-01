@@ -1,5 +1,3 @@
-import type { AddressInfo } from "node:net";
-import { dirname, join } from "node:path";
 import {
 	getMaintenanceJob,
 	type MemoryStore,
@@ -8,107 +6,39 @@ import {
 	VECTOR_MODEL_MIGRATION_JOB,
 } from "@codemem/core";
 import {
-	createExchangeServer,
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	type ExchangeServer,
 	exchangeSendOver,
 	RELAY_LOGICAL_ORIGIN,
 } from "@codemem/core/internal/relay-runtime";
-import { serve } from "@hono/node-server";
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { directNoiseConnectionFactory } from "../../core/src/direct-noise-client.js";
 import { newExchangeMemory, runExchangePass } from "../../core/src/exchange-pass.js";
 import type { ExchangeSend } from "../../core/src/exchange-pass-link.js";
 import { readPairingInstanceId } from "../../core/src/pairing-instance.js";
-import { simulatedRelayPairPacing } from "../../core/src/relay-pair-pacing-test-fixtures.js";
 import {
-	relayClientFixture,
-	relayDeadline,
-} from "../../core/src/relay-peer-client-test-fixtures.js";
-import { setReplicationCursor } from "../../core/src/sync-replication.js";
-import { createViewerRelayReachability } from "./relay-reachability.js";
-import { COORDINATOR, identity, resolver } from "./relay-reachability-test-fixtures.js";
-import { createSyncApp } from "./sync-app.js";
+	answerOverRelay,
+	type Devices,
+	listen,
+	runCleanups,
+	twoDevices,
+} from "./exchange-test-fixtures.js";
 import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
-import { passFixture } from "./sync-channel-pass-test-fixtures.js";
-import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
 vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
-const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
-	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+	await runCleanups();
 	vi.unstubAllEnvs();
 });
 
-/**
- * Both sides have read one change of the other, as after an upgrade. Without such a position a
- * pass only reports that the Space has to be read again.
- */
-function readBefore(f: Awaited<ReturnType<typeof passFixture>>): void {
-	for (const [reader, writer, side] of [
-		[f.client, f.remote.store, "remote"],
-		[f.remote.store, f.client, "client"],
-	] as const) {
-		// Its entry sorts before the ones that a test adds, which have the same time.
-		const op = f.seed(side, `0 before, ${side}`);
-		const at = writer.db
-			.prepare("SELECT created_at FROM replication_ops WHERE op_id = ?")
-			.pluck()
-			.get(op.op_id) as string;
-		const writerId = side === "remote" ? f.remote.localDeviceId : f.remote.peerDeviceId;
-		setReplicationCursor(reader.db, writerId, { lastApplied: `${at}|${op.op_id}` }, SCOPE);
-	}
-}
-
-/** Device A calls, device B answers, and both are members of one Space. */
-async function twoDevices() {
-	const f = await passFixture();
-	cleanups.push(f.cleanup);
-	// Before the answering side starts its exchange, as after an upgrade. A later write to these
-	// positions would look like an older release's.
-	readBefore(f);
-	const serverKeys = join(dirname(f.remote.peerKeysDir), "local-keys");
-	const server = createExchangeServer({
-		db: f.remote.store.db,
-		localDeviceId: f.remote.localDeviceId,
-		localPublicKey: f.remote.localPublicKey,
-		keysDir: serverKeys,
-		scanner: f.remote.store.scanner,
-	});
-	const release = vi.fn();
-	// The channel awaits the handler, so this may answer now or later.
-	const exchange = vi.fn(async (...request: Parameters<ExchangeServer>) => {
-		const answer = await server(...request);
-		return {
-			...answer,
-			release: () => {
-				answer.release?.();
-				release();
-			},
-		};
-	}) as unknown as Mock<ExchangeServer>;
-	return { ...f, serverKeys, exchange, release };
-}
-
-type Devices = Awaited<ReturnType<typeof twoDevices>>;
-
 async function directSend(f: Devices, exchange?: ExchangeServer): Promise<ExchangeSend> {
-	const app = createSyncApp({ storeFactory: f.remote.storeFactory });
-	const createServer = createGuardedSyncServer({
-		directNoise: { storeFactory: f.remote.storeFactory, keysDir: f.serverKeys, exchange },
-	});
-	const listener = await new Promise<ReturnType<typeof serve>>((resolve) => {
-		const started = serve({ hostname: "127.0.0.1", port: 0, createServer, fetch: app.fetch }, () =>
-			resolve(started),
-		);
-	});
-	cleanups.push(() => new Promise((resolve) => listener.close(resolve)));
+	const port = await listen(f, exchange);
 	const factory = directNoiseConnectionFactory({
 		db: f.client.db,
 		host: "127.0.0.1",
-		port: (listener.address() as AddressInfo).port,
+		port,
 		localDeviceId: f.remote.peerDeviceId,
 		peerDeviceId: f.remote.localDeviceId,
 		keysDir: f.remote.peerKeysDir,
@@ -123,37 +53,8 @@ async function directSend(f: Devices, exchange?: ExchangeServer): Promise<Exchan
  * because the relay admits only as many requests at once as one pass makes.
  */
 async function relaySend(f: Devices): Promise<ExchangeSend> {
-	const clock = simulatedRelayPairPacing();
-	const relay = await relayClientFixture(
-		{
-			source: identity(f.remote.peerKeysDir, f.remote.peerPublicKey),
-			target: identity(f.serverKeys, f.remote.localPublicKey),
-		},
-		{ source: f.remote.peerDeviceId, target: f.remote.localDeviceId },
-		{ simulatedPairPacing: clock },
-	);
-	cleanups.push(() => relay.dispose());
-	const groupId = relay.namespace.groupId;
-	const answering = createViewerRelayReachability({
-		store: f.remote.store,
-		keysDir: f.serverKeys,
-		config: {
-			sync_coordinator_url: COORDINATOR,
-			sync_coordinator_groups: [groupId],
-			sync_relay_enabled: true,
-		},
-		allowLoopback: true,
-		resolveGroup: resolver({ [groupId]: relay }),
-		pairPacingByGroup: new Map([[groupId, clock.pairPacing]]),
-		exchange: f.exchange,
-	});
-	if (!answering) throw new Error("Relay reachability not configured");
-	cleanups.push(() => answering.close());
-	await answering.refresh();
-	const [target] = answering.reachability.clients?.() ?? [];
-	if (!target) throw new Error("No relay client");
-	await target.connect(new AbortController().signal, relayDeadline());
-	const factory = relay.client("source").factory(f.remote.localDeviceId, f.remote.localPublicKey);
+	const source = await answerOverRelay(f);
+	const factory = source.factory(f.remote.localDeviceId, f.remote.localPublicKey);
 	return exchangeSendOver(factory, RELAY_LOGICAL_ORIGIN);
 }
 
