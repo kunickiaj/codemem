@@ -900,8 +900,10 @@ async function scopedCaptureAcceptance(f) {
 	await assert.rejects(globalThis.fetch("https://example.test/not-owned"), /External network forbidden/);
 	// Without a coordinator in the settings and the Project's record, this Space's content waits.
 	const coordinatorUrl = "https://coordinator.example.test";
+	// `syncOnce` is the sync from before 0.56, which group devices use only with the exchange off. The
+	// exchange needs the encrypted channel, and this proof reads the requests in plaintext.
 	await writeFile(join(f.directory, "config.json"), JSON.stringify({
-		sync_coordinator_url: coordinatorUrl, sync_coordinator_groups: ["group-a"],
+		sync_coordinator_url: coordinatorUrl, sync_coordinator_groups: ["group-a"], sync_exchange: false,
 	}));
 	for (const d of [f.a, f.b]) {
 		await f.h.confirmTestProjectSpaces(d.store.db, {
