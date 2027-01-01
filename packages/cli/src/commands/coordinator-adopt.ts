@@ -4,11 +4,14 @@ import {
 	connect,
 	coordinatorCommitGroupAdoptionAction,
 	coordinatorPreviewGroupAdoptionAction,
+	isRequestLimit,
 	OLD_ADMIN_DEVICE_NOTICE,
+	RemoteCoordinatorRequestError,
 	rememberAdoptedCoordinatorGroup,
 	resolveDbPath,
 } from "@codemem/core";
 import { Command } from "commander";
+import { isDatabaseBusyError } from "../database-busy.js";
 import { resolveDbOpt } from "../shared-options.js";
 import {
 	missingRemovals,
@@ -28,6 +31,7 @@ import {
 	reportAdoptionError,
 	requestPreview,
 } from "./coordinator-preview-adoption.js";
+import { REQUEST_LIMIT } from "./waiting-work.js";
 
 const note = (message: string) => p.log.info(message, { output: process.stderr });
 
@@ -210,6 +214,17 @@ async function settle(
 	return { ...settled, adminDevices };
 }
 
+/** Why the check after the save failed, with when to check again. */
+function whyNotChecked(error: unknown): string {
+	if (isRequestLimit(error)) return `${REQUEST_LIMIT} Wait about a minute, then run`;
+	if (isDatabaseBusyError(error)) return "Another codemem process keeps the database busy. Run";
+	if (!(error instanceof RemoteCoordinatorRequestError))
+		return "The coordinator couldn't be reached, or this device's database couldn't be used. Run";
+	if (error.status === 401 || error.status === 403)
+		return "The coordinator refused the admin secret. Check it, then run";
+	return `The coordinator answered with an error (${error.status}). Run`;
+}
+
 /**
  * What an admin still has to do about people who were removed since the last check. Null when there
  * is nothing. The check and the save are two steps, so this one follows the save.
@@ -223,10 +238,10 @@ async function leftToDo(shown: Shown, options: AdoptionOptions): Promise<string 
 		const unconfirmed = now.filter(({ deviceId }) => !confirmed.has(deviceId));
 		if (unconfirmed.length === 0) return null;
 		return unconfirmedAccessText(groupId, unconfirmed, names, options);
-	} catch {
+	} catch (error) {
 		const same = options.db || options.dbPath || options.config;
 		const how = same ? " with the same --db-path and --config options" : "";
-		return `Couldn't check whether somebody was removed from a Team while the group was adopted. Run \`codemem sync doctor\`${how}. It lists the devices of removed people that still have access.`;
+		return `Couldn't check whether somebody was removed from a Team while the group was adopted. ${whyNotChecked(error)} \`codemem sync doctor\`${how}. It lists the devices of removed people that still have access.`;
 	}
 }
 

@@ -646,6 +646,34 @@ describe("somebody removed while the adoption is saved", () => {
 		store.close();
 	});
 
+	it.each([
+		[
+			limited(),
+			"The coordinator limits how many requests a device can send in a minute. Wait about a minute, then run `codemem sync doctor`",
+		],
+		[
+			new RemoteCoordinatorRequestError(403, "forbidden"),
+			"The coordinator refused the admin secret. Check it, then run `codemem sync doctor`",
+		],
+		[
+			new RemoteCoordinatorRequestError(500, "server_error"),
+			"The coordinator answered with an error (500). Run `codemem sync doctor`",
+		],
+		[
+			Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }),
+			"Another codemem process keeps the database busy. Run `codemem sync doctor`",
+		],
+	])("says why it can't check again: %s", async (error, reason) => {
+		mocks.commit.mockImplementation(async () => {
+			mocks.listRemovals.mockRejectedValue(error);
+			return { commitId: "commit" };
+		});
+		await runInTerminal();
+		expect(notes()).toContain("The coordinator now manages access.");
+		expect(notes()).toContain(`while the group was adopted. ${reason}`);
+		expect(process.exitCode).toBe(1);
+	});
+
 	it("offers no command with an ID that a shell could run", async () => {
 		mocks.listRemovals.mockResolvedValue([]);
 		mocks.listDevices.mockResolvedValue([enrolled("$(id)", "Phone", "ada")]);

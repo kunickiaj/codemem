@@ -110,7 +110,7 @@ export async function setUpTeams(ctx: ScenarioContext) {
 	const teamWith = async (project: FixtureProject, displayName: string): Promise<InvitedTeam> => {
 		const listed = projects.find((item) => item.workspace_identity === project.gitRemote);
 		assert(listed, `fixture Projects: ${JSON.stringify(projects)}`);
-		const teamId = await createTeamWithProject(ctx, listed, displayName);
+		const teamId = await createTeamWithProject(ctx, listed, displayName, { waitForOwnDevice: true });
 		const titles = await ownerTitlesWith(ctx, marker(project), "project", `23-titles-${project.project}`);
 		return { teamId, project, titles };
 	};
