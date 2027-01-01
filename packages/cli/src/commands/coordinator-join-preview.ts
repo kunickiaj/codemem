@@ -1,5 +1,8 @@
 import type { CoordinatorJoinPairedPreview, PairedDeliveryLoss } from "@codemem/core";
 
+export const COORDINATOR_JOIN_WARNING =
+	"Joining a coordinator permanently turns off syncing without a coordinator for this device's key, including other codemem profiles that use the same key.";
+
 const memories = (count: number) => (count === 1 ? "1 memory" : `${count} memories`);
 
 function deviceLine(device: PairedDeliveryLoss): string {

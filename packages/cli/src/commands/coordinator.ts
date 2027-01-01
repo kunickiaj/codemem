@@ -37,6 +37,8 @@ import {
 	DEFAULT_COORDINATOR_DB_PATH,
 	fingerprintPublicKey,
 	INVITE_ADMIN_SECRET_VARIABLE_SET,
+	PERSON_INVITATION_LINKS_ACCEPTED,
+	parsePersonInvitationLink,
 	RestoredAccessRefusedError,
 } from "@codemem/core";
 import { serve as honoServe } from "@hono/node-server";
@@ -63,8 +65,9 @@ import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.j
 import { buildCoordinatorExportRefusalsCommand } from "./coordinator-export-refusals.js";
 import { buildCoordinatorFillIdCommand } from "./coordinator-fill-id.js";
 import { buildCoordinatorGrantIdentityGroupCommand } from "./coordinator-grant-identity-group.js";
+import { acceptInvitationLink } from "./coordinator-invitation-accept-link.js";
 import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitation-create.js";
-import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
+import { COORDINATOR_JOIN_WARNING, pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildCoordinatorLinkAccountCommand } from "./coordinator-link-account.js";
 import { buildCoordinatorDeviceListCommand } from "./coordinator-list-removed.js";
 import { buildCoordinatorPreviewAdoptionCommand } from "./coordinator-preview-adoption.js";
@@ -219,9 +222,6 @@ function reportFailure(opts: { json?: boolean }, code: string, message: string):
 
 const ENROLL_DEVICE_OFF =
 	"This device, or another device with the same key, is turned off in this group. Find it with codemem coordinator device list <group> --include-disabled, then turn it on with codemem coordinator device enable <group> <device-id>.";
-
-const COORDINATOR_JOIN_WARNING =
-	"Joining a coordinator permanently turns off syncing without a coordinator for this device's key, including other codemem profiles that use the same key.";
 
 function addInviteAcceptOptions(command: Command): void {
 	addDbOption(command);
@@ -478,6 +478,28 @@ function servedCoordinatorOptions(dbPath: string, spaceCoordinatorId?: string) {
 		sourceAttachmentAck: projectMoves,
 		sourceAttachmentAdmin: projectMoves,
 	};
+}
+
+async function acceptInvitation(invite: string, opts: ImportInviteOptions): Promise<void> {
+	const link = PERSON_INVITATION_LINKS_ACCEPTED ? parsePersonInvitationLink(invite) : null;
+	if (link) return acceptInvitationLink(link, opts);
+	try {
+		if (rejectConflictingInviteReviewOptions(opts)) return;
+		const profile = inviteImportProfile(invite, opts);
+		if (opts.review) {
+			const review = await coordinatorReviewInviteAction(profile);
+			printInviteReview(review, opts);
+			return;
+		}
+		const result = await acceptInviteWithJoinConfirmation(profile, opts);
+		if (opts.json) {
+			console.log(JSON.stringify(result, null, 2));
+			return;
+		}
+		printInviteAccepted(result);
+	} catch (err) {
+		reportInviteAcceptFailure(err, opts);
+	}
 }
 
 export function buildCoordinatorCommand(): Command {
@@ -1396,25 +1418,7 @@ export function buildCoordinatorCommand(): Command {
 		.option("--reviewed-onboarding-digest <digest>", "Accept the reviewed recipient access")
 		.option("--keys-dir <path>", "keys directory");
 	addInviteAcceptOptions(importInviteCmd);
-	importInviteCmd.action(async (invite: string, opts: ImportInviteOptions) => {
-		try {
-			if (rejectConflictingInviteReviewOptions(opts)) return;
-			const profile = inviteImportProfile(invite, opts);
-			if (opts.review) {
-				const review = await coordinatorReviewInviteAction(profile);
-				printInviteReview(review, opts);
-				return;
-			}
-			const result = await acceptInviteWithJoinConfirmation(profile, opts);
-			if (opts.json) {
-				console.log(JSON.stringify(result, null, 2));
-				return;
-			}
-			printInviteAccepted(result);
-		} catch (err) {
-			reportInviteAcceptFailure(err, opts);
-		}
-	});
+	importInviteCmd.action(acceptInvitation);
 	invitation.addCommand(importInviteCmd).addCommand(buildCoordinatorRecordTokenFloorCommand());
 
 	// ---- list-join-requests ----
