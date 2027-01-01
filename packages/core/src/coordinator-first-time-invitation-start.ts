@@ -2,7 +2,7 @@
  * The signed start of a first-time Team invitation's second sign-in. The claimant's own device
  * signs it, and it selects a real `device_claim` attempt on the admin's staged review, replacing
  * any earlier one. It gives nothing: nothing here finalizes, links, enrolls or signs anyone in.
- * Off unless a caller turns it on, and nothing routes here yet.
+ * Off unless a caller turns it on.
  *
  * The attempt shares the ordinary attempt budgets of its device and Identity.
  */
@@ -352,6 +352,13 @@ async function startSignIn(
 	if (written === "unmatched") return { kind: "try_again_later" };
 	if (written === "conflict") return { kind: "conflict" };
 	return lostStart(context, start);
+}
+
+/** What a store hands out for a first-time person's own requests. */
+export interface FirstTimeInvitationStorage {
+	readonly backend: AuthLinkBackend;
+	readonly invitations: PersonInvitationOperations;
+	readonly options: StorageLayoutOptions;
 }
 
 /** The private storage that the start and the browser steps share. */

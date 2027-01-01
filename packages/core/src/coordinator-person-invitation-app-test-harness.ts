@@ -25,6 +25,10 @@ export async function personSignInApp(
 	options: Partial<Record<"revision" | "redirectUri" | "coordinatorId", string>> & {
 		/** Serves the admin's review and approval, which need signed requests. */
 		reviews?: true;
+		/** Serves a first-time person's own requests after the first sign-in. */
+		joins?: true;
+		/** Unauthenticated requests that one address can send to one path in a minute. */
+		perAddress?: number;
 	} = {},
 ) {
 	const oidc = oidcFixture({ issuer: GOOGLE });
@@ -44,6 +48,7 @@ export async function personSignInApp(
 		},
 		csrfKey: await importBrowserCsrfKey(new Uint8Array(32).fill(7)),
 		oidcOptions: { fetch: oidc.fetch },
+		personInvitationJoins: options.joins,
 	});
 	const browser = await createCoordinatorBrowserAuth(
 		snapshot,
@@ -58,7 +63,10 @@ export async function personSignInApp(
 			options.reviews === true &&
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
 		personInvitationReviews: options.reviews,
-		requestRateLimit: { mutationLimit: 1000, unauthenticatedMutationLimit: 1000 },
+		requestRateLimit: {
+			mutationLimit: 1000,
+			unauthenticatedMutationLimit: options.perAddress ?? 1000,
+		},
 		browserAuth: {
 			kind: "ready",
 			auth: browser.auth,

@@ -6,7 +6,7 @@ import {
 	reissueStartCookieAsTransaction,
 } from "./coordinator-browser-credential.js";
 import { importBrowserCsrfKey, issueBrowserCsrfToken } from "./coordinator-browser-csrf.js";
-import { guardBrowserForm } from "./coordinator-browser-form-guard.js";
+import { admitBrowserFormSetup, guardBrowserForm } from "./coordinator-browser-form-guard.js";
 import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 type Input = Parameters<typeof guardBrowserForm>[0];
@@ -105,6 +105,17 @@ function replaceBody(f: Awaited<ReturnType<typeof fixture>>, text: string | Uint
 function untyped(input: unknown) {
 	return guardBrowserForm(input as Input);
 }
+
+describe("admission before the body is read", () => {
+	it("spends one token however often the same request is admitted, and redeems it once", async () => {
+		const { input } = await fixture();
+		const once = { ...input, limiter: createInMemoryRequestRateLimiter(), limit: 1 };
+		expect(admitBrowserFormSetup(once)).toBeNull();
+		expect(admitBrowserFormSetup(once)).toBeNull();
+		expect(await guardBrowserForm(once)).toMatchObject({ ok: true });
+		expect(admitBrowserFormSetup(once)).toMatchObject({ error: "rate_limited" });
+	});
+});
 
 describe("browser form guard caller contract", () => {
 	it.each(["transaction", "session", "start"] as const)(

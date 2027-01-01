@@ -45,6 +45,7 @@ const ELSEWHERE = "space-unmanaged";
 const AT = "2026-01-01T00:00:00.000Z";
 
 export interface Context {
+	readonly token: string;
 	readonly setup: Setup;
 	readonly t: App;
 	readonly admin: ReturnType<typeof newDevice>;
@@ -133,6 +134,7 @@ export async function prepare(
 		admin,
 		claimant,
 		id,
+		token,
 		request,
 		sql: (statement) => setup.query(statement),
 		approvals: (use) =>

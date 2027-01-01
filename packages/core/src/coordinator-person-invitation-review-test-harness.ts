@@ -93,7 +93,7 @@ async function sendTo(
 }
 
 /** The admin's side of one waiting invitation. */
-async function adminOf(context: Context, app?: App) {
+export async function adminOf(context: Context, app?: App) {
 	const { setup, id, admin } = context;
 	const served = app ?? (await personSignInApp(setup.storeFactory, { reviews: true }));
 	const team = { version: 1, team_id: TEAM, team_name: TEAM_NAME };

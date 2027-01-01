@@ -70,7 +70,10 @@ const ACTION_COOKIE_KINDS: Readonly<Record<BrowserFormAction, CookieKind>> = Obj
 });
 const ratePolicies = new WeakMap<InMemoryRequestRateLimiter, Map<string, number>>();
 const setupAdmission = Symbol("browser-auth-setup-admission");
-/** Setup may spend the handler's token, but only this exact Request can redeem it once. */
+/**
+ * Setup may spend the handler's token, but only this exact Request can redeem it once. Admitting
+ * the same Request again spends nothing more.
+ */
 export function checkBrowserAuthRequestRate(
 	request: Request,
 	limiter: InMemoryRequestRateLimiter,
@@ -79,13 +82,8 @@ export function checkBrowserAuthRequestRate(
 	options: { admitSetup?: boolean; check?: InMemoryRequestRateLimiter["check"] } = {},
 ) {
 	const admission = Object.getOwnPropertyDescriptor(request, setupAdmission)?.value;
-	if (
-		!options.admitSetup &&
-		admission?.limiter === limiter &&
-		admission.key === key &&
-		admission.limit === limit
-	) {
-		Reflect.deleteProperty(request, setupAdmission);
+	if (admission?.limiter === limiter && admission.key === key && admission.limit === limit) {
+		if (!options.admitSetup) Reflect.deleteProperty(request, setupAdmission);
 		return { allowed: true, retryAfterS: 0 };
 	}
 	const result = (options.check ?? limiter.check).call(limiter, key, limit);
