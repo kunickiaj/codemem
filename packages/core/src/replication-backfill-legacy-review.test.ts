@@ -269,7 +269,7 @@ describe.each(PASSES)("a memory from before Spaces, when $pass adds its op", ({ 
 		expect(received(SPACE)).toEqual({ updates: [], snapshot: [] });
 	});
 
-	it("still reaches your own device through your personal Space when it is private", async () => {
+	it("stays here when it is private, also in your personal Space", async () => {
 		await addSpace("personal:actor-1");
 		mapProject(db, "personal:actor-1");
 		insertMemory("mine", null, {
@@ -281,8 +281,7 @@ describe.each(PASSES)("a memory from before Spaces, when $pass adds its op", ({ 
 
 		prepare(db);
 
-		const mine = ["upsert mine: mine"];
-		expect(received("personal:actor-1")).toEqual({ updates: mine, snapshot: mine });
+		expect(received("personal:actor-1")).toEqual({ updates: [], snapshot: [] });
 	});
 
 	it("goes to the Project's Space when its scope is only spaces, which sorting never files", () => {

@@ -17,7 +17,7 @@ import { passFixture } from "./sync-channel-pass-test-fixtures.js";
  * An author marks a memory filed in a Team Space as private. The recipient is in the Team and in
  * the author's personal Space, so only the sender's snapshot filter keeps the memory from it. Each
  * test reads the bytes the author's device returned, since the recipient refuses such a page only
- * after it arrives.
+ * after it arrives. In one test the Projects are in the personal Space.
  */
 
 const COORDINATOR = "https://coordinator.example.test";
@@ -62,7 +62,8 @@ async function joinPersonalSpace(f: Fixture, actorId: string) {
 	expect(personalScopeGrantStatusForPeer(f.remote.store.db, grant).authorized).toBe(true);
 }
 
-async function devices() {
+/** Both devices, with the author's Projects in the Team Space or in the personal one. */
+async function devices(filedIn: "team" | "personal" = "team") {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", undefined);
 	vi.stubEnv("CODEMEM_SYNC_PROJECTS_EXCLUDE", undefined);
@@ -77,11 +78,12 @@ async function devices() {
 	vi.stubGlobal("fetch", externalFetch);
 	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
 	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", GROUP);
+	const scopeId = filedIn === "team" ? SCOPE : `personal:${author.actorId}`;
 	for (const { db } of [f.remote.store, f.client])
 		await confirmTestProjectSpaces(db, {
 			coordinatorUrl: COORDINATOR,
 			groupId: GROUP,
-			records: { Alpha: SCOPE, Beta: SCOPE },
+			records: { Alpha: scopeId, Beta: scopeId },
 		});
 	return { f, author };
 }
@@ -153,6 +155,31 @@ it("a first Team snapshot and the pass after it send no private bytes, and deliv
 		expect.soft(pass.sent).not.toContain("Alpha body");
 	}
 	expect(held(f)).toEqual(["Beta/shared/1"]);
+});
+
+it("the author's own Space sends what is shared and nothing private, also when it starts over", async () => {
+	// Arrange
+	const { f, author } = await devices("personal");
+	const addPair = (when: string) => {
+		const hidden = remember(author, "Alpha", `${when} hidden`);
+		author.updateMemoryVisibilityForUser(hidden, "private");
+		remember(author, "Beta", when);
+	};
+	addPair("First");
+
+	// Act
+	const sent = [(await pull(f)).sent];
+	addPair("Later");
+	sent.push((await pull(f)).sent);
+	f.client.db.exec("DELETE FROM replication_cursors; DELETE FROM replication_cursors_v2;");
+	sent.push((await pull(f)).sent);
+
+	// Assert
+	expect.soft(sent[0]).toContain("First body");
+	expect.soft(sent[1]).toContain("Later body");
+	expect.soft(sent[2]).toContain("Later body");
+	expect.soft(sent.join()).not.toContain("hidden");
+	expect(held(f)).toEqual(["First/shared/1", "Later/shared/1"]);
 });
 
 it.each([

@@ -1213,7 +1213,7 @@ describe("loadMemorySnapshotPageForPeer", () => {
 		expect(coordinatorPage.items.map((item) => item.entity_id)).toEqual(["key-team"]);
 	});
 
-	it("requires a matching personal scope grant for claimed local actor snapshot rows", () => {
+	it("puts no private memory in a snapshot, whatever grant or claim the peer has", () => {
 		setSyncResetState(
 			db,
 			{
@@ -1244,19 +1244,17 @@ describe("loadMemorySnapshotPageForPeer", () => {
 		expect(blocked.items).toEqual([]);
 
 		grantPersonalScope("personal:actor-1", "peer-1");
-		const options = {
+		const withGrant = loadMemorySnapshotPageForPeer(db, {
 			generation: 4,
 			peerDeviceId: "peer-1",
 			scopeId: "personal:actor-1",
 			snapshotId: "snapshot-4",
 			baselineCursor: "2026-01-01T00:00:01Z|base-op",
-		};
-		const allowed = loadMemorySnapshotPageForPeer(db, options);
-		expect(allowed.items.map((item) => item.entity_id)).toEqual(["key-private"]);
-		expect(loadMemorySnapshotPageForPeer(db, { ...options, sharedOnly: true }).items).toEqual([]);
+		});
+		expect(withGrant.items).toEqual([]);
 	});
 
-	it("requires a personal scope grant for snapshot rows with personal scope but missing visibility", () => {
+	it("puts no personal memory without a visibility in a snapshot, whatever grant the peer has", () => {
 		setSyncResetState(
 			db,
 			{
@@ -1285,14 +1283,14 @@ describe("loadMemorySnapshotPageForPeer", () => {
 		expect(blocked.items).toEqual([]);
 
 		grantPersonalScope("personal:actor-1", "peer-1");
-		const allowed = loadMemorySnapshotPageForPeer(db, {
+		const withGrant = loadMemorySnapshotPageForPeer(db, {
 			generation: 4,
 			peerDeviceId: "peer-1",
 			scopeId: "personal:actor-1",
 			snapshotId: "snapshot-4",
 			baselineCursor: "2026-01-01T00:00:01Z|base-op",
 		});
-		expect(allowed.items.map((item) => item.entity_id)).toEqual(["key-personal-no-visibility"]);
+		expect(withGrant.items).toEqual([]);
 	});
 
 	it("fails closed for scoped snapshot rows with personal workspace but no actor", () => {
@@ -2349,7 +2347,7 @@ describe("filterReplicationOpsForSyncWithStatus", () => {
 		expect(skipped?.reason).toBe("scope_filter");
 	});
 
-	it("requires a matching personal scope grant instead of a claimed local actor flag", () => {
+	it("sends no private memory, whatever grant or claim the peer has", () => {
 		db.prepare(
 			"INSERT INTO sync_peers(peer_device_id, projects_include_json, projects_exclude_json, claimed_local_actor, created_at) VALUES (?, ?, ?, ?, ?)",
 		).run("peer-1", toJson([]), toJson([]), 0, "2026-01-01T00:00:00Z");
@@ -2390,14 +2388,14 @@ describe("filterReplicationOpsForSyncWithStatus", () => {
 		db.prepare("UPDATE sync_peers SET claimed_local_actor = 0 WHERE peer_device_id = ?").run(
 			"peer-1",
 		);
-		const [allowedOps, allowedCursor, allowedMeta] = filterReplicationOpsForSyncWithStatus(
+		const [grantedOps, grantedCursor, grantedMeta] = filterReplicationOpsForSyncWithStatus(
 			db,
 			[privateOp],
 			"peer-1",
 		);
-		expect(allowedOps.map((op) => op.op_id)).toEqual(["op-private"]);
-		expect(allowedCursor).toBe("2026-01-01T00:00:00Z|op-private");
-		expect(allowedMeta).toBeNull();
+		expect(grantedOps).toEqual([]);
+		expect(grantedCursor).toBe("2026-01-01T00:00:00Z|op-private");
+		expect(grantedMeta?.reason).toBe("visibility_filter");
 	});
 
 	it("does not let personal grants make private payloads leave through org scopes", () => {
@@ -2428,7 +2426,7 @@ describe("filterReplicationOpsForSyncWithStatus", () => {
 		expect(skipped?.reason).toBe("scope_filter");
 	});
 
-	it("requires a personal scope grant when visibility is missing but scope is personal", () => {
+	it("sends no personal memory without a visibility, whatever grant the peer has", () => {
 		const personalOp = makeOp({
 			op_id: "op-personal-no-visibility",
 			scope_id: "personal:actor-1",
@@ -2451,14 +2449,14 @@ describe("filterReplicationOpsForSyncWithStatus", () => {
 		expect(blockedMeta?.reason).toBe("scope_filter");
 
 		grantPersonalScope("personal:actor-1", "peer-1");
-		const [allowedOps, allowedCursor, allowedMeta] = filterReplicationOpsForSyncWithStatus(
+		const [grantedOps, grantedCursor, grantedMeta] = filterReplicationOpsForSyncWithStatus(
 			db,
 			[personalOp],
 			"peer-1",
 		);
-		expect(allowedOps.map((op) => op.op_id)).toEqual(["op-personal-no-visibility"]);
-		expect(allowedCursor).toBe("2026-01-01T00:00:00Z|op-personal-no-visibility");
-		expect(allowedMeta).toBeNull();
+		expect(grantedOps).toEqual([]);
+		expect(grantedCursor).toBe("2026-01-01T00:00:00Z|op-personal-no-visibility");
+		expect(grantedMeta?.reason).toBe("visibility_filter");
 	});
 
 	it("fails closed for personal workspace markers without a derivable personal scope", () => {

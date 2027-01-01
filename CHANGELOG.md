@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Private memories stay on the device where you wrote them.** Before, a personal Space set up by hand could send them to other devices. Shared memories still sync in such a Space. Copies that were already sent stay on those devices, even if you change a memory to **Only me**. If you **Forget** such a memory, it is also removed from devices that can still use that Space.
 - **A device that already has memories keeps its person** when you open a Team or add-device invitation for someone else. codemem already refused most of these invitations. Now it also counts memories that were saved before sharing was set up, memories without a person, and imported ones that don't say which device they came from. The device's settings and sync don't change.
 
 ### Changed

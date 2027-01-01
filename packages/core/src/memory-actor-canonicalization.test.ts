@@ -136,7 +136,7 @@ it("withholds a memory pending adoption after sharing names this device as its o
 	expect(await servedToPeer("shared-scope")).toEqual(new Set(["legacy:600"]));
 });
 
-it("still sends a private memory captured before identity setup to its author's own devices", () => {
+it("files a private memory captured before identity setup under its author, and sends it nowhere", () => {
 	// Arrange: capture before setup writes the placeholder into the metadata too.
 	const id = remember("Private capture", {
 		visibility: "private",
@@ -152,6 +152,6 @@ it("still sends a private memory captured before identity setup to its author's 
 	const personalSpace = `personal:${fixture.store.actorId}`;
 	expect(moved).toMatchObject({ actor_id: fixture.store.actorId, workspace_id: personalSpace });
 	expect(JSON.parse(String(moved.metadata_json))).toMatchObject({ actor_id: "local:local" });
-	expect(storedMemoryReach(moved, personalSpace).reachesMembers).toBe(true);
+	expect(storedMemoryReach(moved, personalSpace).reachesMembers).toBe(false);
 	expect(storedMemoryReach(moved, SCOPE).reachesMembers).toBe(false);
 });

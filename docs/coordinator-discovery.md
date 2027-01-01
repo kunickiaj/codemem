@@ -312,7 +312,8 @@ an active sync peer.
 The same separation applies to Sharing domains: being in `team-alpha` does not
 authorize a device to receive `acme-work`, `personal:<actor_id>`, or any other
 domain. The coordinator group is the administrative container. The Sharing
-domain grant is the data-access decision.
+domain grant is the data-access decision. No grant covers private memories: they
+stay on the device where you wrote them.
 
 In the normal viewer vocabulary, people join **Teams**, share exact **Projects**, and review inherited Projects when adding a **device**. **Spaces** are the user-facing access boundaries. Advanced coordinator commands expose the underlying group, Sharing-domain, grant, and `scope_id` records used to enforce those choices.
 
@@ -340,7 +341,7 @@ The coordinator remains the authority for the invite and access steps, but its g
 Use coordinator Sharing-domain commands when a group needs explicit access
 boundaries inside the same discovery/admin group. A common setup is one group
 for `team-alpha`, with separate domains such as `acme-work`, `oss-codemem`, and
-possibly one personal domain per actor-owned device set.
+possibly one personal domain for the shared memories on a person's own devices.
 
 Minimal flow:
 

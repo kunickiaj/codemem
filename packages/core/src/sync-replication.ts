@@ -3041,10 +3041,8 @@ export function personalScopeGrantStatusForPeer(
 /** The actor a store's memories carry before it adopts a device identity. */
 const FALLBACK_LOCAL_ACTOR_ID = "local:local";
 
-function personalScopeAuthorizationRequirement(
-	op: Pick<ReplicationOp, "scope_id">,
-	payload: Record<string, unknown> | null,
-): { required: boolean; scopeId: string | null } {
+/** Reads a field of a payload, and the same field of its metadata when the payload leaves it blank. */
+function payloadFields(payload: Record<string, unknown> | null) {
 	const metadata =
 		payload?.metadata_json &&
 		typeof payload.metadata_json === "object" &&
@@ -3055,18 +3053,32 @@ function personalScopeAuthorizationRequirement(
 	// hide the metadata's.
 	const top = (key: string) => cleanText(payload?.[key]);
 	const meta = (key: string) => cleanText(metadata[key]);
-	const field = (key: string) => top(key) ?? meta(key);
-	const opScopeId = cleanText(op.scope_id);
-	const payloadScopeId = cleanText(payload?.scope_id);
-	const visibility = field("visibility")?.toLowerCase() ?? null;
-	const workspaceKind = field("workspace_kind")?.toLowerCase() ?? null;
-	const personalWorkspace = (id: string | null) => (id?.startsWith("personal:") ? id : null);
-	const hasPersonalSignal =
+	return { top, meta, field: (key: string) => top(key) ?? meta(key) };
+}
+
+const personalWorkspace = (id: string | null) => (id?.startsWith("personal:") ? id : null);
+
+/** Whether a memory's own visibility or workspace says that it is for its author only. */
+function hasPersonalSignal(payload: Record<string, unknown> | null): boolean {
+	const { field } = payloadFields(payload);
+	const visibility = field("visibility")?.toLowerCase();
+	return (
 		visibility === "private" ||
 		visibility === "personal" ||
-		workspaceKind === "personal" ||
-		Boolean(personalWorkspace(field("workspace_id")));
-	const actorScope = (id: string | null) => (id && hasPersonalSignal ? `personal:${id}` : null);
+		field("workspace_kind")?.toLowerCase() === "personal" ||
+		Boolean(personalWorkspace(field("workspace_id")))
+	);
+}
+
+function personalScopeAuthorizationRequirement(
+	op: Pick<ReplicationOp, "scope_id">,
+	payload: Record<string, unknown> | null,
+): { required: boolean; scopeId: string | null } {
+	const { top, meta } = payloadFields(payload);
+	const opScopeId = cleanText(op.scope_id);
+	const payloadScopeId = cleanText(payload?.scope_id);
+	const personalSignal = hasPersonalSignal(payload);
+	const actorScope = (id: string | null) => (id && personalSignal ? `personal:${id}` : null);
 	const topIdentifiers = [personalWorkspace(top("workspace_id")), actorScope(top("actor_id"))];
 	const metaIdentifiers = [personalWorkspace(meta("workspace_id")), actorScope(meta("actor_id"))];
 	// Identity setup moves a memory's own fields from the fallback actor to its author and leaves
@@ -3079,14 +3091,12 @@ function personalScopeAuthorizationRequirement(
 		: metaIdentifiers;
 	// A personal memory names its Space in each of these. Any that disagree leave no Space that
 	// may carry it.
-	const personalIdentifiers = hasPersonalSignal
-		? [...topIdentifiers, ...currentMetaIdentifiers]
-		: [];
+	const personalIdentifiers = personalSignal ? [...topIdentifiers, ...currentMetaIdentifiers] : [];
 	const candidates = [opScopeId, payloadScopeId, ...personalIdentifiers].filter(
 		(candidate): candidate is string => Boolean(candidate?.startsWith("personal:")),
 	);
 	const scopeId = candidates[0] ?? null;
-	if (!scopeId) return { required: hasPersonalSignal, scopeId: null };
+	if (!scopeId) return { required: personalSignal, scopeId: null };
 	if (candidates.some((candidate) => candidate !== scopeId)) {
 		return { required: true, scopeId: null };
 	}
@@ -3095,7 +3105,9 @@ function personalScopeAuthorizationRequirement(
 
 /**
  * Whether a memory is private, and the personal Space it belongs to (null when no single
- * one applies). A private memory is sent to a peer only with a grant for that Space.
+ * one applies). A shared memory in a personal Space counts here too, because it goes only to peers
+ * with a grant for that Space. The content of any other private memory goes to no peer
+ * (`contentStaysHere`), and a grant only lets its deletion through.
  */
 export function memoryPersonalScopeRequirement(
 	op: Pick<ReplicationOp, "scope_id">,
@@ -3120,6 +3132,21 @@ export function privatePayloadOutsidePersonalScope(
 	if (!payload) return false;
 	const requirement = memoryPersonalScopeRequirement({ scope_id: scopeId }, payload);
 	return requirement.private && requirement.scopeId !== scopeId;
+}
+
+/**
+ * Whether a memory's content stays on this device, whatever Spaces other devices are in. It may
+ * go out when nothing in it says private: its visibility is `shared`, or missing as in memories
+ * from before visibilities, and its workspace isn't a personal one. In a personal Space it has to
+ * say `shared`.
+ */
+function contentStaysHere(
+	op: Pick<ReplicationOp, "scope_id">,
+	payload: Record<string, unknown>,
+): boolean {
+	if (hasPersonalSignal(payload) || !syncVisibilityAllowed(payload)) return true;
+	if (!personalScopeAuthorizationRequirement(op, payload).required) return false;
+	return payloadFields(payload).field("visibility")?.toLowerCase() !== "shared";
 }
 
 /** The columns of a stored memory that decide which devices it reaches. */
@@ -3148,30 +3175,24 @@ function storedMetadataObject(text: string | null): Record<string, unknown> {
 
 /**
  * How outgoing ops treat a stored memory filed in `scopeId`: whether it is private, and
- * whether the Space's members receive it. Ops never carry a private memory through a
- * Space other than its author's personal Space, whatever grant the peer holds, so such
- * a memory reaches no other device. The check before a Project changes Space counts
- * memories with this.
+ * whether the Space's members receive it. No Space carries a private memory to another
+ * device. The check before a Project changes Space counts memories with this.
  */
 export function storedMemoryReach(
 	row: MemoryReachColumns,
 	scopeId: string,
 ): { private: boolean; reachesMembers: boolean } {
-	const metadata = storedMetadataObject(row.metadata_json);
-	const requirement = memoryPersonalScopeRequirement(
-		{ scope_id: scopeId },
-		{
-			scope_id: scopeId,
-			visibility: row.visibility,
-			workspace_id: row.workspace_id,
-			workspace_kind: row.workspace_kind,
-			actor_id: row.actor_id,
-			metadata_json: metadata,
-		},
-	);
+	const payload = {
+		scope_id: scopeId,
+		visibility: row.visibility,
+		workspace_id: row.workspace_id,
+		workspace_kind: row.workspace_kind,
+		actor_id: row.actor_id,
+		metadata_json: storedMetadataObject(row.metadata_json),
+	};
 	return {
-		private: requirement.private,
-		reachesMembers: !requirement.private || requirement.scopeId === scopeId,
+		private: memoryPersonalScopeRequirement({ scope_id: scopeId }, payload).private,
+		reachesMembers: !contentStaysHere({ scope_id: scopeId }, payload),
 	};
 }
 
@@ -3431,8 +3452,8 @@ type OutboundRefusal = { projectMoveHeld?: boolean; passedProject?: string } & P
  * personal scope and Project, or null when it may. Snapshot pages and op content
  * use this one check.
  *
- * A private copy's content goes only through its author's personal Space, whatever
- * other Spaces the peer is in, and only with a grant for that Space.
+ * A private copy's content goes to no peer, whatever Spaces the peer is in. Its deletion
+ * carries no content, and goes only to a peer with a grant for the author's personal Space.
  */
 function storedCopyRefusal(
 	db: Database,
@@ -3445,13 +3466,13 @@ function storedCopyRefusal(
 	const sent = keptPerson(db, copy.memoryId, copy.version);
 	if (storedCopyWithheld(copy, duplicated) || arrivedWithFallbackActor(sent))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
-	const outsidePersonalSpace = (payload: Record<string, unknown>) =>
-		!copy.deleted && privatePayloadOutsidePersonalScope(copy.scopeId, payload);
+	const contentRefused = (payload: Record<string, unknown>) =>
+		contentStaysHere(scope, payload) || privatePayloadOutsidePersonalScope(copy.scopeId, payload);
 	const refused = refusedForStoredOrSent(
 		copy.payload,
 		sent,
 		(payload) =>
-			outsidePersonalSpace(payload) ||
+			(!copy.deleted && contentRefused(payload)) ||
 			(memoryPersonalScopeRequirement(scope, payload).private &&
 				!peerCanSyncPrivateOpByPersonalScopeGrant(db, scope, payload, peerDeviceId)),
 	);

@@ -432,7 +432,8 @@ describe("mixed personal/work/OSS sync — boundary enforcement", () => {
 		expect(ossOps.map((op) => op.op_id)).toEqual(["op-oss-1"]);
 
 		const [personalOps] = filterForPeer(fixture.db, allOps, PEER_PERSONAL);
-		expect(personalOps.map((op) => op.op_id)).toEqual(["op-personal-1"]);
+		// The personal Space holds only a private memory, which goes to no device.
+		expect(personalOps).toEqual([]);
 	});
 
 	it("never routes default-scope local-only ops to any peer", () => {
@@ -486,7 +487,7 @@ describe("mixed personal/work/OSS sync — boundary enforcement", () => {
 			baselineCursor: "2026-05-03T00:00:00Z|baseline-op",
 			limit: 50,
 		});
-		expect(personalPage.items.map((item) => item.entity_id)).toEqual(["key:personal-1"]);
+		expect(personalPage.items).toEqual([]);
 	});
 
 	it("revoking the work peer halts further work-scope ops without touching other scopes", () => {
@@ -498,8 +499,6 @@ describe("mixed personal/work/OSS sync — boundary enforcement", () => {
 		// Other scopes are unaffected.
 		const [ossAfter] = filterForPeer(fixture.db, [fixture.ops.oss], PEER_OSS);
 		expect(ossAfter.map((op) => op.op_id)).toEqual(["op-oss-1"]);
-		const [personalAfter] = filterForPeer(fixture.db, [fixture.ops.personal], PEER_PERSONAL);
-		expect(personalAfter.map((op) => op.op_id)).toEqual(["op-personal-1"]);
 	});
 
 	it("a pending policy deny blocks exact outbound ops and snapshots without touching sibling scopes", () => {

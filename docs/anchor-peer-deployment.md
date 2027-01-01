@@ -29,6 +29,9 @@ Use a personal Sharing domain, for example `personal:owner`, and grant only your
 own devices to it. A home server or small VPS can join that personal domain
 as an anchor peer if you want memories available when laptops sleep.
 
+Only shared memories sync to these devices. A memory marked **Only me** stays on
+the device where you wrote it, even in a personal Sharing domain.
+
 Recommended shape:
 
 - laptop: member of `personal:owner`

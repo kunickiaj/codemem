@@ -16,8 +16,8 @@ import type { ReplicationOp } from "./types.js";
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
 
 /*
- * A private memory goes to other devices only through its author's personal Space. A device in
- * both that Space and a Team Space must not receive it in the Team's snapshot.
+ * A private memory goes to no other device, whichever Spaces that device is in. Its deletion
+ * carries no content, and goes to a device in its author's personal Space.
  */
 
 const NOW = "2026-12-24T12:00:00.000Z";
@@ -191,13 +191,14 @@ describe("a Team snapshot for a device that is also in the author's personal Spa
 });
 
 describe("what the Team filter leaves as it was", () => {
-	it("sends a private memory in the personal Space, only to a device with access to it", () => {
+	it("sends no private memory in the personal Space, and shared ones only to its members", () => {
 		store("mine", { ...ONLY_ME, scope_id: PERSONAL });
+		store("shared", { scope_id: PERSONAL });
 
 		const read = page({ scopeId: PERSONAL });
 
-		expect(sent([read])).toEqual(["upsert mine"]);
-		expect(JSON.stringify(read)).toContain("mine body");
+		expect(sent([read])).toEqual(["upsert shared"]);
+		expect(JSON.stringify(read)).not.toContain("mine body");
 		expect(sent([page({ scopeId: PERSONAL, peer: TEAM_ONLY })])).toEqual([]);
 	});
 
@@ -219,6 +220,41 @@ describe("what the Team filter leaves as it was", () => {
 			has_deleted_at: columns.deleted_at !== null,
 		});
 		expect(sent([page({ peer: TEAM_ONLY })])).toEqual([]);
+	});
+});
+
+describe("what a memory says about itself, for a device in both Spaces", () => {
+	const shared = { workspace_id: "shared:default", workspace_kind: "shared" };
+	it.each([
+		{ is: "shared", columns: { ...shared, visibility: "shared" }, goes: [TEAM, PERSONAL] },
+		// As before Spaces: no visibility counts as shared, but not in a personal Space.
+		{ is: "without a visibility", columns: { ...shared, visibility: null }, goes: [TEAM] },
+		{ is: "private", columns: { ...shared, visibility: "private" }, goes: [] },
+		{ is: "Private", columns: { ...shared, visibility: "Private" }, goes: [] },
+		{ is: "personal", columns: { ...shared, visibility: "personal" }, goes: [] },
+		{ is: "of an unknown visibility", columns: { ...shared, visibility: "friends" }, goes: [] },
+		{ is: "of a personal kind", columns: { workspace_kind: "personal" }, goes: [] },
+		{ is: "in a personal workspace", columns: { workspace_id: PERSONAL }, goes: [] },
+		{
+			is: "private in its metadata only",
+			columns: { visibility: null, metadata_json: '{"visibility":"private"}' },
+			goes: [],
+		},
+	])("one that is $is reaches $goes", ({ columns, goes }) => {
+		const received = [TEAM, PERSONAL].filter((scopeId) => {
+			const key = `in-${scopeId}`;
+			const memoryId = store(key, { ...columns, scope_id: scopeId });
+			recordReplicationOp(db, { memoryId, opType: "upsert", deviceId: AUTHOR, createdAt: NOW });
+			const ops = db
+				.prepare("SELECT * FROM replication_ops WHERE entity_id = ?")
+				.all(key) as ReplicationOp[];
+			expect(ops).toHaveLength(1);
+			const changes = filterReplicationOpsForSync(db, ops, BOTH, { localDeviceId: AUTHOR })[0];
+			const snapshot = sent([page({ scopeId })]);
+			expect(snapshot).toEqual(changes.map(() => `upsert ${key}`));
+			return changes.length > 0;
+		});
+		expect(received).toEqual(goes);
 	});
 });
 
