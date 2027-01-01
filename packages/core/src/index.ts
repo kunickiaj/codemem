@@ -2178,13 +2178,17 @@ export { runSyncPass } from "./sync-orchestration.js";
 export {
 	isOutdatedPeerError,
 	LATEST_PEER_ATTEMPT_ERROR_SQL,
+	type MismatchedPeer,
 	mayNeedUpdateMessage,
+	mismatchedPeers,
 	noteCurrentPeerVersion,
 	noteOlderPeerVersion,
 	OVERTAKEN_REFUSAL_SQL,
 	olderVersionDialers,
 	outdatedPeerMessage,
 	outdatedPeers,
+	type PeerMismatch,
+	peerMismatch,
 	peerUpdateAdvice,
 	syncStaleAfterMs,
 } from "./sync-outdated-peers.js";

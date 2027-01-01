@@ -2,6 +2,7 @@ import {
 	type Database,
 	httpsAddressMessage,
 	mayNeedUpdateMessage,
+	mismatchedPeers,
 	noiseRequiredHttpsMessage,
 	outdatedPeerMessage,
 	outdatedPeers,
@@ -59,6 +60,7 @@ export function directSyncPeerIssues(db: Database, config: { syncIntervalS: numb
 		.prepare("SELECT peer_device_id, name, addresses_json FROM sync_peers ORDER BY peer_device_id")
 		.all() as PeerRow[];
 	const outdated = outdatedPeers(db).map((peer) => `peer ${outdatedPeerMessage(peer.label)}`);
+	const mismatched = mismatchedPeers(db).map((peer) => `peer ${peer.message}`);
 	const staleAfterMs = syncStaleAfterMs(config.syncIntervalS);
-	return [...outdated, ...rows.flatMap((row) => peerIssues(db, row, staleAfterMs))];
+	return [...outdated, ...mismatched, ...rows.flatMap((row) => peerIssues(db, row, staleAfterMs))];
 }

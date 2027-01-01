@@ -845,6 +845,18 @@ describe("peers this device won't sync with directly", () => {
 		],
 		["peer_outdated", "needs-review", "Update needed", "Update codemem on it"],
 		[
+			"peer_off",
+			"needs-review",
+			"Settings differ",
+			"The other device has sync_exchange turned off",
+		],
+		[
+			"other_pair_kind",
+			"needs-review",
+			"Coordinator differs",
+			"This device knows the other one from a coordinator group",
+		],
+		[
 			"legacy_not_allowed",
 			"needs-review",
 			"Encrypted sync failed",

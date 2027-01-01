@@ -348,6 +348,8 @@ function projectSyncReport(
 			severity: "warning",
 			message: outdatedPeerMessage(label),
 		});
+	for (const message of (enabled && snapshot?.sync.mismatched_peers) || [])
+		attention.push({ code: "peer_syncs_differently", severity: "warning", message });
 	for (const message of refusedGroupLines(refused_groups ?? []))
 		attention.push({ code: "group_refuses_device", severity: "warning", message });
 	for (const message of restoredGroupLines(restored_groups ?? []))

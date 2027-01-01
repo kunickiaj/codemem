@@ -175,6 +175,7 @@ import {
 	parseRecipientPolicyEdgeCommitRequest,
 	parseSyncScopeRequest,
 	peerAddressPathMessage,
+	peerMismatch,
 	peerTransportExecutor,
 	peerUpdateAdvice,
 	persistShareOperation,
@@ -4678,6 +4679,8 @@ function peerUpdateHintFields(store: MemoryStore, peerId: string) {
 function peerRefusalFields(row: Record<string, unknown>) {
 	if (row.older_version_seen_at || isOutdatedPeerError(row.latest_attempt_error))
 		return { direct_sync_refusal: "peer_outdated", has_error: true };
+	const mismatch = peerMismatch(row.latest_attempt_error);
+	if (mismatch) return { direct_sync_refusal: mismatch, has_error: true };
 	return {
 		direct_sync_refusal: directSyncRefusalCode(row.last_error),
 		has_error: Boolean(row.last_error),

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeviceExchangeServer } from "../../core/src/exchange-device-server.js";
 import { ensureDeviceIdentity } from "../../core/src/sync-identity.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
+import { mismatchedPeers, type PeerMismatch } from "../../core/src/sync-outdated-peers.js";
 import { listen, runCleanups, twoDevices } from "./exchange-test-fixtures.js";
 
 const build = vi.hoisted(() => ({ offers: true }));
@@ -91,6 +92,12 @@ describe("a sync pass with a group peer once the build offers the exchange", () 
 			expect(titles(f.client.db)).not.toContain("from B");
 			expect(titles(f.remote.store.db)).not.toContain("from A");
 			expect(attempts()).toEqual([{ ok: 0, error }]);
+			const reason: PeerMismatch = why === "off" ? "peer_off" : why;
+			expect(mismatchedPeers(f.client.db)).toMatchObject([{ reason }]);
+
+			closed.clear();
+			expect(await sync()).toMatchObject({ ok: true });
+			expect(mismatchedPeers(f.client.db)).toEqual([]);
 		},
 		60_000,
 	);

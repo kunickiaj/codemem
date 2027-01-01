@@ -1470,6 +1470,13 @@ describe("what a start over doesn't bring back", () => {
 		expect(nextStep()?.step).toBe("rows");
 		expect(waiting(TWO)?.reason).toBe("two_copies");
 		expect(listed()).toEqual([{ reason: "two_copies", kind: "deletion" }]);
+		// It counts once, as waiting.
+		const visible = { visibleScopeIds: () => ["", SPACE, "other"] };
+		expect(readUnappliedChanges(reader, visible)).toMatchObject({
+			devices: [],
+			hidden: { count: 0 },
+		});
+		expect(readWaitingChanges(reader, visible).devices).toMatchObject([{ count: 1 }]);
 		expect(rows(early).stopped).toBeNull();
 		expect(storedFor(TWO)).toBe(before);
 	});

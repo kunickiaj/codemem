@@ -175,7 +175,7 @@ export function noteUnappliedOp(
 		// A replay of a change that was applied before lost nothing.
 		if (loggedOpId(db, op).logged) return null;
 		const fields = itemFields(db, op, reason);
-		const change = token("change", op.op_id);
+		const change = listedChangeToken(op.op_id);
 		if (reason !== "author_not_checked") return { ...fields, change };
 		return { ...fields, change: refusedVersion(op), earlierChange: change };
 	});
@@ -569,6 +569,9 @@ function storedPayload(text: string | null | undefined): {
 		return {};
 	}
 }
+
+/** How a listed change is found by its ID, except one whose author wasn't checked. */
+export const listedChangeToken = (opId: string): string => token("change", opId);
 
 /** How the list names a memory. */
 export const memoryToken = (key: string): string => token("key", key);

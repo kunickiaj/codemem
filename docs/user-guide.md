@@ -1563,6 +1563,13 @@ copy, there is nothing to choose: sync then lists the change as not applied, and
 
 Devices and `codemem sync doctor` also say when a device's codemem version may be the reason. A device that answered with an earlier encrypted protocol needs an update. A device that has never connected directly over an encrypted connection only may need one, because it can also be off or unreachable. That second line appears only while sync with the device is failing or stale, including after its last sync through the relay has grown old.
 
+Two devices can also reach each other and still exchange nothing, because they are set up differently:
+
+- **Settings differ**: the named device has `sync_exchange` turned off and this one has it on. Set `sync_exchange` to the same value in the configuration of both.
+- **Coordinator differs**: this device knows the named one from a coordinator group, but not the other way round. Check that both use the same coordinator URL and group.
+
+`codemem status`, `codemem sync doctor`, `codemem sync peers` and `codemem sync once` say so too. A device finds this out when it calls the other one, so only one of the two shows it. The message goes away with its next sync that works. A device that can't reach the other one at all shows only that.
+
 | Identity setup state | Meaning | What to do |
 | --- | --- | --- |
 | Configured | One active Identity binding is authoritative. | Nothing, unless you deliberately need to change the Identity. |

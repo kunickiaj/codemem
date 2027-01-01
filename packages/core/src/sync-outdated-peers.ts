@@ -67,8 +67,13 @@ export interface OutdatedPeer {
 	label: string;
 }
 
-/** Paired devices whose latest attempt shows they need a newer codemem. */
-export function outdatedPeers(db: Database): OutdatedPeer[] {
+interface NamedPeer extends OutdatedPeer {
+	error: string | null;
+	outdated: boolean;
+}
+
+/** Each paired device with the error of its latest attempt. */
+function peersWithLatestError(db: Database): NamedPeer[] {
 	if (!tableExists(db, "sync_peers") || !tableExists(db, "sync_attempts")) return [];
 	const rows = db
 		.prepare(
@@ -82,16 +87,62 @@ export function outdatedPeers(db: Database): OutdatedPeer[] {
 		error: string | null;
 		seen: string | null;
 	}>;
-	return rows
-		.filter((row) => row.seen !== null || isOutdatedPeerError(row.error))
-		.map((row) => ({
-			peer_device_id: row.peer_device_id,
-			label: (row.name?.trim() || row.peer_device_id).replace(
-				/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
-				" ",
-			),
-		}));
+	return rows.map((row) => ({
+		peer_device_id: row.peer_device_id,
+		label: (row.name?.trim() || row.peer_device_id).replace(
+			/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
+			" ",
+		),
+		error: row.error,
+		outdated: row.seen !== null || isOutdatedPeerError(row.error),
+	}));
 }
+
+/** Paired devices whose latest attempt shows they need a newer codemem. */
+export const outdatedPeers = (db: Database): OutdatedPeer[] =>
+	peersWithLatestError(db)
+		.filter(({ outdated }) => outdated)
+		.map(({ peer_device_id, label }) => ({ peer_device_id, label }));
+
+/**
+ * Why a device that was reached didn't answer the exchange: it has the exchange turned off, or it
+ * holds the two to be a pair without a coordinator. Only the device that calls learns this.
+ */
+export type PeerMismatch = "peer_off" | "other_pair_kind";
+
+/** What a pass that ended for this reason is recorded with. */
+const MISMATCH_ERRORS: Record<PeerMismatch, string> = {
+	peer_off: "exchange_pass_peer_off",
+	other_pair_kind: "exchange_pass_other_pair_kind",
+};
+
+/** The mismatch that an attempt's error names. Anything else in the text isn't one. */
+export const peerMismatch = (error: unknown): PeerMismatch | null =>
+	(["peer_off", "other_pair_kind"] as const).find((reason) => error === MISMATCH_ERRORS[reason]) ??
+	null;
+
+export interface MismatchedPeer extends OutdatedPeer {
+	reason: PeerMismatch;
+	message: string;
+}
+
+/**
+ * Paired devices whose latest attempt ended in a mismatch. An outdated device isn't among them,
+ * because it has to be updated first. Display only: nothing that sends or applies may use this.
+ */
+export const mismatchedPeers = (db: Database): MismatchedPeer[] =>
+	peersWithLatestError(db).flatMap(({ peer_device_id, label, error, outdated }) => {
+		const reason = outdated ? null : peerMismatch(error);
+		if (!reason) return [];
+		return [{ peer_device_id, label, reason, message: MISMATCH_MESSAGES[reason](label) }];
+	});
+
+const MISMATCH_MESSAGES: Record<PeerMismatch, (label: string) => string> = {
+	peer_off: (label) =>
+		`${label} has \`sync_exchange\` turned off and this device has it on, so nothing moves between them. Set \`sync_exchange\` to the same value on both.`,
+	other_pair_kind: (label) =>
+		`${label} doesn't know this device from a coordinator group, but this device knows it from one, so nothing moves between them. Check that both use the same coordinator URL and group.`,
+};
 
 /** A store that a read-only command opens may not have the columns yet. */
 const latestErrorSql = (db: Database): string =>
@@ -169,6 +220,8 @@ export function peerUpdateAdvice(
 	if (!attempt) return null;
 	if (isOutdatedPeerError(attempt.error) && !overtaken(db, peerDeviceId, attempt.started_at))
 		return "needs_update";
+	// The device answered, so its version isn't the reason.
+	if (peerMismatch(attempt.error)) return null;
 	if (readPeerTransportPolicy(db, peerDeviceId) !== "legacy_plaintext") return null;
 	const success = latest("AND ok <> 0");
 	const age = (options.now ?? Date.now()) - Date.parse(success?.finished_at ?? "");

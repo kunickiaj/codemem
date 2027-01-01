@@ -1,7 +1,12 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type RecordedExchangePass, recordExchangePass } from "./exchange-pass-record.js";
-import { outdatedPeers } from "./sync-outdated-peers.js";
+import {
+	mismatchedPeers,
+	noteOlderPeerVersion,
+	outdatedPeers,
+	peerUpdateAdvice,
+} from "./sync-outdated-peers.js";
 import { readPeerSyncActivity, recordSyncTransferObservation } from "./sync-transfer-activity.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -140,6 +145,55 @@ it("keeps the transport's reason, by which an outdated peer is named", () => {
 
 	expect(attempts()).toMatchObject([{ ok: 0, error: reason }]);
 	expect(outdatedPeers(db)).toEqual([{ peer_device_id: "peer", label: "Laptop" }]);
+});
+
+describe.each(["peer_off", "other_pair_kind"] as const)("a pass that ended with %s", (reason) => {
+	const mismatch = () => record(pass({ ended: reason, spaces: [] }));
+
+	it("names the device until a pass works", () => {
+		mismatch();
+		expect(mismatchedPeers(db)).toMatchObject([
+			{
+				peer_device_id: "peer",
+				label: "Laptop",
+				reason,
+				message: expect.stringContaining("Laptop"),
+			},
+		]);
+		expect(outdatedPeers(db)).toEqual([]);
+
+		record(pass());
+		expect(mismatchedPeers(db)).toEqual([]);
+	});
+
+	it("doesn't name a device that has to be updated first", () => {
+		mismatch();
+		noteOlderPeerVersion(db, "peer");
+
+		expect(mismatchedPeers(db)).toEqual([]);
+		expect(outdatedPeers(db)).toHaveLength(1);
+	});
+
+	it("doesn't also say that the device may need an update", () => {
+		mismatch();
+		expect(peerUpdateAdvice(db, "peer", { staleAfterMs: 0 })).toBeNull();
+
+		record(pass({ ended: "timeout", spaces: [] }));
+		expect(peerUpdateAdvice(db, "peer", { staleAfterMs: 0 })).toBe("may_need_update");
+	});
+
+	it("isn't read from a longer text, which a peer could have chosen", () => {
+		record(pass({ spaces: [space({ in: "failed", error: `failed: exchange_pass_${reason}` })] }));
+
+		expect(mismatchedPeers(db)).toEqual([]);
+	});
+
+	it("names no device that isn't paired any more", () => {
+		mismatch();
+		db.prepare("DELETE FROM sync_peers").run();
+
+		expect(mismatchedPeers(db)).toEqual([]);
+	});
 });
 
 it("takes the transport's reason over the pass's own when a send failed", () => {
