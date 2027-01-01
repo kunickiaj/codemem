@@ -84,12 +84,21 @@ const TEAM_NAME = "Research";
 const SECOND_TEAM_NAME = "Design";
 const THIRD_TEAM_NAME = "Planning";
 
-const NEWCOMER = "peer-b";
+export const NEWCOMER = "peer-b";
 const OWNER_ACCOUNT: Account = { sub: "google-owner", email: "owner@example.test" };
 const NEWCOMER_ACCOUNT = { sub: "google-newcomer", email: "newcomer@example.test" };
 
+/** The coordinator, the admin's device and every device that somebody is invited on. */
+export async function startFleet(ctx: ScenarioContext): Promise<void> {
+	ctx.compose.down("00-compose-down-pre", true);
+	const devices = [OWNER, NEWCOMER, NEWCOMER_DESKTOP, GUEST, TEAMMATE];
+	ctx.compose.up(["coordinator", ...devices], "01-compose-up");
+	ctx.compose.ps("02-compose-ps");
+	await serveCoordinatorOverHttps(ctx, devices, "02");
+}
+
 /** The admin's device, with three Teams that have one Project each, in a group that it then adopts. */
-async function setUpTeams(ctx: ScenarioContext) {
+export async function setUpTeams(ctx: ScenarioContext) {
 	setUpFirstDevice(ctx, { coordinatorUrl: COORDINATOR_HTTPS_URL, env: TLS_ENV });
 	startServer(ctx, OWNER, "10-start-admin", ACCOUNT_SERVER);
 	await waitForServer(ctx, OWNER, "11-admin-ready");
@@ -211,12 +220,7 @@ export async function runTeamInvitationScenario(ctx: ScenarioContext): Promise<v
 		"scenario.txt",
 		"Team invitations by email: the admin invites someone who has never used codemem. The person opens the link on a new machine, signs in and waits, also over a restart. The admin approves, the person signs in once more, and memories sync in both directions. Then the same person joins a second Team, invitations end with another account, a cancellation and their expiry, people who already share with the admin connect a new device, and the admin removes the first person from the first Team.",
 	);
-	ctx.compose.down("00-compose-down-pre", true);
-	const devices = [OWNER, NEWCOMER, NEWCOMER_DESKTOP, GUEST, TEAMMATE];
-	ctx.compose.up(["coordinator", ...devices], "01-compose-up");
-	ctx.compose.ps("02-compose-ps");
-	await serveCoordinatorOverHttps(ctx, devices, "02");
-
+	await startFleet(ctx);
 	const { research, design, planning, kept } = await setUpTeams(ctx);
 	const link = await joinAsNewcomer(ctx, research.teamId);
 	await assertSyncs(ctx, { team: research.titles, kept });

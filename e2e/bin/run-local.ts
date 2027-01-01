@@ -19,6 +19,7 @@ import {
 	TEAM_INVITATION_COMPOSE,
 	TEAM_INVITATION_WORKER_COMPOSE,
 } from "../scenarios/team-invitation.js";
+import { runTeamInvitationRepeatsScenario } from "../scenarios/team-invitation-repeats.js";
 import { runViewerOnboardingScenario } from "../scenarios/viewer-onboarding.js";
 
 const scenarios = {
@@ -38,6 +39,8 @@ const scenarios = {
 	smoke: runSmokeScenario,
 	teamInvitation: runTeamInvitationScenario,
 	teamInvitationWorker: runTeamInvitationScenario,
+	teamInvitationRepeats: runTeamInvitationRepeatsScenario,
+	teamInvitationRepeatsWorker: runTeamInvitationRepeatsScenario,
 	viewerOnboarding: runViewerOnboardingScenario,
 } as const;
 
@@ -45,6 +48,8 @@ const scenarios = {
 const extraComposeFiles: Partial<Record<ScenarioName, readonly string[]>> = {
 	teamInvitation: [TEAM_INVITATION_COMPOSE],
 	teamInvitationWorker: [TEAM_INVITATION_COMPOSE, TEAM_INVITATION_WORKER_COMPOSE],
+	teamInvitationRepeats: [TEAM_INVITATION_COMPOSE],
+	teamInvitationRepeatsWorker: [TEAM_INVITATION_COMPOSE, TEAM_INVITATION_WORKER_COMPOSE],
 };
 
 const processRef = globalThis as typeof globalThis & {

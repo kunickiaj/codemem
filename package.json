@@ -27,6 +27,8 @@
     "e2e:smoke": "pnpm exec tsx e2e/bin/run-local.ts smoke",
     "e2e:team-invitation": "pnpm exec tsx e2e/bin/run-local.ts teamInvitation",
     "e2e:team-invitation-worker": "pnpm exec tsx e2e/bin/run-local.ts teamInvitationWorker",
+    "e2e:team-invitation-repeats": "pnpm exec tsx e2e/bin/run-local.ts teamInvitationRepeats",
+    "e2e:team-invitation-repeats-worker": "pnpm exec tsx e2e/bin/run-local.ts teamInvitationRepeatsWorker",
     "e2e:viewer-onboarding": "pnpm exec tsx e2e/bin/run-local.ts viewerOnboarding",
     "test": "pnpm exec vitest run",
     "test:ci": "pnpm run test:ci:parallel && pnpm run test:ci:isolated",
