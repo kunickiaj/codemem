@@ -209,6 +209,20 @@ describe("the Feed", () => {
 		expect(await marked()).toEqual([1]);
 	});
 
+	it("marks a memory again once a choice can end the wait of its change", async () => {
+		store.db.exec(`INSERT INTO exchange_waiting
+			(peer_device_id, stream, memory_key, op_id, op_type, reason, tried_at)
+			VALUES ('peer', 'space:local-default', 'key:two', 'op', 'upsert', 'two_copies', 'now');
+			INSERT INTO sync_peers(peer_device_id, created_at) VALUES ('peer', 'now');`);
+		expect((await marked()).toSorted()).toEqual([1, 2]);
+		store.db.exec("UPDATE memory_items SET import_key = 'key:two' WHERE id = 4");
+		expect(await marked()).toEqual([]);
+		store.db.exec(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+			membership_epoch, status, created_at, updated_at)
+			VALUES ('space-secret', 'Secret', 'team', 'coordinator', 0, 'archived', 'now', 'now')`);
+		expect((await marked()).toSorted()).toEqual([1, 2]);
+	});
+
 	it("marks none where nothing can be chosen", async () => {
 		vi.stubEnv("CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN", "1");
 		listenOn(NETWORK);

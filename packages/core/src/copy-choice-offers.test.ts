@@ -18,6 +18,7 @@ import {
 	LOCAL,
 	NAMED,
 	openSharingStore,
+	THIRD,
 } from "./two-copies-test-fixtures.js";
 
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
@@ -50,6 +51,15 @@ const twice = (key: string) =>
 
 const hide = (id: number) =>
 	store.db.prepare("UPDATE memory_items SET scope_id = 'space-secret' WHERE id = ?").run(id);
+/** This device loses its access to the third Space, or only what proves it. The author is still in it. */
+const loseThird = (how: "ended" | "unknown") =>
+	store.db
+		.prepare(
+			how === "ended"
+				? "UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?"
+				: "DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ? AND device_id = ?",
+		)
+		.run(THIRD, LOCAL);
 const forget = (id: number) =>
 	store.db
 		.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE id = ?")
@@ -91,6 +101,15 @@ describe("the memories of a page that have another copy", () => {
 	});
 });
 
+function list(ids: readonly number[], reason = "two_copies", dismissedAt: string | null = null) {
+	store.db
+		.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
+			change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
+			SELECT peer_device_id, COALESCE(pairing_instance_id, ''), ?, ?, 'change', ?, 'pull', ?, ?, ?, ?
+			FROM sync_peers WHERE peer_device_id = ?`)
+		.run(NAMED, `${ids}`, reason, JSON.stringify(ids), at(1), at(1), dismissedAt, AUTHOR);
+}
+
 describe("the memories to choose for under a device", () => {
 	const wait = (key: string, change: Partial<Parameters<typeof noteExchangeWaiting>[1]> = {}) =>
 		noteExchangeWaiting(store.db, {
@@ -103,14 +122,6 @@ describe("the memories to choose for under a device", () => {
 			...change,
 		});
 
-	function list(ids: readonly number[], reason = "two_copies", dismissedAt: string | null = null) {
-		store.db
-			.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
-				change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
-				SELECT peer_device_id, COALESCE(pairing_instance_id, ''), ?, ?, 'change', ?, 'pull', ?, ?, ?, ?
-				FROM sync_peers WHERE peer_device_id = ?`)
-			.run(NAMED, `${ids}`, reason, JSON.stringify(ids), at(1), at(1), dismissedAt, AUTHOR);
-	}
 	const offered = (limit = 10) => readDeviceCopyChoices(store, limit);
 
 	it("are those of its waiting and its listed changes, each once", () => {
@@ -172,14 +183,18 @@ describe("the memories to choose for under a device", () => {
 		expect(offered()).toEqual([]);
 	});
 
-	it("are none for a change that involves a Space hidden here, although two copies can be read", () => {
-		const third = hold(store.db, { title: "Title of key" }, "key");
-		const ids = [...twice("key"), third];
-		wait("key");
-		list(ids);
-		expect(offered()).toHaveLength(1);
-		hide(third);
-		expect(offered()).toEqual([]);
+	it.each([
+		["the same for a change that waits, once access ended", { waits: true, ended: true }],
+		["none for one that waits while access isn't known", { waits: true, ended: false }],
+		["none for one that is listed", { waits: false, ended: true }],
+	])("are %s, when a third copy is hidden here", (_what, { waits, ended }) => {
+		const ids = [...twice("key"), hold(store.db, { title: "Title of key", space: THIRD }, "key")];
+		if (waits) wait("key");
+		else list(ids);
+		const without = offered();
+		expect(without).toHaveLength(1);
+		loseThird(ended ? "ended" : "unknown");
+		expect(offered()).toEqual(waits && ended ? without : []);
 	});
 
 	it("name no copy that was set aside, while two others are undecided", () => {

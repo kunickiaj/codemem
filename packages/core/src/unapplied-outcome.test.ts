@@ -26,6 +26,7 @@ describe("a change that could mean several copies", () => {
 	const MEMBER = "device-member";
 	const KEY = idFrom(AUTHOR);
 	const SPACE = "space-named";
+	const by = (...devices: Array<string | null>) => ({ devices, localDeviceId: "device-local" });
 	let db: InstanceType<typeof Database>;
 	beforeEach(() => {
 		db = new Database(":memory:");
@@ -65,9 +66,17 @@ describe("a change that could mean several copies", () => {
 		for (const copy of copies) addCopy(...copy);
 		const deletion = { entity_id: KEY, op_type: "delete", scope_id: SPACE };
 
-		expect(reasonForUnclearCopy(db, "two_copies", deletion, [AUTHOR, AUTHOR])).toBe(
+		expect(reasonForUnclearCopy(db, "two_copies", deletion, by(AUTHOR, AUTHOR))).toBe(
 			waits ? "two_copies" : "copies_not_settled",
 		);
+	});
+
+	it("lets the author's deletion wait when this device has no ID to check access with", () => {
+		addCopy(SPACE);
+		addCopy(SPACE);
+		const deletion = { entity_id: KEY, op_type: "delete", scope_id: SPACE };
+		const unnamed = { devices: [AUTHOR], localDeviceId: "" };
+		expect(reasonForUnclearCopy(db, "two_copies", deletion, unnamed)).toBe("two_copies");
 	});
 
 	it.each([
@@ -92,9 +101,9 @@ describe("a change that could mean several copies", () => {
 			...change,
 		};
 		for (const reason of ["two_copies", "several_copies"] as const)
-			expect(reasonForUnclearCopy(db, reason, item, [sender, writer])).toBe(
+			expect(reasonForUnclearCopy(db, reason, item, by(sender, writer))).toBe(
 				settled ? reason : "copies_not_settled",
 			);
-		expect(reasonForUnclearCopy(db, "unclear_move", item, [sender, writer])).toBe("unclear_move");
+		expect(reasonForUnclearCopy(db, "unclear_move", item, by(sender, writer))).toBe("unclear_move");
 	});
 });

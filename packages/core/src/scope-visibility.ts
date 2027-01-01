@@ -66,6 +66,28 @@ export function resolveVisibleScopeIds(
 	return [...visible];
 }
 
+/**
+ * Asks whether this device's access to a Space is known to have ended, or to never have been given.
+ * False while it isn't known: the Space has no record here, its coordinator hasn't answered, the last
+ * refresh failed, or the proof or a rule on this device is being renewed.
+ */
+export function endedAccessCheck(
+	db: Database,
+	deviceId: string,
+): (scopeId: string | null) => boolean {
+	const denials = readSpaceReadDenials(db, deviceId);
+	return (scopeId) => {
+		if (!deviceId.trim() || !scopeId?.trim()) return false;
+		const access = getEffectiveCachedScopeAuthorization(db, { deviceId, scopeId });
+		const { scope, membership, cacheStates } = access;
+		if (!scope) return false;
+		if (scope.status !== "active" || membership?.status === "revoked") return true;
+		if (scope.authority_type === "local") return false;
+		if (membership) return access.authorized && denials.reasonFor(access) !== null;
+		return cacheStates.some((state) => state.last_success_at && !state.last_error);
+	};
+}
+
 /** Whether this device has proven access to a coordinator's Space that the coordinator didn't end. */
 function coordinatorSpaceCheck(
 	db: Database,

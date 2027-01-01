@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setCopyAside } from "./copies-set-aside.js";
 import type { ExchangeStream } from "./exchange-positions.js";
 import { noteExchangeWaiting } from "./exchange-waiting.js";
-import { isWaiting, readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
+import {
+	isWaiting,
+	memoriesWaitingForAccess,
+	readCopiesOfWaitingChoices,
+	readWaitingChanges,
+	waitingLines,
+} from "./exchange-waiting-status.js";
 import { storePlacementId } from "./memory-placement.js";
 import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
 
@@ -62,9 +68,14 @@ interface Read {
 	titles?: boolean;
 	canChoose?: (copyIds: readonly number[]) => boolean;
 }
+const DEVICE = "this-device";
+/** Until then, this device doesn't know its access to a Space that it can't see. */
+const endAccess = () =>
+	db.prepare("UPDATE replication_scopes SET status = 'archived' WHERE scope_id = 'secret'").run();
 const read = ({ visible = ["work", "old"], maxTitles = 10, titles = true, canChoose }: Read = {}) =>
 	readWaitingChanges(db, {
 		visibleScopeIds: () => visible,
+		deviceId: DEVICE,
 		maxTitles,
 		canChoose,
 		...(titles && {
@@ -225,6 +236,7 @@ describe("what this device may not show", () => {
 		["the Space that it is for", { stream: "space:secret" as ExchangeStream }, ["work", "old"]],
 		["the Space of one of the copies", {}, ["work", "secret"]],
 		["the Space of a removal's copy", { stream: "notices" as const }, ["secret"]],
+		["one Space of a removal", { stream: "notices" as const }, ["work", "old", "secret"]],
 		["the Space of a removal without a copy", { stream: "notices" as const }, []],
 	])("only counts a change when it can't see %s", (_what, change, spaces) => {
 		copies("key", spaces);
@@ -234,6 +246,47 @@ describe("what this device may not show", () => {
 		expect(waitingLines(read())).toEqual([
 			"1 change is waiting in a Space not available on this device.",
 		]);
+	});
+
+	it.each([
+		["an update, once access ended", "upsert", endAccess],
+		["a deletion, once access ended", "delete", endAccess],
+		["a deletion, while access isn't known", "delete", () => {}],
+		["an update, once the hidden copy was set aside", "upsert", () => setCopyAside(db, 3, STAMP)],
+	])("shows a choice as if the hidden copy weren't there: %s", (_what, opType, settle) => {
+		copies("key", ["work", "old"]);
+		waits({ opType });
+		const without = read();
+		expect(without.devices[0]?.needs_choice).toBe(true);
+		copies("key", ["secret"]);
+		settle();
+
+		const asked: Array<readonly number[]> = [];
+		const canChoose = (ids: readonly number[]) => asked.push(ids) > 0;
+		expect(read({ canChoose })).toEqual(without);
+		expect(asked).toEqual([[1, 2]]);
+		const visibleScopeIds = () => ["work", "old"];
+		const options = { visibleScopeIds, deviceId: DEVICE };
+		expect(readCopiesOfWaitingChoices(db, options)).toEqual([{ peer: PEER, ids: [1, 2] }]);
+		expect(memoriesWaitingForAccess(db, options)).toEqual(new Set());
+	});
+
+	it("only counts an update while access to the Space of a third copy isn't known", () => {
+		copies("key", ["work", "old", "secret"]);
+		waits();
+		waits({ key: "other", stream: "notices", opType: "access_cleanup" });
+		copies("other", ["work", "old", "secret"]);
+		copies("failed", ["work", "old", "secret"]);
+		waits({ key: "failed", reason: "apply_failed" });
+		const options = { visibleScopeIds: () => ["work", "old"], deviceId: DEVICE };
+		expect(read()).toEqual({ devices: [], hidden: 3 });
+		expect(readCopiesOfWaitingChoices(db, options)).toEqual([]);
+		expect(memoriesWaitingForAccess(db, options)).toEqual(new Set(["key"]));
+
+		endAccess();
+		expect(read()).toMatchObject({ devices: [{ needs_choice: true }], hidden: 1 });
+		// Without this device's ID, nothing shows that the access ended.
+		expect(memoriesWaitingForAccess(db, { ...options, deviceId: undefined }).size).toBe(1);
 	});
 
 	it("doesn't show the title of a copy that is no longer in use", () => {

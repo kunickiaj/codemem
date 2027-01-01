@@ -21,6 +21,7 @@ export function addUnappliedChanges(
 	const report = readUnappliedChanges(store.db, access);
 	const waiting = readWaitingChanges(store.db, {
 		...access,
+		deviceId: store.deviceId,
 		titleOf: (memoryId) => store.get(memoryId)?.title ?? null,
 		canChoose: (copyIds) => canChooseOneOf(store, copyIds),
 	});

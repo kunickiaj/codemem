@@ -134,6 +134,7 @@ function runSyncUnapplied(opts: SyncUnappliedOptions): void {
 			const report = readUnappliedChanges(store.db, readOptions(store));
 			const waiting = readWaitingChanges(store.db, {
 				...readOptions(store),
+				deviceId: store.deviceId,
 				maxTitles: Number.POSITIVE_INFINITY,
 				canChoose: (copyIds) => canChooseOneOf(opened, copyIds),
 			});

@@ -18,6 +18,7 @@ import { noteExchangeWaiting } from "./exchange-waiting.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { deleteCopiesWithoutAccess } from "./received-copy-cleanup.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -29,6 +30,7 @@ const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";
 const HERE = "here";
 const PEER = "peer";
+const OTHER_DEVICE = "other-device";
 const SPACE = "managed";
 const SECOND = "second";
 /** Only this device is in this one. */
@@ -83,7 +85,12 @@ const join_ = (db: Store, space: string, device: string) =>
 		.run(space, device, NOW);
 
 /** A copy of a memory of the peer, as old as the first version that the peer sends. */
-function store(db: Store, key: string, title: string, { space = SPACE, rev = 0 } = {}): number {
+function store(
+	db: Store,
+	key: string,
+	title: string,
+	{ space = SPACE, rev = 0, origin = PEER } = {},
+): number {
 	const session = db
 		.prepare(`INSERT INTO sessions(started_at, cwd, project, user, tool_version, metadata_json)
 			VALUES (?, '', 'garden', 'user', 'test', ?)`)
@@ -93,7 +100,18 @@ function store(db: Store, key: string, title: string, { space = SPACE, rev = 0 }
 				import_key, rev, active, visibility, workspace_id, workspace_kind, scope_id,
 				origin_device_id, project, metadata_json)
 			VALUES (?, 'discovery', ?, 'body', ?, ?, ?, ?, 1, 'shared', ?, 'shared', ?, ?, 'garden', ?)`)
-		.run(session, title, NOW, NOW, key, rev, space, space, PEER, toJson({ clock_device_id: PEER }));
+		.run(
+			session,
+			title,
+			NOW,
+			NOW,
+			key,
+			rev,
+			space,
+			space,
+			origin,
+			toJson({ clock_device_id: PEER }),
+		);
 	return Number(lastInsertRowid);
 }
 
@@ -316,6 +334,89 @@ it("keeps nothing from the peer while it has no access, and goes on once it has"
 	setStatus("active");
 	await pass();
 	expect(copies()).toContain("from the peer in managed");
+});
+
+describe("a text by the author beside a copy in a Space that this device lost", () => {
+	const KEY = newId(PEER);
+	const waiting = () => here.prepare("SELECT reason FROM exchange_waiting").pluck().all();
+	const starts = () => asked.filter((step) => step === "start_over").length;
+	/** From another device, so a pass with this peer doesn't clean it up. */
+	const storeLost = () => store(here, KEY, "lost", { space: SECOND, origin: OTHER_DEVICE });
+	const loseAccess = () =>
+		here
+			.prepare(
+				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+			)
+			.run(SECOND, HERE);
+
+	/** The text is listed, and nothing asks for it before the cleanup removes the lost copy. */
+	async function arrivesOnceCleanedUp(): Promise<void> {
+		expect(listed()).toEqual(["copies_not_settled"]);
+		expect(waiting()).toEqual([]);
+		aDayLater();
+		await pass();
+		expect(asked).toEqual(["log"]);
+		expect(copies()).toContain("lost in second");
+		expect(copies()).not.toContain("from the peer in managed");
+
+		// As the pass with the other device does.
+		const cleanup = { localDeviceId: HERE, peerDeviceId: OTHER_DEVICE, keysDir: join(dir, HERE) };
+		expect(deleteCopiesWithoutAccess(here, cleanup)).toHaveLength(1);
+		await pass();
+		expect(starts()).toBe(1);
+		expect(copies()).not.toContain("lost in second");
+		expect(copies()).toContain("from the peer in managed");
+		expect(listed()).toEqual([]);
+		aDayLater();
+		await pass();
+		expect(asked).toEqual(["log"]);
+	}
+
+	it("waits for the choice, is listed after it, and arrives once that copy is gone", async () => {
+		await peerJoinsMine();
+		store(here, KEY, "one");
+		const other = store(here, KEY, "two", { space: MINE });
+		storeLost();
+		loseAccess();
+		write(KEY, "from the peer");
+		for (const _pass of ["the first", "the next"]) {
+			await pass();
+			expect(waiting()).toEqual(["two_copies"]);
+			expect(starts()).toBe(0);
+		}
+
+		setCopyAside(here, other, NOW);
+		for (const _pass of ["the first", "the next"]) {
+			await pass();
+			expect(starts()).toBe(0);
+		}
+		await arrivesOnceCleanedUp();
+	});
+
+	it("waits while the access isn't known, is listed once it ended, and arrives once that copy is gone", async () => {
+		store(here, KEY, "one");
+		storeLost();
+		here
+			.prepare(
+				"DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ? AND device_id = ?",
+			)
+			.run(SECOND, HERE);
+		write(KEY, "from the peer");
+		for (const _pass of ["the first", "the next"]) {
+			await pass();
+			expect(waiting()).toEqual(["two_copies"]);
+			expect(starts()).toBe(0);
+		}
+
+		loseAccess();
+		// As if the next return to what waits were due.
+		here.exec("UPDATE exchange_waiting SET tried_at = '2026-01-01T00:00:00.000Z'");
+		for (const _pass of ["the first", "the next"]) {
+			await pass();
+			expect(starts()).toBe(0);
+		}
+		await arrivesOnceCleanedUp();
+	});
 });
 
 describe("a listed deletion whose blocking copy moves beside the other one", () => {
