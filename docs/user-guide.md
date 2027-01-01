@@ -2,9 +2,11 @@
 
 ## Upgrading a device to 0.56
 
-Devices that share through a coordinator sync in a new way from 0.56. Update all of them. A device on 0.56 and a device on an earlier version don't sync with each other. Their pairings stay, and changes made in the meantime arrive after the update. `codemem sync doctor` and **Devices** on an updated device say when a device that it reaches directly still needs the update.
+A device on 0.56 and a device on an earlier version don't sync with each other. Update all your paired devices, also those that you paired without a coordinator. Their pairings stay, and changes made in the meantime arrive after the update. `codemem sync doctor` and **Devices** on an updated device say when a device that it reaches directly still needs the update.
 
-The first sync after the update can read a Space again from its start, which takes longer for a large Space.
+Devices that share through a coordinator sync in a new way from 0.56. Their first sync after the update can read a Space again from its start, which takes longer for a large Space.
+
+A change that a device can't store yet waits there while later deletions still arrive. Once nothing holds it back, sync usually stores it on the next run. If another change in front of it still waits, and many changes came in between the two, it can take about a day.
 
 ## Upgrading a device to 0.53
 
