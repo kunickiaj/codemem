@@ -1410,6 +1410,12 @@ export {
 	listAcceptedInvitations,
 } from "./person-invitation-store.js";
 export type { AcceptedInvitationState } from "./person-invitation-store-schema.js";
+export {
+	TEAM_INVITATION_JOIN_WARNING,
+	type TeamInvitationViewV1,
+	teamInvitationProblemText,
+	teamInvitationText,
+} from "./person-invitation-view.js";
 export type { PiFlushSignal, PiHookAdapterEvent, PiHookRawEventEnvelope } from "./pi-hooks.js";
 export {
 	buildIngestPayloadFromPiEvent,
