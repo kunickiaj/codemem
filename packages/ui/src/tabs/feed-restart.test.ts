@@ -8,7 +8,7 @@ vi.mock("./feed/data/mount", () => ({
 	renderIntoFeedMount: vi.fn(),
 }));
 
-import { __feedSearchTestHooks, loadFeedData } from "./feed";
+import { __feedSearchTestHooks, loadFeedData, restartFeedOnNextLoad } from "./feed";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -89,3 +89,16 @@ it.each([false, true])(
 		});
 	},
 );
+
+it("starts over once after a change elsewhere, and keeps older rows again after that", async () => {
+	const shown = () => state.lastFeedItems.map((item) => item.id);
+	api.loadMemoriesPage.mockResolvedValueOnce(page(1, null)).mockResolvedValue(page(2, null));
+	await loadFeedData();
+	restartFeedOnNextLoad();
+	await loadFeedData();
+	expect(shown()).toEqual([2]);
+
+	api.loadMemoriesPage.mockResolvedValue(page(1, null));
+	await loadFeedData();
+	expect(shown()).toEqual([1, 2]);
+});

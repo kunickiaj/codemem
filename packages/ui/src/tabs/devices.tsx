@@ -64,6 +64,13 @@ import {
 } from "./device-removal-confirmation";
 import { RenameDevicePanel } from "./device-rename";
 import { SyncAllDevicesButton } from "./device-sync-all";
+import {
+	CopiesNotUsed,
+	type DeviceCopiesApi,
+	DeviceCopiesProvider,
+	DeviceCopyChoices,
+	useDeviceCopies,
+} from "./devices-copies";
 import { RefusedAccess } from "./devices-refused-access";
 import { DeviceWaitingChanges } from "./devices-waiting-changes";
 import type { CoordinatorAccess } from "./recipient-policy-team-create";
@@ -139,9 +146,10 @@ export interface DevicesRendererOptions {
 	/** Set when a coordinator is configured. Changes each time Devices reloads. */
 	joinRequestsRevision?: number;
 	joinRequestsApi?: DeviceJoinRequestsApi;
-	/** Changes each time Devices reloads, which reads the open questions about devices again. */
+	/** Changes each time Devices reloads, which reads the open questions and the copies again. */
 	deviceQuestionsRevision?: number;
 	deviceQuestionsApi?: DeviceQuestionsApi;
+	deviceCopiesApi?: DeviceCopiesApi;
 	pairingApi?: DevicePairingApi;
 	/** Team devices the coordinator lists that this device can pair with or approve. */
 	discoveredRows?: TeamSyncDiscoveredRow[];
@@ -1846,8 +1854,13 @@ function DeviceNameSyncState({
 				label={`Sync: ${syncHealthLabel(device, isLocal, unavailable)}`}
 				state={showState ? syncHealthTone(device.syncPeer) : undefined}
 			/>
-			{showState ? <DeviceWaitingChanges waiting={device.syncPeer?.waiting} /> : null}
+			{showState && device.syncPeer ? (
+				<DeviceWaitingChanges peerId={device.syncPeer.deviceId} waiting={device.syncPeer.waiting} />
+			) : null}
 			{showState ? <DeviceUnapplied peer={device.syncPeer} /> : null}
+			{showState && device.syncPeer ? (
+				<DeviceCopyChoices peerId={device.syncPeer.deviceId} />
+			) : null}
 		</>
 	);
 }
@@ -2835,15 +2848,28 @@ function DevicesForReview({ options }: { options: DevicesRendererOptions }) {
 	);
 }
 
-function DevicesRoot({
-	intent,
-	options,
-	projection,
-}: {
+interface DevicesRootProps {
 	intent: RecipientPolicyIntentGraphV1;
 	options: DevicesRendererOptions;
 	projection: DevicesProjection;
-}) {
+}
+
+/** Rows and the list below them show copies from one read. */
+function DevicesWithCopies(props: DevicesRootProps) {
+	const { deviceCopiesApi, deviceQuestionsRevision, onCommitted } = props.options;
+	const copies = useDeviceCopies({
+		api: deviceCopiesApi,
+		onChanged: onCommitted,
+		revision: deviceQuestionsRevision,
+	});
+	return (
+		<DeviceCopiesProvider value={copies}>
+			<DevicesRoot {...props} />
+		</DeviceCopiesProvider>
+	);
+}
+
+function DevicesRoot({ intent, options, projection }: DevicesRootProps) {
 	const visibleDeviceCount = visibleDevicesCount(options, projection);
 	const showDeviceCount = !options.loading && !options.loadError;
 	const pairing = useDevicePairing(options);
@@ -2873,6 +2899,7 @@ function DevicesRoot({
 				options={options}
 				projection={projection}
 			/>
+			{!options.loading && !options.loadError ? <CopiesNotUsed /> : null}
 			<p aria-live="polite" id={DEVICE_COMMIT_STATUS_ID} role="status" tabIndex={-1} />
 		</section>
 	);
@@ -2944,7 +2971,7 @@ export function mountDevices(
 		directLocalDeviceId(options),
 		options.peerSyncMetadata,
 	);
-	render(<DevicesRoot intent={intent} options={options} projection={projection} />, mount);
+	render(<DevicesWithCopies intent={intent} options={options} projection={projection} />, mount);
 	setDeviceCommitStatus("");
 	if (!options.loading && state.pendingDeviceIdentityFocus !== undefined) {
 		const deviceId = state.pendingDeviceIdentityFocus;

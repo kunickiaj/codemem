@@ -5002,6 +5002,11 @@
       .copy-choice-text dd { margin: 0; white-space: pre-wrap; }
       .copy-choice-warning { padding-left: var(--sp-3); border-left: 2px solid var(--accent-warm); }
       .copy-choice-show { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+      .devices-copy-choices { margin-top: var(--sp-2); }
+      .devices-copy-choices p { margin: var(--sp-2) 0 0; }
+      @media (max-width: 720px) { .devices-copy-choices .settings-button { min-height: 44px; } }
+      .devices-copy-choices ul { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+      .devices-copy-choices li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); overflow-wrap: anywhere; }
       .correction-card {
         width: min(640px, 100%);
         font-size: var(--font-size-md);
