@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
+import { installAccountConnectionSchemaSync } from "./coordinator-account-connection-schema.js";
 import type { AudienceFixture } from "./coordinator-audience-derivation-test-harness.js";
 import type { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { SPACE_AUDIENCE_TABLES } from "./coordinator-space-audience-schema.js";
@@ -40,6 +41,13 @@ export async function withAudienceDatabase(
 	};
 	try {
 		initializeBaseSchema(db);
+		// As every store start does. Without it, no invitation can be recognised.
+		installAccountConnectionSchemaSync({
+			first: <T>(sql: string) => db.prepare(sql).get() as T | undefined,
+			run: (sql) => {
+				db.prepare(sql).run();
+			},
+		});
 		await use(
 			{
 				prefix: "sqlite-plan",

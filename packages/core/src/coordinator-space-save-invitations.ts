@@ -162,18 +162,7 @@ async function storageState(backend: Backend, { checkTemp }: StorageLayoutOption
 	return row?.named === 0 ? "absent" : "unchecked";
 }
 
-/** Whether anybody has a pending invitation to the Space. */
-async function hasPending(backend: Backend, groupId: string, scopeId: string, now: string) {
-	const row = await backend.first<{ pending: number }>({
-		sql: `SELECT EXISTS (SELECT 1 FROM main.coordinator_person_invitations
-		 WHERE group_id = ? AND destination_kind = 'space' AND destination_id = ?
-		  AND state IN ('invited', 'claimed') AND expires_at > ?) AS pending`,
-		values: [groupId, scopeId, now],
-	});
-	return row?.pending !== 0;
-}
-
-/** The count and the write, when the storage and what recognises an invitation can be read. */
+/** The count and the write. It throws when what recognises an invitation can't be read. */
 async function matching(backend: Backend, values: AuthLinkStatement["values"], now: string) {
 	const row = await backend.first<{ cancelled: number }>({
 		sql: `SELECT count(DISTINCT invitation_id) AS cancelled FROM (${CANCELLED_SQL})`,
@@ -230,13 +219,10 @@ export async function spaceSaveCancellation(
 	try {
 		const storage = await storageState(backend, options);
 		if (storage === "absent") return found(0, []);
-		if (storage === "ready") {
-			const values = [groupId, scopeId, now, JSON.stringify(named), JSON.stringify(people)];
-			const matched = await matching(backend, values, now).catch(() => null);
-			if (matched) return found(matched.cancelled, matched.statements);
-		}
-		// With no invitation pending there is nothing to check.
-		return (await hasPending(backend, groupId, scopeId, now)) ? unchecked : found(0, []);
+		if (storage === "unchecked") return unchecked;
+		const values = [groupId, scopeId, now, JSON.stringify(named), JSON.stringify(people)];
+		const matched = await matching(backend, values, now);
+		return found(matched.cancelled, matched.statements);
 	} catch {
 		return unchecked;
 	}

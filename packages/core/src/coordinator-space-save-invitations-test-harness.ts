@@ -9,6 +9,7 @@ import { admin, row, type Setup } from "./coordinator-person-invitation-sign-in-
 import type { PersonSpaceApprovalOperations } from "./coordinator-person-invitation-space-approval.js";
 import {
 	type Context,
+	cancel,
 	forced,
 	prepare,
 	stored,
@@ -215,6 +216,9 @@ const DEVICE = "device-claimant";
 /** A device that the coordinator never enrolled, so nothing records an owner. */
 const UNKNOWN = "device-unknown";
 
+/** Part of the read that finds the invitations to cancel. */
+const MATCHING = "count(DISTINCT invitation_id)";
+
 const removeDevices = ({ setup }: Context) =>
 	withStore(setup, async (store) => {
 		await store.removeDevice("adopted", DEVICE);
@@ -394,6 +398,27 @@ function registerFailedWrites(run: Run) {
 }
 
 function registerUnchecked(run: Run) {
+	it("doesn't save after a failed read, also when no invitation was pending at the time", () =>
+		run(async (setup) => {
+			const { context, stranger } = await invited(setup);
+			await withoutDevices(context);
+			await save(context, "add");
+			for (const id of [context.id, stranger]) await cancel(setup, { ...context, id });
+			const { commit } = await edit(context, "take out");
+			const before = await stored(context);
+			let later = "";
+			const inviteFirst = async (write: Write) => {
+				later = await inviteStranger(context);
+				return write();
+			};
+
+			const committed = await commitWith(context, inviteFirst, commit, MATCHING);
+
+			expect(committed).toEqual({ kind: "refused", reason: "audience_invitations_unchecked" });
+			expect(later).toBe("");
+			expect(await stored(context)).toEqual(before);
+		}));
+
 	it("saves without cancelling when the removal is on record but invitations can't be checked", () =>
 		run(async (setup) => {
 			const { context } = await invited(setup);

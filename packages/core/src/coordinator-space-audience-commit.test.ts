@@ -55,11 +55,12 @@ it("writes nothing when the account history is added right before the write", ()
 	run(async (editor) => {
 		const { db, backend, device } = editor;
 		const a = await device("a");
-		const request = await reviewed(editor, [a.entry]);
 		const tables = [
 			"coordinator_auth_account_links",
 			"coordinator_auth_account_connection_history",
 		];
+		for (const table of [...tables].reverse()) await db.query(`DROP TABLE ${table}`);
+		const request = await reviewed(editor, [a.entry]);
 		const batch = async (statements: Parameters<typeof backend.batch>[0]) => {
 			for (const table of tables) await db.query(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT)`);
 			return backend.batch(statements);

@@ -437,6 +437,9 @@ A preview and a commit return these lists of device IDs:
   unclaimed invitations to every address, except one that only accounts of people whom the Space
   still names show. A claimed invitation of an unknown owner isn't found, and it still needs an
   admin's approval. A save that can't look the owner up isn't written.
+- A person whom only removed devices' entries name counts as taken out once any of those entries
+  goes, also while another one stays. Their pending invitations are then cancelled, although the
+  Space still lists that device.
 - The preview and the answer of such a save have `invitations`: `checked`, `cancelled` when
   checked, and `may_be_others`. The `digest` doesn't cover it.
 - After `503 audience_unavailable`, a commit may have been applied. Read the audience again.
