@@ -139,6 +139,8 @@ export const database = async (context: Context) => ({
 type Tables = Record<string, Record<string, unknown>[]>;
 
 export const JOINED = { kind: "joined", teamName: TEAM_NAME, access: "all" };
+/** The answer to a retry. The name is gone by then. */
+export const AGAIN = { ...JOINED, teamName: null };
 const identityOf = async (context: Context) =>
 	String((await context.sql(`SELECT identity_id FROM ${REVIEWS}`))[0]?.identity_id);
 
@@ -538,7 +540,7 @@ function registerRaces(run: Run) {
 		finishing(run, async (c) => {
 			let first: unknown;
 			c.hooks.before = [WRITE, async () => (first = await c.complete(c.request))];
-			expect(await c.complete(c.request)).toEqual({ kind: "unavailable" });
+			expect(await c.complete(c.request)).toEqual(AGAIN);
 			expect(first).toEqual(JOINED);
 			expect(await c.context.sql("SELECT * FROM coordinator_access_commits")).toHaveLength(1);
 		}));

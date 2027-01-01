@@ -124,7 +124,18 @@ async function sha256(parts: unknown) {
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function prospectiveIdentity(claim: PersonApprovalClaim) {
+/** The same claim always gives the same Identity, and no other claim gives it. */
+export async function prospectiveIdentity(
+	claim: Pick<
+		PersonApprovalClaim,
+		| "invitation_id"
+		| "claimed_at"
+		| "claim_issuer"
+		| "claim_subject"
+		| "claim_device_id"
+		| "claim_public_key"
+	>,
+) {
 	const hash = await sha256([
 		"first-time-invitation-identity-v1",
 		claim.invitation_id,

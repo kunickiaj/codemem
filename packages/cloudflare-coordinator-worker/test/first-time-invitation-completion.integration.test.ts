@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe } from "vitest";
 import { registerFirstTimeInvitationCompletionTests } from "../../core/src/coordinator-first-time-invitation-completion-test-harness.js";
+import { registerFirstTimeInvitationRetryTests } from "../../core/src/coordinator-first-time-invitation-retry-test-harness.js";
 import type { Setup } from "../../core/src/coordinator-person-invitation-sign-in-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { coordinatorDatabaseReset } from "./empty-coordinator-database.js";
@@ -24,4 +25,5 @@ describe("native D1 first-time Team invitation completion", () => {
 	};
 
 	registerFirstTimeInvitationCompletionTests(run);
+	registerFirstTimeInvitationRetryTests(run);
 });

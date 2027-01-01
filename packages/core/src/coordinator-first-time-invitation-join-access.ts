@@ -15,6 +15,19 @@ export interface FirstTimeJoin {
 	readonly access: FirstTimeJoinAccess;
 }
 
+interface AdmittedSpaces {
+	readonly admitted: number;
+	/** The Team's active Spaces. */
+	readonly spaces: number;
+	readonly deviceMode: string;
+}
+
+export function joinAccess({ admitted, spaces, deviceMode }: AdmittedSpaces): FirstTimeJoinAccess {
+	if (admitted > 0) return admitted === spaces ? "all" : "some";
+	// Without Spaces, such a Team still has to review the device before it can get anything later.
+	return spaces > 0 || deviceMode === "reviewed_allowlist" ? "waiting" : "none";
+}
+
 export function firstTimeJoinAccess(
 	{ plan }: Pick<FirstTimeTeamPlan, "plan">,
 	deviceId: string,
@@ -23,7 +36,5 @@ export function firstTimeJoinAccess(
 	const admitted = spaces.filter(
 		({ gains, unchanged }) => gains.includes(deviceId) || unchanged.includes(deviceId),
 	).length;
-	if (admitted > 0) return admitted === spaces.length ? "all" : "some";
-	// Without Spaces, such a Team still has to review the device before it can get anything later.
-	return spaces.length > 0 || contents.deviceMode === "reviewed_allowlist" ? "waiting" : "none";
+	return joinAccess({ admitted, spaces: spaces.length, deviceMode: contents.deviceMode });
 }
