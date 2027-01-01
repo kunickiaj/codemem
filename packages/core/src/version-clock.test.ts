@@ -214,11 +214,12 @@ describe.each(PATHS)("versions of one memory that arrive %s", (_name, arrive) =>
 		expect(stored()).toMatchObject([{ updated_at: "2026-11-28T12:00:00.000Z" }]);
 		expect(stored("new")).toEqual([]);
 		expect(stored("valid")).toHaveLength(1);
-		const listed = db
-			.prepare(`SELECT (SELECT COUNT(*) FROM sync_scope_rejections WHERE reason = 'unreadable_version')
-				+ (SELECT COUNT(*) FROM unapplied_changes WHERE reason = 'unreadable')`)
-			.pluck()
-			.get();
-		expect(listed).toBe(2);
+		const counted = (table: string, reason: string) =>
+			db.prepare(`SELECT COUNT(*) FROM ${table} WHERE reason = ?`).pluck().get(reason);
+		expect(counted("unapplied_changes", "unreadable")).toBe(2);
+		// Only rows are logged as rejections too.
+		expect(counted("sync_scope_rejections", "unreadable_version")).toBe(
+			_name === "in snapshots" ? 2 : 0,
+		);
 	});
 });

@@ -185,7 +185,20 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 	const clock: MoveClock = [Number(row.rev ?? 0), row.updated_at, author];
 	const request = { source: "row", key, scopeId, origin: author, clock, metadata } as const;
 	if (projectMoveDeletionEvidence(db, request).kind === "retracted") return;
-	const filedAs = `${REMOVED_ROW_AUTHOR}${author}`;
+	// The limit for unproven deletions counts those that may be of a memory that was never here.
+	storeRemovedRowRecord(db, { key, scopeId, clock, verified: row.blank === 0 });
+}
+
+function storeRemovedRowRecord(
+	db: Database,
+	{
+		key,
+		scopeId,
+		clock,
+		verified,
+	}: { key: string; scopeId: string; clock: MoveClock; verified: boolean },
+): void {
+	const filedAs = `${REMOVED_ROW_AUTHOR}${clock[2]}`;
 	const held = retainedTombstone(db, key, scopeId, filedAs);
 	storeTombstone(
 		db,
@@ -196,11 +209,22 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 			clock_rev: clock[0],
 			clock_updated_at: clock[1],
 			clock_device_id: clock[2],
-			// The limit for unproven deletions counts those that may be of a memory that was never here.
-			verified: row.blank === 0,
+			verified,
 		},
 		{ replaceClock: !held || compareVersions(clock, held.clock) > 0 },
 	);
+}
+
+/**
+ * For a deletion that no row is stored for. It keeps out text of the memory in the Space that isn't
+ * newer, as the record of a removed row does. It removes no copy and isn't sent.
+ */
+export function recordDeletionWithoutRow(
+	db: Database,
+	deletion: { key: string; scopeId: string; clock: MoveClock },
+): void {
+	if (!tableExists(db, "memory_tombstones")) return;
+	storeRemovedRowRecord(db, { ...deletion, verified: false });
 }
 
 /** Accept a deletion clock only after the caller authenticates the writer and accepts the write. */

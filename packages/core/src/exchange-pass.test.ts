@@ -21,6 +21,7 @@ import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -1988,5 +1989,231 @@ describe("a stored memory that no request can carry", () => {
 		expect(titles(peer)).toContain("first");
 		expect(titles(peer)).toContain("second");
 		expect(unsent()).toEqual([]);
+	});
+});
+
+/** Without the seeded memories, which the author check lists at every start over. */
+const listedHere = () =>
+	caller
+		.prepare("SELECT reason, kind FROM unapplied_changes WHERE reason != 'author_not_checked'")
+		.all();
+/** A copy in a Space that the peer isn't in, of a memory whose key doesn't name its author. */
+const blockingCopy = (title: string) =>
+	addCopy(caller, PEER, "stale copy", { key: `key:${title}`, space: "third" });
+const removeCopy = (id: number) => caller.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
+const liveHere = (title: string) =>
+	caller
+		.prepare("SELECT COUNT(*) FROM memory_items WHERE title = ? AND active = 1")
+		.pluck()
+		.get(title);
+
+/** Passes that count the starts that this device asks the peer for in the Space. */
+function counting() {
+	const send = sendTo(peer);
+	let starts = 0;
+	const counted: ExchangeSend = (kind, body, signal, beforeWrite) => {
+		const text = new TextDecoder().decode(body);
+		if (text.includes('"start_over":true') && text.includes(`"${SPACE}"`)) starts++;
+		return send(kind, body, signal, beforeWrite);
+	};
+	const passes = async (count: number) => {
+		for (let done = 0; done < count; done++) await pass({ send: counted });
+	};
+	return { passes, starts: () => starts };
+}
+
+/** As if the starts so far were more than a day old. */
+function aDayLater(): void {
+	const back = (time: string) => `strftime('%Y-%m-%dT%H:%M:%fZ', ${time}, '-25 hours')`;
+	for (const db of [caller, peer])
+		db.prepare(`UPDATE exchange_starts SET started_at =
+			(SELECT json_group_array(${back("value")}) FROM json_each(started_at))`).run();
+	caller.prepare(`UPDATE exchange_starts SET read_again_at = ${back("read_again_at")}`).run();
+}
+
+describe("a row of a start over that is left out", () => {
+	it("is listed, and arrives once by itself after the copy that blocks it is gone", async () => {
+		forgetOlderPosition();
+		stored("peer text");
+		const copy = blockingCopy("peer text");
+		const { passes, starts } = counting();
+
+		await passes(3);
+		aDayLater();
+		await passes(3);
+
+		expect(listedHere()).toEqual([{ reason: "copy_in_unshared_space", kind: "content" }]);
+		expect(liveHere("peer text")).toBe(0);
+		expect(starts()).toBe(1);
+
+		removeCopy(copy);
+		await passes(3);
+		aDayLater();
+		await passes(3);
+
+		expect(liveHere("peer text")).toBe(1);
+		expect(listedHere()).toEqual([]);
+		expect(starts()).toBe(2);
+	});
+
+	it("isn't listed when this Space already holds that version", async () => {
+		forgetOlderPosition();
+		stored("peer text");
+		const { passes, starts } = counting();
+		await passes(1);
+		blockingCopy("peer text");
+		changePeerFilter("another");
+		aDayLater();
+
+		await passes(1);
+
+		expect(starts()).toBe(2);
+		expect(listedHere()).toEqual([]);
+	});
+
+	it("doesn't list the row for the old side of a move as a deletion", async () => {
+		forgetOlderPosition();
+		const moved = stored("moved");
+		// The peer moved it out of the Space, and its log no longer has the change.
+		peer
+			.prepare(`UPDATE memory_items SET active = 0, deleted_at = updated_at, rev = 2,
+					metadata_json = json_set(metadata_json, '$.project_move_retraction_clock',
+						json_array(2, updated_at, ?)) WHERE id = ?`)
+			.run(PEER, moved);
+		blockingCopy("moved");
+		const { passes, starts } = counting();
+
+		await passes(3);
+
+		expect(starts()).toBe(1);
+		expect(listedHere()).toEqual([]);
+	});
+
+	it("lists a version that can't be read", async () => {
+		forgetOlderPosition();
+		const id = stored("bad version");
+		peer.prepare("UPDATE memory_items SET updated_at = 'never' WHERE id = ?").run(id);
+		const { passes, starts } = counting();
+
+		await passes(3);
+		aDayLater();
+		await passes(3);
+
+		expect(listedHere()).toEqual([{ reason: "unreadable", kind: "content" }]);
+		expect(liveHere("bad version")).toBe(0);
+		expect(starts()).toBe(1);
+	});
+});
+
+describe("a deletion row of a start over that is held back", () => {
+	/** The peer joins the Space of the copy that blocks, so it may write that copy. */
+	async function shareBlockingSpace(): Promise<void> {
+		caller
+			.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+					coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+				VALUES ('third', 'third', 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`)
+			.run(GROUP, NOW, NOW);
+		for (const deviceId of [CALLER, PEER])
+			caller
+				.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+						membership_epoch, updated_at) VALUES ('third', ?, 'member', 'active', 1, ?)`)
+				.run(deviceId, NOW);
+		await refreshTestScopeRows(caller, {}, { keysDir: join(dir, CALLER) });
+	}
+	/** As `forget` on the peer, which keeps proof of the deletion also without its log. */
+	function forgotten(id: number): void {
+		remove(peer, id);
+		const { import_key, rev, updated_at } = peer
+			.prepare("SELECT import_key, rev, updated_at FROM memory_items WHERE id = ?")
+			.get(id) as { import_key: string; rev: number; updated_at: string };
+		retainPersonMoveDelete(peer, {
+			key: import_key,
+			scopeId: SPACE,
+			author: PEER,
+			clock: [rev, updated_at, PEER],
+			verified: true,
+		});
+	}
+	const copiesOf = (title: string) =>
+		caller
+			.prepare("SELECT scope_id, active FROM memory_items WHERE import_key = ? ORDER BY scope_id")
+			.all(`key:${title}`);
+	const HELD_DELETION = { reason: "copy_in_unshared_space", kind: "deletion" };
+
+	it.each([
+		["is still in the peer's log", "applies it", []],
+		// A row removes a copy in another Space only when this device knows who made the memory.
+		[
+			"is only in the peer's rows",
+			"keeps it listed",
+			[{ reason: "copies_not_settled", kind: "deletion" }],
+		],
+	])(
+		"lists a deletion that %s, and %s once the peer may write the copy",
+		async (where, _then, listedAfter) => {
+			forgetOlderPosition();
+			forgotten(written(peer, "gone"));
+			if (where === "is only in the peer's rows") peer.prepare("DELETE FROM replication_ops").run();
+			blockingCopy("gone");
+			const { passes, starts } = counting();
+
+			await passes(3);
+			aDayLater();
+			await passes(3);
+
+			expect(listedHere()).toEqual([HELD_DELETION]);
+			expect(copiesOf("gone")).toEqual([{ scope_id: "third", active: 1 }]);
+			expect(starts()).toBe(1);
+
+			await shareBlockingSpace();
+			aDayLater();
+			await passes(3);
+			aDayLater();
+			await passes(3);
+
+			expect(listedHere()).toEqual(listedAfter);
+			expect(liveHere("stale copy")).toBe(listedAfter.length);
+			expect(starts()).toBe(2);
+		},
+	);
+
+	it("still deletes the copy in this Space, and lists the one it may not delete", async () => {
+		forgetOlderPosition();
+		const id = written(peer, "gone");
+		await pass();
+		blockingCopy("gone");
+		forgotten(id);
+		changePeerFilter("another");
+		aDayLater();
+
+		await counting().passes(1);
+
+		expect(listedHere()).toEqual([HELD_DELETION]);
+		expect(copiesOf("gone")).toEqual([
+			{ scope_id: SPACE, active: 0 },
+			{ scope_id: "third", active: 1 },
+		]);
+	});
+
+	it("goes on past a full list, and marks that more was left out", async () => {
+		forgetOlderPosition();
+		const id = stored("bad version");
+		peer.prepare("UPDATE memory_items SET updated_at = 'never' WHERE id = ?").run(id);
+		stored("peer text");
+		blockingCopy("peer text");
+		stored("fine");
+		const full = caller.prepare(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance,
+				stream, change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at)
+			VALUES (?, ?, ?, ?, 'content', 'unreadable', 'snapshot', '[]', ?, ?)`);
+		const pairing = readPairingInstanceId(caller, PEER);
+		for (let entry = 0; entry < 1000; entry++)
+			full.run(PEER, pairing, SPACE, `filler-${entry}`, NOW, NOW);
+
+		await counting().passes(2);
+
+		expect(liveHere("fine")).toBe(1);
+		expect(
+			caller.prepare("SELECT since FROM unapplied_change_marks WHERE peer_device_id = ?").get(PEER),
+		).toBeDefined();
 	});
 });

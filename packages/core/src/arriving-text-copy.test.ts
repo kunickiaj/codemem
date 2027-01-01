@@ -21,7 +21,11 @@ import { storePlacementId } from "./memory-placement.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { COPY_UNCLEAR_ERROR, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
-import { recordingUnappliedWithin, type WhenListIsFull } from "./unapplied-changes.js";
+import {
+	noteUnappliedOp,
+	recordingUnappliedWithin,
+	type WhenListIsFull,
+} from "./unapplied-changes.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
 /*
@@ -80,7 +84,19 @@ const version = (key: string, { writer = MIA, fields }: Sent) =>
 	});
 
 function asChange(key: string, sent: Sent = {}) {
-	receive(db, MIA, [version(key, sent)]);
+	const source = { peerDeviceId: MIA, admittedPairing: pairingOf(db, MIA), stream: SPACE };
+	receive(db, MIA, [version(key, sent)], {
+		// The apply only reports this one, and the exchange lists it.
+		onUnapplied: (reason, op) => {
+			// A row of a version that this Space already holds isn't listed, as every start over sends it.
+			const held = db
+				.prepare(`SELECT 1 FROM memory_items
+					WHERE import_key = ? AND scope_id = ? AND active = 1 AND rev >= ?`)
+				.get(key, SPACE, op.clock_rev);
+			if (reason === "copy_in_unshared_space" && !held)
+				noteUnappliedOp(db, { ...source, path: "pull" }, op, reason);
+		},
+	});
 }
 
 function mergeText(key: string, sent: Sent = {}, whenListIsFull?: WhenListIsFull) {
@@ -358,6 +374,24 @@ describe.each([
 		expect(mergeText(HERS, {}, "mark").ok).toBe(false);
 		expect(position()).toEqual(before);
 	});
+});
+
+it("lists a text refused over a copy elsewhere without stopping at a full list", async () => {
+	db.close();
+	db = await openCheckedStore({ miaIsIn: [SPACE] });
+	store(OLD_KEY, { scopeId: BOUNDARY });
+	db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+		INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream, change_token, kind,
+			reason, path, copy_ids, first_seen_at, last_seen_at)
+		SELECT ?, '', '', i, 'content', 'unreadable', 'pull', '[]', '', '' FROM n`).run(MIA);
+	const copies = stored();
+
+	expect(mergeText(OLD_KEY).ok).toBe(true);
+
+	expect(stored()).toEqual(copies);
+	expect(
+		db.prepare("SELECT peer_device_id FROM unapplied_change_marks WHERE since IS NOT NULL").all(),
+	).toHaveLength(1);
 });
 
 /** The memory left `from` for `to` with a move that this device recorded. */

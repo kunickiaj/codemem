@@ -205,6 +205,18 @@ function snapshotItemFields(
 	};
 }
 
+/** Whether a deletion of this memory from this peer is listed as held back by another copy. */
+export const isDeletionHeldByCopy = (
+	db: Database,
+	{ peerDeviceId, stream }: Pick<UnappliedSource, "peerDeviceId" | "stream">,
+	entityId: string,
+): boolean =>
+	db
+		.prepare(`SELECT 1 FROM unapplied_changes WHERE peer_device_id = ? AND stream = ?
+			AND key_token = ? AND kind = 'deletion' AND reason = 'copy_in_unshared_space'
+			AND dismissed_at IS NULL`)
+		.get(peerDeviceId, stream, memoryToken(entityId)) !== undefined;
+
 /**
  * What happens to items that a full list has no room for. Either the caller refuses them all, or it
  * goes on and the peer is marked as having more that isn't listed, in the same transaction.

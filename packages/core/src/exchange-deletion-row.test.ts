@@ -62,7 +62,22 @@ const version = ({ sender, key }: Deletion) => ({
 	clock_device_id: sender,
 });
 
-async function sendChange(deletion: Deletion): Promise<void> {
+/** A version of the text from before the deletion. */
+const OLDER_TEXT = {
+	op_type: "upsert" as const,
+	clock_rev: 3,
+	clock_updated_at: at(3),
+	payload_json: JSON.stringify({
+		kind: "discovery",
+		title: "older",
+		body_text: "text",
+		visibility: "shared",
+		scope_id: NAMED,
+		origin_device_id: AUTHOR,
+	}),
+};
+
+async function sendChange(deletion: Deletion, text?: typeof OLDER_TEXT): Promise<void> {
 	const { sender } = deletion;
 	const paired = pairedSender(db, sender);
 	const op = {
@@ -73,6 +88,8 @@ async function sendChange(deletion: Deletion): Promise<void> {
 		device_id: sender,
 		created_at: at(5),
 		scope_id: NAMED,
+		...text,
+		...(text && { op_id: "older-text" }),
 	};
 	const applied = await applySpacePage(db, {
 		reading: reading(sender),
@@ -96,7 +113,10 @@ async function sendChange(deletion: Deletion): Promise<void> {
 }
 
 /** A start over whose removals are read already, up to the page of rows that has the deletion. */
-function sendRow(deletion: Deletion, { readAgain = false } = {}): void {
+function sendRow(
+	deletion: Deletion,
+	{ readAgain = false, text }: { readAgain?: boolean; text?: typeof OLDER_TEXT } = {},
+): void {
 	const { sender } = deletion;
 	const readAgainFrom = {
 		peerDeviceId: sender,
@@ -118,7 +138,7 @@ function sendRow(deletion: Deletion, { readAgain = false } = {}): void {
 		direct: true,
 		step: { others: false, mark: "mark" },
 		answer: {
-			items: [{ ...version(deletion), payload_json: JSON.stringify(payload) }],
+			items: [{ ...version(deletion), payload_json: JSON.stringify(payload), ...text }],
 			next: null,
 		},
 		options: pairedSnapshotSender(db, LOCAL, sender),
@@ -190,8 +210,8 @@ const CASES: Record<string, Case> = {
 		sender: OWN,
 		copies: [first, unshared],
 		change: "first, unshared, copy_in_unshared_space",
-		row: "unshared",
-		rowAfterChange: "unshared",
+		row: "unshared, copy_in_unshared_space",
+		rowAfterChange: "unshared, copy_in_unshared_space",
 	},
 	"for an old ID, both copies there": {
 		key: OLD_KEY,
@@ -211,8 +231,8 @@ const CASES: Record<string, Case> = {
 		key: OLD_KEY,
 		copies: [first, unshared],
 		change: "first, unshared, copy_in_unshared_space",
-		row: "unshared",
-		rowAfterChange: "unshared",
+		row: "unshared, copy_in_unshared_space",
+		rowAfterChange: "unshared, copy_in_unshared_space",
 	},
 };
 
@@ -249,6 +269,24 @@ describe("a deletion of a memory that is stored twice", () => {
 				else readAgain();
 				expect(left()).toBe(expected.change);
 			});
+		},
+	);
+});
+
+describe("a deletion held back while this Space has no copy", () => {
+	it.each(["as a change", "as a row"])(
+		"keeps older text out once the other copy is gone, when the text arrives %s",
+		async (how) => {
+			const deletion = { sender: AUTHOR, key: OLD_KEY };
+			hold(db, unshared, OLD_KEY);
+			sendRow(deletion);
+			expect(left()).toBe("unshared, copy_in_unshared_space");
+			db.prepare("DELETE FROM memory_items").run();
+
+			if (how === "as a change") await sendChange(deletion, OLDER_TEXT);
+			else sendRow(deletion, { text: OLDER_TEXT });
+
+			expect(db.prepare("SELECT title FROM memory_items WHERE active = 1").all()).toEqual([]);
 		},
 	);
 });
