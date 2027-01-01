@@ -3053,7 +3053,7 @@ function payloadFields(payload: Record<string, unknown> | null) {
 	// hide the metadata's.
 	const top = (key: string) => cleanText(payload?.[key]);
 	const meta = (key: string) => cleanText(metadata[key]);
-	return { top, meta, field: (key: string) => top(key) ?? meta(key) };
+	return { top, meta, metadata, field: (key: string) => top(key) ?? meta(key) };
 }
 
 const personalWorkspace = (id: string | null) => (id?.startsWith("personal:") ? id : null);
@@ -3136,17 +3136,19 @@ export function privatePayloadOutsidePersonalScope(
 
 /**
  * Whether a memory's content stays on this device, whatever Spaces other devices are in. It may
- * go out when nothing in it says private: its visibility is `shared`, or missing as in memories
- * from before visibilities, and its workspace isn't a personal one. In a personal Space it has to
- * say `shared`.
+ * go out when nothing in it says private, neither its own fields nor its metadata: its visibility
+ * is `shared`, or missing as in memories from before visibilities, and its workspace isn't a
+ * personal one. In a personal Space it has to say `shared`.
  */
 function contentStaysHere(
 	op: Pick<ReplicationOp, "scope_id">,
 	payload: Record<string, unknown>,
 ): boolean {
-	if (hasPersonalSignal(payload) || !syncVisibilityAllowed(payload)) return true;
+	const { field, metadata } = payloadFields(payload);
+	if (hasPersonalSignal(payload) || hasPersonalSignal(metadata)) return true;
+	if (!syncVisibilityAllowed(payload)) return true;
 	if (!personalScopeAuthorizationRequirement(op, payload).required) return false;
-	return payloadFields(payload).field("visibility")?.toLowerCase() !== "shared";
+	return field("visibility")?.toLowerCase() !== "shared";
 }
 
 /** The columns of a stored memory that decide which devices it reaches. */
@@ -3190,9 +3192,11 @@ export function storedMemoryReach(
 		actor_id: row.actor_id,
 		metadata_json: storedMetadataObject(row.metadata_json),
 	};
+	const scope = { scope_id: scopeId };
+	const stays = contentStaysHere(scope, payload);
 	return {
-		private: memoryPersonalScopeRequirement({ scope_id: scopeId }, payload).private,
-		reachesMembers: !contentStaysHere({ scope_id: scopeId }, payload),
+		private: stays || memoryPersonalScopeRequirement(scope, payload).private,
+		reachesMembers: !stays,
 	};
 }
 

@@ -20,6 +20,7 @@ function memory(
 }
 
 const SHARED = { private: false, reachesMembers: true };
+const ONLY_ME = { visibility: "private" };
 const PRIVATE_STAYS = { private: true, reachesMembers: false };
 
 describe("storedMemoryReach in a shared Space", () => {
@@ -66,6 +67,15 @@ describe("storedMemoryReach in a shared Space", () => {
 		],
 		["a personal workspace ID", memory({ workspace_id: PERSONAL })],
 		["a personal workspace ID in its metadata", memory({ metadata: { workspace_id: PERSONAL } })],
+		["shared in its row and private in its metadata", memory({ metadata: ONLY_ME })],
+		[
+			"a shared workspace in its row and a personal one in its metadata",
+			memory({
+				workspace_kind: "shared",
+				workspace_id: "shared:default",
+				metadata: { workspace_kind: "personal", workspace_id: PERSONAL },
+			}),
+		],
 		["private with no author", memory({ visibility: "private", actor_id: null })],
 		[
 			"private with the author in its metadata",
