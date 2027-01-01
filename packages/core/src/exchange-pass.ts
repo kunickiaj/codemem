@@ -88,6 +88,8 @@ export interface ExchangePassResult {
 	notices: StreamOutcome | null;
 	/** The Spaces that had their turn. `error` says why one failed. */
 	spaces: { space: string; in: StreamOutcome; out: StreamOutcome; error?: string }[];
+	/** How the Space had been read that the pass ended in, if it ended while the Space was written. */
+	cutOff?: { in: StreamOutcome; error?: string };
 	/** Changes that the pass stored here, and changes of this device that the peer is past. */
 	opsIn: number;
 	opsOut: number;
@@ -165,9 +167,9 @@ function readAuthorization(reply: Record<string, unknown>, spaces: readonly stri
 
 /** One Space's turn: the peer's changes first, then this device's. */
 async function exchangeSpace(
+	{ options: { memory, peer, now }, result }: Pass,
 	run: PassRun,
 	space: AuthorizedSpace,
-	{ memory, peer, now }: ExchangePassOptions & { now: () => number },
 ): Promise<ExchangePassResult["spaces"][number]> {
 	const key = keyOf(peer, space.space);
 	memory.turns.set(key, ++memory.turn);
@@ -178,7 +180,10 @@ async function exchangeSpace(
 		: await spaceStep(() => readSpace(run, space));
 	if (!resting && run.refusedHere.has(space.space)) memory.refused.set(key, now());
 	else if (!resting) memory.refused.delete(key);
-	const written = await spaceStep(() => writeSpace(run, space));
+	const written = await spaceStep(() => writeSpace(run, space)).catch((error: unknown) => {
+		result.cutOff = { in: read.outcome, ...(read.error && { error: read.error }) };
+		throw error;
+	});
 	const error = read.error ?? written.error;
 	return { space: space.space, in: read.outcome, out: written.outcome, ...(error && { error }) };
 }
@@ -236,10 +241,11 @@ function passRun(
  * was the first of this pass, its turn counts, so that it can't keep the others from theirs.
  */
 async function exchangeSpaces(
-	{ options, access, result }: Pass,
+	pass: Pass,
 	run: PassRun,
 	authorized: readonly AuthorizedSpace[],
 ): Promise<void> {
+	const { options, access, result } = pass;
 	const { db, memory, peer } = options;
 	const outdated = () => loadProjectSpaceRules(db)?.confirmed === false;
 	const outdatedBefore = outdated();
@@ -247,7 +253,7 @@ async function exchangeSpaces(
 	const waited: string[] = [];
 	try {
 		for (const space of authorized) {
-			result.spaces.push(await exchangeSpace(run, space, options));
+			result.spaces.push(await exchangeSpace(pass, run, space));
 			if (access(space.space) === "removals_only" && outdated())
 				waited.push(keyOf(peer, space.space));
 		}

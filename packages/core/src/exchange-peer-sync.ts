@@ -120,8 +120,10 @@ interface Ran {
 	error?: string;
 }
 
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message.trim() || error.constructor.name : "unknown";
+const messageOf = (error: unknown) => {
+	if (typeof error === "string") return error;
+	return error instanceof Error ? error.message.trim() || error.constructor.name : "unknown";
+};
 
 const removedFromSharing = (db: Database, peerDeviceId: string) =>
 	coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId);
@@ -158,6 +160,12 @@ const done = ({ ended, notices, spaces }: ExchangePassResult) =>
 	![notices, ...spaces.flatMap((space) => [space.in, space.out])].some(
 		(outcome) => outcome !== null && UNFINISHED.has(outcome),
 	);
+
+/** Why reading failed in the Space that the pass ended in. It isn't among the pass's Spaces. */
+function cutOffRead({ cutOff }: ExchangePassResult): string | undefined {
+	if (!cutOff || !UNFINISHED.has(cutOff.in)) return undefined;
+	return cutOff.error ?? `exchange_space_${cutOff.in}`;
+}
 
 /**
  * Runs a pass over `send`, and then updates the search index for what it changed. `held` is asked
@@ -223,7 +231,7 @@ async function runOver(
 	const searchError = await updateExchangeSearch(db, pass);
 	// Running out of time once a Space had its turn is no failure. What an earlier request met is.
 	const outOfTime = pass.ended === "deadline" && pass.spaces.length > 0;
-	const failure = thrown ?? (outOfTime ? undefined : cutOff);
+	const failure = thrown ?? cutOffRead(pass) ?? (outOfTime ? undefined : cutOff);
 	const error = searchError ?? (failure === undefined ? undefined : messageOf(failure));
 	return { pass, ok: done(pass) && !searchError, answered, ...(error && { error }) };
 }
