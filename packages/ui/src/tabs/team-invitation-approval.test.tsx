@@ -99,6 +99,18 @@ describe("approving an invited person", () => {
 		expect(button("Approve")).toBeUndefined();
 	});
 
+	it("tells the admin what to do instead for a new person they already know", async () => {
+		await open();
+
+		expect(mount.textContent).toContain("If you already know this person here, don't approve.");
+	});
+
+	it("doesn't say that about a known person", async () => {
+		await open({ review: vi.fn().mockResolvedValue(view({ person: "known", name: "Sam" })) });
+
+		expect(mount.textContent).not.toContain("If you already know this person here");
+	});
+
 	it("says that a known person's name is from this device", async () => {
 		const known = view({ person: "known", name: "Sam", identityId: "identity-sam" });
 		await open({ review: vi.fn().mockResolvedValue(known) });

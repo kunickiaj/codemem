@@ -13,7 +13,10 @@ import {
 import { formatTimestamp } from "../lib/format";
 import { TeamInvitationApproval } from "./team-invitation-approval";
 
-/* Inviting someone to a Team by email, in a group whose Spaces the coordinator manages. */
+/*
+ * Open email invitations to a Team, in a group whose Spaces the coordinator manages. Inviting is
+ * part of "Add people".
+ */
 
 export const teamInvitationCalls = {
 	load: loadTeamInvitations,
@@ -55,8 +58,9 @@ async function copied(url: string) {
 	}
 }
 
-function useInvitations(teamId: string, calls: TeamInvitationCalls) {
-	const [list, setList] = useState<TeamInvitations | null>(null);
+export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
+	/** Undefined until read. Null for a Team without email invitations. */
+	const [list, setList] = useState<TeamInvitations | null | undefined>(undefined);
 	const [loadError, setLoadError] = useState("");
 	const [error, setError] = useState("");
 	const [link, setLink] = useState<Link | null>(null);
@@ -108,44 +112,11 @@ function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 	return { list, loadError, error, link, busy, load, invite, copy, cancel };
 }
 
-type State = ReturnType<typeof useInvitations>;
+export type Invitations = ReturnType<typeof useInvitations>;
 
 const BUTTON = "settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24";
 
-/** The address stays until its invitation is created. */
-function InviteForm({ state }: { state: State }) {
-	const [email, setEmail] = useState("");
-	/** Sent without an answer. It has to be changed before it can be sent again. */
-	const [unsure, setUnsure] = useState("");
-	const address = email.trim();
-	const blocked = state.busy || !address.includes("@") || address === unsure;
-	const submit = async (event: Event) => {
-		event.preventDefault();
-		if (blocked) return;
-		const outcome = await state.invite(address);
-		if (outcome === "done") setEmail("");
-		setUnsure(outcome === "unsure" ? address : "");
-	};
-	return (
-		<form className="team-email-invite" onSubmit={(event) => void submit(event)}>
-			<label className="field">
-				<span>Email address</span>
-				<input
-					autoComplete="off"
-					onInput={(event) => setEmail(event.currentTarget.value)}
-					readOnly={state.busy}
-					type="email"
-					value={email}
-				/>
-			</label>
-			<button className="settings-button" disabled={blocked} type="submit">
-				Invite
-			</button>
-		</form>
-	);
-}
-
-function SentLink({ link }: { link: Link }) {
+export function SentLink({ link }: { link: Link }) {
 	const sent = link.copied
 		? `Link copied. Send it to ${link.email}.`
 		: `Copy this link and send it to ${link.email}.`;
@@ -162,7 +133,7 @@ function SentLink({ link }: { link: Link }) {
 
 interface RowProps {
 	item: TeamInvitation;
-	state: State;
+	state: Invitations;
 	onReview: () => void;
 }
 
@@ -193,7 +164,7 @@ interface ConfirmProps {
 	onCancel: () => void;
 }
 
-function InvitationRow({ item, state, onReview }: RowProps) {
+export function InvitationRow({ item, state, onReview }: RowProps) {
 	const [confirming, setConfirming] = useState(false);
 	const { email, status, expiresAt } = item;
 	const action: RowButton = (label, run, off = false) => (
@@ -255,7 +226,7 @@ export function TeamEmailInvitations({
 				</button>
 			</div>
 		);
-	if (!list || (!list.canInvite && list.items.length === 0)) return null;
+	if (!list || list.items.length === 0) return null;
 	const back = () => {
 		setReviewing(null);
 		void state.load();
@@ -267,7 +238,6 @@ export function TeamEmailInvitations({
 	return (
 		<section>
 			<h4>Email invitations</h4>
-			{list.canInvite ? <InviteForm state={state} /> : null}
 			{error ? <p role="alert">{error}</p> : null}
 			{loadError ? <p className="small">{loadError}</p> : null}
 			{link ? <SentLink link={link} /> : null}

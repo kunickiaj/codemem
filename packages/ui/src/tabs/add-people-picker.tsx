@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { shownName } from "../lib/project-names";
 import { Name, nameWithId } from "./name-with-id";
@@ -17,6 +18,9 @@ interface PickerProps {
 	onInvite?: () => void;
 	inviteNote?: string;
 	emptyNote: string;
+	label?: string;
+	/** Given where an email address can be invited: what to offer for one. */
+	forAddress?: (query: string) => ComponentChildren;
 }
 
 const personKey = (name: string) => shownName(name).trim().toLowerCase();
@@ -63,11 +67,14 @@ export function AddPeoplePicker({
 	onInvite,
 	inviteNote,
 	emptyNote,
+	label = "Search by name",
+	forAddress,
 }: PickerProps) {
 	const [query, setQuery] = useState("");
 	const search = useRef<HTMLInputElement>(null);
 	useEffect(() => search.current?.focus(), []);
 	const searchKey = personKey(query);
+	const address = forAddress && query.includes("@") ? forAddress(query) : null;
 	const matches = people.filter((person) => personKey(person.name).includes(searchKey));
 	const counts = new Map<string, number>();
 	for (const { name } of people) {
@@ -78,7 +85,7 @@ export function AddPeoplePicker({
 		<div className="team-access-review">
 			<h3>Add people</h3>
 			<label className="field">
-				<span>Search by name</span>
+				<span>{label}</span>
 				<input
 					onInput={(event) => setQuery(event.currentTarget.value)}
 					ref={search}
@@ -87,7 +94,7 @@ export function AddPeoplePicker({
 				/>
 			</label>
 			<div aria-live="polite">
-				{matches.length === 0 ? (
+				{matches.length === 0 && !address ? (
 					<p>
 						No matching people. <span className="small">{emptyNote}</span>
 					</p>
@@ -106,6 +113,7 @@ export function AddPeoplePicker({
 					))}
 				</ul>
 			) : null}
+			{address}
 			{onInvite && inviteNote ? <p className="small">{inviteNote}</p> : null}
 			<div className="peer-actions">
 				<button className="settings-button" disabled={busy} onClick={onBack} type="button">

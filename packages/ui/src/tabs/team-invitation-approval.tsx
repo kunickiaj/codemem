@@ -173,6 +173,15 @@ function Access({ review }: { review: InvitedPersonReview }) {
 
 type State = ReturnType<typeof useApproval>;
 
+/** The way in for someone this device knows, whose account isn't connected yet. */
+const AlreadyKnown = () => (
+	<p className="small">
+		If you already know this person here, don't approve. Ask them to use Add a device on a device
+		they already use, and to sign in with Google on both. Then cancel this invitation and add them
+		by name.
+	</p>
+);
+
 /** The buttons, and what has to be read or ticked before approving. */
 function Decision({ state, onBack }: { state: State; onBack: () => void }) {
 	const [upgraded, setUpgraded] = useState(false);
@@ -198,6 +207,7 @@ function Decision({ state, onBack }: { state: State; onBack: () => void }) {
 					<span>Every admin device runs codemem 0.55 or newer.</span>
 				</label>
 			) : null}
+			{pending?.person === "first_time" ? <AlreadyKnown /> : null}
 			<div className="recipient-policy-team-device-confirm">
 				<button className="settings-button" onClick={onBack} type="button">
 					Back
