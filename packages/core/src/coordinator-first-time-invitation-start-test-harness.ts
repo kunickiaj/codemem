@@ -862,12 +862,13 @@ function registerRetention(run: Run) {
 
 	it("isn't held up by older rows that it keeps, however many", () =>
 		cleanup(run, async (s, attemptId) => {
-			const columns = `coordinator_id, identity_id, group_id, device_id, public_key, fingerprint,
+			const columns = `coordinator_id, identity_id, group_id, public_key, fingerprint,
 			 authority_kind, issuer, auth_config_revision, loopback_redirect`;
+			// Each on a device of its own, because one device gets only a few attempts.
 			await s.context.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
-			 INSERT INTO ${ATTEMPTS} (${columns}, attempt_id, runtime_verifier_hash, state,
+			 INSERT INTO ${ATTEMPTS} (${columns}, device_id, attempt_id, runtime_verifier_hash, state,
 			  created_at_ms, expires_at_ms)
-			 SELECT ${columns}, 'invite-link:' || printf('%064x', i), printf('%064x', i), 'expired',
+			 SELECT ${columns}, 'older-' || i, 'invite-link:' || printf('%064x', i), printf('%064x', i), 'expired',
 			  created_at_ms - 1000, expires_at_ms - 1000
 			 FROM ${ATTEMPTS}, n WHERE attempt_id = '${attemptId}'`);
 			await age(s.context);
@@ -875,6 +876,7 @@ function registerRetention(run: Run) {
 			expect(await ids(s.context)).not.toContain(attemptId);
 			expect(await attempts(s.context)).toHaveLength(300);
 		}));
+
 	it.each(UNPROVEN)("keeps an attempt with %s", (_name, assignment) =>
 		cleanup(run, async (s, selected) => {
 			// Ended first, so that only the changed evidence can keep it.

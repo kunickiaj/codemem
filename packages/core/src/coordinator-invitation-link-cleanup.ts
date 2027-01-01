@@ -31,9 +31,12 @@ const INVITATIONS = "main.coordinator_person_invitations";
 /** Rows read at a time. Rows that are kept never stop the ones behind them from being found. */
 const PAGE_ROWS = 256;
 
-/** Takes the coordinator and the newest creation time that is old enough. */
+/**
+ * Takes the coordinator and the newest creation time that is old enough. The table allows no link
+ * on a failed or expired attempt.
+ */
 const ENDED = `a.coordinator_id = ? AND a.created_at_ms <= ? AND a.state IN ('failed','expired')
- AND a.link_id IS NULL AND a.authority_kind = 'device_claim'`;
+ AND a.authority_kind = 'device_claim'`;
 
 /** Each with its name in `InvitationAttemptOrigin`. */
 const ORIGIN = `'coordinatorId', a.coordinator_id, 'groupId', a.group_id,
