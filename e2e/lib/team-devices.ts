@@ -11,7 +11,7 @@ import {
 import type { InventoryProject } from "./project-share.js";
 import type { ScenarioContext } from "./scenario-context.js";
 import { seedPeer } from "./seed.js";
-import { request } from "./viewer.js";
+import { readConfig, request, restartServer, type ServerOptions, waitForServer } from "./viewer.js";
 import { waitFor } from "./wait.js";
 
 /** Devices, Projects and Teams, set up through the Viewer as a person would do it. */
@@ -182,9 +182,13 @@ export function teamChanges(project: InventoryProject, teamId: string) {
 }
 
 /** Sharing → Teams → Create Team, then Projects → Update sharing to give the Team one Project. */
-export async function createTeamWithProject(ctx: ScenarioContext, project: InventoryProject): Promise<string> {
+export async function createTeamWithProject(
+	ctx: ScenarioContext,
+	project: InventoryProject,
+	displayName = "Research",
+): Promise<string> {
 	const team = await post<{ teamId?: string }>(ctx, OWNER, "/api/sync/recipient-policy/v1/teams", "20-create-team", {
-		displayName: "Research",
+		displayName,
 	});
 	assert(team.teamId, `Team creation returned no Team: ${JSON.stringify(team)}`);
 	const changes = teamChanges(project, team.teamId);
@@ -202,4 +206,65 @@ export async function createTeamWithProject(ctx: ScenarioContext, project: Inven
 	});
 	assert(committed.status === "applied", `sharing the Project with the Team failed: ${JSON.stringify(committed)}`);
 	return team.teamId;
+}
+
+interface InvitePreview {
+	preview: {
+		reviewedOnboardingDigest: string;
+		projects: Array<{ canonicalProjectIdentity: string }>;
+	};
+}
+
+/**
+ * The invitation flow in Devices and Sharing: the owner reviews and creates the invitation, and
+ * the new machine reviews it in Sharing → Accept an invitation and accepts it.
+ */
+export async function inviteAndAccept(
+	ctx: ScenarioContext,
+	options: {
+		/** The device that invites. The owner's, unless another one is named. */
+		from?: string;
+		target: Record<string, unknown>;
+		device: string;
+		deviceName: string;
+		recipientName?: string;
+		/** How the Viewer of the new machine starts, when it has to restart. */
+		server?: ServerOptions;
+		expectedProjects?: string[];
+		artifact: string;
+	},
+): Promise<void> {
+	const { artifact, from = OWNER, expectedProjects } = options;
+	const preview = await post<InvitePreview>(ctx, from, "/api/sync/recipient-policy/v1/invites/preview", `${artifact}-preview`, options.target);
+	const projects = preview.preview.projects.map((project) => project.canonicalProjectIdentity);
+	assert(
+		!expectedProjects || projects.join("\n") === expectedProjects.join("\n"),
+		`the invitation review lists ${JSON.stringify(preview.preview.projects)}`,
+	);
+	const created = await post<{ invite: { encoded: string } }>(ctx, from, "/api/sync/recipient-policy/v1/invites", `${artifact}-create`, {
+		...options.target,
+		reviewed_onboarding_digest: preview.preview.reviewedOnboardingDigest,
+		ttl_hours: 24,
+	});
+	const inspected = await post<{ onboarding: { reviewedOnboardingDigest: string } }>(
+		ctx,
+		options.device,
+		"/api/sync/invites/inspect",
+		`${artifact}-inspect`,
+		{ invite: created.invite.encoded, device_name: options.deviceName },
+	);
+	const accepted = await post<{ restart_required?: boolean }>(ctx, options.device, "/api/sync/invites/import", `${artifact}-accept`, {
+		invite: created.invite.encoded,
+		device_name: options.deviceName,
+		...(options.recipientName ? { recipient_name: options.recipientName } : {}),
+		reviewed_onboarding_digest: inspected.onboarding.reviewedOnboardingDigest,
+		// Joining a coordinator turns off sync without one for this device's key.
+		confirm_coordinator_join: true,
+	});
+	assert(readConfig(ctx, options.device, `${artifact}-config`).sync_enabled === true, `${options.device} did not turn on sync`);
+	// Accepting asks for codemem to restart when it changed how sync runs, as the Viewer says.
+	if (accepted.restart_required === true) {
+		restartServer(ctx, options.device, `${artifact}-restart`, options.server);
+		await waitForServer(ctx, options.device, `${artifact}-ready`);
+	}
 }
