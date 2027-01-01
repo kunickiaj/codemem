@@ -109,12 +109,18 @@ interface AccessChanges {
 }
 
 /**
- * The pending email invitations to the Space that a save cancels. `mayBeOthers`: a person it takes
+ * The pending email invitations to the Space that a save cancels. `addresses` has one for each; it
+ * has fewer, or is left out, when the coordinator doesn't tell them all. `mayBeOthers`: a person it takes
  * out has no device with access, so some may have been meant for somebody else. The coordinator
  * doesn't save such a change while it can't check them.
  */
 export type SpaceSaveEmailInvitations =
-	| { readonly checked: true; readonly cancelled: number; readonly mayBeOthers: boolean }
+	| {
+			readonly checked: true;
+			readonly cancelled: number;
+			readonly mayBeOthers: boolean;
+			readonly addresses?: readonly string[];
+	  }
 	| { readonly checked: false; readonly mayBeOthers: boolean };
 
 export interface SpaceAudienceChange extends SpaceAccessTarget, AccessChanges {
@@ -420,7 +426,12 @@ function emailInvitations(value: unknown): SpaceSaveEmailInvitations {
 	const fields = object(value);
 	const mayBeOthers = flag(fields.may_be_others);
 	if (!flag(fields.checked)) return { checked: false, mayBeOthers };
-	return { checked: true, cancelled: count(fields.cancelled), mayBeOthers };
+	const cancelled = count(fields.cancelled);
+	// An older coordinator sends no addresses.
+	if (fields.addresses === undefined) return { checked: true, cancelled, mayBeOthers };
+	const addresses = texts(fields.addresses);
+	if (addresses.length > cancelled || addresses.includes("")) invalid();
+	return { checked: true, cancelled, mayBeOthers, addresses };
 }
 
 function audienceChange(fields: Fields, target: SpaceAudienceEditInput): SpaceAudienceChange {

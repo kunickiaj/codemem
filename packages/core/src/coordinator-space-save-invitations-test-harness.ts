@@ -105,6 +105,9 @@ const counted = (cancelled: number, mayBeOthers = false) => ({
 	may_be_others: mayBeOthers,
 });
 
+const OWN = "person@example.test";
+const STRANGER = "stranger@example.test";
+
 function registerCancels(run: Run) {
 	it("cancels nothing when the save takes nobody out", () =>
 		run(async (setup) => {
@@ -125,8 +128,9 @@ function registerCancels(run: Run) {
 
 			const { preview, committed } = await save(context, "take out");
 
-			expect(preview).toMatchObject({ invitations: counted(1) });
-			expect(committed).toMatchObject({ kind: "committed", invitations: counted(1) });
+			const own = { ...counted(1), addresses: [OWN] };
+			expect(preview).toMatchObject({ invitations: own });
+			expect(committed).toMatchObject({ kind: "committed", invitations: own });
 			expect(await stateOf(context, context.id)).toBe("cancelled");
 			expect(await stateOf(context, stranger)).toBe("invited");
 		}));
@@ -158,8 +162,9 @@ function registerCancels(run: Run) {
 
 			const { preview, committed } = await save(context, "take out");
 
-			expect(preview).toMatchObject({ invitations: counted(2, true) });
-			expect(committed).toMatchObject({ kind: "committed", invitations: counted(2, true) });
+			const both = { ...counted(2, true), addresses: [OWN, STRANGER] };
+			expect(preview).toMatchObject({ invitations: both });
+			expect(committed).toMatchObject({ kind: "committed", invitations: both });
 			expect(await stateOf(context, context.id)).toBe("cancelled");
 			expect(await stateOf(context, stranger)).toBe("cancelled");
 		}));
@@ -172,7 +177,7 @@ const commitWith = (
 	{ setup }: Context,
 	around: (write: Write) => Promise<unknown>,
 	commit: AudienceCommit,
-	breaks?: string,
+	{ breaks, before }: { breaks?: string; before?: [string, () => Promise<void>] } = {},
 ) =>
 	withStore(setup, async (store) => {
 		if (!store.personInvitations) throw new Error("The store has no person invitations");
@@ -185,6 +190,7 @@ const commitWith = (
 		const backend = {
 			first: async (statement: AuthLinkStatement) => {
 				if (breaks && statement.sql.includes(breaks)) throw new Error("injected failure");
+				if (before && statement.sql.includes(before[0])) await before[1]();
 				return (await rows(statement))[0] ?? null;
 			},
 			all: async (statement: AuthLinkStatement) => ({ results: await rows(statement) }),
@@ -198,30 +204,60 @@ const commitWith = (
 		return spaceAudienceOperations(backend as never).commit(commit);
 	});
 
+/** Both invitations are cancelled, because the person has no device. */
+async function takingOutWithoutDevices(setup: Setup) {
+	const { context } = await invited(setup);
+	await withoutDevices(context);
+	await save(context, "add");
+	return { context, ...(await edit(context, "take out")) };
+}
+
 function registerCounts(run: Run) {
-	it("answers with what the write cancelled, also an invitation made after the count", () =>
+	const LATER = "other@example.test";
+	const asIs = (write: Write) => write();
+
+	it.each([
+		["before the addresses are read", "AS open", [LATER, OWN, STRANGER]],
+		["after the addresses are read, which leaves its own unlisted", "", [OWN, STRANGER]],
+	])("answers with what the write cancelled, also one made %s", (_when, query, addresses) =>
 		run(async (setup) => {
-			const { context } = await invited(setup);
-			await withoutDevices(context);
-			await save(context, "add");
-			const { preview, commit } = await edit(context, "take out");
+			const { context, preview, commit } = await takingOutWithoutDevices(setup);
 			let later = "";
 			const inviteNow = async () => {
-				later = await inviteStranger(context, "other@example.test");
+				later = await inviteStranger(context, LATER);
+			};
+			const inviteFirst = async (write: Write) => {
+				await inviteNow();
+				return write();
 			};
 
-			const committed = await commitWith(
-				context,
-				async (write) => {
-					await inviteNow();
-					return write();
-				},
-				commit,
-			);
+			const committed = query
+				? await commitWith(context, asIs, commit, { before: [query, inviteNow] })
+				: await commitWith(context, inviteFirst, commit);
 
 			expect(preview).toMatchObject({ invitations: counted(2, true) });
-			expect(committed).toMatchObject({ invitations: counted(3, true) });
+			expect(committed).toMatchObject({ invitations: { ...counted(3, true), addresses } });
 			expect(await stateOf(context, later)).toBe("cancelled");
+		}),
+	);
+
+	it("lists no address when it can't read what the write cancelled", () =>
+		run(async (setup) => {
+			const { context, commit } = await takingOutWithoutDevices(setup);
+
+			const committed = await commitWith(context, asIs, commit, { breaks: "AS ended" });
+
+			expect(committed).toHaveProperty("invitations", counted(2, true));
+		}));
+
+	it("saves, and counts without addresses, when they can't be read before the write", () =>
+		run(async (setup) => {
+			const { context, commit } = await takingOutWithoutDevices(setup);
+
+			const committed = await commitWith(context, asIs, commit, { breaks: "AS open" });
+
+			const unlisted = { ...counted(2, true), addresses: [] };
+			expect(committed).toMatchObject({ kind: "committed", invitations: unlisted });
 		}));
 }
 
@@ -230,7 +266,7 @@ const DEVICE = "device-claimant";
 const UNKNOWN = "device-unknown";
 
 /** Part of the read that finds the invitations to cancel. */
-const MATCHING = "count(DISTINCT invitation_id)";
+const MATCHING = "json_group_array(intended_email)";
 
 const removeDevices = ({ setup }: Context) =>
 	withStore(setup, async (store) => {
@@ -381,7 +417,9 @@ function registerUnknownOwners(run: Run) {
 			const before = await stored(context);
 			const write = (apply: Write) => apply();
 
-			const committed = await commitWith(context, write, commit, "UNION SELECT device_id");
+			const committed = await commitWith(context, write, commit, {
+				breaks: "UNION SELECT device_id",
+			});
 
 			expect(committed).toEqual({ kind: "refused", reason: "audience_invitations_unchecked" });
 			expect(await stored(context)).toEqual(before);
@@ -441,7 +479,7 @@ function registerUnchecked(run: Run) {
 				return write();
 			};
 
-			const committed = await commitWith(context, inviteFirst, commit, MATCHING);
+			const committed = await commitWith(context, inviteFirst, commit, { breaks: MATCHING });
 
 			expect(committed).toEqual({ kind: "refused", reason: "audience_invitations_unchecked" });
 			expect(later).toBe("");

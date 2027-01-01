@@ -85,8 +85,11 @@ export interface SpaceAccess {
 
 /** The pending email invitations to the Space that a save cancels. */
 export type SpaceSaveInvitations =
-	/** `mayBeOthers`: some may have been meant for other people than the one taken out. */
-	| { checked: true; cancelled: number; mayBeOthers: boolean }
+	/**
+	 * `mayBeOthers`: some may have been meant for other people than the one taken out. `addresses`
+	 * has fewer than `cancelled`, or is left out, when the coordinator doesn't tell them all.
+	 */
+	| { checked: true; cancelled: number; mayBeOthers: boolean; addresses?: string[] }
 	/** With `mayBeOthers`, the change can't be saved while they can't be checked. */
 	| { checked: false; mayBeOthers: boolean };
 
@@ -196,9 +199,11 @@ const isMissingReviews = (value: unknown) =>
 
 const isInvitations = (value: unknown): value is SpaceSaveInvitations | null | undefined => {
 	if (value === undefined || value === null) return true;
-	const { checked, cancelled, mayBeOthers } = value as Record<string, unknown>;
+	const { checked, cancelled, mayBeOthers, addresses } = value as Record<string, unknown>;
 	if (typeof mayBeOthers !== "boolean") return false;
-	return checked === false || (checked === true && typeof cancelled === "number");
+	if (checked === false) return true;
+	if (checked !== true || typeof cancelled !== "number") return false;
+	return addresses === undefined || (isTexts(addresses) && (addresses as []).length <= cancelled);
 };
 
 function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPreview {
@@ -304,16 +309,23 @@ export async function previewAccessAt(url: string, edit: SpaceAccessEdit, follow
 	return body;
 }
 
+/**
+ * The save is in the Space, but its answer was lost, so nothing says what it did to email
+ * invitations.
+ */
+export const NO_ANSWER = "no_answer";
+
 /** Answers what the save did to email invitations, when the server says. */
 export async function commitAccessAt(url: string, change: SpaceAccessCommit, follow?: Follow) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
-	type Saved = { revision?: unknown; invitations?: unknown };
+	type Saved = { revision?: unknown; invitations?: unknown; withoutAnswer?: unknown };
 	const saved = await request<Saved>(url, failure, post(change), {
 		deadlineMs: SAVE_DEADLINE_MS,
 		follow,
 	});
 	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
 	if (saved.revision !== change.revision + 1) throw new SpaceAccessError(failure);
+	if (saved.withoutAnswer === true) return NO_ANSWER;
 	return isInvitations(saved.invitations) ? saved.invitations : undefined;
 }
 

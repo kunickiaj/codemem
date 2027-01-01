@@ -14,7 +14,8 @@
  * than one person, nobody is guessed: the save also cancels the unclaimed invitations to every
  * address, except one that only accounts of people whom the Space still names show.
  *
- * The answer holds only numbers, as for a Team removal.
+ * The answer lists the addresses that the admin who saves needs to invite again. It goes to the
+ * signed preview and save requests only. A Team removal answers numbers only.
  */
 
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
@@ -37,9 +38,18 @@ import {
 	SOMEBODY_ELSES_ADDRESS,
 } from "./coordinator-team-member-removal-invitations.js";
 
-/** `may_be_others`: some of the cancelled ones may have been meant for somebody else. */
+/**
+ * `may_be_others`: some of the cancelled ones may have been meant for somebody else. `addresses`:
+ * one for each cancelled invitation. It has fewer than `cancelled`, or is left out, when the
+ * coordinator can't tell them all.
+ */
 export type SpaceSaveInvitations =
-	| { readonly checked: true; readonly cancelled: number; readonly may_be_others: boolean }
+	| {
+			readonly checked: true;
+			readonly cancelled: number;
+			readonly may_be_others: boolean;
+			readonly addresses?: readonly string[];
+	  }
 	| { readonly checked: false; readonly may_be_others: boolean };
 
 type Backend = {
@@ -165,32 +175,71 @@ async function storageState(backend: Backend, { checkTemp }: StorageLayoutOption
 	return row?.named === 0 ? "absent" : "unchecked";
 }
 
-/** The count and the write. It throws when what recognises an invitation can't be read. */
+/** What matches now, and the write. It throws when what recognises an invitation can't be read. */
 async function matching(backend: Backend, values: AuthLinkStatement["values"], now: string) {
-	const row = await backend.first<{ cancelled: number }>({
-		sql: `SELECT count(DISTINCT invitation_id) AS cancelled FROM (${CANCELLED_SQL})`,
+	const row = await backend.first<{ addresses: string }>({
+		sql: `SELECT json_group_array(intended_email) AS addresses
+		 FROM main.coordinator_person_invitations WHERE invitation_id IN (${CANCELLED_SQL})`,
 		values,
 	});
 	const statement = {
 		sql: `${END_PENDING_SQL} AND invitation_id IN (${CANCELLED_SQL})`,
 		values: [now, values[0] as string, ...values],
 	};
-	return { cancelled: row?.cancelled ?? 0, statements: [statement] };
+	const addresses = (JSON.parse(row?.addresses ?? "null") as string[]).sort();
+	return { addresses, statements: [statement] };
 }
 
-/** How many invitations to the Space the write at `now` cancelled. */
-export async function cancelledBySave(
+interface InvitedSpace {
+	readonly groupId: string;
+	readonly scopeId: string;
+}
+
+const OF_THE_SPACE = `FROM main.coordinator_person_invitations
+ WHERE group_id = ? AND destination_kind = 'space' AND destination_id = ?`;
+
+/**
+ * The address of each open invitation to the Space, by its ID. An ended invitation keeps none, so
+ * read them before the write. Empty when they can't be read, which must not stop the save.
+ */
+export async function openAddresses(backend: Backend, { groupId, scopeId }: InvitedSpace) {
+	try {
+		const row = await backend.first<{ open: string }>({
+			sql: `SELECT json_group_array(json_array(invitation_id, intended_email)) AS open
+			 ${OF_THE_SPACE} AND state IN ('invited', 'claimed')`,
+			values: [groupId, scopeId],
+		});
+		return new Map(JSON.parse(row?.open ?? "[]") as [string, string][]);
+	} catch {
+		return new Map<string, string>();
+	}
+}
+
+/**
+ * What the write at `now` cancelled. Invitations can change after they were first matched, so this
+ * reads which ones ended. One made after `open` was read has no address here.
+ */
+export async function writtenCancellation(
 	backend: Backend,
-	{ groupId, scopeId }: { readonly groupId: string; readonly scopeId: string },
+	{ groupId, scopeId }: InvitedSpace,
+	predicted: SpaceSaveInvitations & { readonly checked: true },
+	open: ReadonlyMap<string, string>,
 	now: string,
-) {
-	const row = await backend.first<{ cancelled: number }>({
-		sql: `SELECT count(*) AS cancelled FROM main.coordinator_person_invitations
-		 WHERE group_id = ? AND destination_kind = 'space' AND destination_id = ?
-		  AND state = 'cancelled' AND cancelled_at = ?`,
-		values: [groupId, scopeId, now],
-	});
-	return row?.cancelled ?? 0;
+): Promise<SpaceSaveInvitations> {
+	const { may_be_others } = predicted;
+	try {
+		const row = await backend.first<{ ended: string }>({
+			sql: `SELECT json_group_array(invitation_id) AS ended
+			 ${OF_THE_SPACE} AND state = 'cancelled' AND cancelled_at = ?`,
+			values: [groupId, scopeId, now],
+		});
+		const ended = JSON.parse(row?.ended ?? "null") as string[];
+		const addresses = ended.flatMap((id) => open.get(id) ?? []).sort();
+		return { checked: true, cancelled: ended.length, may_be_others, addresses };
+	} catch {
+		// The addresses that were matched before may not be the ones that were cancelled.
+		return { checked: true, cancelled: predicted.cancelled, may_be_others };
+	}
 }
 
 /** Reads what a planned save cancels. It writes nothing and never throws. */
@@ -210,8 +259,13 @@ export async function spaceSaveCancellation(
 	const { people, named } = taken;
 	if (people.length === 0) return NOTHING;
 	const mayBeOthers = people.some(([, withoutDevice]) => withoutDevice === 1);
-	const found = (cancelled: number, statements: readonly AuthLinkStatement[]) => ({
-		invitations: { checked: true as const, cancelled, may_be_others: mayBeOthers },
+	const found = (addresses: string[], statements: readonly AuthLinkStatement[]) => ({
+		invitations: {
+			checked: true as const,
+			cancelled: addresses.length,
+			may_be_others: mayBeOthers,
+			addresses,
+		},
 		statements,
 	});
 	const unchecked: SpaceSaveCancellation = {
@@ -221,11 +275,11 @@ export async function spaceSaveCancellation(
 	const { groupId, scopeId } = planned.plan;
 	try {
 		const storage = await storageState(backend, options);
-		if (storage === "absent") return found(0, []);
+		if (storage === "absent") return found([], []);
 		if (storage === "unchecked") return unchecked;
 		const values = [groupId, scopeId, now, JSON.stringify(named), JSON.stringify(people)];
 		const matched = await matching(backend, values, now);
-		return found(matched.cancelled, matched.statements);
+		return found(matched.addresses, matched.statements);
 	} catch {
 		return unchecked;
 	}

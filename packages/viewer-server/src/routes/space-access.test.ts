@@ -308,8 +308,9 @@ function previewsWith(app: Parameters<typeof intercept>[0], invitations: Record<
 describe("the email invitations that saving Space access cancels", () => {
 	it("passes on what the coordinator answers, before and after the save", async () => {
 		const { phone, app } = await coordinator();
-		const answered = { checked: true, cancelled: 2, may_be_others: true };
-		const passedOn = { checked: true, cancelled: 2, mayBeOthers: true };
+		const addresses = ["a@example.test", "b@example.test"];
+		const answered = { checked: true, cancelled: 2, may_be_others: true, addresses };
+		const passedOn = { checked: true, cancelled: 2, mayBeOthers: true, addresses };
 		previewsWith(app, answered);
 		const { edit, preview } = await review([phone.deviceId]);
 		expect(preview).toMatchObject({ invitations: passedOn });
@@ -320,6 +321,23 @@ describe("the email invitations that saving Space access cancels", () => {
 		});
 		const { body } = await call(`${ONE}/commit`, confirmed({ edit, preview }));
 		expect(body).toMatchObject({ revision: 2, invitations: passedOn });
+	});
+
+	it("says that the save's answer was lost, and sends the save once", async () => {
+		const { phone, app } = await coordinator();
+		const { edit, preview } = await review([phone.deviceId]);
+		let saves = 0;
+		intercept(app, async (url, init) => {
+			if (!isSave(url, init)) return null;
+			saves++;
+			await app.request(url, init);
+			throw new Error("socket closed");
+		});
+
+		const { body } = await call(`${ONE}/commit`, confirmed({ edit, preview }));
+
+		expect(body).toEqual({ revision: 2, withoutAnswer: true });
+		expect(saves).toBe(1);
 	});
 
 	it("says what to do when the save is refused because they can't be checked", async () => {

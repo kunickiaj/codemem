@@ -135,13 +135,37 @@ it("says which email invitations a save cancels, before and after it", async () 
 	const text = await access(...takeLaptopOut);
 	expect(text).toContain("Saving cancels 1 pending email invitation to this Space.");
 	expect(text).toContain("Cancelled 1 pending email invitation to this Space.");
+	// Before the question and after the save.
+	expect(text.split("@example.").length).toBe(3);
 	expect(invitation()).toBe("cancelled");
+});
+
+it("lists what may have been cancelled when the save's answer is lost, and saves once", async () => {
+	inviteLaptopPerson();
+	answerWith("/reviewed-projects", async () => {
+		throw new Error("socket closed");
+	});
+
+	const text = await access(...takeLaptopOut);
+
+	expect(text).toContain(
+		"The invitation to this Space for this address may have been cancelled. Send it again if needed.",
+	);
+	expect(text).not.toContain("Cancelled 1 pending email invitation");
+	expect(text.split("@example.").length).toBe(3);
+	const saves = coordinator.fetch.mock.calls.filter(([url]) => url.endsWith("/reviewed-projects"));
+	expect(saves).toHaveLength(1);
 });
 
 it("says in JSON what a save would cancel", async () => {
 	inviteLaptopPerson();
 	expect(JSON.parse(await access(...takeLaptopOut, "--json"))).toMatchObject({
-		invitations: { checked: true, cancelled: 1, may_be_others: false },
+		invitations: {
+			checked: true,
+			cancelled: 1,
+			may_be_others: false,
+			addresses: [expect.stringContaining("@")],
+		},
 	});
 });
 
