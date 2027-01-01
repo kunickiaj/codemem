@@ -186,7 +186,7 @@ export function recordDeletionBeforeRemoval(db: Database, memoryId: number): voi
 	const request = { source: "row", key, scopeId, origin: author, clock, metadata } as const;
 	if (projectMoveDeletionEvidence(db, request).kind === "retracted") return;
 	// The limit for unproven deletions counts those that may be of a memory that was never here.
-	storeRemovedRowRecord(db, { key, scopeId, clock, verified: row.blank === 0 });
+	storeRemovedRowRecord(db, { key, scopeId, clock, filedUnder: author, verified: row.blank === 0 });
 }
 
 function storeRemovedRowRecord(
@@ -195,10 +195,11 @@ function storeRemovedRowRecord(
 		key,
 		scopeId,
 		clock,
+		filedUnder,
 		verified,
-	}: { key: string; scopeId: string; clock: MoveClock; verified: boolean },
+	}: { key: string; scopeId: string; clock: MoveClock; filedUnder: string; verified: boolean },
 ): void {
-	const filedAs = `${REMOVED_ROW_AUTHOR}${clock[2]}`;
+	const filedAs = `${REMOVED_ROW_AUTHOR}${filedUnder}`;
 	const held = retainedTombstone(db, key, scopeId, filedAs);
 	storeTombstone(
 		db,
@@ -218,13 +219,16 @@ function storeRemovedRowRecord(
 /**
  * For a deletion that no row is stored for. It keeps out text of the memory in the Space that isn't
  * newer, as the record of a removed row does. It removes no copy and isn't sent.
+ *
+ * `sender` is the device of the connection. Any row can name any writer, so the record is filed
+ * under the sender: one for each memory and Space, and the sender's limit holds.
  */
 export function recordDeletionWithoutRow(
 	db: Database,
-	deletion: { key: string; scopeId: string; clock: MoveClock },
+	{ sender, ...deletion }: { key: string; scopeId: string; clock: MoveClock; sender: string },
 ): void {
 	if (!tableExists(db, "memory_tombstones")) return;
-	storeRemovedRowRecord(db, { ...deletion, verified: false });
+	storeRemovedRowRecord(db, { ...deletion, filedUnder: sender, verified: false });
 }
 
 /** Accept a deletion clock only after the caller authenticates the writer and accepts the write. */

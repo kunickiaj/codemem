@@ -1702,7 +1702,8 @@ function mergeIntoStoredCopy(
 	const storesRow = copiesInSyncScope(target.d, item.entity_id, here).length > 0;
 	if (storesRow || !target.rereadsBlockedDeletions) return merge();
 	const clock: MoveClock = [item.clock_rev, item.clock_updated_at, item.clock_device_id];
-	recordDeletionWithoutRow(target.db, { key: item.entity_id, scopeId, clock });
+	const { db, peerDeviceId: sender } = target;
+	recordDeletionWithoutRow(db, { key: item.entity_id, scopeId, clock, sender });
 	return 0;
 }
 
