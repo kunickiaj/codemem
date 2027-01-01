@@ -45,7 +45,7 @@ const viewOf = (state: State | null, changes: Partial<TeamInvitationView> = {}) 
 	...changes,
 });
 
-type Answer = { status?: number; body: unknown };
+type Answer = { status?: number; body: unknown; after?: Promise<void> };
 let answers: Record<string, Answer[]>;
 let sent: Array<[string, unknown]>;
 let mount: HTMLDivElement;
@@ -68,7 +68,8 @@ beforeEach(() => {
 		vi.fn(async (path: string, init?: RequestInit) => {
 			if (path === "/api/account/session") return Response.json({ version: 1, csrfToken: "c" });
 			if (init?.body) sent.push([path, JSON.parse(String(init.body))]);
-			const { status = 200, body } = answer(path);
+			const { status = 200, body, after } = answer(path);
+			await after;
 			return Response.json(body, { status });
 		}),
 	);
@@ -220,11 +221,43 @@ describe("a Team invitation that this device follows", () => {
 		expect(dialog()).toContain("Finish the sign-in in your browser.");
 	});
 
+	it("opens no sign-in page after the person closed the dialog", async () => {
+		const target = { opener: {}, close: vi.fn(), location: { replace: vi.fn() } };
+		vi.spyOn(window, "open").mockReturnValue(target as never);
+		let arrive = () => {};
+		const after = new Promise<void>((resolve) => {
+			arrive = resolve;
+		});
+		const url = `${COORDINATOR}/auth/person-invitations/start?attempt_id=a&start_code=b`;
+		answers[`${ROOT}/sign-in`] = [{ body: { url }, after }];
+		await opened(viewOf("sign_in_needed"));
+		await click("Sign in with Google");
+		const close = mount.querySelector<HTMLButtonElement>('[aria-label="Close invitation"]');
+		act(() => close?.click());
+		arrive();
+		await settle();
+		expect(target.close).toHaveBeenCalledOnce();
+		expect(target.location.replace).not.toHaveBeenCalled();
+	});
+
+	it("shows what this device follows now when another invitation took the place", async () => {
+		const other = viewOf("waiting");
+		const next = { ...other, invitation: { ...other.invitation, key: "b".repeat(64) } };
+		const changed = { status: 409, body: { error: "team_invitation_changed" } };
+		answers[`${ROOT}/refresh`] = [changed];
+		answers[ROOT] = [{ body: viewOf("waiting") }, { body: { ...next, problem: "unknown" } }];
+		await show();
+		await click("Open invitation");
+		await click("Check again");
+		expect(dialog()).toContain("codemem couldn’t reach the coordinator.");
+	});
+
 	it("offers the sign-in page as a link when the browser blocks the window", async () => {
 		vi.spyOn(window, "open").mockReturnValue(null);
 		const url = `${COORDINATOR}/auth/link/start?attempt_id=a&start_code=b`;
 		answers[`${ROOT}/sign-in`] = [{ body: { url } }];
 		await opened(viewOf("approved"));
+		answers[ROOT] = [{ body: viewOf("approved", { joining: true }) }];
 		await click("Sign in and join");
 		expect(mount.querySelector<HTMLAnchorElement>("#teamInvitationDialog a")?.href).toBe(url);
 	});

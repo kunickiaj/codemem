@@ -70,10 +70,19 @@ export type TeamInvitationOpening =
 const ENDED: readonly string[] = ["joined", "cancelled", "expired", "unavailable"];
 export const invitationEnded = (state: string) => ENDED.includes(state);
 
+const isChanged = (cause: unknown) =>
+	cause instanceof AccountRequestError && cause.code === "team_invitation_changed";
+
+/** What this device follows now, when another invitation took the place of the one in question. */
+const orCurrent = (cause: unknown): Promise<TeamInvitationView> =>
+	isChanged(cause) ? getTeamInvitation() : Promise.reject(cause);
+
 /** The newest answer. An answer to an older question must not undo what happened since. */
 function useInvitationView() {
 	const [view, setView] = useState<TeamInvitationView | null>(null);
 	const revision = useRef(0);
+	/** Goes up when the person turns to something else, so that older actions no longer count. */
+	const turn = useRef(0);
 	const show = (next: TeamInvitationView) => {
 		revision.current += 1;
 		setView(next);
@@ -81,12 +90,12 @@ function useInvitationView() {
 	const load = (answer: Promise<TeamInvitationView>) => {
 		const asked = revision.current;
 		// The next reading tries again. The first one fails while this codemem doesn't accept links.
-		answer.then(
+		answer.catch(orCurrent).then(
 			(next) => revision.current === asked && show(next),
 			() => {},
 		);
 	};
-	return { view, show, load };
+	return { view, show, load, turn };
 }
 
 type InvitationView = ReturnType<typeof useInvitationView>;
@@ -110,16 +119,17 @@ function useInvitationReading({ view, load }: InvitationView, shown: boolean): v
 
 type Run = (action: () => Promise<void>) => Promise<void>;
 
-function useRequests() {
+function useRequests({ turn }: InvitationView) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const run: Run = async (action) => {
+		const asked = turn.current;
 		setBusy(true);
 		setError("");
 		try {
 			await action();
 		} catch {
-			setError(REQUEST_FAILED);
+			if (turn.current === asked) setError(REQUEST_FAILED);
 		} finally {
 			setBusy(false);
 		}
@@ -127,15 +137,22 @@ function useRequests() {
 	return { busy, error, run };
 }
 
-function useBrowserSignIn({ view, show }: InvitationView, run: Run) {
+function useBrowserSignIn({ view, show, load, turn }: InvitationView, run: Run) {
 	const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
-	/** The state in which the browser was opened. Another one means that the browser is done. */
-	const [openedIn, setOpenedIn] = useState<string | null>(null);
+	/** The invitation whose sign-in page was opened last. */
+	const [openedFor, setOpenedFor] = useState<string | null>(null);
 	const invitation = view?.invitation;
-	const now = invitation ? `${invitation.key} ${invitation.state}` : "";
 
 	const openPage = async (key: string, coordinator: string, target: Window | null) => {
-		const result = await signInForTeamInvitation(key);
+		const asked = turn.current;
+		const result = await signInForTeamInvitation(key).catch(async (cause) => ({
+			view: await orCurrent(cause),
+		}));
+		// The person closed the dialog or opened another invitation meanwhile.
+		if (turn.current !== asked) {
+			target?.close();
+			return;
+		}
 		if ("view" in result) {
 			target?.close();
 			show(result.view);
@@ -144,8 +161,8 @@ function useBrowserSignIn({ view, show }: InvitationView, run: Run) {
 		if (!validInvitationBrowserUrl(result.url, coordinator)) throw new Error("invalid_browser_url");
 		if (target) target.location.replace(result.url);
 		else setBlockedUrl(result.url);
-		setOpenedIn(now);
-		show(await getTeamInvitation());
+		setOpenedFor(key);
+		load(getTeamInvitation());
 	};
 
 	const signIn = () => {
@@ -161,15 +178,21 @@ function useBrowserSignIn({ view, show }: InvitationView, run: Run) {
 			}),
 		);
 	};
-	const signingIn = view?.joining === true || (now !== "" && openedIn === now);
+	// codemem goes back to this state when a sign-in starts, and leaves it when the browser is done.
+	const waits = invitation?.state === "sign_in_needed" && invitation.key === openedFor;
+	const signingIn = view?.joining === true || waits;
 	return { signIn, signingIn, blockedUrl: signingIn ? blockedUrl : null };
 }
 
 export function useTeamInvitation() {
 	const current = useInvitationView();
-	const { view, show } = current;
-	const [shown, setShown] = useState(false);
-	const { busy, error, run } = useRequests();
+	const { view, show, turn } = current;
+	const [shown, setDialogShown] = useState(false);
+	const setShown = (next: boolean) => {
+		turn.current += 1;
+		setDialogShown(next);
+	};
+	const { busy, error, run } = useRequests(current);
 	const browser = useBrowserSignIn(current, run);
 	useInvitationReading(current, shown);
 
@@ -190,7 +213,10 @@ export function useTeamInvitation() {
 	const invitation = view?.invitation;
 	const refresh = () =>
 		run(async () => {
-			if (invitation) show(await refreshTeamInvitation(invitation.key));
+			if (!invitation) return;
+			const asked = turn.current;
+			const next = await refreshTeamInvitation(invitation.key).catch(orCurrent);
+			if (turn.current === asked) show(next);
 		});
 	const remove = async () => {
 		if (!invitation) return;
