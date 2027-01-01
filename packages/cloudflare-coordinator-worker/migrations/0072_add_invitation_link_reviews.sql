@@ -155,5 +155,21 @@ WHEN NEW.invitation_id IS NOT OLD.invitation_id OR NEW.approval_id IS NOT OLD.ap
    WHERE r.attempt_id = NEW.attempt_id AND r.invitation_id <> NEW.invitation_id)
 BEGIN
  SELECT RAISE(ABORT, ''invitation_link_review_immutable'');
+END'),
+ ('trigger', 'coordinator_invitation_link_reviews_from_claim', 'CREATE TRIGGER coordinator_invitation_link_reviews_from_claim
+BEFORE INSERT ON coordinator_invitation_link_reviews
+WHEN NEW.attempt_id IS NOT NULL OR NOT EXISTS (
+ SELECT 1 FROM coordinator_person_invitations p
+ WHERE p.invitation_id = NEW.invitation_id AND p.version = 2 AND p.state = ''claimed''
+  AND p.destination_kind IN (''team'', ''space'') AND p.claim_identity_id IS NULL
+  AND p.claimed_at = NEW.claimed_at AND p.claim_email = p.intended_email
+  AND substr(p.claim_key_fingerprint, 1, 13) = ''confirmed-v1:''
+  AND length(p.claim_key_fingerprint) = 77
+  AND substr(p.claim_key_fingerprint, 14) NOT GLOB ''*[^a-f0-9]*''
+  AND instr(p.claim_key_fingerprint, char(0)) = 0
+  AND p.expires_at >= NEW.expires_at
+)
+BEGIN
+ SELECT RAISE(ABORT, ''invitation_link_review_claim_mismatch'');
 END'))
 ) THEN 1 ELSE json('invitation_link_review_schema_conflict') END AS installed;

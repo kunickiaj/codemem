@@ -12,18 +12,22 @@ import {
 	INVITATION_LINK_REVIEW_TABLE,
 	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
+import { forSpacesToo } from "./coordinator-invitation-space-destinations.js";
 
 const worker = new URL("../../cloudflare-coordinator-worker/", import.meta.url);
 const migrations = new URL("migrations/", worker);
 const read = (name: string) => readFileSync(new URL(name, migrations), "utf8");
 const OWN = `SELECT type, name, sql FROM sqlite_schema
  WHERE tbl_name = '${INVITATION_LINK_REVIEW_TABLE}' AND sql IS NOT NULL ORDER BY name`;
+/** SQLite startup goes on to what 0074 installs. */
+const after0074 = (rows: unknown[]) =>
+	(rows as { sql: string }[]).map((row) => ({ ...row, sql: forSpacesToo(row.sql) }));
 const FIRST_TRIGGER = "coordinator_invitation_link_reviews_from_claim";
 
 it("ships the approved bytes in 0072 and leaves them out of the frozen schema.sql", () => {
 	const sql = read(INVITATION_LINK_REVIEW_MIGRATION);
 	expect(createHash("sha256").update(sql).digest("hex")).toBe(
-		"980ebb9ab4e040e75175861389c050d716d0edffdbb1278be0f41c2e6cfd42af",
+		"add98158d5a0a400d7a72979d946c14ac66c194a27332f1f4bb9b1a770470708",
 	);
 	expect(sql).toBe(INVITATION_LINK_REVIEW_MIGRATION_SQL);
 	expect(readFileSync(new URL("schema.sql", worker), "utf8")).not.toContain(
@@ -51,7 +55,7 @@ it("only adds its objects, the same as SQLite startup, and can run again", async
 		const before = schema();
 		apply();
 		const added = db.prepare(OWN).all();
-		expect(added).toEqual(installed.db.prepare(OWN).all());
+		expect(after0074(added)).toEqual(installed.db.prepare(OWN).all());
 		expect(schema()).toHaveLength(before.length + added.length + 2); // Two automatic indexes.
 		const after = schema();
 		apply();

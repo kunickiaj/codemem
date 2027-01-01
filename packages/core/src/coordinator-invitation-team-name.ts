@@ -6,7 +6,9 @@
  *
  * Migration 0073 and SQLite startup install the table, and nothing repairs it.
  */
+
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { forSpacesToo } from "./coordinator-invitation-space-destinations.js";
 import { normalizeHumanPresentationName } from "./project-invite-identity.js";
 
 export const INVITATION_TEAM_NAME_MIGRATION = "0073_add_invitation_team_names.sql";
@@ -52,18 +54,39 @@ export const INVITATION_TEAM_NAME_SCHEMA_SQL = `${definitions
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const table = quote(INVITATION_TEAM_NAME_TABLE);
 
-/** Present only when every definition matches and the table has no other index or trigger. */
-export const INVITATION_TEAM_NAME_PRESENT_SQL = `SELECT
+/** Present only when every definition matches one of `accepted`, with no other index or trigger. */
+const presentAs = (accepted: typeof definitions) => `SELECT
  (count(*) = ${definitions.length} AND ${definitions.length} = (
   SELECT count(*) FROM main.sqlite_schema WHERE lower(tbl_name) = ${table} AND sql IS NOT NULL
  )) AS present
  FROM main.sqlite_schema WHERE (type, name, sql) IN (VALUES
- ${definitions.map((entry) => `(${entry.map(quote).join(", ")})`).join(",\n ")})`;
+ ${accepted.map((entry) => `(${entry.map(quote).join(", ")})`).join(",\n ")})`;
+
+const spaceDefinitions = definitions.map(
+	([type, name, sql]) => [type, name, forSpacesToo(sql)] as const,
+);
+const widened = spaceDefinitions.filter(([, , sql], index) => sql !== definitions[index]?.[2]);
+
+/** Present as 0073 or 0074 left it. Either one holds a Team's name. */
+export const INVITATION_TEAM_NAME_PRESENT_SQL = presentAs([...definitions, ...widened]);
 
 /** A temporary object on a SQLite connection could stand in for the table or change its writes. */
-export const SQLITE_INVITATION_TEAM_NAME_PRESENT_SQL = `SELECT present AND NOT EXISTS (
+const onSqlite = (present: string) => `SELECT present AND NOT EXISTS (
  SELECT 1 FROM temp.sqlite_schema WHERE lower(name) = ${table} OR lower(tbl_name) = ${table}
- ) AS present FROM (${INVITATION_TEAM_NAME_PRESENT_SQL})`;
+ ) AS present FROM (${present})`;
+
+export const SQLITE_INVITATION_TEAM_NAME_PRESENT_SQL = onSqlite(INVITATION_TEAM_NAME_PRESENT_SQL);
+
+/** Present only as 0074 left it, which also holds a Space's name. */
+export const INVITATION_TEAM_NAME_SPACES_PRESENT_SQL = presentAs(spaceDefinitions);
+export const SQLITE_INVITATION_TEAM_NAME_SPACES_PRESENT_SQL = onSqlite(
+	INVITATION_TEAM_NAME_SPACES_PRESENT_SQL,
+);
+
+/** What 0074 runs for this table. */
+export const INVITATION_TEAM_NAME_SPACE_TRIGGERS_SQL = widened
+	.map(([, name, sql]) => `DROP TRIGGER IF EXISTS ${name};\n${sql};`)
+	.join("\n\n");
 
 /** Whether any of the names is taken, or the table already has an object. */
 export const INVITATION_TEAM_NAME_TAKEN_SQL = `SELECT count(*) FROM main.sqlite_schema
@@ -77,6 +100,7 @@ const COMMENT = `-- The Team's name as the admin saw it, for the page that the i
 `;
 
 /** The last statement fails the migration where IF NOT EXISTS skipped a taken name. */
+/** Its check accepts the trigger that 0074 puts in place, so 0073 can run again after 0074. */
 export const INVITATION_TEAM_NAME_MIGRATION_SQL = `${COMMENT}${INVITATION_TEAM_NAME_SCHEMA_SQL}
 SELECT CASE WHEN (${INVITATION_TEAM_NAME_PRESENT_SQL}
 ) THEN 1 ELSE json('invitation_team_name_schema_conflict') END AS installed;

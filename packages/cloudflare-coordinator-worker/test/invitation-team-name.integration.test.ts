@@ -1,6 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { without0074 } from "../../core/src/coordinator-invitation-space-migration-test-harness.js";
 import {
 	INVITATION_TEAM_NAME_MIGRATION,
 	INVITATION_TEAM_NAME_PRESENT_SQL,
@@ -52,6 +53,8 @@ describe("migration 0073 in native D1", () => {
 	const schema = () =>
 		rows("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE '_cf%' ORDER BY name");
 	const present = () => rows(INVITATION_TEAM_NAME_PRESENT_SQL);
+	// 0073 is only ever applied before 0074, which changes its trigger.
+	beforeAll(() => without0074(rows));
 
 	it("runs again without changing anything", async () => {
 		const shipped = await schema();

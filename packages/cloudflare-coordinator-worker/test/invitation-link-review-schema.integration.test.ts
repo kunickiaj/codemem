@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
+import { without0074 } from "../../core/src/coordinator-invitation-space-migration-test-harness.js";
 import {
 	INVITATION_LINK_REVIEW_MIGRATION,
 	INVITATION_LINK_REVIEW_PRESENT_SQL,
@@ -18,6 +19,9 @@ const migrate = () => {
 const schema = () =>
 	rows("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE '_cf%' ORDER BY name");
 const present = () => rows(INVITATION_LINK_REVIEW_PRESENT_SQL);
+
+// 0072 is only ever applied before 0074, which changes one of its triggers.
+beforeAll(() => without0074(rows));
 
 it("runs 0072 again in native D1 without changing anything", async () => {
 	const shipped = await schema();

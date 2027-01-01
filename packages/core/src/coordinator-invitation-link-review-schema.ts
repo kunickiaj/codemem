@@ -4,6 +4,7 @@
  * ends without knowing about this table leaves its row behind, so a reader will have to join it to a
  * claim that is still pending. Migration 0072 and SQLite startup install it, and nothing repairs it.
  */
+import { forSpacesToo } from "./coordinator-invitation-space-destinations.js";
 export const INVITATION_LINK_REVIEW_MIGRATION = "0072_add_invitation_link_reviews.sql";
 
 export const INVITATION_LINK_REVIEW_TABLE = "coordinator_invitation_link_reviews";
@@ -116,25 +117,51 @@ export const INVITATION_LINK_REVIEW_SCHEMA_SQL = `${definitions
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const table = quote(INVITATION_LINK_REVIEW_TABLE);
 
-/** Present only when every definition matches and the table has no other index or trigger. */
-export const INVITATION_LINK_REVIEW_PRESENT_SQL = `SELECT
+/** Present only when every definition matches one of `accepted`, with no other index or trigger. */
+const presentAs = (accepted: readonly Definition[]) => `SELECT
  (count(*) = ${definitions.length} AND ${definitions.length} = (
   SELECT count(*) FROM main.sqlite_schema WHERE lower(tbl_name) = ${table} AND sql IS NOT NULL
  )) AS present
  FROM main.sqlite_schema WHERE (type, name, sql) IN (VALUES
- ${definitions.map(([type, name, sql]) => `(${[type, name, sql].map(quote).join(", ")})`).join(",\n ")})`;
+ ${accepted.map(([type, name, sql]) => `(${[type, name, sql].map(quote).join(", ")})`).join(",\n ")})`;
+
+const spaceDefinitions = definitions.map(
+	([type, name, sql, comment]) => [type, name, forSpacesToo(sql), comment] as const,
+);
+const widened = spaceDefinitions.filter(([, , sql], index) => sql !== definitions[index]?.[2]);
+
+/** Present as 0072 or 0074 left it. Either one holds Team reviews. */
+export const INVITATION_LINK_REVIEW_PRESENT_SQL = presentAs([...definitions, ...widened]);
 
 /** A temporary object on a SQLite connection could stand in for the table or change its writes. */
-export const SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL = `SELECT present AND NOT EXISTS (
+const onSqlite = (present: string) => `SELECT present AND NOT EXISTS (
  SELECT 1 FROM temp.sqlite_schema WHERE lower(name) = ${table} OR lower(tbl_name) = ${table}
- ) AS present FROM (${INVITATION_LINK_REVIEW_PRESENT_SQL})`;
+ ) AS present FROM (${present})`;
+
+export const SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL = onSqlite(
+	INVITATION_LINK_REVIEW_PRESENT_SQL,
+);
+
+/** Present only as 0074 left it, which also holds Space reviews. */
+export const INVITATION_LINK_REVIEW_SPACES_PRESENT_SQL = presentAs(spaceDefinitions);
+export const SQLITE_INVITATION_LINK_REVIEW_SPACES_PRESENT_SQL = onSqlite(
+	INVITATION_LINK_REVIEW_SPACES_PRESENT_SQL,
+);
+
+/** What 0074 runs for this table. */
+export const INVITATION_LINK_REVIEW_SPACE_TRIGGERS_SQL = widened
+	.map(([, name, sql]) => `DROP TRIGGER IF EXISTS ${name};\n${sql};`)
+	.join("\n\n");
 
 /** Whether any of the names is taken, or the table already has an object. */
 export const INVITATION_LINK_REVIEW_TAKEN_SQL = `SELECT count(*) FROM main.sqlite_schema
  WHERE lower(tbl_name) = ${table}
   OR lower(name) IN (${definitions.map(([, name]) => quote(name)).join(", ")})`;
 
-/** The last statement fails the migration where IF NOT EXISTS skipped a taken name. */
+/**
+ * The last statement fails the migration where IF NOT EXISTS skipped a taken name. It accepts the
+ * trigger that 0074 puts in place too, so that 0072 can run again after 0074.
+ */
 export const INVITATION_LINK_REVIEW_MIGRATION_SQL = `${INVITATION_LINK_REVIEW_SCHEMA_SQL}
 SELECT CASE WHEN (${INVITATION_LINK_REVIEW_PRESENT_SQL}
 ) THEN 1 ELSE json('invitation_link_review_schema_conflict') END AS installed;

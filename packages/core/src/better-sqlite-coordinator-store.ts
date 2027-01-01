@@ -277,10 +277,15 @@ import {
 import {
 	INVITATION_LINK_REVIEW_SCHEMA_SQL,
 	INVITATION_LINK_REVIEW_TAKEN_SQL,
+	SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL,
+	SQLITE_INVITATION_LINK_REVIEW_SPACES_PRESENT_SQL,
 } from "./coordinator-invitation-link-review-schema.js";
+import { INVITATION_SPACE_MIGRATION_SQL } from "./coordinator-invitation-space-migration.js";
 import {
 	INVITATION_TEAM_NAME_SCHEMA_SQL,
 	INVITATION_TEAM_NAME_TAKEN_SQL,
+	invitationTeamNamesPresent,
+	SQLITE_INVITATION_TEAM_NAME_SPACES_PRESENT_SQL,
 } from "./coordinator-invitation-team-name.js";
 import {
 	type CoordinatorRevokeInviteInput,
@@ -1503,6 +1508,7 @@ function initializePostStageStorage(db: DatabaseType): void {
 	initializePersonInvitationStorage(db);
 	initializeInvitationLinkReviewStorage(db);
 	initializeInvitationTeamNameStorage(db);
+	allowSpaceInvitationReviews(db);
 	initializeTeamMembershipHistory(db);
 	initializeKeptAccessStorage(db);
 	fillInviteTokenDigestsSync(db);
@@ -1553,6 +1559,22 @@ function initializeInvitationLinkReviewStorage(db: DatabaseType): void {
 }
 
 /** As for the reviews above: only where none of it exists, and nothing is repaired. */
+/** What 0074 does, where both tables are exactly as 0072 and 0073 leave them. */
+function allowSpaceInvitationReviews(db: DatabaseType): void {
+	const held = (sql: string) => db.prepare(`SELECT (${sql}) IS 1`).pluck().get() === 1;
+	const outdated = () =>
+		held(`(SELECT present FROM (${SQLITE_PERSON_INVITATION_PRESENT_SQL})) IS 1`) &&
+		held(`(SELECT present FROM (${SQLITE_INVITATION_LINK_REVIEW_PRESENT_SQL})) IS 1`) &&
+		held(invitationTeamNamesPresent(true)) &&
+		// A mix of the two is left as it is.
+		!held(`(SELECT present FROM (${SQLITE_INVITATION_LINK_REVIEW_SPACES_PRESENT_SQL})) IS 1`) &&
+		!held(`(SELECT present FROM (${SQLITE_INVITATION_TEAM_NAME_SPACES_PRESENT_SQL})) IS 1`);
+	if (!outdated()) return;
+	db.transaction(() => {
+		if (outdated()) db.exec(INVITATION_SPACE_MIGRATION_SQL);
+	}).immediate();
+}
+
 function initializeInvitationTeamNameStorage(db: DatabaseType): void {
 	const invitations = db.prepare(SQLITE_PERSON_INVITATION_PRESENT_SQL).pluck();
 	const taken = db.prepare(INVITATION_TEAM_NAME_TAKEN_SQL).pluck();
