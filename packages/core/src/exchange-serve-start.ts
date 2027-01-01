@@ -103,7 +103,13 @@ function isAwaited(server: StartServer, request: StartWritten): boolean {
 	const now = server.today?.() ?? new Date();
 	const { starting } = startForWriter(server.db, of, { direct: peer.direct === true, now });
 	// A new start over the peer's own rows is taken at any time, as for an answer that says one is due.
-	if (part.kind === "start") return !part.others || starting === "others";
+	// One over the rows of others is taken while they are still to come, also in the middle of them.
+	if (part.kind === "start")
+		return (
+			!part.others ||
+			starting === "others" ||
+			(typeof starting === "object" && starting.others === true)
+		);
 	if (typeof starting !== "object") return false;
 	const { mark, page, others } = part.step;
 	return starting.mark === mark && starting.page === page && starting.others === others;

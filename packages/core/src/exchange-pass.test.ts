@@ -1175,6 +1175,55 @@ describe("what a start over that a caller writes is held to", () => {
 		});
 		expect(listed()).toEqual(["author_not_checked"]);
 	});
+});
+
+describe("rows of other devices that a caller hasn't written yet", () => {
+	it("is started again on the rows of other devices when they change before they went", async () => {
+		forgetPeerPosition();
+		caller.prepare("DELETE FROM memory_items").run();
+		addCopy(caller, "third-device", "from a third device");
+		// Over relay the peer's own part ends, and the rows of others stay to come.
+		await pass();
+		changeCallerFilter("another");
+		// As if the wait after the first start were over.
+		peer.prepare("DELETE FROM exchange_starts").run();
+
+		const result = await pass({
+			peer: { deviceId: PEER, publicKey: CANONICAL_PUBLIC_KEY, direct: true },
+			send: sendTo(peer, { direct: true }),
+		});
+
+		expect(spaceResult(result)).toMatchObject({ out: "done" });
+		const left = peer.prepare(
+			"SELECT snapshot_others_page FROM exchange_positions WHERE stream = ?",
+		);
+		expect(left.pluck().get(spaceStream(SPACE))).toBeNull();
+	});
+
+	it("takes a new start on the rows of other devices while it waits for a page of them", async () => {
+		forgetPeerPosition();
+		// The last start and the last rows that the caller sent, to send the start once more.
+		const sent: Record<string, Record<string, unknown>> = {};
+		const send = sendTo(peer);
+		await pass({
+			send: (kind, body) => {
+				const asked = JSON.parse(new TextDecoder().decode(body));
+				if (kind === "write" && asked.space === SPACE && asked.start) sent.start = asked;
+				if (kind === "write" && asked.space === SPACE && asked.snapshot) sent.rows = asked;
+				return send(kind, body);
+			},
+		});
+		peer.prepare("DELETE FROM exchange_starts").run();
+		const { snapshot: _rows, ...head } = sent.rows ?? {};
+		const again = { ...head, start: { ...(sent.start?.start as object), others: true } };
+		const offer = async (direct: boolean) =>
+			(await sendTo(peer, { direct })("write", new TextEncoder().encode(JSON.stringify(again))))
+				.body.answer;
+
+		// Not over relay, which can't bring those rows.
+		expect(await offer(false)).toBe("stale");
+		expect(await offer(true)).toBe("started");
+	});
 
 	it("gets no row while it only takes removals", async () => {
 		forgetPeerPosition();

@@ -102,7 +102,9 @@ export async function writeRows(write: Write, step: RowsStep): Promise<StreamOut
 	// Made before the rows are read, so that it sees what changes from then on.
 	const changed = watchSending(run.db, run.link.peer.deviceId);
 	const answer = nextSnapshotPage(run.db, { ...between(write), mark, page, others });
-	if (answer.answer === "start_over") return offerStart(write, { others });
+	// A changed filter ends the peer's position too, and a whole new start brings these rows with it.
+	if (answer.answer === "start_over")
+		return offerStart(write, { others: others && answer.reason === "restored" });
 	if (answer.answer === "bad_position") return "bad_position";
 	if (answer.answer === "wait") return "waiting";
 	const { items, next, mark: renewed } = answer;
