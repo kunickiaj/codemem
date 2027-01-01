@@ -1,5 +1,6 @@
 import { formatRelativeTime, formatTimestamp } from "../lib/format";
 import {
+	devicesNeedingAttention,
 	hasSyncAttemptFailure,
 	type OverallSyncHealth,
 	type PeerSyncHealth,
@@ -35,6 +36,7 @@ function summaryContext(health?: OverallSyncHealth | null): string {
 	if (health.state === "needs_attention") return "Review device sync details";
 	if (health.state === "stale") return "Checks overdue for some devices";
 	if (health.state === "not_verified") return "Some devices not verified";
+	if (health.choice_count) return "Review device sync details";
 	return "Recent checks passed";
 }
 
@@ -57,6 +59,7 @@ export function SyncHealthSummary({
 	const current = unavailable ? null : health;
 	const missing = incomplete && current?.state === "exchange_succeeded";
 	const state = missing ? "stale" : current?.state;
+	const attention = current ? devicesNeedingAttention(current) : 0;
 	const showCounts = current && current.state !== "disabled" && current.state !== "no_peers";
 	return (
 		<section
@@ -81,9 +84,9 @@ export function SyncHealthSummary({
 							<dt>Paired devices</dt>
 							<dd>{current.peer_count.toLocaleString()}</dd>
 						</div>
-						<div data-state={current.attention_count > 0 ? "needs_attention" : undefined}>
+						<div data-state={attention > 0 ? "needs_attention" : undefined}>
 							<dt>Need attention</dt>
-							<dd>{current.attention_count.toLocaleString()}</dd>
+							<dd>{attention.toLocaleString()}</dd>
 						</div>
 						<div>
 							<dt>Not verified</dt>

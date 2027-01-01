@@ -56,10 +56,17 @@ function waits({
 	expect(noteExchangeWaiting(db, change)).toBe("noted");
 }
 
-const read = ({ visible = ["work", "old"], maxTitles = 10, titles = true } = {}) =>
+interface Read {
+	visible?: string[];
+	maxTitles?: number;
+	titles?: boolean;
+	canChoose?: (copyIds: readonly number[]) => boolean;
+}
+const read = ({ visible = ["work", "old"], maxTitles = 10, titles = true, canChoose }: Read = {}) =>
 	readWaitingChanges(db, {
 		visibleScopeIds: () => visible,
 		maxTitles,
+		canChoose,
 		...(titles && {
 			titleOf: (id) =>
 				db.prepare("SELECT title FROM memory_items WHERE id = ?").pluck().get(id) as string,
@@ -178,6 +185,20 @@ describe("a choice between copies", () => {
 		expect(waitingLines(read())[0]).toBe(
 			`An update to "Title of key" from Sam's laptop is waiting. This device tries again on each sync.`,
 		);
+	});
+
+	it("doesn't ask for a choice that would be refused, unless another one is possible", () => {
+		copies("a", ["work", "old"]);
+		copies("b", ["work", "old"]);
+		waits({ key: "a" });
+		const canChoose = (ids: readonly number[]) => ids.includes(3) && ids.length === 2;
+		expect(read({ canChoose }).devices).toMatchObject([
+			{ label: "Incomplete", needs_choice: false },
+		]);
+		waits({ key: "b" });
+		expect(read({ canChoose }).devices).toMatchObject([
+			{ label: "Waiting for your choice", needs_choice: true },
+		]);
 	});
 
 	it("asks for a choice when an update waits beside a removal", () => {

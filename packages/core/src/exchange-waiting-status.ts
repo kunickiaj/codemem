@@ -41,6 +41,8 @@ export interface WaitingDevice {
 	name: string;
 	/** Shown where the device would otherwise read as synced. */
 	label: string;
+	/** Whether a person can settle one of the changes by choosing a copy. */
+	needs_choice: boolean;
 	count: number;
 	spaces: WaitingSpace[];
 }
@@ -54,6 +56,8 @@ export interface WaitingReport {
 export interface WaitingReadOptions extends UnappliedReadOptions {
 	/** How many titles are listed for changes that wait for the same cause. */
 	maxTitles?: number;
+	/** Whether one of these copies can be chosen. Without it, every choice counts as possible. */
+	canChoose?: (copyIds: readonly number[]) => boolean;
 }
 
 const DEFAULT_MAX_TITLES = 10;
@@ -205,16 +209,24 @@ interface Context {
 	options: WaitingReadOptions;
 }
 
+function needsChoice(changes: readonly Placed[], { canChoose }: WaitingReadOptions): boolean {
+	return changes.some(
+		(change) => waitsForChoice(change) && (canChoose?.(change.copies.map(({ id }) => id)) ?? true),
+	);
+}
+
 function describeDevice(changes: readonly Placed[], context: Context): WaitingDevice {
 	const [{ peer, name }] = changes as [Placed, ...Placed[]];
 	const from = printable(name || peer);
 	const spaces = [
 		...Map.groupBy(changes, ({ stream, spaceId }) => `${stream}\0${spaceId}`).values(),
 	];
+	const needs_choice = needsChoice(changes, context.options);
 	return {
 		peer_device_id: peer,
 		name: from,
-		label: changes.some(waitsForChoice) ? "Waiting for your choice" : "Incomplete",
+		label: needs_choice ? "Waiting for your choice" : "Incomplete",
+		needs_choice,
 		count: changes.length,
 		spaces: spaces.map((inSpace) => describeSpace(inSpace, from, context)),
 	};

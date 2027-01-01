@@ -1,6 +1,7 @@
 /* `codemem sync unapplied`: the changes from paired devices that this device did not apply. */
 
 import {
+	canChooseOneOf,
 	dismissUnappliedChange,
 	dismissUnlistedChanges,
 	isWaiting,
@@ -58,26 +59,37 @@ function entryLines(entry: UnappliedEntry): string[] {
 	];
 }
 
+const SEE_COPIES = "To see the copies on this device, run `codemem sync duplicates --all-spaces`.";
+const USE_ONE = "To use only one of them here, run `codemem sync duplicates use <id>`.";
+
 function printReport(report: UnappliedReport, waiting: WaitingReport): void {
-	for (const line of waitingLines(waiting)) console.log(line);
-	const lines = unappliedLines(report);
-	if (lines.length === 0) {
-		if (isWaiting(waiting)) return;
+	const waits = waitingLines(waiting);
+	const listed = unappliedLines(report);
+	if (waits.length + listed.length === 0) {
 		console.log("No unapplied changes from paired devices are recorded.");
 		return;
 	}
-	if (isWaiting(waiting)) console.log("");
-	for (const line of lines) console.log(line);
-	if (report.entries.length > 0) console.log("");
-	for (const entry of report.entries) for (const line of entryLines(entry)) console.log(line);
-	console.log("");
-	console.log("To see the copies on this device, run `codemem sync duplicates --all-spaces`.");
-	if (report.entries.some(({ reason }) => SETTLED_BY_COPY_CHOICE.includes(reason)))
-		console.log("To use only one of them here, run `codemem sync duplicates use <id>`.");
-	if (report.entries.length > 0)
-		console.log("To mark a change as seen, run `codemem sync unapplied --dismiss <id>`.");
-	for (const hint of unlistedHints(report)) console.log(hint);
+	const hints = [...copyHints(report, waiting), ...seenHints(report)];
+	const blocks = [waits, listed, report.entries.flatMap(entryLines), hints];
+	const shown = blocks.filter((lines) => lines.length > 0).map((lines) => lines.join("\n"));
+	console.log(shown.join("\n\n"));
 }
+
+/** A change that only waits names the commands when one of the copies can be chosen. */
+function copyHints(report: UnappliedReport, { devices }: WaitingReport): string[] {
+	const settles =
+		devices.some(({ needs_choice }) => needs_choice) ||
+		report.entries.some(({ reason }) => SETTLED_BY_COPY_CHOICE.includes(reason));
+	if (settles) return [SEE_COPIES, USE_ONE];
+	return unappliedLines(report).length > 0 ? [SEE_COPIES] : [];
+}
+
+const seenHints = (report: UnappliedReport): string[] => [
+	...(report.entries.length > 0
+		? ["To mark a change as seen, run `codemem sync unapplied --dismiss <id>`."]
+		: []),
+	...unlistedHints(report),
+];
 
 /** How to end each warning about changes that are not listed. */
 function unlistedHints({ devices, earlier, more }: UnappliedReport): string[] {
@@ -116,12 +128,14 @@ function fail(opts: SyncUnappliedOptions, code: string, message: string): void {
 function runSyncUnapplied(opts: SyncUnappliedOptions): void {
 	let store: MemoryStore | null = null;
 	try {
-		store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+		const opened = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+		store = opened;
 		if (opts.dismiss === undefined && opts.dismissUnlisted === undefined) {
 			const report = readUnappliedChanges(store.db, readOptions(store));
 			const waiting = readWaitingChanges(store.db, {
 				...readOptions(store),
 				maxTitles: Number.POSITIVE_INFINITY,
+				canChoose: (copyIds) => canChooseOneOf(opened, copyIds),
 			});
 			const json = isWaiting(waiting) ? { ...report, waiting } : report;
 			if (opts.json) console.log(JSON.stringify(json, null, 2));

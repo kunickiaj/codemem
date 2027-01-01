@@ -53,6 +53,7 @@ async function read(path: string) {
 		unapplied_note?: string;
 		unapplied_incomplete?: boolean;
 		waiting_spaces_notes?: string[];
+		sync_health?: { attention_count: number; choice_count: number };
 	};
 	const peer = (body.peers ?? body.items)?.find((item) => item.peer_device_id === "peer");
 	return { body, peer, text };
@@ -150,6 +151,26 @@ describe("a change that waits", () => {
 			],
 		});
 		expect(text).not.toMatch(/op-1|memory_key|tried_at/);
+	});
+
+	it.each<[string, string, { label: string; choices: number }]>([
+		["waits for a choice", "", { label: "Waiting for your choice", choices: 1 }],
+		[
+			"only waits for the next try",
+			"UPDATE exchange_waiting SET reason = 'apply_failed'",
+			{ label: "Incomplete", choices: 0 },
+		],
+		[
+			"has only forgotten copies, so that every choice is refused",
+			"UPDATE memory_items SET active = 0",
+			{ label: "Incomplete", choices: 0 },
+		],
+	])("counts the device by whether it %s", async (_case, sql, { label, choices }) => {
+		store.db.prepare("UPDATE sync_peers SET pinned_fingerprint = 'pin'").run();
+		store.db.exec(sql);
+		const { body, peer } = await read("/api/sync/status");
+		expect(peer?.waiting).toMatchObject({ label, needs_choice: choices === 1 });
+		expect(body.sync_health).toMatchObject({ attention_count: 0, choice_count: choices });
 	});
 
 	it.each(["/api/sync/status", "/api/sync/peers"])(

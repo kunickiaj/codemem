@@ -7,6 +7,7 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { setAsideCopyIds } from "./copies-set-aside.js";
 import {
 	type CopyChoice,
+	canChooseOneOf,
 	chooseCopy,
 	compareCopies,
 	listSetAsideCopies,
@@ -90,6 +91,14 @@ const forget = (id: number) =>
 		.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE id = ?")
 		.run(at(3), id);
 
+/** A copy that was written here, and a received one of the same memory. */
+function writtenHere() {
+	const here = store.remember(insertTestSession(store.db), "discovery", "written here", "text");
+	const keyOf = store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck();
+	const key = keyOf.get(here) as string;
+	return { here, key, received: hold(store.db, { title: "other" }, key) };
+}
+
 describe("what a person is shown", () => {
 	it("is each copy with its text, and that the texts differ", () => {
 		const [one, other] = two();
@@ -157,6 +166,32 @@ describe("copies that can't be read here", () => {
 	});
 });
 
+describe("whether one of the copies can be chosen", () => {
+	const idsWrittenHere = (): readonly [number, number] => {
+		const { here, received } = writtenHere();
+		return [here, received];
+	};
+	function after(ids: readonly [number, number], change: (ids: readonly [number, number]) => void) {
+		change(ids);
+		return ids;
+	}
+
+	it.each<[string, boolean, () => readonly number[]]>([
+		["two copies in use", true, two],
+		["one forgotten copy", true, () => after(two(), ([one]) => forget(one))],
+		["only forgotten copies", false, () => after(two(), (ids) => ids.forEach(forget))],
+		["a second copy that can't be read", false, () => after(two(), ([one]) => hide(one))],
+		["a copy that was written here", true, () => idsWrittenHere()],
+		[
+			"a forgotten copy that was written here",
+			false,
+			() => after(idsWrittenHere(), ([here]) => forget(here)),
+		],
+	])("is possible or not with %s: %s", (_case, possible, idsOf) => {
+		expect(canChooseOneOf(store, idsOf())).toBe(possible);
+	});
+});
+
 describe("choosing a copy", () => {
 	it("sets every other copy aside, a forgotten one too, and changes no copy", () => {
 		const [one, other] = two();
@@ -213,14 +248,6 @@ describe("choosing a copy", () => {
 		expect(chooseCopy(store, { keepId: id, shown: "", now: NOW })).toEqual({ status });
 		expect(stored()).toBe(before);
 	});
-
-	/** A copy that was written here, and a received one of the same memory. */
-	function writtenHere() {
-		const here = store.remember(insertTestSession(store.db), "discovery", "written here", "text");
-		const keyOf = store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck();
-		const key = keyOf.get(here) as string;
-		return { here, key, received: hold(store.db, { title: "other" }, key) };
-	}
 
 	it("is refused when another copy was written here, and names that copy", () => {
 		const { here, received } = writtenHere();

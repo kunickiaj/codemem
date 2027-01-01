@@ -297,6 +297,26 @@ describe("a change that waits", () => {
 		expect(health + text + json).not.toContain("Release checklist");
 	});
 
+	const COMMANDS = [
+		"To see the copies on this device, run `codemem sync duplicates --all-spaces`.",
+		"To use only one of them here, run `codemem sync duplicates use <id>`.",
+	];
+
+	it("names the commands for choosing a copy", async () => {
+		expect((await cli("unapplied")).trimEnd().split("\n").slice(-3)).toEqual(["", ...COMMANDS]);
+	});
+
+	it.each([
+		["sync tries it again by itself", "UPDATE exchange_waiting SET reason = 'apply_failed'"],
+		["every copy was forgotten", "UPDATE memory_items SET active = 0"],
+	])("names no command when %s", async (_case, sql) => {
+		const db = connect(dbPath);
+		db.exec(sql);
+		db.close();
+		expect(await cli("unapplied")).not.toContain("sync duplicates");
+		expect(await cli("peers")).toContain("status: Incomplete.");
+	});
+
 	it("is only a number once access to its Space has ended", async () => {
 		endAccess();
 		const outputs = [

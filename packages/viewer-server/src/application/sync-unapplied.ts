@@ -1,4 +1,5 @@
 import {
+	canChooseOneOf,
 	isIncomplete,
 	isWaiting,
 	type MemoryStore,
@@ -21,6 +22,7 @@ export function addUnappliedChanges(
 	const waiting = readWaitingChanges(store.db, {
 		...access,
 		titleOf: (memoryId) => store.get(memoryId)?.title ?? null,
+		canChoose: (copyIds) => canChooseOneOf(store, copyIds),
 	});
 	const ofPeer = <T extends { peer_device_id: string }>(
 		devices: T[],

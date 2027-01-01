@@ -5,6 +5,7 @@ import {
 	readCoordinatorSyncConfig,
 	readPeerSyncActivity,
 	syncStaleAfterMs,
+	type WaitingDevice,
 } from "@codemem/core";
 
 const STALE_AFTER_MS = 10 * 60_000;
@@ -204,12 +205,18 @@ export function readPeerSyncHealth(
 }
 
 export function overallSyncHealth(
-	peers: Array<{ pinned?: unknown; sync_health?: unknown }>,
+	peers: Array<{ pinned?: unknown; sync_health?: unknown; waiting?: unknown }>,
 	options: { enabled: boolean; daemonState?: unknown },
 ) {
 	const paired = peers.filter((peer) => peer.pinned);
 	const states = paired.map((peer) => (peer.sync_health as PeerSyncHealth | undefined)?.state);
 	const attention = states.filter((state) => state === "needs_attention").length;
+	// Sync itself works with these, so they change neither the state nor the count of failures.
+	const choices = paired.filter(
+		(peer, index) =>
+			states[index] !== "needs_attention" &&
+			(peer.waiting as Partial<WaitingDevice> | undefined)?.needs_choice === true,
+	).length;
 	const unverified = states.filter((state) => !state || state === "not_verified").length;
 	const stale = states.filter((state) => state === "stale").length;
 	const daemonFailed = ["error", "needs_attention"].includes(String(options.daemonState));
@@ -223,6 +230,7 @@ export function overallSyncHealth(
 		state,
 		peer_count: paired.length,
 		attention_count: attention,
+		choice_count: choices,
 		unverified_count: unverified,
 		stale_count: stale,
 	};

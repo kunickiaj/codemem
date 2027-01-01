@@ -26,6 +26,8 @@ export interface OverallSyncHealth {
 	state: PeerSyncHealth["state"] | "disabled" | "no_peers";
 	peer_count: number;
 	attention_count: number;
+	/** Further devices, which wait for a person to choose a copy of a memory. */
+	choice_count?: number;
 	unverified_count: number;
 	stale_count: number;
 }
@@ -87,9 +89,12 @@ export function syncDirectionActivity(
 	return `${count.toLocaleString()} ${noun} · Last 24h`;
 }
 
+export const devicesNeedingAttention = (health: OverallSyncHealth): number =>
+	health.attention_count + (health.choice_count ?? 0);
+
 export function syncHealthSummary(health?: OverallSyncHealth | null): string {
 	if (!health) return "Directional sync evidence is unavailable. Refresh to check again.";
 	if (health.state === "disabled") return "Turn on sync in Settings → Device Sync.";
 	if (health.state === "no_peers") return "Pair a device to exchange operations.";
-	return `${health.peer_count} paired devices · ${health.attention_count} need attention · ${health.unverified_count} not verified · ${health.stale_count} stale.`;
+	return `${health.peer_count} paired devices · ${devicesNeedingAttention(health)} need attention · ${health.unverified_count} not verified · ${health.stale_count} stale.`;
 }
