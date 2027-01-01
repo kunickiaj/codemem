@@ -148,6 +148,9 @@ const ACCOUNT_ERROR_CODES = new Set([
 	"account_link_not_allowed",
 	"account_status_unavailable",
 	"account_shutting_down",
+	"local_identity_override_set",
+	"team_invitation_changed",
+	"team_invitation_not_opened",
 	"account_operation_not_found",
 	"account_browser_url_unavailable",
 	"session_unavailable",
@@ -225,7 +228,7 @@ type RecoveryImport = { selection: RecoverySelection; replyText: string };
 type ActivityRequest = { operation: { kind: "projectActivity"; repositories: string[] } };
 type AccountJsonBody =
 	| ActivityRequest
-	| Record<string, string | null>
+	| Record<string, string | boolean | null>
 	| RecoveryPreviewRequest
 	| RecoveryConfirmation
 	| RecoveryImport
@@ -233,7 +236,7 @@ type AccountJsonBody =
 	| TrainingRequest
 	| LearningPreferenceRequest;
 
-async function request<T>(
+export async function requestAccount<T>(
 	path: string,
 	options: { method?: "POST"; body?: AccountJsonBody; signal?: AbortSignal } = {},
 ): Promise<T> {
@@ -268,7 +271,7 @@ async function request<T>(
 }
 
 export function getAccountStatus(groupId?: string, signal?: AbortSignal): Promise<AccountView> {
-	return request(
+	return requestAccount(
 		`/api/account/link-status${groupId ? `?group_id=${encodeURIComponent(groupId)}` : ""}`,
 		{ signal },
 	);
@@ -278,7 +281,7 @@ export function requestLearning(
 	body: LearningRequest | LearningPreferenceRequest | TrainingRequest | ActivityRequest,
 	signal: AbortSignal,
 ): Promise<unknown> {
-	return request("/api/account/learning", { method: "POST", body, signal });
+	return requestAccount("/api/account/learning", { method: "POST", body, signal });
 }
 
 function checkedRecovery<T>(value: unknown, validate: (value: unknown) => value is T): T {
@@ -289,7 +292,7 @@ export async function getOwnerRecoveryProfile(
 	signal?: AbortSignal,
 ): Promise<RecoveryProfileEnvelope> {
 	return checkedRecovery(
-		await request("/api/account/owner-recovery", { signal }),
+		await requestAccount("/api/account/owner-recovery", { signal }),
 		validRecoveryEnvelope,
 	);
 }
@@ -298,7 +301,7 @@ export async function previewOwnerRecovery(
 	signal?: AbortSignal,
 ): Promise<RecoveryPreview> {
 	return checkedRecovery(
-		await request("/api/account/owner-recovery/preview", { method: "POST", body, signal }),
+		await requestAccount("/api/account/owner-recovery/preview", { method: "POST", body, signal }),
 		validRecoveryPreview,
 	);
 }
@@ -307,7 +310,7 @@ export async function confirmOwnerRecovery(
 	signal?: AbortSignal,
 ): Promise<RecoveryResult> {
 	return checkedRecovery(
-		await request("/api/account/owner-recovery/confirm", { method: "POST", body, signal }),
+		await requestAccount("/api/account/owner-recovery/confirm", { method: "POST", body, signal }),
 		validRecoveryResult,
 	);
 }
@@ -316,7 +319,7 @@ export async function importOwnerRecoveryReply(
 	signal?: AbortSignal,
 ): Promise<RecoveryResult> {
 	return checkedRecovery(
-		await request("/api/account/owner-recovery/import", { method: "POST", body, signal }),
+		await requestAccount("/api/account/owner-recovery/import", { method: "POST", body, signal }),
 		validRecoveryResult,
 	);
 }
@@ -337,7 +340,7 @@ export function startAccountLink(
 		!(checked.intent === "sign_in" && checked.authority === null)
 	)
 		return Promise.reject(new AccountRequestError(0, "account_invalid_request"));
-	return request("/api/account/link-operations", {
+	return requestAccount("/api/account/link-operations", {
 		method: "POST",
 		body: { groupId, contextId, ...checked },
 		signal,
@@ -347,13 +350,13 @@ export function getAccountOperation(
 	id: string,
 	signal?: AbortSignal,
 ): Promise<{ version: 1; operation: AccountOperation; current: boolean }> {
-	return request(`/api/account/link-operations/${encodeURIComponent(id)}`, { signal });
+	return requestAccount(`/api/account/link-operations/${encodeURIComponent(id)}`, { signal });
 }
 export function getAccountBrowserUrl(
 	id: string,
 	signal?: AbortSignal,
 ): Promise<{ version: 1; url: string }> {
-	return request(`/api/account/link-operations/${encodeURIComponent(id)}/browser-url`, {
+	return requestAccount(`/api/account/link-operations/${encodeURIComponent(id)}/browser-url`, {
 		method: "POST",
 		signal,
 	});
@@ -362,7 +365,7 @@ export function cancelAccountLink(
 	id: string,
 	signal?: AbortSignal,
 ): Promise<{ version: 1; operation: AccountOperation }> {
-	return request(`/api/account/link-operations/${encodeURIComponent(id)}/cancel`, {
+	return requestAccount(`/api/account/link-operations/${encodeURIComponent(id)}/cancel`, {
 		method: "POST",
 		signal,
 	});

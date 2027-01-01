@@ -1,4 +1,5 @@
 export {
+	PERSON_INVITATION_LINKS_ACCEPTED,
 	type TeamInvitationViewV1,
 	teamInvitationProblemText,
 	teamInvitationText,

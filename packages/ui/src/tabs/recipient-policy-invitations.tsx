@@ -1,4 +1,7 @@
-import { EXACT_PROJECT_SHARES_PAUSED } from "@codemem/core/recipient-policy-contract";
+import {
+	EXACT_PROJECT_SHARES_PAUSED,
+	PERSON_INVITATION_LINKS_ACCEPTED,
+} from "@codemem/core/recipient-policy-contract";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
@@ -13,6 +16,7 @@ import type {
 	RecipientOnboardingPreviewV1,
 	RecipientPolicyIntentGraphV1,
 } from "../lib/api/sync";
+import { isTeamInvitationLink } from "../lib/api/team-invitation";
 import type { ImportInviteResult } from "../lib/api/types";
 import { humanPresentationLabel, isMachinePresentationLabel } from "../lib/identity-presentation";
 import { setPendingPairingCode } from "../lib/pairing-handoff";
@@ -25,6 +29,8 @@ import {
 } from "./project-share-refusals";
 import { openProjectShareFlow } from "./project-sharing";
 import { FiledProjectNames } from "./space-access-dialog";
+import { TeamInvitationDialog, TeamInvitationStatus } from "./team-invitation";
+import { type TeamInvitationControls, useTeamInvitation } from "./team-invitation-state";
 
 type CreateKind = "team_member" | "add_device";
 type CreateRequest = { kind: CreateKind; fromAddPeople?: { teamId?: string } };
@@ -917,6 +923,25 @@ async function inspectRecipientInvitation(state: InvitationState): Promise<void>
 	}
 }
 
+/** True when the value was a link of the new kind and needs no review here. */
+async function openInvitationLink(
+	state: InvitationState,
+	team: TeamInvitationControls,
+): Promise<boolean> {
+	const link = state.inviteValue.current.trim();
+	if (!PERSON_INVITATION_LINKS_ACCEPTED || !isTeamInvitationLink(link)) return false;
+	state.setBusy(true);
+	state.setError("");
+	try {
+		const result = await team.open(link);
+		if (result.kind === "opened") state.setMode(null);
+		if (result.kind === "refused") state.setError(result.text);
+		return true;
+	} finally {
+		state.setBusy(false);
+	}
+}
+
 type AcceptableInspection = Exclude<InspectInviteResult, { kind: "pair" }>;
 
 function canAcceptInvitation(
@@ -1058,10 +1083,12 @@ async function copyCreatedInvitation(state: InvitationState): Promise<void> {
 	}
 }
 
-function useInvitationActions(state: InvitationState) {
+function useInvitationActions(state: InvitationState, team: TeamInvitationControls) {
 	const reviewCreate = () => reviewCreateInvitation(state);
 	const create = () => createRecipientInvitation(state);
-	const inspect = () => inspectRecipientInvitation(state);
+	const inspect = async () => {
+		if (!(await openInvitationLink(state, team))) await inspectRecipientInvitation(state);
+	};
 	const accept = () => acceptRecipientInvitation(state);
 	const copy = () => copyCreatedInvitation(state);
 	return { reviewCreate, create, inspect, accept, copy };
@@ -1074,10 +1101,12 @@ function InvitationLanding({
 	identities,
 	controls,
 	dialog,
+	team,
 }: {
 	teams: RecipientPolicyIntentGraphV1["teams"];
 	identities: RecipientPolicyIntentGraphV1["identities"];
 	controls: InvitationControls;
+	team: TeamInvitationControls;
 	dialog: ComponentChildren;
 }) {
 	return (
@@ -1123,6 +1152,7 @@ function InvitationLanding({
 			</article>
 			<article className="peer-card peer-card--padded recipient-policy-sharing-card">
 				<h3>Accept an invite</h3>
+				<TeamInvitationStatus controls={team} />
 				<button
 					className="settings-button recipient-policy-sharing-target-24"
 					onClick={(event) => controls.open("accept", event.currentTarget)}
@@ -1573,7 +1603,8 @@ export function RecipientPolicyInvitations({ intent }: { intent: RecipientPolicy
 	const state = useInvitationState(teams);
 	const controls = useInvitationControls(state, teams, identities);
 	useInvitationCreateRequests(controls, teams, identities);
-	const actions = useInvitationActions(state);
+	const team = useTeamInvitation();
+	const actions = useInvitationActions(state, team);
 	const dialog = state.mode ? (
 		<InvitationDialog
 			actions={actions}
@@ -1584,6 +1615,17 @@ export function RecipientPolicyInvitations({ intent }: { intent: RecipientPolicy
 		/>
 	) : null;
 	return (
-		<InvitationLanding controls={controls} dialog={dialog} identities={identities} teams={teams} />
+		<InvitationLanding
+			controls={controls}
+			dialog={
+				<>
+					{dialog}
+					<TeamInvitationDialog controls={team} />
+				</>
+			}
+			identities={identities}
+			team={team}
+			teams={teams}
+		/>
 	);
 }

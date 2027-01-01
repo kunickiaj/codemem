@@ -3,6 +3,9 @@ import type { FirstTimeJoinAccess } from "./coordinator-first-time-invitation-jo
 import type { InvitationProblem } from "./person-invitation-accept.js";
 import type { AcceptedInvitationState } from "./person-invitation-store-schema.js";
 
+/** Whether this codemem accepts these links. It stays off until the whole flow has been tested. */
+export const PERSON_INVITATION_LINKS_ACCEPTED: boolean = false;
+
 export type TeamInvitationProblem = InvitationProblem | "browser_stopped" | "joined_but_ended";
 
 export interface TeamInvitationViewV1 {

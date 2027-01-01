@@ -2304,6 +2304,15 @@
         line-height: 1;
       }
       .recipient-policy-invitation-result-copy { min-width: 0; }
+      .team-invitation-facts {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--sp-2) var(--sp-4);
+        margin: 0;
+      }
+      .team-invitation-facts dt { color: var(--text-secondary); }
+      .team-invitation-facts dd { margin: 0; overflow-wrap: anywhere; }
+      .team-invitation-status { margin-bottom: var(--sp-3); }
       .recipient-policy-invitation-result-copy h3 { margin: 0; }
       .recipient-policy-invitation-result-copy p {
         margin-top: var(--sp-2);
