@@ -1484,6 +1484,7 @@ When you remove someone from a Project, their devices receive nothing more from 
 Open **Sharing → Invitations → Review an invite** and paste any code you received. Sharing reviews it and shows what accepting it does:
 
 - **Team and add-device invitations** show the Projects the invitation concerns before you accept. Accepting may not give you access right away. See [When an admin manages access](#when-an-admin-manages-access).
+  A device that already has memories of its own keeps its person, so it refuses an invitation that would give it another one. That includes forgotten memories and memories from before sharing was set up. Its settings and sync stay as they are.
 - **An invitation to specific Projects** can't be accepted while they're paused. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
 - **A device pairing code** belongs in **Devices**. Choose **Review in Devices**. Devices opens its pairing form with the code already filled in, so you can check the other device before trusting it.
 - **An older connection-only code** connects this device to a coordinator. It shares no Projects and adds you to no Team. If an admin has to approve the device, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.

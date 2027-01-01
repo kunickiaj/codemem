@@ -550,3 +550,31 @@ it("rejects review plus confirmation before inspecting or changing the profile",
 	expect(snapshot(directory)).toEqual(before);
 	assertSafe();
 });
+
+it.each([
+	["an add-device", "--review"],
+	["an add-device", "--reviewed-onboarding-digest=any-digest"],
+	["a Team", "--review"],
+	["a Team", "--reviewed-onboarding-digest=any-digest"],
+])("refuses %s invitation with %s on a device that has old memories", async (kind, option) => {
+	// Arrange: a memory from before the device had an ID.
+	initialize();
+	if (kind === "a Team") await useTeamInvite();
+	writeCodememConfigFile({ sync_device_name: "Old laptop" }, configPath);
+	const db = connect(dbPath);
+	db.exec(`INSERT INTO sessions(id, started_at) VALUES (1, '2027-01-01T00:00:00Z');
+		INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, actor_id, origin_device_id)
+		VALUES (1, 'discovery', 'A title', 'A text', '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z', 'local:local', 'local')`);
+	db.close();
+	const before = snapshot(directory);
+	// Act
+	await buildCoordinatorCommand().parseAsync(
+		commandArgs([option, ...(kind === "a Team" ? ["--recipient-name", "Team Person"] : [])]),
+		{ from: "user" },
+	);
+	// Assert: the device, its config and the coordinator are as they were.
+	expect(process.exitCode).toBe(1);
+	expect(snapshot(directory)).toEqual(before);
+	expect(requests).toEqual([]);
+	assertSafe();
+});

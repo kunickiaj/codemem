@@ -73,11 +73,30 @@ const IMPORTED_MEMORY_SQL = `(${exportSourceSql("memory_items.metadata_json")}
 		AND (COALESCE(substr(s.import_key, 1, ${LEGACY_IMPORTED_SESSION_KEY_PREFIX.length}), '') = '${LEGACY_IMPORTED_SESSION_KEY_PREFIX}'
 			OR ${exportSourceSql("s.metadata_json")})))`;
 
-/** Selects `memory_items` that name no device and that this device wrote, as far as it can tell. */
-export const MADE_HERE_WITHOUT_ORIGIN_SQL = `COALESCE(TRIM(origin_device_id), '') IN ('', 'local')
+/** Selects `memory_items` that name no device and that no other device sent. */
+const NOT_SENT_WITHOUT_ORIGIN_SQL = `COALESCE(TRIM(origin_device_id), '') IN ('', 'local')
 	AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = memory_items.session_id
-	  AND (COALESCE(TRIM(s.user), '') = 'sync' OR COALESCE(TRIM(s.tool_version), '') = 'sync_replication'))
+	  AND (COALESCE(TRIM(s.user), '') = 'sync' OR COALESCE(TRIM(s.tool_version), '') = 'sync_replication'))`;
+
+/** Selects `memory_items` that name no device and that this device wrote, as far as it can tell. */
+export const MADE_HERE_WITHOUT_ORIGIN_SQL = `${NOT_SENT_WITHOUT_ORIGIN_SQL}
 	AND NOT ${IMPORTED_MEMORY_SQL}`;
+
+/**
+ * Whether the store holds a memory for somebody other than `personId` that isn't known to come
+ * from another device. A memory without a person counts, and so do deleted and imported ones,
+ * because nothing shows that they aren't this device's. `local:local` is what capture stores
+ * before the device has an ID, so it never stands for `personId`.
+ */
+export function holdsOwnMemoryForOthers(
+	db: Database,
+	{ personId, deviceId }: { personId: string; deviceId: string },
+): boolean {
+	return !!db
+		.prepare(`SELECT 1 FROM memory_items WHERE COALESCE(NULLIF(TRIM(actor_id), 'local:local'), '') <> ?
+			AND (TRIM(origin_device_id) = ? OR (${NOT_SENT_WITHOUT_ORIGIN_SQL})) LIMIT 1`)
+		.get(personId, deviceId);
+}
 
 export function canClaimLocalOrigin(db: Database, memoryId: number): boolean {
 	return !!db
