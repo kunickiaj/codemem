@@ -29,6 +29,7 @@ import { Hono } from "hono";
 import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js";
 import type { createAccountOwnerRecoveryService } from "./account/owner-recovery-service.js";
 import type { AccountStatusOptions } from "./account/status.js";
+import type { TeamInvitationService } from "./account/team-invitation.js";
 import { installAdoptedGroupGate } from "./adopted-group-gate.js";
 import type { ViewerRegistrations } from "./checkout-registration.js";
 import { originGuard, preflightHandler } from "./middleware.js";
@@ -38,6 +39,7 @@ import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
+import { teamInvitationRoutes } from "./routes/account-team-invitation.js";
 import { adminWorkRoutes } from "./routes/admin-work.js";
 import { adoptedRefusedAccessRoutes } from "./routes/adopted-refused-access.js";
 import type { CheckoutSnapshot } from "./routes/checkout-attempts.js";
@@ -121,6 +123,7 @@ export {
 	resumeAccountRebind,
 } from "./account/rebind.js";
 export type { AccountLinkViewV1, AccountStatusOptions } from "./account/status.js";
+export { TeamInvitationService } from "./account/team-invitation.js";
 export type {
 	AdvancePendingProjectSharesResult,
 	AdvanceProjectShareOperationResult,
@@ -215,6 +218,8 @@ export interface AppOptions extends SyncAppOptions {
 	accountLink?: AccountLinkOptions &
 		AccountStatusOptions & {
 			ownerRecovery?: ReturnType<typeof createAccountOwnerRecoveryService>;
+			/** Without it, this Viewer has no requests for accepting a Team invitation link. */
+			teamInvitation?: TeamInvitationService;
 		};
 	/**
 	 * Runs memory tools for thin hosts. `codemem serve` supplies it; when absent
@@ -402,6 +407,7 @@ function registerViewerBoundary(
 			}),
 		);
 	if (options.ownerRecovery) app.route("/", accountOwnerRecoveryRoutes(options.ownerRecovery));
+	if (options.teamInvitation) app.route("/", teamInvitationRoutes(options.teamInvitation));
 	if (options.readContext)
 		app.route("/", accountStatusRoutes({ ...options, readContext: options.readContext }));
 	if (options.readContext && options.registry)
