@@ -35,7 +35,7 @@ import {
 	Refused,
 	type SpaceAccessRouteOptions,
 } from "./space-access.js";
-import { describeReturning } from "./space-access-people.js";
+import { describeReturning, evidenceDetail } from "./space-access-people.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 import { daemonSigningIdentity } from "./team-setup.js";
 
@@ -96,6 +96,17 @@ const translating = async <T>(run: () => Promise<T>): Promise<T> => {
 		throw translated(error);
 	}
 };
+
+/** Names the device that has to sign in before a change that depends on it can be made. */
+const namingDevices =
+	({ store, label }: Pick<OpenTeam, "store" | "label">) =>
+	(error: unknown): never => {
+		const detail =
+			error instanceof CoordinatorAccessEditError && error.problem === "ownership_unverified"
+				? evidenceDetail(store, error, label)
+				: null;
+		throw detail ? new Refused("refused", { detail }) : error;
+	};
 
 /** The adopted group that the coordinator connects the Team to, or null when there is none. */
 export async function managedGroup(
@@ -564,7 +575,8 @@ export function teamAccessRoutes(getStore: StoreFactory, options: SpaceAccessRou
 		answer(c, (work) =>
 			translating(async () => {
 				const change = changeFrom(await parseViewerJsonBody(c));
-				return preview(await requireOpen(c.req.param("team_id"), work), change);
+				const opened = await requireOpen(c.req.param("team_id"), work);
+				return preview(opened, change).catch(namingDevices(opened));
 			}),
 		),
 	);
@@ -579,7 +591,7 @@ export function teamAccessRoutes(getStore: StoreFactory, options: SpaceAccessRou
 					async () => {
 						// Another save can take minutes. Nobody waits for this one any more.
 						if (c.req.raw.signal.aborted) throw new AdminWorkStoppedError();
-						return commit(opened, body);
+						return commit(opened, body).catch(namingDevices(opened));
 					},
 				);
 			}),

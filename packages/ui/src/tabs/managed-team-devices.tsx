@@ -16,12 +16,14 @@ import {
 	type TeamOwnEntry,
 	type TeamSpaceChange,
 } from "../lib/api/team-access";
+import type { TeamInvitation } from "../lib/api/team-invitations";
 import { formatTimestamp } from "../lib/format";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
-import { TeamEmailInvitations } from "./team-email-invitations";
+import { TeamEmailInvitations, teamInvitationCalls } from "./team-email-invitations";
+import { TeamInvitationApproval } from "./team-invitation-approval";
 import { problemText } from "./team-removal-own-entries";
 
 /*
@@ -159,7 +161,9 @@ function useDialogPanel() {
 	const [review, setReview] = useState<Review | null>(null);
 	/** Set while the admin chooses a person to add. */
 	const [adding, setAdding] = useState(false);
-	return { review, setReview, adding, setAdding };
+	/** Set while the admin reviews an invited person. */
+	const [invitation, setInvitation] = useState<TeamInvitation | null>(null);
+	return { review, setReview, adding, setAdding, invitation, setInvitation };
 }
 
 /** Reads the Team after a change made outside the review, such as approving an invited person. */
@@ -184,7 +188,7 @@ export function useManagedTeam(
 	/** Why this device's copy is still shown, once the coordinator couldn't be asked. */
 	const [copyError, setCopyError] = useState("");
 	const panel = useDialogPanel();
-	const { review, setReview, setAdding } = panel;
+	const { review, setReview, setAdding, setInvitation } = panel;
 	const [saving, setSaving] = useState(false);
 	const [status, setStatus] = useState("");
 	const { run, stop, ...request } = useLatestRequest(() => setSaving(false));
@@ -231,6 +235,7 @@ export function useManagedTeam(
 		setReview(null);
 		setSaving(false);
 		setAdding(false);
+		setInvitation(null);
 		setStatus("");
 	};
 	const shown = { teamId, team, setTeam, copyError, setCopyError };
@@ -573,7 +578,11 @@ function DeviceList({
 			</ul>
 			<Devices devices={team.withoutOwner} label="Sign-in required before a Team can include:" />
 			{team.readAt ? null : (
-				<TeamEmailInvitations key={state.teamId} onAdded={state.reload} teamId={state.teamId} />
+				<TeamEmailInvitations
+					key={state.teamId}
+					onReview={state.setInvitation}
+					teamId={state.teamId}
+				/>
 			)}
 		</>
 	);
@@ -590,6 +599,16 @@ function BodyPanel({
 }): ComponentChildren {
 	const addPeople = useRef<HTMLButtonElement>(null);
 	if (state.review) return <ReviewPanel review={state.review} state={state} team={team} />;
+	if (state.invitation)
+		return (
+			<TeamInvitationApproval
+				calls={teamInvitationCalls}
+				item={state.invitation}
+				onAdded={state.reload}
+				onBack={() => state.setInvitation(null)}
+				teamId={state.teamId}
+			/>
+		);
 	if (state.adding) {
 		const back = () => {
 			state.setAdding(false);

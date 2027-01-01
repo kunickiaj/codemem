@@ -98,7 +98,7 @@ async function described(team: InvitationTeam, view: InvitedPersonReviewView) {
 		 * shows both.
 		 */
 		identityId: view.identityId,
-		name: view.person === "known" ? personName || "Unnamed person" : null,
+		name: view.person === "known" ? personName?.trim() || null : null,
 		device: view.device,
 		teamName: view.teamName,
 		digest: view.digest,

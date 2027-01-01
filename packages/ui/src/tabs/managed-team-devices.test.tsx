@@ -400,7 +400,10 @@ describe("Adding a person", () => {
 
 	it("filters people by name and offers an invitation when nobody matches", async () => {
 		const onInvite = vi.fn();
+		// A Team without email invitations, where the older way to invite stays.
+		vi.spyOn(teamInvitationCalls, "load").mockResolvedValue(null);
 		const calls = await openPicker(onInvite);
+		await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 		const input = mount.querySelector<HTMLInputElement>('input[type="search"]');
 		if (!input) throw new Error("people search missing");
 		expect(document.activeElement).toBe(input);
@@ -607,6 +610,10 @@ describe("approving an invited person from the Team", () => {
 		await settle();
 
 		expect(load).toHaveBeenCalledTimes(2);
+		// The review takes the place of the Team, which is back once the admin leaves it.
+		expect(button("Add people")).toBeUndefined();
+		act(() => button("Back")?.click());
+		expect(button("Add people")).toBeDefined();
 		expect(button("Exclude Tablet (t)")).toBeDefined();
 	});
 });

@@ -57,7 +57,7 @@ export const FIRST_TIME_REFUSAL_MESSAGES: Record<string, string> = {
 	approval_too_large:
 		"This Team's Spaces hold too many devices or Projects to add someone by invitation. Take Projects or devices out of the Team's Spaces, then approve again.",
 	account_already_linked:
-		"This account is already connected to a person. Add that person to the Team instead.",
+		"This account is already connected to a person. Ask them to use Add a device on a device they already use, and to sign in with Google on this one. Then add them to the Team by name.",
 	account_previously_linked:
 		"This account was connected before. Resolve the existing account, or add the known person to the Team.",
 	account_belongs_to_removed_person:

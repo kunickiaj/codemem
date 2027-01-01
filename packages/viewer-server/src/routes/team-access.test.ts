@@ -453,3 +453,17 @@ it("doesn't offer a person whose devices have no ownership record", async () => 
 		]),
 	});
 });
+
+it("names the device that has to sign in before its owner can be added", async () => {
+	knowAda();
+	// A second device of Ada's that nothing shows to be hers yet.
+	coordinator.db.exec(`CREATE TEMP TABLE extra AS SELECT * FROM enrolled_devices
+		WHERE device_id = 'tablet';
+		UPDATE extra SET device_id = 'laptop', key_id = NULL, fingerprint = 'f2', public_key = 'k2';
+		INSERT INTO enrolled_devices SELECT * FROM extra;`);
+
+	await expect(post("preview", { addIdentityId: "ada", choices: [] })).resolves.toMatchObject({
+		status: 409,
+		body: { detail: expect.stringContaining("has to sign in with Google") },
+	});
+});

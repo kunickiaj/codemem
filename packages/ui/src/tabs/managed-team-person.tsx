@@ -6,6 +6,8 @@ import type {
 } from "../lib/api/team-access";
 import { AddPeoplePicker } from "./add-people-picker";
 import type { ManagedTeamState } from "./managed-team-devices";
+import { teamInvitationCalls, useInvitations } from "./team-email-invitations";
+import { InviteAddress } from "./team-invite-address";
 
 /* Adding a person to a Team in an adopted group: choosing them, and what joining gives. */
 
@@ -24,14 +26,28 @@ export function PeoplePicker({
 	people: readonly PersonToAdd[];
 	state: ManagedTeamState;
 	onBack: () => void;
+	/** The older way to invite, offered where email invitations aren't available. */
 	onInvite?: () => void;
 }) {
+	const invitations = useInvitations(state.teamId, teamInvitationCalls);
+	const { list, loadError } = invitations;
+	const byEmail = list?.canInvite === true;
+	// Unknown while the invitations are being read, so neither way is offered yet.
+	const isKnown = list !== undefined || loadError !== "";
 	return (
 		<AddPeoplePicker
 			busy={state.busy}
 			emptyNote="People already in this Team aren't listed."
+			forAddress={
+				byEmail
+					? (query) => (
+							<InviteAddress onReview={state.setInvitation} query={query} state={invitations} />
+						)
+					: undefined
+			}
+			label={byEmail ? "Name or email address" : "Name"}
 			onBack={onBack}
-			onInvite={onInvite}
+			onInvite={isKnown && !byEmail ? onInvite : undefined}
 			onPick={(identityId) => void state.propose([], identityId)}
 			people={people.map((person) => ({
 				...person,

@@ -53,7 +53,7 @@ export const FIRST_TIME_SPACE_REFUSAL_MESSAGES: Record<string, string> = {
 	space_review_storage_unavailable:
 		"The coordinator can't save an approval for a Space yet. Ask the coordinator operator to update the coordinator, then approve again.",
 	account_already_linked:
-		"This account is already connected to a person. Add that person to the Space instead.",
+		"This account is already connected to a person. Ask them to use Add a device on a device they already use, and to sign in with Google on this one. Then add them to the Space by name.",
 	account_previously_linked:
 		"This account was connected before. Resolve the existing account, or add the known person to the Space.",
 };

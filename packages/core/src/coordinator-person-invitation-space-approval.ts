@@ -23,6 +23,7 @@ import {
 import type { PersonInvitationDevice } from "./coordinator-person-invitation-device.js";
 import {
 	ACCESS_REMOVED_MESSAGE,
+	DEVICE_NOT_REGISTERED_MESSAGE,
 	NO_GAINED_DEVICE_REMOVED_SINCE,
 	REMOVAL_KEY_UNVERIFIED_MESSAGE,
 } from "./coordinator-person-invitation-removal-checks.js";
@@ -125,6 +126,7 @@ export interface PersonSpaceApprovalOperations {
 const MESSAGES: Partial<Record<PersonSpaceApprovalRefusal["reason"], string>> = {
 	access_removed_after_invitation: ACCESS_REMOVED_MESSAGE,
 	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
+	device_not_eligible: DEVICE_NOT_REGISTERED_MESSAGE,
 };
 
 const refuse = (reason: PersonSpaceApprovalRefusal["reason"]): PersonSpaceApprovalRefusal => ({

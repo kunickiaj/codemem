@@ -1,7 +1,6 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SpaceAccessError } from "../lib/api/space-access";
 import type { TeamInvitation } from "../lib/api/team-invitations";
 import { TeamEmailInvitations, type TeamInvitationCalls } from "./team-email-invitations";
 
@@ -41,7 +40,9 @@ const callsWith = (overrides: Partial<TeamInvitationCalls> = {}): TeamInvitation
 });
 
 async function open(calls = callsWith()) {
-	await act(async () => render(<TeamEmailInvitations calls={calls} teamId="team-a" />, mount));
+	await act(async () =>
+		render(<TeamEmailInvitations calls={calls} onReview={vi.fn()} teamId="team-a" />, mount),
+	);
 	return calls;
 }
 
@@ -54,28 +55,7 @@ async function press(label: string) {
 	await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
-async function invite(address: string) {
-	const input = mount.querySelector<HTMLInputElement>('input[type="email"]');
-	if (!input) throw new Error("no email field");
-	await act(async () => {
-		input.value = address;
-		input.dispatchEvent(new Event("input", { bubbles: true }));
-	});
-	await press("Invite");
-}
-
 describe("Team email invitations", () => {
-	it("invites, copies the link and reads the list again", async () => {
-		const calls = await open();
-
-		await invite("  alex@example.test ");
-
-		expect(calls.create).toHaveBeenCalledWith("team-a", "alex@example.test");
-		expect(clipboard).toHaveBeenCalledWith(LINK);
-		expect(mount.textContent).toContain("Link copied. Send it to alex@example.test.");
-		expect(calls.load).toHaveBeenCalledTimes(2);
-	});
-
 	it("keeps the link on screen when the clipboard can't take it", async () => {
 		clipboard.mockRejectedValue(new Error("denied"));
 		await open();
@@ -86,49 +66,6 @@ describe("Team email invitations", () => {
 			"Copy this link and send it to sam@example.test. codemem doesn't send email.",
 		);
 		expect(mount.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe(LINK);
-	});
-
-	it("shows the refreshed list and doesn't invite twice when the answer is unclear", async () => {
-		const create = vi.fn().mockRejectedValue(new SpaceAccessError("Couldn't confirm it."));
-		const calls = await open(callsWith({ create }));
-
-		await invite("alex@example.test");
-
-		expect(mount.querySelector('[role="alert"]')?.textContent).toBe("Couldn't confirm it.");
-		expect(create).toHaveBeenCalledTimes(1);
-		expect(calls.load).toHaveBeenCalledTimes(2);
-	});
-
-	const address = () => mount.querySelector<HTMLInputElement>('input[type="email"]')?.value;
-	const refusing = (code: string) =>
-		callsWith({
-			create: vi.fn().mockRejectedValue(new SpaceAccessError("Not now.", undefined, code)),
-		});
-
-	it("keeps the address after a refusal, ready to send again", async () => {
-		await open(refusing("space_access_refused"));
-
-		await invite("alex@example.test");
-
-		expect(address()).toBe("alex@example.test");
-		expect(button("Invite")?.disabled).toBe(false);
-	});
-
-	it("keeps the address of an unconfirmed invitation, but won't send it twice", async () => {
-		await open(refusing("space_access_unconfirmed"));
-
-		await invite("alex@example.test");
-
-		expect(address()).toBe("alex@example.test");
-		expect(button("Invite")?.disabled).toBe(true);
-	});
-
-	it("empties the address once the invitation is created", async () => {
-		await open();
-
-		await invite("alex@example.test");
-
-		expect(address()).toBe("");
 	});
 
 	it("offers the link only before sign-in and after approval", async () => {
@@ -162,18 +99,17 @@ describe("Team email invitations", () => {
 		expect(calls.cancel).toHaveBeenCalledWith("team-a", "one");
 	});
 
-	it("shows nothing when nobody could be approved and nothing is open", async () => {
-		await open(callsWith({ load: vi.fn().mockResolvedValue({ canInvite: false, items: [] }) }));
+	it("shows nothing when no invitation is open", async () => {
+		await open(callsWith({ load: vi.fn().mockResolvedValue({ canInvite: true, items: [] }) }));
 
 		expect(mount.textContent).toBe("");
 	});
 
-	it("offers no new invitation while nobody can be approved", async () => {
-		const load = vi.fn().mockResolvedValue({ canInvite: false, items: [item] });
-		await open(callsWith({ load }));
+	it("lists open invitations without a form of its own", async () => {
+		await open();
 
 		expect(mount.textContent).toContain("sam@example.test");
-		expect(button("Invite")).toBeUndefined();
+		expect(mount.querySelector("input")).toBeNull();
 		expect(button("Cancel invitation")).toBeDefined();
 	});
 

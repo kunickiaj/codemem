@@ -41,6 +41,9 @@ export interface RemovalEvidenceValues extends RemovalClaimValues {
 	readonly removal_key_ids: RemovalKeyIds;
 }
 
+/** For a known person whose device has no record as theirs, whatever they were invited to. */
+export const DEVICE_NOT_REGISTERED_MESSAGE =
+	"This device isn't registered as theirs yet. Ask them to use Add a device on a device they already use, and to sign in with Google on this one. Then approve again.";
 export const ACCESS_REMOVED_MESSAGE =
 	"Access was removed after this invitation was sent. Send a new invitation.";
 export const REMOVAL_KEY_UNVERIFIED_MESSAGE =
