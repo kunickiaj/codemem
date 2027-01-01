@@ -1,6 +1,12 @@
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
-import { getMaintenanceJob, VECTOR_MODEL_MIGRATION_JOB } from "@codemem/core";
+import {
+	getMaintenanceJob,
+	type MemoryStore,
+	type ReplicationOp,
+	recordAccessCleanupOp,
+	VECTOR_MODEL_MIGRATION_JOB,
+} from "@codemem/core";
 import {
 	createExchangeServer,
 	DIRECT_NOISE_LOGICAL_ORIGIN,
@@ -112,7 +118,10 @@ async function directSend(f: Devices, exchange?: ExchangeServer): Promise<Exchan
 	return exchangeSendOver(factory, DIRECT_NOISE_LOGICAL_ORIGIN);
 }
 
-/** B answers through the Viewer's own relay clients, on a real local relay. */
+/**
+ * B answers through the Viewer's own relay clients, on a real local relay. Each pass needs a new one,
+ * because the relay admits only as many requests at once as one pass makes.
+ */
 async function relaySend(f: Devices): Promise<ExchangeSend> {
 	const clock = simulatedRelayPairPacing();
 	const relay = await relayClientFixture(
@@ -172,6 +181,24 @@ const titlesOn = (f: Devices, side: "client" | "remote") =>
 		.pluck()
 		.all(SCOPE);
 
+/**
+ * The author takes a delivered memory out of the Space and tells one device to remove its copy. The
+ * Space's log has no deletion, so only the notice can remove it.
+ */
+function takeBack(author: MemoryStore, memory: ReplicationOp, targetPeerDeviceId: string): void {
+	author.db
+		.prepare("UPDATE memory_items SET scope_id = 'local-default' WHERE import_key = ?")
+		.run(memory.entity_id);
+	recordAccessCleanupOp(author.db, {
+		importKey: memory.entity_id,
+		deviceId: memory.device_id,
+		cleanupScopeId: SCOPE,
+		targetPeerDeviceId,
+		clockRev: memory.clock_rev + 1,
+		clockUpdatedAt: new Date().toISOString(),
+	});
+}
+
 /** Asks for rows of other devices, which only a direct connection may get. */
 function askForOthersRows(f: Devices, send: ExchangeSend) {
 	const request = {
@@ -207,6 +234,63 @@ describe.each(TRANSPORTS)("the exchange over $transport", ({ direct, sender }) =
 			});
 		await vi.waitFor(() => expect(f.release).toHaveBeenCalledTimes(peers.length));
 	}, 60_000);
+
+	it("removes the copies that cleanup notices of both sides name", async () => {
+		// Arrange.
+		const f = await twoDevices();
+		const fromA = f.seed("client", "from A");
+		const fromB = f.seed("remote", "from B");
+		await pass(f, await sender(f));
+		const delivered = [titlesOn(f, "client"), titlesOn(f, "remote")];
+		takeBack(f.client, fromA, f.remote.localDeviceId);
+		takeBack(f.remote.store, fromB, f.remote.peerDeviceId);
+		// Act.
+		const result = await pass(f, await sender(f));
+		// Assert.
+		expect(delivered).toEqual([
+			["0 before, client", "from A", "from B"],
+			["0 before, remote", "from A", "from B"],
+		]);
+		expect(result).toMatchObject({ ended: null, notices: "done" });
+		expect(titlesOn(f, "client")).toEqual(["0 before, client"]);
+		expect(titlesOn(f, "remote")).toEqual(["0 before, remote"]);
+	}, 60_000);
+
+	// Removing a Team or a device from a Space ends the memberships of the devices it took out.
+	it.each([
+		// A device that learns of its own removal gives back what it received.
+		["the removed device", "client", ["0 before, client", "from A", "late from A"]],
+		["the other device", "remote", ["0 before, client", "from A", "from B", "late from A"]],
+	] as const)(
+		"delivers nothing more once %s knows of a removal",
+		async (_who, side, kept) => {
+			// Arrange.
+			const f = await twoDevices();
+			f.seed("client", "from A");
+			f.seed("remote", "from B");
+			await pass(f, await sender(f));
+			f.seed("client", "late from A");
+			f.seed("remote", "late from B");
+			const knows = side === "client" ? f.client : f.remote.store;
+			const { changes } = knows.db
+				.prepare(
+					"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+				)
+				.run(SCOPE, f.remote.peerDeviceId);
+			// Act.
+			await pass(f, await sender(f));
+			// Assert.
+			expect(changes).toBe(1);
+			expect(titlesOn(f, "client")).toEqual(kept);
+			expect(titlesOn(f, "remote")).toEqual([
+				"0 before, remote",
+				"from A",
+				"from B",
+				"late from B",
+			]);
+		},
+		60_000,
+	);
 
 	it("writes no request that is held back once its connection is open", async () => {
 		// Arrange.
