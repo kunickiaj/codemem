@@ -217,7 +217,7 @@ const claimedAs = (subject: string) =>
 		"coordinator_person_invitations",
 		() => `UPDATE coordinator_person_invitations SET claim_subject = '${subject}'`,
 	);
-const linked = claimedAs("subject-linked-normal");
+export const linked = claimedAs("subject-linked-normal");
 const disconnected: Change = async (context) => {
 	await linked(context);
 	await forced(

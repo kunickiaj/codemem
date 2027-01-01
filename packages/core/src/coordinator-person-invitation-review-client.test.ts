@@ -6,6 +6,7 @@ import {
 	prepare as prepareFirstTime,
 	TEAM_NAME,
 } from "./coordinator-first-time-invitation-plan-test-harness.js";
+import { FIRST_TIME_SPACE_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation-space-plan.js";
 import { personSignInApp } from "./coordinator-person-invitation-app-test-harness.js";
 import {
 	coordinatorApproveInvitedPersonAction,
@@ -228,6 +229,17 @@ describe("answers that don't fit the request", () => {
 			expect(error).toMatchObject({ code: "upgrade_confirmation_required", guidance: undefined });
 			expect(JSON.stringify(error)).not.toContain(String(message));
 		}),
+	);
+
+	it.each(Object.entries(FIRST_TIME_SPACE_REFUSAL_MESSAGES))(
+		"passes on the Space refusal %s with what the admin can do",
+		(reason, message) =>
+			withPerson("known", async ({ edits, review, approve }) => {
+				const shown = await review();
+				edits.change = () => ({ error: reason, message });
+				const error = await approve(shown, false).catch((thrown: unknown) => thrown);
+				expect(error).toMatchObject({ code: reason, guidance: message });
+			}),
 	);
 
 	it("passes on neither the reason nor the text of an unknown refusal", () =>

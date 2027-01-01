@@ -21,6 +21,7 @@ import {
 } from "./coordinator-access-edit-client.js";
 import type { SpaceFiledProjects } from "./coordinator-filed-projects.js";
 import { FIRST_TIME_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation-plan.js";
+import { FIRST_TIME_SPACE_REFUSAL_MESSAGES } from "./coordinator-first-time-invitation-space-plan.js";
 import { PERSON_INVITATION_VERSION } from "./coordinator-person-invitation.js";
 import { INVITATION_ENDED_MESSAGE } from "./coordinator-person-invitation-approval.js";
 import { INVITED_PERSON_REFUSAL_MESSAGES } from "./coordinator-person-invitation-review.js";
@@ -115,6 +116,7 @@ const KNOWN_PERSON: Record<PersonTeamApprovalRefusal["reason"], true> = {
 const REASONS = [
 	...Object.keys(KNOWN_PERSON),
 	...Object.keys(FIRST_TIME_REFUSAL_MESSAGES),
+	...Object.keys(FIRST_TIME_SPACE_REFUSAL_MESSAGES),
 	"invitation_approved",
 	"review_changed",
 	"audience_plan_changed",
@@ -128,6 +130,7 @@ const REASONS = [
 /** What the coordinator says to the admin. Anything else in an answer could be anyone's text. */
 const REFUSAL_TEXTS: ReadonlySet<string> = new Set([
 	...Object.values(FIRST_TIME_REFUSAL_MESSAGES),
+	...Object.values(FIRST_TIME_SPACE_REFUSAL_MESSAGES),
 	...Object.values(TEAM_APPROVAL_REFUSAL_MESSAGES),
 	...Object.values(INVITED_PERSON_REFUSAL_MESSAGES),
 	INVITATION_ENDED_MESSAGE,

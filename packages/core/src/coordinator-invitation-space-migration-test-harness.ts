@@ -37,9 +37,12 @@ const stored = async (context: Context) => ({
 	names: (await context.sql(`SELECT * FROM ${NAMES}`)).length,
 });
 
-/** Puts both triggers back as 0072 and 0073 left them. */
-export async function without0074(query: Setup["query"]) {
-	for (const trigger of [FROM_CLAIM, PENDING_ONLY]) {
+/**
+ * Puts both triggers back as 0072 and 0073 left them, or only the reviews' one. SQLite startup
+ * upgrades both, and leaves a mix alone.
+ */
+export async function without0074(query: Setup["query"], reviewsOnly?: "reviewsOnly") {
+	for (const trigger of reviewsOnly ? [FROM_CLAIM] : [FROM_CLAIM, PENDING_ONLY]) {
 		const [found] = await query(`SELECT sql FROM sqlite_schema WHERE name = '${trigger}'`);
 		const sql = String((found as { sql: string }).sql).replace("IN ('team', 'space')", "= 'team'");
 		await query(`DROP TRIGGER ${trigger}`);

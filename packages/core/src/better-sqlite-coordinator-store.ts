@@ -1558,7 +1558,6 @@ function initializeInvitationLinkReviewStorage(db: DatabaseType): void {
 	}).immediate();
 }
 
-/** As for the reviews above: only where none of it exists, and nothing is repaired. */
 /** What 0074 does, where both tables are exactly as 0072 and 0073 leave them. */
 function allowSpaceInvitationReviews(db: DatabaseType): void {
 	const held = (sql: string) => db.prepare(`SELECT (${sql}) IS 1`).pluck().get() === 1;
@@ -1575,6 +1574,7 @@ function allowSpaceInvitationReviews(db: DatabaseType): void {
 	}).immediate();
 }
 
+/** As for the reviews above: only where none of it exists, and nothing is repaired. */
 function initializeInvitationTeamNameStorage(db: DatabaseType): void {
 	const invitations = db.prepare(SQLITE_PERSON_INVITATION_PRESENT_SQL).pluck();
 	const taken = db.prepare(INVITATION_TEAM_NAME_TAKEN_SQL).pluck();
