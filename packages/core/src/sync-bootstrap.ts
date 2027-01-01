@@ -66,8 +66,10 @@ import {
 	projectMovePairs,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
+import type { MoveClock } from "./project-move-arrival-plan.js";
 import {
 	projectMoveDeletionEvidence,
+	recordDeletionWithoutRow,
 	retainSnapshotMoveDelete,
 } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -118,6 +120,7 @@ import {
 	clearReplicationCursorLastApplied,
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
+	isRefusedOverStaleCopy,
 	keepWriterStatement,
 	type LegacySourceInboundWindow,
 	type MemoryPayload,
@@ -148,6 +151,7 @@ import {
 	endAlreadyHere,
 	endArrivedMove,
 	endDeleted,
+	listedDeletions,
 	listUnappliedSnapshotItems,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
@@ -210,6 +214,11 @@ export interface BootstrapApplicationOptions {
 	authorCheck?: AuthorCheckContext;
 	/** For a memory that is left out while the list of those has no room. Refuses by default. */
 	whenListIsFull?: WhenListIsFull;
+	/**
+	 * Set by a caller that reads the Space again once a copy no longer blocks a deletion. Where the
+	 * Space has no copy of the memory, such a deletion is then only recorded, and no row is stored.
+	 */
+	rereadsBlockedDeletions?: boolean;
 	/** The answers about devices that the pass started with. The position moves only with these. */
 	deviceAnswers?: DeviceAnswers;
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
@@ -805,6 +814,7 @@ interface SnapshotTarget {
 	verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
 	authorCheck?: AuthorCheckContext;
 	whenListIsFull?: WhenListIsFull;
+	rereadsBlockedDeletions?: boolean;
 	/** Decides about one item on what is stored now. Set while the author check is on. */
 	decideAuthor?: (item: SyncMemorySnapshotItem) => AuthorDecision;
 	/** Who vouches for each item that passed the author check. */
@@ -856,6 +866,7 @@ function snapshotTarget(
 		verifiedSender: options?.legacySourceInbound?.verifiedSender,
 		authorCheck: options?.authorCheck,
 		whenListIsFull: options?.whenListIsFull,
+		rereadsBlockedDeletions: options?.rereadsBlockedDeletions,
 		vouched: new Map(),
 		refusedWhileWriting: false,
 		refusals,
@@ -1521,6 +1532,17 @@ function endSkippedEntry(target: SnapshotTarget, item: SyncMemorySnapshotItem): 
 	endAlreadyHere(db, { peerDeviceId, scopeId }, item);
 }
 
+/** As `mergeOrdinarySnapshotItem`, with what a deletion row also has to list. */
+function mergeUnmovedItem(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	scope: SQL | undefined,
+	ordinary: boolean,
+): number {
+	const merge = () => mergeOrdinarySnapshotItem(target, item, scope, ordinary);
+	return item.op_type === "delete" ? mergeDeletionRow(target, item, merge) : merge();
+}
+
 /** Merges one item that no boundary move takes. Returns 1 when a new row can be embedded. */
 function mergeOrdinarySnapshotItem(
 	target: SnapshotTarget,
@@ -1600,6 +1622,103 @@ function recordOlderDeletion(
 	if (deletion) retainSnapshotMoveDelete(db, { ...deletion, peer: peerDeviceId });
 }
 
+/** Lists what a merge leaves out. The read position moves past it, so it never goes unlisted. */
+function listOrUndo(
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+	reason: UnappliedReason,
+): void {
+	const [first] = items;
+	if (first && !listLeftOut(target, items, reason)) throw new TextNotListed(first.entity_id);
+}
+
+/**
+ * Lists what a merge skipped without an entry before. A full list only marks that there is more, so
+ * these never stop a merge that went through before.
+ */
+function listSkipped(
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+	reason: UnappliedReason,
+): void {
+	listOrUndo({ ...target, whenListIsFull: "mark" }, items, reason);
+}
+
+/**
+ * Whether the row deletes a memory of which a copy is stored that its sender may not write. As a
+ * change, that deletion is refused as a whole.
+ */
+function deletesUnsharedCopy(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	if (item.op_type !== "delete" || !target.scopeId) return false;
+	const payload = parseSnapshotPayload(item) ?? {};
+	// The old side of a move deletes nothing.
+	const { kind } = snapshotDeletionEvidence(target.db, item, target.scopeId, payload);
+	if (kind === "retracted") return false;
+	return isRefusedOverStaleCopy(target.db, asOp(target, item), changeSource(target));
+}
+
+/** Merges the row of a deletion, and lists it while a copy that it should remove stays. */
+function mergeDeletionRow(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	merge: () => number,
+): number {
+	const { db, scopeId } = target;
+	const source = snapshotSource(target);
+	// An entry that already says "stored twice" goes on only while the row changes nothing here.
+	const isHere = isLiveHere(db, item.entity_id, scopeId);
+	const wasListed = listedDeletions(db, source, item.entity_id).some(
+		(entry) => entry.reason === "copy_in_unshared_space" || !isHere,
+	);
+	if (scopeId && deletesUnsharedCopy(target, item)) {
+		const merged = mergeIntoStoredCopy(target, item, scopeId, merge);
+		// After the merge, which ends the entries that this Space no longer needs.
+		const held = listedDeletions(db, source, item.entity_id).some(
+			(entry) => entry.current && entry.reason === "copy_in_unshared_space",
+		);
+		if (!held) listSkipped(target, [item], "copy_in_unshared_space");
+		return merged;
+	}
+	const merged = merge();
+	// A row removes a copy in another Space only when this device knows who made the memory. The
+	// merge ends the entry also when a later start sends the row again, so it is listed anew.
+	if (wasListed && isLiveElsewhere(db, item.entity_id, scopeId))
+		listSkipped(target, [item], "copies_not_settled");
+	return merged;
+}
+
+/**
+ * A change of a deletion that a copy blocks is refused as a whole. A caller that reads the Space
+ * again does the same where the Space has no copy: an empty copy would give the deletion two to
+ * choose from once the block is gone. The deletion is recorded, so that older text stays out.
+ */
+function mergeIntoStoredCopy(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	scopeId: string,
+	merge: () => number,
+): number {
+	const here = eq(schema.memoryItems.scope_id, scopeId);
+	const storesRow = copiesInSyncScope(target.d, item.entity_id, here).length > 0;
+	if (storesRow || !target.rereadsBlockedDeletions) return merge();
+	const clock: MoveClock = [item.clock_rev, item.clock_updated_at, item.clock_device_id];
+	const { db, peerDeviceId: sender } = target;
+	recordDeletionWithoutRow(db, { key: item.entity_id, scopeId, clock, sender });
+	return 0;
+}
+
+const isLiveHere = (db: Database, entityId: string, scopeId: string | null): boolean =>
+	db
+		.prepare(`SELECT 1 FROM memory_items
+			WHERE import_key = ? AND scope_id IS ? AND active = 1`)
+		.get(entityId, scopeId) !== undefined;
+
+const isLiveElsewhere = (db: Database, entityId: string, scopeId: string | null): boolean =>
+	db
+		.prepare(`SELECT 1 FROM memory_items
+			WHERE import_key = ? AND scope_id IS NOT ? AND active = 1`)
+		.get(entityId, scopeId) !== undefined;
+
 /** Undoes a merge that would leave out a text without listing it. */
 class TextNotListed extends Error {
 	constructor(readonly key: string) {
@@ -1637,11 +1756,14 @@ function placeText(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
 function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
 	const { db } = target;
 	const placed = placeText(target, item);
-	if (placed.kind === "refused") return 0;
+	if (placed.kind === "refused") {
+		listSkipped(target, [item], "copy_in_unshared_space");
+		// A Space that already holds this version lost nothing.
+		endSkippedEntry(target, item);
+		return 0;
+	}
 	if (placed.kind === "left_out") {
-		// The snapshot moves the read position past the text, so it never goes unlisted.
-		const reason = reasonBesideLostCopies(target, item, placed.reason);
-		if (!listLeftOut(target, [item], reason)) throw new TextNotListed(item.entity_id);
+		listOrUndo(target, [item], reasonBesideLostCopies(target, item, placed.reason));
 		return 0;
 	}
 	if (placed.kind === "add") {
@@ -2427,7 +2549,7 @@ export function mergeBootstrapSnapshot(
 				embeddableApplied += moved;
 				continue;
 			}
-			embeddableApplied += mergeOrdinarySnapshotItem(
+			embeddableApplied += mergeUnmovedItem(
 				target,
 				item,
 				mergeScopePredicate,
@@ -2436,6 +2558,7 @@ export function mergeBootstrapSnapshot(
 		}
 
 		recordRefusedUpdates(db, target, target.refused);
+		listSkipped(target, [...target.refused], "unreadable");
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);
 

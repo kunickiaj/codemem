@@ -12,6 +12,8 @@ import { openExchangeStream, spaceStream } from "./exchange-positions.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
 import { saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import type { MoveClock } from "./project-move-arrival-plan.js";
+import { recordDeletionWithoutRow } from "./project-move-deletion-evidence.js";
 import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import {
 	AUTHOR,
@@ -62,7 +64,22 @@ const version = ({ sender, key }: Deletion) => ({
 	clock_device_id: sender,
 });
 
-async function sendChange(deletion: Deletion): Promise<void> {
+/** A version of the text from before the deletion. */
+const OLDER_TEXT = {
+	op_type: "upsert" as const,
+	clock_rev: 3,
+	clock_updated_at: at(3),
+	payload_json: JSON.stringify({
+		kind: "discovery",
+		title: "older",
+		body_text: "text",
+		visibility: "shared",
+		scope_id: NAMED,
+		origin_device_id: AUTHOR,
+	}),
+};
+
+async function sendChange(deletion: Deletion, text?: typeof OLDER_TEXT): Promise<void> {
 	const { sender } = deletion;
 	const paired = pairedSender(db, sender);
 	const op = {
@@ -73,6 +90,8 @@ async function sendChange(deletion: Deletion): Promise<void> {
 		device_id: sender,
 		created_at: at(5),
 		scope_id: NAMED,
+		...text,
+		...(text && { op_id: "older-text" }),
 	};
 	const applied = await applySpacePage(db, {
 		reading: reading(sender),
@@ -95,8 +114,18 @@ async function sendChange(deletion: Deletion): Promise<void> {
 	expect(applied.stopped).toBeNull();
 }
 
+/** What the row says of the deletion, where that differs from `version`. */
+type Named = Partial<ReturnType<typeof version>>;
+
 /** A start over whose removals are read already, up to the page of rows that has the deletion. */
-function sendRow(deletion: Deletion, { readAgain = false } = {}): void {
+function sendRow(
+	deletion: Deletion,
+	{
+		readAgain = false,
+		text,
+		named,
+	}: { readAgain?: boolean; text?: typeof OLDER_TEXT; named?: Named } = {},
+): void {
 	const { sender } = deletion;
 	const readAgainFrom = {
 		peerDeviceId: sender,
@@ -118,7 +147,7 @@ function sendRow(deletion: Deletion, { readAgain = false } = {}): void {
 		direct: true,
 		step: { others: false, mark: "mark" },
 		answer: {
-			items: [{ ...version(deletion), payload_json: JSON.stringify(payload) }],
+			items: [{ ...version(deletion), ...named, payload_json: JSON.stringify(payload), ...text }],
 			next: null,
 		},
 		options: pairedSnapshotSender(db, LOCAL, sender),
@@ -190,8 +219,8 @@ const CASES: Record<string, Case> = {
 		sender: OWN,
 		copies: [first, unshared],
 		change: "first, unshared, copy_in_unshared_space",
-		row: "unshared",
-		rowAfterChange: "unshared",
+		row: "unshared, copy_in_unshared_space",
+		rowAfterChange: "unshared, copy_in_unshared_space",
 	},
 	"for an old ID, both copies there": {
 		key: OLD_KEY,
@@ -211,8 +240,8 @@ const CASES: Record<string, Case> = {
 		key: OLD_KEY,
 		copies: [first, unshared],
 		change: "first, unshared, copy_in_unshared_space",
-		row: "unshared",
-		rowAfterChange: "unshared",
+		row: "unshared, copy_in_unshared_space",
+		rowAfterChange: "unshared, copy_in_unshared_space",
 	},
 };
 
@@ -251,4 +280,81 @@ describe("a deletion of a memory that is stored twice", () => {
 			});
 		},
 	);
+});
+
+describe("a deletion held back while this Space has no copy", () => {
+	it.each(["as a change", "as a row"])(
+		"keeps older text out once the other copy is gone, when the text arrives %s",
+		async (how) => {
+			const deletion = { sender: AUTHOR, key: OLD_KEY };
+			hold(db, unshared, OLD_KEY);
+			sendRow(deletion);
+			expect(left()).toBe("unshared, copy_in_unshared_space");
+			db.prepare("DELETE FROM memory_items").run();
+
+			if (how === "as a change") await sendChange(deletion, OLDER_TEXT);
+			else sendRow(deletion, { text: OLDER_TEXT });
+
+			expect(db.prepare("SELECT title FROM memory_items WHERE active = 1").all()).toEqual([]);
+		},
+	);
+});
+
+describe("the record of a deletion that no row is stored for", () => {
+	const deletion = { sender: AUTHOR, key: OLD_KEY };
+	const recorded = () =>
+		db
+			.prepare(`SELECT author_device_id AS filedUnder, clock_rev AS rev FROM memory_tombstones
+				WHERE import_key = ? ORDER BY author_device_id`)
+			.all(OLD_KEY);
+	const newer = (rev: number): Named => ({ clock_rev: rev, clock_updated_at: at(rev) });
+
+	beforeEach(() => hold(db, unshared, OLD_KEY));
+
+	it("is one per memory and Space for a sender, whatever device the rows name", () => {
+		for (const device of ["device-1", "device-2", "device-3", "device-4"])
+			sendRow(deletion, { named: { clock_device_id: device } });
+
+		expect(recorded()).toEqual([{ filedUnder: `dropped-row:${AUTHOR}`, rev: 5 }]);
+	});
+
+	it.each([
+		["the newer one comes second", [5, 7]],
+		["the older one comes second", [7, 5]],
+	])("keeps the newer of the sender's two deletions when %s", async (_when, revisions) => {
+		for (const rev of revisions) sendRow(deletion, { named: newer(rev) });
+
+		expect(recorded()).toEqual([{ filedUnder: `dropped-row:${AUTHOR}`, rev: 7 }]);
+		db.prepare("DELETE FROM memory_items").run();
+		await sendChange(deletion, { ...OLDER_TEXT, clock_rev: 6, clock_updated_at: at(6) });
+		expect(db.prepare("SELECT title FROM memory_items WHERE active = 1").all()).toEqual([]);
+	});
+
+	// Only the author's rows reach the record today, so the second sender's is made here.
+	const recordedForBoth = () => {
+		sendRow(deletion);
+		const clock: MoveClock = [5, at(5), AUTHOR];
+		recordDeletionWithoutRow(db, { key: OLD_KEY, scopeId: NAMED, clock, sender: OWN });
+		expect(recorded()).toEqual([
+			{ filedUnder: `dropped-row:${AUTHOR}`, rev: 5 },
+			{ filedUnder: `dropped-row:${OWN}`, rev: 5 },
+		]);
+		db.prepare("DELETE FROM memory_items").run();
+	};
+
+	it("ends what was listed when the deletion applies, also with one for each sender", () => {
+		recordedForBoth();
+		sendRow(deletion);
+		expect(left()).toBe("");
+	});
+
+	it("doesn't keep out a newer version, also with one for each sender", async () => {
+		recordedForBoth();
+		const title = OLDER_TEXT.payload_json.replace('"older"', '"newer"');
+		const newerText = { ...OLDER_TEXT, clock_rev: 6, clock_updated_at: at(6) };
+		await sendChange(deletion, { ...newerText, payload_json: title });
+
+		const live = db.prepare("SELECT title FROM memory_items WHERE active = 1").pluck().all();
+		expect(live).toEqual(["newer"]);
+	});
 });

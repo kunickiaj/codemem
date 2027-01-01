@@ -228,6 +228,7 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		const settings = {
 			...options,
 			cursorPolicy: "preserve" as const,
+			rereadsBlockedDeletions: true,
 			vectorCatchUp: next === null ? ("full" as const) : ("defer" as const),
 		};
 		const mergeInto = (rows: SyncMemorySnapshotItem[]) =>

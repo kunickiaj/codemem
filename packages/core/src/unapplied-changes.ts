@@ -206,6 +206,30 @@ function snapshotItemFields(
 }
 
 /**
+ * The open entries that say another copy is left over from this peer's deletion of the memory: held
+ * back, or applied here and not there. `current` is false for an entry of an earlier pairing, which
+ * no longer makes the Space be read again.
+ */
+export function listedDeletions(
+	db: Database,
+	{ peerDeviceId, stream }: Pick<UnappliedSource, "peerDeviceId" | "stream">,
+	entityId: string,
+): Array<{ reason: UnappliedReason; current: boolean }> {
+	if (!peerDeviceId) return [];
+	const rows = db
+		.prepare(`SELECT reason, pairing_instance = ? AS current FROM unapplied_changes
+			WHERE peer_device_id = ? AND stream = ? AND key_token = ? AND kind = 'deletion'
+				AND reason IN ('copy_in_unshared_space', 'copies_not_settled') AND dismissed_at IS NULL`)
+		.all(
+			currentPairing(db, peerDeviceId) ?? "",
+			peerDeviceId,
+			stream,
+			memoryToken(entityId),
+		) as Array<{ reason: UnappliedReason; current: number }>;
+	return rows.map(({ reason, current }) => ({ reason, current: current === 1 }));
+}
+
+/**
  * What happens to items that a full list has no room for. Either the caller refuses them all, or it
  * goes on and the peer is marked as having more that isn't listed, in the same transaction.
  */

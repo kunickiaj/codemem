@@ -6239,6 +6239,13 @@ function unprovenStaleCopyRefusal(
 	);
 }
 
+/** Whether an arrival is refused over such a copy. */
+export const isRefusedOverStaleCopy = (
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): boolean => unprovenStaleCopyRefusal(db, op, options) !== null;
+
 /** The op's stale copies outside the validated sender's Spaces, or null without one. */
 function inboundStaleCopies(
 	db: Database,

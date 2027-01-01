@@ -323,13 +323,28 @@ const BY_ANOTHER_PERSON: Record<string, Case> = {
 	},
 };
 
+/** A change from a sender that the memory's ID doesn't name is refused over that copy, and listed. */
+const NOT_FROM_ITS_AUTHOR: Record<string, Case> = {
+	"one copy, in a Space that the sender isn't in": {
+		copies: [{ title: "unshared", space: "space-unshared" }],
+		change: "nothing",
+		snapshot: "unshared, copy_in_unshared_space",
+		replacing: "unshared",
+		why: NOT_FOR_IT,
+	},
+};
+
 const FROM: Array<[who: string, deletion: Deletion, table: Record<string, Case>]> = [
 	["the author", { writer: AUTHOR }, { ...BY_AUTHOR, ...NONE_THERE }],
-	["another device of the same person", { writer: OWN }, { ...BY_OWN_DEVICE, ...NONE_THERE }],
+	[
+		"another device of the same person",
+		{ writer: OWN },
+		{ ...BY_OWN_DEVICE, ...NONE_THERE, ...NOT_FROM_ITS_AUTHOR },
+	],
 	[
 		"the author, passed on by that device",
 		{ writer: AUTHOR, sender: OWN },
-		{ ...PASSED_ON, ...NONE_THERE },
+		{ ...PASSED_ON, ...NONE_THERE, ...NOT_FROM_ITS_AUTHOR },
 	],
 	["another person's device", { writer: OTHER_PERSON }, BY_ANOTHER_PERSON],
 ];
