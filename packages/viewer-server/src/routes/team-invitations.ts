@@ -166,7 +166,7 @@ function registerApproval(app: Hono, team: (c: Context, work: AdminWork) => Prom
 	);
 }
 
-export function teamInvitationRoutes(
+export function teamInvitationAdminRoutes(
 	getStore: StoreFactory,
 	options: SpaceAccessRouteOptions = {},
 ) {
