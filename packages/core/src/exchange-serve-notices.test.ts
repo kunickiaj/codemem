@@ -248,11 +248,11 @@ describe("this device's own list", () => {
 
 		expect(list).toMatchObject({ answer: "page", more: false });
 		expect(list.ops.map((op) => op.entity_id)).toEqual(["memory:two"]);
-		// The sharing ends again, and the reader goes on from the position it got.
-		db.prepare("UPDATE memory_items SET active = 0").run();
+		// It is set to Only me, and the reader goes on from the position it got.
+		db.prepare("UPDATE memory_items SET visibility = 'private'").run();
 		const later = result(await send({ position: list.position })).list;
 		expect(later).toMatchObject({ answer: "page" });
-		expect((later as typeof list).ops.map((op) => op.op_id)).toContain(first?.op_id);
+		expect((later as typeof list).ops.map((op) => op.op_id)).not.toContain(first?.op_id);
 	});
 
 	it("keeps a held-back move out of Local only, which goes out as a cleanup", async () => {
@@ -285,7 +285,7 @@ describe("this device's own list", () => {
 		db.prepare("UPDATE memory_items SET active = 0").run();
 
 		const later = result(await send({ position: list.position })).list as typeof list;
-		expect(later.ops.map((op) => op.op_id)).toEqual([notice?.op_id]);
+		expect(later.ops).toEqual([]);
 	});
 
 	it("is sent after the caller's position, without a shared Space", async () => {

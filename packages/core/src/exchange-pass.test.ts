@@ -1452,7 +1452,7 @@ describe("cleanup notices", () => {
 describe("a notice for a memory that is shared there again", () => {
 	const listed = () => readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES });
 
-	it("isn't sent once the connection is open, and goes when it is needed again", async () => {
+	it("isn't sent once the connection is open, nor after the sharing ends, and is listed then", async () => {
 		noticed(peer, "key:back");
 		const reach = sendTo(peer);
 		let shared = false;
@@ -1476,12 +1476,14 @@ describe("a notice for a memory that is shared there again", () => {
 		expect(titles(peer)).toContain("to remove");
 		expect(listed()).toEqual([]);
 
-		caller.prepare("UPDATE memory_items SET active = 0 WHERE title = 'shared again'").run();
-		expect(listed()).toHaveLength(1);
+		caller
+			.prepare("UPDATE memory_items SET visibility = 'private' WHERE title = 'shared again'")
+			.run();
 		await pass();
 
-		expect(titles(peer)).not.toContain("to remove");
-		expect(listed()).toEqual([]);
+		expect(pages).toEqual([]);
+		expect(titles(peer)).toContain("to remove");
+		expect(listed()).toHaveLength(1);
 	});
 });
 

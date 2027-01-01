@@ -1280,37 +1280,93 @@ describe("a withheld notice and what its reader has", () => {
 	});
 
 	it("notes the position of a page that replaces an answer", () => {
-		const keys = [`${KEY}-a`, `${KEY}-b`];
-		for (const key of keys) {
-			addMemory(owner, { key });
-			cleanup(SPACE, { key });
-		}
+		const keys = [`${HUGE}-a`, `${HUGE}-b`];
+		for (const key of keys) cleanup(SPACE, { key });
 		const before = asks(null, null, { inRequest: true }).position;
-		owner.prepare("UPDATE memory_items SET active = 0").run();
 		const answer = asks(before);
-		expect([...answer.keys].sort()).toEqual(keys);
+		const first = answer.ops[0]?.entity_id;
 
-		owner.prepare("UPDATE memory_items SET active = 1 WHERE import_key = ?").run(keys[0]);
+		addMemory(owner, { key: first });
 		const replaced = asks(before, before, { unsent: answer.ops });
-		expect(replaced.keys).toEqual([keys[1]]);
+		expect(replaced.ops.map((op) => op.entity_id)).toEqual(keys.filter((key) => key !== first));
 		asks(replaced.position);
 
 		expect(listed()).toBe(0);
 	});
 
 	it.each([
-		["large", HUGE, "huge"],
-		["small", KEY, KEY],
-	])("that is %s isn't listed while held back, and is sent once it is needed", (_n, key, shown) => {
-		addMemory(owner, { key });
-		cleanup(SPACE, { key });
-		const before = asks(null, null, { inRequest: true }).position;
-		expect(asks(before).keys).toEqual([]);
-		expect(listed()).toBe(0);
+		["large", HUGE],
+		["small", KEY],
+	])(
+		"that is %s is never sent once the memory was shared again, and is listed after that",
+		(_n, key) => {
+			cleanup(SPACE, { key });
+			const memoryId = addMemory(owner, { key });
+			recordReplicationOp(owner, { memoryId, opType: "upsert", deviceId: OWNER });
+			const before = asks(null, null, { inRequest: true }).position;
+			expect(asks(before).keys).toEqual([]);
+			expect(listed()).toBe(0);
 
-		owner.prepare("UPDATE memory_items SET active = 0 WHERE import_key = ?").run(key);
+			owner.prepare("UPDATE memory_items SET visibility = 'private'").run();
 
-		expect(listed()).toBe(1);
-		expect(asks(before).keys).toEqual([shown]);
+			expect(listed()).toBe(1);
+			for (const from of [before, null]) expect(asks(from).keys).toEqual([]);
+		},
+	);
+
+	it("is never sent once it was held back, also when the log doesn't say why", () => {
+		cleanup();
+		addMemory(owner);
+		const before = asks(null).position;
+
+		owner.prepare("UPDATE memory_items SET visibility = 'private'").run();
+
+		for (const from of [before, null]) expect(asks(from).keys).toEqual([]);
+	});
+});
+
+describe("a change after a notice", () => {
+	/** A change of the memory that the notice is for, as this device stores it. */
+	function logged(held: { scope?: string | null; by?: string; visibility?: string; at?: string }) {
+		const {
+			scope = SPACE,
+			by = OWNER,
+			visibility = "shared",
+			at = "2099-01-01T00:00:00.000Z",
+		} = held;
+		owner
+			.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, payload_json,
+					clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
+				VALUES ('later', 'memory_item', ?, 'upsert', ?, 9, ?, ?, ?, ?, ?)`)
+			.run(KEY, JSON.stringify({ visibility }), at, by, by, at, scope);
+	}
+
+	it.each([
+		["that shares it in the Space", {}],
+		["from before devices had IDs", { by: "local" }],
+	])("%s holds the notice back", (_name, change) => {
+		cleanup();
+		logged(change);
+
+		expect(page(null).ops).toEqual([]);
+	});
+
+	it("that shares it in Local only holds the notice back, also when it names no Space", () => {
+		cleanup(LOCAL_ONLY);
+		logged({ scope: null });
+
+		expect(page(null).ops).toEqual([]);
+	});
+
+	it.each([
+		["in another Space", { scope: OTHER_SPACE }],
+		["from another device", { by: READER }],
+		["of a private memory", { visibility: "private" }],
+		["from before it", { at: "2000-01-01T00:00:00.000Z" }],
+	])("%s doesn't", (_name, change) => {
+		cleanup();
+		logged(change);
+
+		expect(page(null).ops).toHaveLength(1);
 	});
 });
