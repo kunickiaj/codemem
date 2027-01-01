@@ -67,11 +67,39 @@ describe("the invitations that someone accepted on this device", () => {
 		const ended = updateAcceptedInvitation(db, key, { state });
 		expect(ended).toMatchObject({ state, token: null });
 		expect(readOpenInvitation(db)).toBeNull();
-		// A late answer doesn't bring it back, and neither does opening it again.
+		// A late answer doesn't bring it back.
 		expect(updateAcceptedInvitation(db, key, { state: "waiting" })).toEqual(ended);
-		expect(saveAcceptedInvitation(db, link("a"), KEEP)).toEqual(ended);
 		// The next one doesn't have to ask.
 		expect(saveAcceptedInvitation(db, link("b"), KEEP).state).toBe("sign_in_needed");
+	});
+
+	it("starts over with a link that ended, unless its person joined", () => {
+		const states = ENDED_INVITATION_STATES.map((state) => {
+			const { key } = saveAcceptedInvitation(db, link("a"), KEEP);
+			updateAcceptedInvitation(db, key, { state });
+			const again = saveAcceptedInvitation(db, link("a"), KEEP);
+			forgetAcceptedInvitation(db, key);
+			return [state, again.state, again.token !== null];
+		});
+		expect(states).toEqual([
+			["joined", "joined", false],
+			["cancelled", "sign_in_needed", true],
+			["expired", "sign_in_needed", true],
+			["unavailable", "sign_in_needed", true],
+		]);
+	});
+
+	it("keeps that link as it is while another is open, unless the person replaces that one", () => {
+		const { key } = saveAcceptedInvitation(db, link("a"), KEEP);
+		updateAcceptedInvitation(db, key, { state: "unavailable" });
+		saveAcceptedInvitation(db, link("b"), KEEP);
+		const before = listAcceptedInvitations(db);
+		expect(() => saveAcceptedInvitation(db, link("a"), KEEP)).toThrow(
+			InvitationReplacementRequiredError,
+		);
+		expect(listAcceptedInvitations(db)).toEqual(before);
+		const again = saveAcceptedInvitation(db, link("a"), { replaceOpen: true });
+		expect(listAcceptedInvitations(db)).toEqual([again]);
 	});
 
 	it("deletes the link that someone gave up", () => {

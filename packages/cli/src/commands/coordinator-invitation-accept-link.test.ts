@@ -133,6 +133,17 @@ describe("accepting a Team invitation link in the terminal", () => {
 		expect(exitCode).toBe(1);
 	});
 
+	it("tries a link again that the coordinator refused before", async () => {
+		answers.status = [{ http: 404, error: "invitation_unavailable" }];
+		expect((await accept()).text).toContain("can’t be used");
+		shown.confirm.mockClear();
+		answers.status = [WAITING];
+		const { text, exitCode } = await accept();
+		expect(text).toContain("Waiting for approval");
+		expect(shown.confirm).not.toHaveBeenCalled();
+		expect(exitCode).toBeUndefined();
+	});
+
 	it("waits for the new sign-in after one with the wrong account", async () => {
 		answers.status = [WRONG, NEEDED, NEEDED, WAITING];
 		answers["sign-ins"] = [{ sign_in_id: "sign-in-a" }];
@@ -199,6 +210,7 @@ describe("accepting a Team invitation link in the terminal", () => {
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		expect((await accept({ json: true })).exitCode).toBe(2);
 		expect(JSON.parse(String(log.mock.calls[0]?.[0])).error).toBe("interactive_flow_only");
+		expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN);
 		const refused = await accept({ deviceName: "Laptop" });
 		expect(refused.text).toContain("Invitation links don't use");
 		process.stdin.isTTY = false;
