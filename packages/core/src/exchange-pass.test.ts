@@ -11,7 +11,11 @@ import { newExchangeMemory, REFUSED_SPACE_WAIT_MS, runExchangePass } from "./exc
 import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
 import type { ExchangeClosed } from "./exchange-peer-kind.js";
 import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
-import { AUTHORIZE_SPACE_LIMIT, createExchangeServer } from "./exchange-serve.js";
+import {
+	AUTHORIZE_SPACE_LIMIT,
+	createExchangeServer,
+	type ExchangeAnswer,
+} from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
@@ -196,7 +200,16 @@ function seed(): void {
 /** How `from` reaches the answering side of the other store. */
 function sendTo(
 	answering: Store,
-	{ direct = false, closedTo }: { direct?: boolean; closedTo?: () => ExchangeClosed } = {},
+	{
+		direct = false,
+		closedTo,
+		answered,
+	}: {
+		direct?: boolean;
+		closedTo?: () => ExchangeClosed;
+		/** Runs on each answer before its last check. */
+		answered?: (answer: ExchangeAnswer) => void;
+	} = {},
 ): ExchangeSend {
 	const serve = createExchangeServer({
 		closedTo,
@@ -210,6 +223,7 @@ function sendTo(
 		beforeWrite?.();
 		sent.push(kind);
 		const answer = await serve(from, kind, body);
+		answered?.(answer);
 		const reply = answer.recheck?.() ?? { status: answer.status, body: answer.body };
 		answer.release?.();
 		return JSON.parse(JSON.stringify(reply));
@@ -281,6 +295,35 @@ afterEach(() => {
 });
 
 describe("a peer that doesn't answer the exchange", () => {
+	it("checks the pairing again before it says that content waits", async () => {
+		for (let index = 0; index < 45; index++) written(caller, `from the caller ${index}`);
+		let waited = false;
+		const sentBack: number[] = [];
+		const through = sendTo(peer, {
+			answered: (answer) => {
+				if (answer.body.answer !== "removals_only") return;
+				waited = true;
+				peer.prepare("DELETE FROM sync_peers").run();
+			},
+		});
+
+		const result = await pass({
+			send: async (kind, body, signal, beforeWrite) => {
+				// Runs while the apply lets other requests be answered.
+				if (kind === "write")
+					setImmediate(() => peer.prepare("DELETE FROM project_space_cache_state").run());
+				const reply = await through(kind, body, signal, beforeWrite);
+				if (kind === "write") sentBack.push(reply.status);
+				return reply;
+			},
+		});
+
+		expect(waited).toBe(true);
+		// The reply that would have said it says only that the device isn't known.
+		expect(sentBack).toEqual([401]);
+		expect(result.ended).toBe("unauthorized");
+	});
+
 	it.each([
 		["off", "peer_off"],
 		["other_pair_kind", "other_pair_kind"],

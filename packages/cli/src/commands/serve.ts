@@ -1524,7 +1524,11 @@ export function createServeSyncTransports(
 	config: Record<string, unknown>,
 	syncConfig: ReturnType<typeof readCoordinatorSyncConfig>,
 	signal: AbortSignal,
-) {
+): {
+	relay: ServeRelay | null;
+	coordinatorRefresh: ReturnType<typeof createServeCoordinatorRefresh>;
+	exchange: import("@codemem/server").ViewerRelayReachabilityOptions["exchange"];
+} {
 	// The direct and the relay listener answer with one server, which limits what a peer may ask.
 	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
 	const exchange = syncConfig.syncEnabled

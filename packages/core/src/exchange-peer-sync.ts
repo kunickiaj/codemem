@@ -11,6 +11,7 @@ import { type ExchangeMemory, type ExchangePassResult, runExchangePass } from ".
 import type { ExchangeSend } from "./exchange-pass-link.js";
 import { pairingStillExists, recordExchangePass } from "./exchange-pass-record.js";
 import { writeAllPassedProjectsAgain } from "./exchange-passed.js";
+import { exchangeTurnedOff } from "./exchange-peer-kind.js";
 import { updateExchangeSearch } from "./exchange-search.js";
 import type { ExchangeServer } from "./exchange-serve.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
@@ -63,6 +64,9 @@ const PROBE_REQUEST_S = 3;
 /** Writing passed Projects again stops after this, and goes on in a later call. */
 const PASSED_MS = 10_000;
 const PAIRED_AGAIN = "the pairing changed during sync";
+const TURNED_OFF = "sync over the exchange is turned off on this device";
+/** Holding back from a peer is no attempt, as for today's pass. */
+const NOT_ATTEMPTS = new Set<string | undefined>([REMOVED_FROM_SHARING_REASON, TURNED_OFF]);
 
 /** What one call with a peer showed. */
 export interface ExchangeAttempt {
@@ -121,13 +125,14 @@ const messageOf = (error: unknown) =>
 const removedFromSharing = (db: Database, peerDeviceId: string) =>
 	coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId);
 
-/** Both can happen while a connection is waited for, so every request asks again. */
+/** Each can happen while a connection is waited for, so every request asks again. */
 function heldBack(
 	db: Database,
 	peerDeviceId: string,
 	pairing: { pairingInstanceId: string | null; pinnedFingerprint: string },
 ): string | null {
 	if (removedFromSharing(db, peerDeviceId)) return REMOVED_FROM_SHARING_REASON;
+	if (exchangeTurnedOff()) return TURNED_OFF;
 	const { pairingInstanceId, pinnedFingerprint } = pairing;
 	const same = { pairingInstanceId: pairingInstanceId ?? "", pinnedFingerprint };
 	return pairingStillExists(db, peerDeviceId, same) ? null : PAIRED_AGAIN;
@@ -383,8 +388,7 @@ async function reachPeer(call: Call): Promise<ExchangeAttempt> {
 /** Stores the attempt where status, doctor and Devices look. */
 function record(db: Database, peerDeviceId: string, attempt: ExchangeAttempt, pin: string): void {
 	const { ok, pass, error, transport, pairingInstanceId } = attempt;
-	// As for today's pass, holding back from a peer is no attempt.
-	if (!pairingInstanceId || error === REMOVED_FROM_SHARING_REASON) return;
+	if (!pairingInstanceId || NOT_ATTEMPTS.has(error)) return;
 	const store = () =>
 		recordExchangePass(db, peerDeviceId, {
 			pass,
@@ -410,6 +414,7 @@ async function contactPeer(
 	// Checked last before contact, because a removal can arrive while this device waits.
 	if (removedFromSharing(db, peerDeviceId))
 		return notRun({ pairingInstanceId }, REMOVED_FROM_SHARING_REASON);
+	if (exchangeTurnedOff()) return notRun({ pairingInstanceId }, TURNED_OFF);
 	const held = () => heldBack(db, peerDeviceId, { pairingInstanceId, pinnedFingerprint });
 	const run: Call["run"] = (send, { direct }) => runOver(options, send, { deadline, direct, held });
 	const call = { ...options, pairingInstanceId, pinnedFingerprint, deadline, held, run };

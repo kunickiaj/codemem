@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ExchangeServer, RELAY_LOGICAL_ORIGIN } from "@codemem/core/internal/relay-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -402,6 +405,28 @@ describe("an address without Noise", () => {
 });
 
 describe("a call that may not go on", () => {
+	it("sends nothing more once this device turns the exchange off", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "codemem-exchange-off-"));
+		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+		const off = join(dir, "config.json");
+		writeFileSync(off, JSON.stringify({ sync_exchange: false }));
+		const kinds: string[] = [];
+		const { f, sync } = await caller((devices) => async (peer, kind, body) => {
+			kinds.push(kind);
+			const answer = await devices.exchange(peer, kind, body);
+			vi.stubEnv("CODEMEM_CONFIG", off);
+			return answer;
+		});
+
+		expect(await sync()).toMatchObject({ ok: false, pass: { ended: "unpaired" } });
+		const after = await sync();
+
+		expect(kinds).toEqual(["authorize"]);
+		expect(after.error).toBe("sync over the exchange is turned off on this device");
+		expect(asked.status).toHaveBeenCalledTimes(1);
+		expect(attempts(f)).toEqual([]);
+	}, 60_000);
+
 	it("sends nothing after a removal that arrives while a request's connection opens", async () => {
 		const { f, sync } = await caller(removedAfterAuthorize);
 		f.seed("client", "from A");

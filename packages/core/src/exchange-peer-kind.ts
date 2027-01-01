@@ -10,7 +10,9 @@ import { SYNC_EXCHANGE_AVAILABLE } from "./exchange-switch.js";
  */
 
 /** Read before each pass and request, so a change needs no restart. */
-const turnedOn = () => SYNC_EXCHANGE_AVAILABLE && readCoordinatorSyncConfig().syncExchange;
+export const exchangeTurnedOff = (): boolean => !readCoordinatorSyncConfig().syncExchange;
+
+const turnedOn = () => SYNC_EXCHANGE_AVAILABLE && !exchangeTurnedOff();
 
 /** Why this device doesn't answer the exchange for the peer. */
 export type ExchangeClosed = "off" | "other_pair_kind";

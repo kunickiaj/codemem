@@ -426,11 +426,12 @@ async function write(server: Server, asked: Asked): Promise<ExchangeAnswer> {
 	};
 	// Content that started to wait while it was stored isn't refused, so the caller hears that.
 	const waits = answer === "no" && !admits() && server.access(space, peer) === "removals_only";
-	if (waits)
-		return { ...ok({ answer: "removals_only", ...echo }), upsertMemoryIds, deletedMemoryIds };
-	// An answer that says no says nothing more, as for a page that is asked for.
-	const reply = answer === "no" ? no() : ok({ answer, ...echo, ...placeOf(server, asked, space) });
-	return { ...reply, upsertMemoryIds, deletedMemoryIds, recheck: refused };
+	const replied = () => {
+		if (waits) return ok({ answer: "removals_only", ...echo });
+		// An answer that says no says nothing more, as for a page that is asked for.
+		return answer === "no" ? no() : ok({ answer, ...echo, ...placeOf(server, asked, space) });
+	};
+	return { ...replied(), upsertMemoryIds, deletedMemoryIds, recheck: refused };
 }
 
 const isAttempt = (value: unknown): value is number =>
