@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { createSyncApp } from "./sync-app.js";
 import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import {
 	bytes,
@@ -76,6 +77,37 @@ it.each(["relay", "direct"] as const)(
 		}
 		expect(f.stored()).toBe(0);
 		expect((await f[transport](signedRequest(f, { target: STATUS }))).status).toBe(200);
+	},
+);
+
+/** What a sender that can't prove which device it is can put in its headers. */
+const UNPROVEN: Record<string, (signed: Record<string, string>) => Record<string, string>> = {
+	"no signature": () => ({}),
+	"the group peer's name and a signature that isn't its own": (signed) =>
+		Object.fromEntries(
+			Object.entries(signed).map(([name, value]) => [
+				name,
+				/signature/i.test(name) ? "v3:forged" : value,
+			]),
+		),
+};
+
+it.each(Object.keys(UNPROVEN))(
+	"answers a /v1 request with %s by 401, and doesn't say how the peer syncs",
+	async (proof) => {
+		const f = await serving();
+		const plain = createSyncApp({ storeFactory: f.storeFactory });
+
+		for (const { method, url, headers: signed, bodyBytes } of f.requests()) {
+			const headers = UNPROVEN[proof]?.(signed as Record<string, string>);
+			const body = method === "POST" ? Buffer.from(bodyBytes) : undefined;
+			const response = await plain.fetch(new Request(url, { method, headers, body }));
+
+			expect(response.status).toBe(401);
+			expect(await response.json()).toEqual({ error: "unauthorized" });
+			expect(JSON.stringify([...response.headers])).not.toMatch(/exchange_required|other_pair/);
+		}
+		expect(f.stored()).toBe(0);
 	},
 );
 

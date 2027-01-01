@@ -103,7 +103,7 @@ function record(name: Name, memoryId: number, opType: "upsert" | "delete" = "ups
 }
 
 /** A new memory of this device. */
-function write(name: Name, title: string): number {
+function write(name: Name, title: string, body = "body"): number {
 	const db = store(name);
 	const key = `memory-source-v1:${Buffer.from(name).toString("base64url")}:${randomUUID()}`;
 	const session = db
@@ -114,9 +114,20 @@ function write(name: Name, title: string): number {
 		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
 				import_key, rev, active, visibility, workspace_id, workspace_kind, scope_id,
 				origin_device_id, project, metadata_json, tags_text, trust_state)
-			VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, 'shared', ?, 'shared', ?, ?, 'garden', ?,
+			VALUES (?, 'discovery', ?, ?, ?, ?, ?, 1, 1, 'shared', ?, 'shared', ?, ?, 'garden', ?,
 				'discovery', 'trusted')`)
-		.run(session, title, NOW, NOW, key, SPACE, SPACE, name, toJson({ clock_device_id: name }));
+		.run(
+			session,
+			title,
+			body,
+			NOW,
+			NOW,
+			key,
+			SPACE,
+			SPACE,
+			name,
+			toJson({ clock_device_id: name }),
+		);
 	const id = Number(lastInsertRowid);
 	storePlacementId(db, id, randomUUID());
 	db.prepare("INSERT INTO memory_source_bindings VALUES (?, ?, 'local_creation', ?)").run(
@@ -327,6 +338,56 @@ describe("devices that are stopped in the middle of an exchange", () => {
 			expect([titles("first"), titles("middle")]).toEqual([end, end]);
 			expect([unsettled("first"), unsettled("middle")]).toEqual([[], []]);
 			expect([...cutOff].sort()).toEqual(STEPS);
+		},
+		60_000,
+	);
+});
+
+/** Keeps an edit of each of these memories from being stored there, also after a restart. */
+function holdEdits(name: Name, ...held: string[]): () => void {
+	const list = held.map((title) => `'${title}'`).join(", ");
+	store(name).exec(`CREATE TRIGGER held BEFORE UPDATE ON memory_items
+		WHEN OLD.title IN (${list}) AND NEW.active = 1
+		BEGIN SELECT RAISE(ABORT, 'transfer_paused'); END`);
+	return () => store(name).exec("DROP TRIGGER held");
+}
+
+/** Large enough that two of them don't fit on one page. */
+const LARGE = "x".repeat(500_000);
+
+describe("several deletions behind several changes that wait", () => {
+	it.each(["the request", "the answer"] as const)(
+		"all arrive although each stop loses %s, and everything else does once nothing waits",
+		async (loses) => {
+			const [one, two] = ["waits one", "waits two"].map((title) => write("first", title));
+			const [early, middle, late, later] = ["early", "middle", "late", "later"].map((title) =>
+				write("first", title),
+			);
+			await sync(FIRST_TO_MIDDLE);
+			const release = holdEdits("middle", "waits one", "waits two");
+			edit("first", one as number, "one edited");
+			forget("first", early as number);
+			edit("first", two as number, "two edited");
+			write("first", "large one", LARGE);
+			forget("first", middle as number);
+			write("first", "large two", LARGE);
+			forget("first", late as number);
+
+			await syncWithStops(FIRST_TO_MIDDLE, loses);
+
+			expect(titles("middle")).toEqual(["large one", "later", "waits one", "waits two"]);
+			expect(unsettled("middle")).toEqual(["missing_information", "missing_information"]);
+			write("first", "large three", LARGE);
+			forget("first", later as number);
+			await syncWithStops(FIRST_TO_MIDDLE, loses);
+			expect(titles("middle")).toEqual(["large one", "waits one", "waits two"]);
+
+			release();
+			await syncWithStops(FIRST_TO_MIDDLE, loses);
+
+			const end = ["large one", "large three", "large two", "one edited", "two edited"];
+			expect([titles("first"), titles("middle")]).toEqual([end, end]);
+			expect(unsettled("middle")).toEqual([]);
 		},
 		60_000,
 	);

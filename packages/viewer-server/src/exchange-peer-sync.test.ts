@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ExchangeServer, RELAY_LOGICAL_ORIGIN } from "@codemem/core/internal/relay-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,9 +15,11 @@ import {
 	withExchangeRecordRereads,
 } from "../../core/src/exchange-peer-sync.js";
 import { spaceStream } from "../../core/src/exchange-positions.js";
+import { buildDirectPeerAuthHeaders } from "../../core/src/sync-auth.js";
 import { ensureDeviceIdentity } from "../../core/src/sync-identity.js";
 import { isOutdatedPeerError } from "../../core/src/sync-outdated-peers.js";
 import { readPeerSyncActivity } from "../../core/src/sync-transfer-activity.js";
+import { readPeerTransportPolicy } from "../../core/src/sync-transport-policy.js";
 import {
 	answerOverRelay,
 	cleanups,
@@ -368,25 +370,46 @@ describe("one call with a peer over the exchange", () => {
 	}, 60_000);
 });
 
+/** A server that only speaks plain HTTP, and what was asked of it. */
+async function plainServer(): Promise<{ port: number; requests: string[] }> {
+	const requests: string[] = [];
+	const plain = createServer((request, response) => {
+		request.on("data", (chunk) => requests.push(String(chunk)));
+		requests.push(`${request.method} ${request.url}`);
+		response.writeHead(404).end();
+	});
+	await new Promise<void>((resolve) => plain.listen(0, "127.0.0.1", resolve));
+	cleanups.push(() => new Promise((resolve) => plain.close(resolve)));
+	return { port: (plain.address() as AddressInfo).port, requests };
+}
+
+/** Every setting that let an earlier release sync without encryption. */
+function allowPlaintextAsBefore(f: Devices): void {
+	const config = join(dirname(f.remote.peerKeysDir), "legacy-config.json");
+	writeFileSync(config, JSON.stringify({ sync_allow_legacy_plaintext: true }));
+	vi.stubEnv("CODEMEM_CONFIG", config);
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
+	expect(readPeerTransportPolicy(f.client.db, f.remote.localDeviceId)).toBe("legacy_plaintext");
+}
+
 describe("an address without Noise", () => {
 	it.each([
-		["the two never synced", false, "legacy_not_allowed"],
-		["the two synced over Noise before", true, "noise_required"],
+		["the two never synced", { syncedBefore: false, legacy: false }, "legacy_not_allowed"],
+		["the two synced over Noise before", { syncedBefore: true, legacy: false }, "noise_required"],
+		[
+			"legacy settings allow unencrypted sync",
+			{ syncedBefore: false, legacy: true },
+			"legacy_not_allowed",
+		],
 	])(
 		"gets no exchange request when %s",
-		async (_when, syncedBefore, refusal) => {
+		async (_when, { syncedBefore, legacy }, refusal) => {
 			const { f, sync } = await caller();
 			// So that it isn't only the status that says how the peer is to be reached.
 			if (syncedBefore) expect(await sync()).toMatchObject({ ok: true });
-			const requests: string[] = [];
-			const plain = createServer((request, response) => {
-				request.on("data", (chunk) => requests.push(String(chunk)));
-				requests.push(`${request.method} ${request.url}`);
-				response.writeHead(404).end();
-			});
-			await new Promise<void>((resolve) => plain.listen(0, "127.0.0.1", resolve));
-			cleanups.push(() => new Promise((resolve) => plain.close(resolve)));
-			saveAddresses(f, (plain.address() as AddressInfo).port);
+			if (legacy) allowPlaintextAsBefore(f);
+			const { port, requests } = await plainServer();
+			saveAddresses(f, port);
 			asked.status_of_every_address = {};
 			protocol.mismatch = "";
 			f.seed("client", "from A");
@@ -402,6 +425,27 @@ describe("an address without Noise", () => {
 		},
 		60_000,
 	);
+
+	it("gets no answer to an unencrypted exchange request, also with legacy settings", async () => {
+		const { f, port } = await caller();
+		allowPlaintextAsBefore(f);
+
+		for (const kind of ["authorize", "notices", "read", "write"]) {
+			const url = `http://127.0.0.1:${port}/v3/exchange/${kind}`;
+			const signed = buildDirectPeerAuthHeaders({
+				deviceId: f.remote.peerDeviceId,
+				recipientId: f.remote.localDeviceId,
+				method: "POST",
+				url,
+				bodyBytes: Buffer.from("{}"),
+				keysDir: f.remote.peerKeysDir,
+			});
+			const response = await fetch(url, { method: "POST", headers: signed, body: "{}" });
+
+			expect(response.status).toBe(404);
+		}
+		expect(f.exchange).not.toHaveBeenCalled();
+	}, 60_000);
 });
 
 describe("a call that may not go on", () => {
