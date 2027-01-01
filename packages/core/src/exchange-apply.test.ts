@@ -48,6 +48,7 @@ import {
 	pairedSender,
 	pairedSnapshotSender,
 } from "./test-utils.js";
+import type { ReplicationOp } from "./types.js";
 
 /** A change with this title makes the whole apply throw, which no single savepoint catches. */
 const EXPLODES = "explodes";
@@ -1461,6 +1462,74 @@ describe("a page that the peer writes", () => {
 		])
 			expect((await write(older(), broken)).status).toBe(400);
 		expect(titles()).not.toContain("first");
+	});
+});
+
+/** A Space between the two moves, which this device was never in. */
+const UNREAD_SPACE = "unread";
+const READ_WAYS = [
+	["that this device asks for", async () => (await apply()).stopped],
+	[
+		"that the peer writes",
+		async () => ((await write(older())).body.answer === "stored" ? null : "no"),
+	],
+] as const;
+const MEMORY_IDS = [
+	["names its author", TWO],
+	["doesn't name its author", "key:note"],
+] as const;
+
+describe.each(READ_WAYS)("a memory that moved on twice, in a page %s", (_way, readPage) => {
+	/** This device got the memory in the first Space, which the author leaves after moving it on. */
+	async function movedOn(key: string) {
+		for (const db of [owner, reader])
+			await confirmTestProjectSpaces(db, {
+				coordinatorUrl: COORDINATOR,
+				groupId: GROUP,
+				records: { garden: OTHER_SPACE },
+			});
+		const id = addMemory(owner, key, "moved", OTHER_SPACE);
+		const first = record(id);
+		const op = owner.prepare("SELECT * FROM replication_ops WHERE op_id = ?").get(first);
+		const got = applyReplicationOps(reader, [op as ReplicationOp], READER, undefined, inbound());
+		expect(got).toMatchObject({ applied: 1, errors: [] });
+		for (const db of [owner, reader]) await confirmRecords(db);
+		for (const [from, to] of [
+			[OTHER_SPACE, UNREAD_SPACE],
+			[UNREAD_SPACE, SPACE],
+		] as const)
+			recordScopeReassignment(owner, {
+				operationId: `to-${to}`,
+				memoryId: id,
+				oldScopeId: from,
+				newScopeId: to,
+				deviceId: OWNER,
+			});
+		owner
+			.prepare("UPDATE replication_ops SET created_at = ? WHERE entity_id = ? AND op_id <> ?")
+			.run(nextTime(), key, first);
+		reader
+			.prepare("DELETE FROM scope_memberships WHERE scope_id = ? AND device_id = ?")
+			.run(OTHER_SPACE, OWNER);
+		await refreshTestScopeRows(reader, {}, { keysDir: join(dir, READER) });
+	}
+
+	it.each(MEMORY_IDS)("is listed and changes nothing when its ID %s", async (_what, key) => {
+		upgraded();
+		await movedOn(key);
+		written("behind the move");
+		const before = storedFor(key);
+		expect(page().ops.map(({ entity_id, op_type }) => [entity_id, op_type])).toEqual([
+			[key, "reassign_scope"],
+			["key:behind the move", "upsert"],
+		]);
+
+		expect(await readPage()).toBeNull();
+
+		expect(titles()).toEqual(new Set(["behind the move"]));
+		expect(storedFor(key)).toEqual(before);
+		expect(listed()).toEqual([{ reason: "copy_in_unshared_space", kind: "move_new" }]);
+		expect(changesAfterSaved()).toBe(0);
 	});
 });
 
