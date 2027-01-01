@@ -431,7 +431,11 @@ A preview and a commit return these lists of device IDs:
 - While the coordinator can't check the invitations, such a save, for a person without a device,
   answers `409 audience_invitations_unchecked` and writes nothing. Every other save is written, and
   cancels nothing it couldn't check.
-- A device entry can name a device that was removed from the group. Its owner is then read from the
+- A device entry can name a device that was removed from the group. This and the next point are only
+  about devices that are no longer enrolled. A device that is still enrolled and has no recorded
+  owner is nobody's: its access ends, which is recorded, and no invitation is cancelled for it.
+  An invitation sent before that and claimed on that device later can't be approved.
+  For a removed device, its owner is read from the
   device's ownership binding and this group's removal records, and counts as a person without a
   device. When those name nobody, or more than one person, the save also cancels the Space's
   unclaimed invitations to every address, except one that only accounts of people whom the Space

@@ -56,13 +56,16 @@ function knownOwners(planned: PinnedAudiencePlan) {
 	return owners;
 }
 
-/** The devices whose own entry the save takes out, and whose owner nothing above says. */
+/**
+ * The devices that are no longer enrolled whose own entry the save takes out. An enrolled device
+ * without an owner is left alone: its access ends here, which is recorded.
+ */
 function removedDevices(planned: PinnedAudiencePlan): string[] {
 	const owners = knownOwners(planned);
 	const devices = (entries: readonly CoordinatorAudienceEntry[]) =>
 		entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
 	const kept = new Set(devices(planned.plan.entries));
-	return devices(planned.storedEntries).filter((id) => !kept.has(id) && !owners.get(id));
+	return devices(planned.storedEntries).filter((id) => !kept.has(id) && !owners.has(id));
 }
 
 /** Everybody whom the ownership binding and the removal records of this group name. */

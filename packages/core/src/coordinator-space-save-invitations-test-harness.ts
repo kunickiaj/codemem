@@ -5,12 +5,24 @@
 import { expect, it } from "vitest";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
-import { admin, row, type Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
+import {
+	cookieJar,
+	finish,
+	toProvider,
+} from "./coordinator-person-invitation-claim-test-harness.js";
+import {
+	admin,
+	invite,
+	row,
+	type Setup,
+} from "./coordinator-person-invitation-sign-in-test-harness.js";
 import type { PersonSpaceApprovalOperations } from "./coordinator-person-invitation-space-approval.js";
 import {
 	type Context,
 	cancel,
+	enroll,
 	forced,
+	membership,
 	prepare,
 	stored,
 	withStore,
@@ -21,6 +33,7 @@ import {
 	spaceAudienceOperations,
 } from "./coordinator-space-audience-operations.js";
 import { showAddressTwice } from "./coordinator-team-member-removal-invitations-test-harness.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 type Run = (test: (setup: Setup) => Promise<void>) => Promise<void>;
 
@@ -331,6 +344,22 @@ function registerRemovedDevices(run: Run) {
 }
 
 function registerUnknownOwners(run: Run) {
+	it("cancels the unclaimed invitations when a removed device's records name nobody", () =>
+		run(async (setup) => {
+			const nameless = async (context: Context) => {
+				await force(context, "coordinator_device_ownership_bindings", DROP_BINDINGS);
+				await removeDevices(context);
+				const erase = "UPDATE coordinator_device_removals SET identity_id = NULL";
+				await force(context, "coordinator_device_removals", erase);
+			};
+			const { context, stranger } = await listsRemovedDevice(setup, nameless);
+
+			const { committed } = await save(context, "take out");
+
+			expect(committed).toMatchObject({ invitations: { checked: true, may_be_others: true } });
+			expect(await stateOf(context, stranger)).toBe("cancelled");
+		}));
+
 	it("keeps an invitation to an address of a person the Space still names", () =>
 		run(async (setup) => {
 			const keep = async () => {};
@@ -466,6 +495,61 @@ async function reviewedApproval(context: Context) {
 	return { ...context.request, ...reviewed };
 }
 
+const LEGACY = "device-legacy";
+
+/** An enrolled device with no recorded owner has its own entry, and access through it. */
+async function listsOwnerless(setup: Setup) {
+	const { context, stranger } = await invited(setup);
+	const device = await enroll(setup, LEGACY, null);
+	await context.sql(`INSERT INTO coordinator_space_audience_entries VALUES
+	 ('${TARGET.scopeId}', 'device', '${LEGACY}', '${fingerprintPublicKey(device.publicKey)}', NULL)`);
+	await membership(setup, TARGET.scopeId, LEGACY);
+	return { context, stranger, device };
+}
+
+const accessOf = async ({ sql }: Context, deviceId: string) =>
+	(
+		await sql(
+			`SELECT status FROM coordinator_scope_memberships WHERE device_id = '${deviceId}'
+			 AND scope_id = '${TARGET.scopeId}'`,
+		)
+	).map((found) => found.status);
+
+function registerOwnerless(run: Run) {
+	it.each([["checked"], ["unchecked"]])(
+		"ends an ownerless device's access and cancels nothing, with invitations %s",
+		(invitations) =>
+			run(async (setup) => {
+				const { context, stranger } = await listsOwnerless(setup);
+				if (invitations === "unchecked") await foreignTrigger(context);
+
+				const { preview, committed } = await save(context, "take out");
+
+				expect(preview).not.toHaveProperty("invitations");
+				expect(committed).toMatchObject({ kind: "committed" });
+				expect(committed).not.toHaveProperty("invitations");
+				expect(await accessOf(context, LEGACY)).toEqual(["revoked"]);
+				expect(await stateOf(context, context.id)).toBe("claimed");
+				expect(await stateOf(context, stranger)).toBe("invited");
+			}),
+	);
+
+	it("refuses the approval of an earlier invitation claimed on that device afterwards", () =>
+		run(async (setup) => {
+			const { context, device } = await listsOwnerless(setup);
+			const open = await invite(context.t, 3_600_000, { kind: "space", id: TARGET.scopeId });
+			await save(context, "take out");
+			const pending = await toProvider(context.t, open.token, device, cookieJar(), "Old laptop");
+			await finish(context.t, pending, { sub: "subject-linked-normal" });
+			const request = { ...context.request, invitationId: open.id };
+
+			const preview = await approval(context, (ops) => ops.preview(request));
+
+			const reason = "access_removed_after_invitation";
+			expect(preview).toMatchObject({ kind: "refused", reason });
+		}));
+}
+
 /** Whichever of a save and an approval writes first counts. */
 function registerRaces(run: Run) {
 	it("refuses an approval reviewed before the save that took the person out", () =>
@@ -502,6 +586,7 @@ export function registerSpaceSaveInvitationTests(run: Run) {
 	registerUnchecked(run);
 	registerFailedWrites(run);
 	registerRaces(run);
+	registerOwnerless(run);
 	registerRemovedDevices(run);
 	registerUnknownOwners(run);
 }
