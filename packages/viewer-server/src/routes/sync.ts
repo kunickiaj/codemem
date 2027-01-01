@@ -4585,10 +4585,10 @@ function peerUpdateHintFields(store: MemoryStore, peerId: string) {
 }
 
 /** The refusal code names no address, so it is shown with diagnostics hidden. */
-function peerRefusalFields(row: Record<string, unknown>) {
+function peerRefusalFields(store: MemoryStore, row: Record<string, unknown>) {
 	if (row.older_version_seen_at || isOutdatedPeerError(row.latest_attempt_error))
 		return { direct_sync_refusal: "peer_outdated", has_error: true };
-	const mismatch = peerMismatch(row.latest_attempt_error);
+	const mismatch = peerMismatch(store.db, String(row.peer_device_id), row.latest_attempt_error);
 	if (mismatch) return { direct_sync_refusal: mismatch, has_error: true };
 	return {
 		direct_sync_refusal: directSyncRefusalCode(row.last_error),
@@ -4630,7 +4630,7 @@ function mapPeerRow(
 		last_sync_at: row.last_sync_at,
 		pairing_saved_at: row.pairing_saved_at,
 		last_error: showDiag ? row.last_error : null,
-		...peerRefusalFields(row),
+		...peerRefusalFields(store, row),
 		...peerUpdateHintFields(store, peerId),
 		runtime_version: row.runtime_version ?? null,
 		runtime_version_observed_at: row.runtime_version_observed_at ?? null,

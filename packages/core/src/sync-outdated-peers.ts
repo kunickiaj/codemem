@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { tableExists } from "./db.js";
+import { exchangeClosedTo } from "./exchange-peer-kind.js";
 import { columnExists } from "./schema-lookups.js";
 import { readPeerTransportPolicy } from "./sync-transport-policy.js";
 
@@ -105,21 +106,38 @@ export const outdatedPeers = (db: Database): OutdatedPeer[] =>
 		.map(({ peer_device_id, label }) => ({ peer_device_id, label }));
 
 /**
- * Why a device that was reached didn't answer the exchange: it has the exchange turned off, or it
- * holds the two to be a pair without a coordinator. Only the device that calls learns this.
+ * Why two devices that reach each other exchange nothing: one has the exchange turned off, or one
+ * holds the two to be a pair without a coordinator. The reasons on this side end in `_here`. Each
+ * device learns this only from its own calls.
  */
-export type PeerMismatch = "peer_off" | "other_pair_kind";
+export type PeerMismatch = "peer_off" | "other_pair_kind" | "off_here" | "other_pair_kind_here";
 
-/** What a pass that ended for this reason is recorded with. */
-const MISMATCH_ERRORS: Record<PeerMismatch, string> = {
-	peer_off: "exchange_pass_peer_off",
-	other_pair_kind: "exchange_pass_other_pair_kind",
-};
+/** What a pass over the exchange that ended for this reason is recorded with. */
+const PASS_ERRORS: ReadonlyMap<unknown, PeerMismatch> = new Map([
+	["exchange_pass_peer_off", "peer_off"],
+	["exchange_pass_other_pair_kind", "other_pair_kind"],
+]);
 
-/** The mismatch that an attempt's error names. Anything else in the text isn't one. */
-export const peerMismatch = (error: unknown): PeerMismatch | null =>
-	(["peer_off", "other_pair_kind"] as const).find((reason) => error === MISMATCH_ERRORS[reason]) ??
-	null;
+/** A peer's refusal of today's changes or snapshots, inside the text that today's sync records. */
+const TODAYS_SYNC_REFUSED =
+	/(?:peer ops (?:fetch|push) failed \(409: |snapshot fetch failed: )(exchange_required|other_pair_kind)(?![\w:])/;
+
+/** The mismatch that an attempt's error names. */
+export function peerMismatch(
+	db: Database,
+	peerDeviceId: string,
+	error: unknown,
+): PeerMismatch | null {
+	const ended = PASS_ERRORS.get(error);
+	if (ended) return ended;
+	const refusal = typeof error === "string" ? TODAYS_SYNC_REFUSED.exec(error)?.[1] : undefined;
+	if (!refusal) return null;
+	if (refusal === "other_pair_kind") return "other_pair_kind";
+	// The peer only says that it uses the exchange. Why this device doesn't is its own to know, and
+	// once it does, the refusal is out of date.
+	const closed = exchangeClosedTo(db, peerDeviceId);
+	return closed && (closed === "off" ? "off_here" : "other_pair_kind_here");
+}
 
 export interface MismatchedPeer extends OutdatedPeer {
 	reason: PeerMismatch;
@@ -132,7 +150,7 @@ export interface MismatchedPeer extends OutdatedPeer {
  */
 export const mismatchedPeers = (db: Database): MismatchedPeer[] =>
 	peersWithLatestError(db).flatMap(({ peer_device_id, label, error, outdated }) => {
-		const reason = outdated ? null : peerMismatch(error);
+		const reason = outdated ? null : peerMismatch(db, peer_device_id, error);
 		if (!reason) return [];
 		return [{ peer_device_id, label, reason, message: MISMATCH_MESSAGES[reason](label) }];
 	});
@@ -142,6 +160,10 @@ const MISMATCH_MESSAGES: Record<PeerMismatch, (label: string) => string> = {
 		`${label} has \`sync_exchange\` turned off and this device has it on, so nothing moves between them. Set \`sync_exchange\` to the same value on both.`,
 	other_pair_kind: (label) =>
 		`${label} doesn't know this device from a coordinator group, but this device knows it from one, so nothing moves between them. Check that both use the same coordinator URL and group.`,
+	off_here: (label) =>
+		`This device has \`sync_exchange\` turned off and ${label} has it on, so nothing moves between them. Set \`sync_exchange\` to the same value on both.`,
+	other_pair_kind_here: (label) =>
+		`This device doesn't know ${label} from a coordinator group, but ${label} knows this device from one, so nothing moves between them. Check that both use the same coordinator URL and group.`,
 };
 
 /** A store that a read-only command opens may not have the columns yet. */
@@ -221,7 +243,7 @@ export function peerUpdateAdvice(
 	if (isOutdatedPeerError(attempt.error) && !overtaken(db, peerDeviceId, attempt.started_at))
 		return "needs_update";
 	// The device answered, so its version isn't the reason.
-	if (peerMismatch(attempt.error)) return null;
+	if (peerMismatch(db, peerDeviceId, attempt.error)) return null;
 	if (readPeerTransportPolicy(db, peerDeviceId) !== "legacy_plaintext") return null;
 	const success = latest("AND ok <> 0");
 	const age = (options.now ?? Date.now()) - Date.parse(success?.finished_at ?? "");

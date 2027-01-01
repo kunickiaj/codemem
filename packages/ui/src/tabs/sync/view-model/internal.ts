@@ -44,6 +44,8 @@ export const DIRECT_SYNC_REFUSALS = [
 	"peer_outdated",
 	"peer_off",
 	"other_pair_kind",
+	"off_here",
+	"other_pair_kind_here",
 	"noise_required_https",
 	"https_not_allowed",
 	"address_has_path",

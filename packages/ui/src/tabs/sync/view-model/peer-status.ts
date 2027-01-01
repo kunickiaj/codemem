@@ -108,6 +108,21 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 			"This device knows the other one from a coordinator group, but not the other way round, so nothing moves between them. Check that both use the same coordinator URL and group.",
 		isWarning: true,
 	},
+	off_here: {
+		state: "needs-review",
+		badgeLabel: "Settings differ",
+		description:
+			"This device has sync_exchange turned off and the other device has it on, so nothing moves between them. Set sync_exchange to the same value on both.",
+		isWarning: true,
+	},
+	other_pair_kind_here: {
+		state: "needs-review",
+		badgeLabel: "Coordinator differs",
+		description:
+			"The other device knows this one from a coordinator group, but not the other way round, so nothing moves between them. Check that both use the same coordinator URL and group.",
+		isWarning: true,
+	},
+
 	noise_required: {
 		state: "needs-review",
 		badgeLabel: "Encrypted sync failed",
