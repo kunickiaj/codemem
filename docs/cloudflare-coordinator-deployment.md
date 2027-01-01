@@ -616,7 +616,7 @@ on the device they signed in with, will be able to read it. No route uses it yet
 The write that ends an invitation also deletes its name, whether the person joined, an admin cancelled it, or a
 removal did. Nobody can read a name once its invitation has expired, but the row can stay longer. It is deleted when
 an admin next lists, creates or cancels an invitation, or when another invitation ends. The Worker's
-[scheduled cleanup](#scheduled-cleanup) deletes it too, where a cron trigger runs it.
+daily [scheduled cleanup](#scheduled-cleanup) deletes it too.
 
 The migration only adds the table and one trigger, so apply it after `0072` and before the Worker that uses it.
 
@@ -1529,8 +1529,19 @@ Expected result:
 
 ### Scheduled cleanup
 
-The Worker has a scheduled handler that deletes private data whose time is up. The shipped
-`wrangler.jsonc` has no cron trigger, so the handler never runs unless you add one.
+Once a day, at 04:23 UTC, the Worker deletes private data whose time is up. The trigger is in the example
+configuration and in the package's `wrangler.jsonc`:
+
+```toml
+[triggers]
+crons = ["23 4 * * *"]
+```
+
+**If you deploy with your own configuration file**, such as a copy of the example from before this trigger
+existed, add these lines to it and deploy. Until then, the cleanup doesn't run.
+
+**To turn the cleanup off**, set `crons = []` and deploy. Removing the lines isn't enough, because Cloudflare
+then keeps the trigger that is already there. A change can take up to 15 minutes to take effect.
 
 Each run does two things, and a failure of one doesn't stop the other:
 
@@ -1538,10 +1549,11 @@ Each run does two things, and a failure of one doesn't stop the other:
    only account changes, and only if the configuration still has its `coordinatorId`.
 2. **Invitations:** it ends the invitations to a person whose time is up, in every group, and deletes the email
    address, names, account, device details and Team name stored with them. What stays is that an invitation
-   existed and ended. This part runs with sign-in on or off. Without it, an expired invitation keeps those
-   details until an admin next lists, creates or cancels an invitation in its group.
+   existed and ended. This part runs with sign-in on or off.
 
-A run ends at most 1,024 invitations, the longest expired first. The next run continues from there.
+An expired invitation loses these details at the next run, so within about a day, or earlier when an admin lists,
+creates or cancels an invitation in its group. With the cleanup off, it keeps them until an admin does that. A run
+ends at most 1,024 invitations, the longest expired first, and the next run continues from there.
 
 Each run writes one log line with fixed words and counts. It never holds an address, a name, an ID or the text
 of an error:

@@ -10,6 +10,11 @@
 			"database_id": "00000000-0000-0000-0000-000000000000"
 		}
 	],
+	// Runs the scheduled cleanup once a day, at a time in UTC. An empty list turns it off. Without
+	// this setting, a deploy leaves the trigger that is already there.
+	"triggers": {
+		"crons": ["23 4 * * *"]
+	},
 	// Relay stays off unless CODEMEM_RELAY_ENABLED is exactly "true". Turning it on also
 	// needs CODEMEM_RELAY_AUTHORITY_URL (the coordinator origin, no path), the
 	// CODEMEM_RELAY_GROUPS JSON array, and the CODEMEM_RELAY_SERVICE_KEY secret, set

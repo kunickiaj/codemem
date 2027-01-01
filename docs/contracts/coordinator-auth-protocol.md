@@ -159,7 +159,7 @@ attempt and explicitly retires its temporary provider material before reporting
 success or clearing the transaction cookie. A storage or cleanup fault returns
 an error without clearing the cookie; no rollback is promised after a committed
 failure. General maintenance runs only through an explicit operator call or
-the optional scheduled handler; no request performs a general purge.
+the scheduled handler; no request performs a general purge.
 
 If the confirmation screen is lost or reloaded, its verified attempt is not
 reopened and the profile is not reconstructed from storage. The user must cancel
@@ -862,8 +862,8 @@ receipt purge in that order. Each stage gets one to eight batches (default four)
 with its existing row limit; failures stop the run without exposing raw causes.
 Historical controller, account-link, link-attempt, and audit records are not
 deleted. The Worker's scheduled handler runs this work first and then ends expired
-invitations, and a failure of one doesn't stop the other. The shipped configuration
-has no cron trigger. The [deployment guide](../cloudflare-coordinator-deployment.md#scheduled-cleanup)
+invitations, and a failure of one doesn't stop the other. The shipped configurations
+run it once a day. The [deployment guide](../cloudflare-coordinator-deployment.md#scheduled-cleanup)
 describes the result that each run logs and how many D1 queries it makes.
 
 Changing configuration or the CSRF key requires a new reviewed Worker instance.
