@@ -185,7 +185,7 @@ describe("a Team invitation that this device follows", () => {
 		["wrong_account", "Use the account you were invited with.", "Sign in again"],
 		["waiting", "this device doesn’t get any of the Team’s memories", "Check again"],
 		["approved", "Sign in once more to join the Team.", "Sign in and join"],
-		["cancelled", "The admin can still add you directly.", "Done"],
+		["cancelled", "Ask the admin what to do next.", "Done"],
 		["expired", "Ask the admin for a new invitation.", "Done"],
 		["unavailable", "accepted on another device", "Done"],
 	] as const)("explains the state %s", async (state, text, action) => {
@@ -194,6 +194,15 @@ describe("a Team invitation that this device follows", () => {
 		expect(button(action)).toBeDefined();
 		expect(dialog()).not.toMatch(/Identity|Group|undefined/u);
 	});
+
+	it.each(["waiting", "cancelled", "unavailable"] as const)(
+		"says in the state %s how someone the admin already knows connects this device",
+		async (state) => {
+			await opened(viewOf(state));
+			expect(dialog()).toContain("use Add a device there to connect this one");
+			expect(dialog()).toContain("sign in with Google on both");
+		},
+	);
 
 	it("names the Team once this device joined, and says what comes next", async () => {
 		const joined = { teamName: "<b>Design</b>", access: "some" as const };
