@@ -16,12 +16,13 @@ import {
 	recordMissingRemovals,
 } from "./coordinator-adopt-removals.js";
 import { removedPeoplesAccess, unconfirmedAccessText } from "./coordinator-adopt-removed-people.js";
-import { ExportError } from "./coordinator-export-refusals.js";
+import { ExportError, runAgain } from "./coordinator-export-refusals.js";
 import {
 	type AdoptionOptions,
 	addAdoptionOptions,
 	adoptionError,
 	adoptionRequest,
+	NotChecked,
 	oldAdminDevicesAreRefused,
 	printPreview,
 	reportAdoptionError,
@@ -118,10 +119,10 @@ async function show(previewed: Previewed, options: AdoptionOptions) {
 	const { names, ofRemovedPeople } = await printPreview(previewed, options);
 	if (previewed.preview.stops.length > 0)
 		throw new CoordinatorAccessEditError(409, "adoption_stopped", { mayHaveApplied: false });
-	if (ofRemovedPeople === null)
+	if (ofRemovedPeople instanceof NotChecked)
 		throw new ExportError(
 			"removed_people_not_checked",
-			"The coordinator couldn't say which devices belong to removed people. The group isn't adopted. Run it again.",
+			`The coordinator couldn't say which devices belong to removed people. The group isn't adopted. ${runAgain(ofRemovedPeople.error)}`,
 		);
 	return { ...previewed, names, ofRemovedPeople };
 }

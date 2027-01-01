@@ -297,8 +297,22 @@ it("lists the people whom the Team can still take", async () => {
 	const response = await app.request(TEAM);
 
 	await expect(response.json()).resolves.toMatchObject({
-		people: expect.arrayContaining([{ identityId: "ada", name: "Person ada", state: "can_add" }]),
+		people: expect.arrayContaining([
+			{ identityId: "ada", name: "Person ada", shortId: "ada", state: "can_add" },
+		]),
 	});
+});
+
+it("gives people of the same name different short IDs", async () => {
+	const ids = [`identity-invited-${"5e".repeat(16)}`, `identity-invited-${"7a".repeat(16)}`];
+	for (const id of ids) insertActor(store.db, id);
+	store.db.prepare("UPDATE actors SET display_name = 'Ada'").run();
+
+	const { people } = (await (await app.request(TEAM)).json()) as { people: { shortId: string }[] };
+
+	expect(people.map(({ shortId }) => shortId)).toEqual(
+		expect.arrayContaining(["5e5e5e5e", "7a7a7a7a"]),
+	);
 });
 
 it("previews a person's waiting devices, then adds them and records them here", async () => {
@@ -369,7 +383,9 @@ it("says why a removed person can't be added", async () => {
 	);
 	const listed = await app.request(TEAM);
 	await expect(listed.json()).resolves.toMatchObject({
-		people: expect.arrayContaining([{ identityId: "ada", name: "Person ada", state: "removed" }]),
+		people: expect.arrayContaining([
+			{ identityId: "ada", name: "Person ada", shortId: "ada", state: "removed" },
+		]),
 	});
 
 	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
@@ -449,7 +465,7 @@ it("doesn't offer a person whose devices have no ownership record", async () => 
 
 	await expect(response.json()).resolves.toMatchObject({
 		people: expect.arrayContaining([
-			{ identityId: "bea", name: "Person bea", state: "not_signed_in" },
+			{ identityId: "bea", name: "Person bea", shortId: "bea", state: "not_signed_in" },
 		]),
 	});
 });

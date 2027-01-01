@@ -14,7 +14,7 @@ const item: TeamInvitation = {
 
 const view = (overrides: Partial<InvitedPersonReview> = {}): InvitedPersonReview => ({
 	person: "first_time",
-	shortId: "identity",
+	shortId: "5e5e5e5e",
 	name: null,
 	device: { name: "Laptop", shortKey: "SHA256:aaaa...bbbb" },
 	digest: "digest",
@@ -122,7 +122,7 @@ describe("approving an invited person", () => {
 		await open({ review: vi.fn().mockResolvedValue(view({ person: "known", name: null })) });
 
 		expect(mount.textContent).toContain(
-			"this device has no name for them. Their ID starts with identity.",
+			"this device has no name for them. Their short ID is 5e5e5e5e.",
 		);
 	});
 

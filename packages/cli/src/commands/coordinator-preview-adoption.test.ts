@@ -6,6 +6,7 @@ import {
 	CoordinatorAccessEditError,
 	MemoryStore,
 	type RefusalExport,
+	RemoteCoordinatorRequestError,
 } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildCoordinatorCommand } from "./coordinator.js";
@@ -196,6 +197,15 @@ it("shows IDs when the coordinator can't list the devices' names", async () => {
 	expect(process.exitCode).toBeUndefined();
 });
 
+it("says to wait when the coordinator's request limit stops that check", async () => {
+	mocks.listRemovals.mockRejectedValue(new RemoteCoordinatorRequestError(429, "rate_limited"));
+	await run();
+	expect(printed()).toContain(
+		"Couldn't check whether devices of removed people would have access. The coordinator limits how many requests a device can send in a minute. Wait about a minute, then run the command again.",
+	);
+	expect(process.exitCode).toBeUndefined();
+});
+
 it("names a device of a person whom only another admin device has as removed", async () => {
 	mocks.listDevices.mockResolvedValue([
 		{ device_id: DEVICE, display_name: "Desktop", identity_id: "ada" },
@@ -329,6 +339,7 @@ it.each<[status: number, sent: string, error: string, message: string, detail?: 
 	[409, "group_already_adopted", "group_already_adopted", "already manages access"],
 	[409, "space_unusable", "space_unusable", "the Space space-a", { scopeId: "space-a" }],
 	[401, "unknown_device", "unknown_device", "isn't enrolled in the group"],
+	[429, "rate_limited", "rate_limited", "Wait about a minute, then run the command again."],
 ])("explains the answer %s %s", async (status, sent, error, message, detail = {}) => {
 	mocks.preview.mockRejectedValue(
 		new CoordinatorAccessEditError(status, sent, { ...detail, mayHaveApplied: false }),

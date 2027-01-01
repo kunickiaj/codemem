@@ -449,7 +449,7 @@ invitation links, then asks before it changes anything. The removal is the same 
 
 When the coordinator manages access, this also works for somebody whom this device has no
 record of, such as a person who joined by email. The preview then shows the name of their
-device and the start of their ID. If nobody in the Team has the ID, the command lists the
+device and a short ID. If nobody in the Team has the ID, the command lists the
 people whom the coordinator has in the Team with their IDs. If the coordinator can't be
 reached, it says so.
 

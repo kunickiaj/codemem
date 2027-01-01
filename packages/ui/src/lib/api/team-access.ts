@@ -20,9 +20,8 @@ export interface ManagedDevice extends DeviceLabel {
 	state: "included" | "excluded" | "not_reviewed";
 }
 
-export interface PersonToAdd {
+export interface PersonToAdd extends DeviceLabel {
 	identityId: string;
-	name: string;
 	/**
 	 * `not_signed_in`: no device of theirs has an ownership record, so they can't be added yet.
 	 */

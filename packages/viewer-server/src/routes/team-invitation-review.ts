@@ -7,6 +7,7 @@ import {
 	coordinatorReviewInvitedPersonAction,
 	type InvitedPersonReviewView,
 	isStrictRecipientPolicyId,
+	shortPersonId,
 } from "@codemem/core";
 import { type Coordinator, deviceLabels, Refused } from "./space-access.js";
 import { labelsFor } from "./space-access-people.js";
@@ -85,10 +86,10 @@ async function names({ coordinator, groupId }: InvitationTeam) {
 
 const PEOPLE_SQL = "SELECT actor_id, display_name FROM actors";
 
-/** This device's name for a person, and the start of their ID, which no other person's starts with. */
+/** This device's name for a person, and their short ID, which no other person here has. */
 function personLabel({ coordinator }: InvitationTeam, identityId: string) {
 	const rows = coordinator.store.db.prepare(PEOPLE_SQL).raw().all() as [string, string | null][];
-	return labelsFor(new Map(rows), [identityId], "")(identityId);
+	return labelsFor(new Map(rows), [identityId], "", shortPersonId)(identityId);
 }
 
 async function described(team: InvitationTeam, view: InvitedPersonReviewView) {

@@ -35,7 +35,7 @@ import {
 	Refused,
 	type SpaceAccessRouteOptions,
 } from "./space-access.js";
-import { describeReturning, evidenceDetail } from "./space-access-people.js";
+import { describeReturning, evidenceDetail, subjectLabels } from "./space-access-people.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 import { daemonSigningIdentity } from "./team-setup.js";
 
@@ -160,15 +160,10 @@ async function openTeam(coordinator: Coordinator, teamId: string) {
 
 type OpenTeam = NonNullable<Awaited<ReturnType<typeof openTeam>>>;
 
-const PEOPLE_SQL = `SELECT actor_id AS identityId, display_name AS name FROM actors
+const PEOPLE_SQL = `SELECT actor_id FROM actors
 	WHERE status = 'active' AND merged_into_actor_id IS NULL`;
 
-interface KnownPerson {
-	identityId: string;
-	name: string;
-}
-
-const knownPeople = (store: MemoryStore) => store.db.prepare(PEOPLE_SQL).all() as KnownPerson[];
+const knownPeople = (store: MemoryStore) => store.db.prepare(PEOPLE_SQL).pluck().all() as string[];
 
 /**
  * The people this device knows whom the Team can still take: those who aren't on the
@@ -190,10 +185,11 @@ function peopleToAdd(store: MemoryStore, view: TeamRosterAccessView) {
 		if (onRoster.has(identityId)) return null;
 		return signedIn.has(identityId) ? ("can_add" as const) : ("not_signed_in" as const);
 	};
+	const label = subjectLabels(store, view.contents?.memberIdentityIds).person;
 	return knownPeople(store)
-		.flatMap(({ identityId, name }) => {
+		.flatMap((identityId) => {
 			const state = stateOf(identityId);
-			return state ? [{ identityId, name: name.trim() || "Unnamed person", state }] : [];
+			return state ? [{ identityId, ...label(identityId), state }] : [];
 		})
 		.sort((a, b) => a.name.localeCompare(b.name) || a.identityId.localeCompare(b.identityId));
 }
@@ -282,12 +278,11 @@ function changeFrom(body: Record<string, unknown> | null): Change {
 
 /** The person that the change adds, as this device knows them. */
 function joiningPerson({ store }: OpenTeam, identityId: string) {
-	const known = knownPeople(store).find((person) => person.identityId === identityId);
-	if (!known)
+	if (!knownPeople(store).includes(identityId))
 		throw new Refused("refused", {
 			detail: "This device no longer has a record of this person. Reload the page.",
 		});
-	return { identityId, name: known.name.trim() || "Unnamed person" };
+	return { identityId, name: personName(store, identityId) };
 }
 
 async function reviewChange(opened: OpenTeam, { choices, addIdentityId }: Change) {

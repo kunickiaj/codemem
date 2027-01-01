@@ -4,6 +4,7 @@ import { coordinatorListDevicesAction } from "./coordinator-actions.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import type { Database } from "./db.js";
 import { isHumanPresentationName } from "./project-invite-identity.js";
+import { shortPersonId } from "./short-id.js";
 import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
 import { isOwned } from "./team-roster-devices.js";
 
@@ -20,7 +21,6 @@ const FALLBACK_NAME = "Team member";
 
 /** Leaves room for the ID behind it. A person's name can have 120 characters. */
 const MAX_NAME_LENGTH = 80;
-const SHORT_ID_LENGTH = 8;
 
 const isKnown = (db: Database, identityId: string) =>
 	db.prepare("SELECT 1 FROM actors WHERE actor_id = ?").get(identityId) !== undefined;
@@ -80,14 +80,13 @@ function readableName(deviceName: string | null | undefined): string {
 	return /[\p{L}\p{N}]/u.test(name) && isHumanPresentationName(name) ? name : FALLBACK_NAME;
 }
 
-/**
- * What an admin sees until they rename the person. The start of the ID is always in it, because a
- * device's name can look like the name of somebody else here.
- */
-function standInName(identityId: string, deviceName: string | null | undefined): string {
-	const id = identityId.replace(/^(?:identity-invited-|identity-|local:)/u, "");
-	return `${readableName(deviceName)} (${id.slice(0, SHORT_ID_LENGTH)})`;
-}
+/** Everybody whom the new person's short ID has to differ from: the people here and the Team's. */
+const everybody = (db: Database, view: TeamRosterAccessView) => [
+	...new Set([
+		...(db.prepare("SELECT actor_id FROM actors").pluck().all() as string[]),
+		...(view.contents?.memberIdentityIds ?? []),
+	]),
+];
 
 /**
  * Records each new person of the Team, named after one of their devices until an admin renames them.
@@ -99,7 +98,10 @@ export function recordNewPeople(
 	view: TeamRosterAccessView,
 	names: DeviceNames,
 ): void {
-	for (const identityId of unknownMembers(db, view)) {
+	const added = unknownMembers(db, view);
+	if (added.length === 0) return;
+	const all = everybody(db, view);
+	for (const identityId of added) {
 		const [device] = view.devices
 			.filter((each) => isOwned(each) && each.identityId === identityId && names.has(each.deviceId))
 			.toSorted(
@@ -108,10 +110,13 @@ export function recordNewPeople(
 		// The device was enrolled after the names were read. The next turn has it.
 		if (!device) continue;
 		const now = new Date().toISOString();
+		// What an admin sees until they rename the person. The short ID is always in it, because a
+		// device's name can look like the name of somebody else here.
+		const name = `${readableName(names.get(device.deviceId))} (${shortPersonId(identityId, all)})`;
 		db.prepare(
 			`INSERT INTO actors(actor_id, display_name, is_local, status, merged_into_actor_id,
 			 created_at, updated_at) VALUES (?, ?, 0, 'active', NULL, ?, ?)
 			 ON CONFLICT(actor_id) DO NOTHING`,
-		).run(identityId, standInName(identityId, names.get(device.deviceId)), now, now);
+		).run(identityId, name, now, now);
 	}
 }

@@ -19,7 +19,7 @@ export interface ManagedSpace {
 /** A device as it is shown. The name is what it was enrolled with, and two can share it. */
 export interface DeviceLabel {
 	name: string;
-	/** The start of its ID, which no other device's starts with. */
+	/** Part of its ID, which no other one in the list has. */
 	shortId: string;
 }
 

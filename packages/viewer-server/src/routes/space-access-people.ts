@@ -8,6 +8,8 @@ import {
 	type MemoryStore,
 	type ReturningDevice,
 	type SpaceAccessReview,
+	shortId,
+	shortPersonId,
 	spaceLossReasons,
 } from "@codemem/core";
 
@@ -19,24 +21,19 @@ import {
 
 export interface NamedSubject {
 	readonly name: string;
-	/** The start of its ID, which no other one in the list starts with. */
+	/** Part of its ID, which no other one in the list has. A person's leaves out the common start. */
 	readonly shortId: string;
 }
 
-/** Names with the start of each ID, long enough that no other ID in the list starts the same way. */
+/** Names with the short ID of each, which tells it apart from every other one in the list. */
 export function labelsFor(
 	names: ReadonlyMap<string, string | null | undefined>,
 	ids: readonly string[],
 	unnamed: string,
+	short: typeof shortId = shortId,
 ): (id: string) => NamedSubject {
 	const all = [...new Set([...names.keys(), ...ids])];
-	const shortId = (id: string) => {
-		let length = 8;
-		const shared = () => all.some((other) => other !== id && other.startsWith(id.slice(0, length)));
-		while (length < id.length && shared()) length += 1;
-		return id.slice(0, length);
-	};
-	return (id) => ({ name: names.get(id)?.trim() || unnamed, shortId: shortId(id) });
+	return (id) => ({ name: names.get(id)?.trim() || unnamed, shortId: short(id, all) });
 }
 
 type Entries = readonly CoordinatorAudienceEntry[];
@@ -61,6 +58,7 @@ export function subjectLabels(store: MemoryStore, ids: readonly string[] = []) {
 			namesIn(store, "SELECT actor_id, display_name FROM actors"),
 			ids,
 			"Unnamed person",
+			shortPersonId,
 		),
 	};
 }

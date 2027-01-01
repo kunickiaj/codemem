@@ -3,7 +3,7 @@ import {
 	coordinatorRecordTeamMemberRemovalAction,
 } from "@codemem/core";
 import { type AdoptionNames, nameOf } from "./adoption-preview-text.js";
-import { ExportError } from "./coordinator-export-refusals.js";
+import { ExportError, runAgain } from "./coordinator-export-refusals.js";
 import type { requestPreview } from "./coordinator-preview-adoption.js";
 
 /*
@@ -82,10 +82,10 @@ export async function recordMissingRemovals(
 				{ remoteUrl, adminSecret },
 				{ groupId, ...removal, removedByDeviceId: device.deviceId },
 			);
-		} catch {
+		} catch (error) {
 			throw new ExportError(
 				"removals_not_recorded",
-				"The coordinator didn't confirm every removal, so it may have only some of them on record. The group isn't adopted. Run it again.",
+				`The coordinator didn't confirm every removal, so it may have only some of them on record. The group isn't adopted. ${runAgain(error)}`,
 			);
 		}
 	}

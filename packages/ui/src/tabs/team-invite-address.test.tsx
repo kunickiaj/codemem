@@ -15,7 +15,7 @@ const invited: TeamInvitation = {
 	expiresAt: "2027-01-08T00:00:00.000Z",
 	status: "invited",
 };
-const people = [{ identityId: "ada", name: "Ada", state: "can_add" as const }];
+const people = [{ identityId: "ada", name: "Ada", shortId: "ada", state: "can_add" as const }];
 
 let mount: HTMLDivElement;
 

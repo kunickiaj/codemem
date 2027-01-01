@@ -2051,6 +2051,7 @@ export {
 	planShareProvisioning,
 	projectIdentityLocal,
 } from "./share-provisioning.js";
+export { shortId, shortPersonId } from "./short-id.js";
 export {
 	shownAuthors,
 	uncheckedAuthorCondition,
