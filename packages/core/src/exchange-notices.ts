@@ -369,20 +369,48 @@ export const SHARED_COPY_SQL = `active = 1 AND deleted_at IS NULL
 	AND (visibility = 'shared' OR scope_id LIKE 'personal:%')`;
 
 /**
- * A notice without a placement could delete the copy that this device shares in that Space again.
- * It is noted and not sent.
+ * A notice without a placement could delete a copy that the peer got when this device shared the
+ * memory in that Space again. It is noted and never sent, also once the memory isn't shared there
+ * any more: "Only me" doesn't recall copies, and leaving the Space again writes a notice of its own.
  */
 function holdBack(db: Database, op: ReplicationOp, peerDeviceId: string): boolean {
 	if (op.op_type !== ACCESS_CLEANUP_OP_TYPE) return false;
 	const { cleanup_scope_id: scopeId, placement_id: placementId } = parseAccessCleanupPayload(op);
 	if (!scopeId || placementId) return false;
-	const sharedAgain = db
-		.prepare(`SELECT 1 FROM memory_items
-			WHERE import_key = ? AND scope_id = ? AND ${SHARED_COPY_SQL}`)
-		.get(op.entity_id, scopeId);
-	if (!sharedAgain) return false;
+	if (!wasHeldBack(db, op, peerDeviceId) && !isSharedAgain(db, op, scopeId)) return false;
 	recordWithheld(db, peerDeviceId, op);
 	return true;
+}
+
+/** A notice of this device's that fits a request is only ever noted because it was held back. */
+function wasHeldBack(db: Database, op: ReplicationOp, peerDeviceId: string): boolean {
+	if (tooLargeForRequest(op)) return false;
+	const noted = db
+		.prepare("SELECT 1 FROM withheld_notices WHERE peer_device_id = ? AND op_id = ?")
+		.get(peerDeviceId, op.op_id);
+	return noted !== undefined;
+}
+
+/** Whether this device shares the memory in the Space now, or wrote that it did after the notice. */
+function isSharedAgain(db: Database, op: ReplicationOp, scopeId: string): boolean {
+	const shared = db
+		.prepare(`SELECT 1 FROM memory_items
+				WHERE import_key = @key AND scope_id = @scope AND ${SHARED_COPY_SQL}
+			UNION ALL SELECT 1 FROM replication_ops
+				WHERE entity_type = 'memory_item' AND entity_id = @key AND op_type = 'upsert'
+					AND COALESCE(scope_id, @localOnly) = @scope AND device_id IN (@device, 'local')
+					AND created_at > @noticeTime AND (scope_id LIKE 'personal:%' OR json_extract(
+						CASE WHEN json_valid(payload_json) THEN payload_json END, '$.visibility'
+					) IS NOT 'private')
+			LIMIT 1`)
+		.get({
+			key: op.entity_id,
+			scope: scopeId,
+			localOnly: DEFAULT_SYNC_SCOPE_ID,
+			device: op.device_id,
+			noticeTime: op.created_at,
+		});
+	return shared !== undefined;
 }
 
 /** Keeps a notice that the peer didn't get, for status. */
@@ -430,8 +458,8 @@ const tooLargeForRequest = (op: ReplicationOp) =>
 	Buffer.byteLength(JSON.stringify(op)) > NOTICE_LARGEST_BYTES;
 
 /**
- * The withheld notices that may go now, decided again, the one that waited longest first. The reader
- * is past them in the list, so a page adds them until the reader has them.
+ * The withheld notices that were too large for a request, decided again, the one that waited longest
+ * first. The reader is past them in the list, so an answer adds them until the reader has them.
  */
 function passedOver(
 	db: Database,

@@ -77,7 +77,7 @@ export interface UndeliveredRemovals {
 
 /**
  * True while a `removal` is held back: the memory is shared in that Space again, and the notice
- * names no placement. It goes, and counts again, once that ends.
+ * names no placement. It counts again once that ends, although it never goes (exchange-notices.ts).
  */
 const HELD_BACK_SQL = `(EXISTS (SELECT 1 FROM memory_items
 		WHERE import_key = removal.memory_key AND scope_id = removal.scope_id AND ${SHARED_COPY_SQL})

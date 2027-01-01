@@ -16,6 +16,7 @@ import { newExchangeMemory, runExchangePass } from "./exchange-pass.js";
 import type { ExchangeRequestKind } from "./exchange-pass-link.js";
 import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
 import { createExchangeServer } from "./exchange-serve.js";
+import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
 import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { recordLocalCreationSnapshot } from "./memory-creation-provenance.js";
 import { storePlacementId } from "./memory-placement.js";
@@ -425,6 +426,109 @@ describe("a memory that left the Space and came back", () => {
 		},
 		60_000,
 	);
+});
+
+/**
+ * A memory from before placements that left the Space and came back, so its notice names no
+ * placement and could mean the copy that the other device has now.
+ */
+async function returnedWithoutPlacement(): Promise<number> {
+	const id = write("first", "came back");
+	store("first").exec("DELETE FROM memory_copy_placements");
+	await sync(FIRST_TO_MIDDLE);
+	move(id, SPACE, CLOSED);
+	move(id, CLOSED, SPACE);
+	// The moves wrote more changes than times were taken. Later ones have to come after them.
+	made += 10;
+	return id;
+}
+
+/** The first device keeps the memory to itself from now on, in the Space where it is. */
+function onlyMe(id: number): void {
+	store("first")
+		.prepare(`UPDATE memory_items SET visibility = 'private', rev = rev + 1, updated_at = ?
+			WHERE id = ?`)
+		.run(nextTime(), id);
+	record("first", id);
+}
+
+describe("an older memory that left the Space and came back", () => {
+	const listed = () => readUndeliveredRemovals(store("first"), { visibleScopeIds: () => [SPACE] });
+	const noticeIds = () =>
+		store("first")
+			.prepare("SELECT op_id FROM replication_ops WHERE op_type = 'access_cleanup'")
+			.pluck()
+			.all();
+
+	it.each([
+		["was held back before", false],
+		["is read for the first time after that", true],
+	])(
+		"stays when it is set to Only me and its notice %s",
+		async (_name, fails) => {
+			const id = await returnedWithoutPlacement();
+			noticesFail = fails;
+			await sync(FIRST_TO_MIDDLE);
+			noticesFail = false;
+
+			onlyMe(id);
+			await sync(FIRST_TO_MIDDLE);
+			await sync(FIRST_TO_MIDDLE);
+
+			expect(titles("middle")).toEqual(["came back"]);
+			expect(noticesSent).toEqual([]);
+			expect(listed()).toMatchObject([{ peer_device_id: "middle", count: 1 }]);
+		},
+		60_000,
+	);
+
+	it("stays when the other device then reads the notices from the start", async () => {
+		const id = await returnedWithoutPlacement();
+		await sync(FIRST_TO_MIDDLE);
+		onlyMe(id);
+		await sync(FIRST_TO_MIDDLE);
+
+		restart("middle");
+		store("middle").exec("DELETE FROM exchange_positions");
+		await sync(FIRST_TO_MIDDLE);
+
+		expect(titles("middle")).toEqual(["came back"]);
+		expect(listed()).toHaveLength(1);
+	}, 60_000);
+
+	it("goes when it leaves again, by the new notice alone", async () => {
+		const id = await returnedWithoutPlacement();
+		await sync(FIRST_TO_MIDDLE);
+		const [old] = noticeIds();
+
+		move(id, SPACE, CLOSED);
+		// Only the notice can remove the copy then.
+		store("first").prepare("DELETE FROM replication_ops WHERE scope_id = ?").run(SPACE);
+		await sync(FIRST_TO_MIDDLE);
+
+		expect(noticeIds()).toHaveLength(3);
+		expect(titles("middle")).toEqual([]);
+		expect(noticesSent).toEqual([memoryKey("first")]);
+		expect(
+			store("first").prepare("SELECT delivered_at FROM withheld_notices WHERE op_id = ?").get(old),
+		).toEqual({ delivered_at: null });
+	}, 60_000);
+
+	it("is removed by its deletion when its author forgets it", async () => {
+		const id = await returnedWithoutPlacement();
+		await sync(FIRST_TO_MIDDLE);
+
+		forget("first", id);
+		await sync(FIRST_TO_MIDDLE);
+
+		expect(titles("middle")).toEqual([]);
+		expect(noticesSent).toEqual([]);
+		expect(
+			store("middle")
+				.prepare("SELECT verified FROM memory_tombstones WHERE scope_id = ?")
+				.all(SPACE),
+		).toEqual([{ verified: 1 }]);
+	}, 60_000);
 });
 
 describe("a device that only reaches the author through another one", () => {
