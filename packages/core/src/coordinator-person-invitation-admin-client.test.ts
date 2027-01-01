@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	coordinatorCancelPersonInvitationAction,
+	coordinatorCopyPersonInvitationLinkAction,
+	coordinatorCreatePersonInvitationAction,
 	coordinatorListPersonInvitationsAction,
 } from "./coordinator-person-invitation-admin-client.js";
 
@@ -156,5 +158,108 @@ describe.each([
 				: coordinatorCancelPersonInvitationAction(remote, named),
 		).rejects.toThrow("https://");
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+});
+
+const LINK = `https://coord.example.test/person-invitations/v1#${"t".repeat(43)}`;
+const INPUT = {
+	groupId: "group-a",
+	destinationKind: "team" as const,
+	destinationId: "team-a",
+	email: " Person@Example.Test ",
+	expiresAt: AT,
+};
+/** The JSON that went out, which the request client sends as bytes or text. */
+const sent = (init: RequestInit | undefined) => {
+	const body = init?.body;
+	const text = typeof body === "string" ? body : new TextDecoder().decode(body as Uint8Array);
+	return JSON.parse(text);
+};
+const create = () => coordinatorCreatePersonInvitationAction(TARGET, INPUT);
+const copy = () => coordinatorCopyPersonInvitationLinkAction(TARGET, NAMED);
+const created = (overrides: Record<string, unknown> = {}, link: unknown = LINK) => ({
+	version: 1,
+	invitation: invitation({ state: "invited", ...overrides }),
+	link,
+});
+
+describe("creating a person invitation", () => {
+	it("sends the normalized email and returns the invitation with its link", async () => {
+		const fetchMock = respond(200, created());
+
+		expect(await create()).toStrictEqual({
+			invitation: invitation({ state: "invited" }),
+			link: LINK,
+		});
+
+		const [url, init] = fetchMock.mock.calls[0] ?? [];
+		expect(url).toBe("https://coord.example.test/v1/admin/person-invitations");
+		expect(sent(init)).toStrictEqual({
+			version: 1,
+			group_id: "group-a",
+			destination_kind: "team",
+			destination_id: "team-a",
+			intended_email: "person@example.test",
+			expires_at: AT,
+		});
+	});
+
+	it.each([
+		["another destination", created({ destination_id: "team-b" })],
+		["another kind", created({ destination_kind: "space" })],
+		["another email", created({ intended_email: "other@example.test" })],
+		["one already claimed", created({ state: "claimed" })],
+		["no link", { ...created(), link: undefined }],
+		["a link elsewhere", created({}, LINK.replace("/person-invitations/v1", "/elsewhere"))],
+		["a link with its token in the query", created({}, LINK.replace("#", "?token="))],
+		["a plain HTTP link", created({}, LINK.replace("https:", "http:"))],
+		["a script link", created({}, "javascript:alert(1)")],
+		["a link with a login", created({}, LINK.replace("//", "//user:word@"))],
+	])("refuses an answer with %s", async (_name, body) => {
+		respond(200, body);
+
+		await expect(create()).rejects.toThrow("person_invitation_response_invalid");
+	});
+
+	it.each([
+		[409, "destination_unavailable"],
+		[400, "invalid_expires_at"],
+		[503, "person_invitation_sign_in_unavailable"],
+	])("passes on the refusal %s %s", async (status, error) => {
+		respond(status, { error });
+
+		await expect(create()).rejects.toMatchObject({ code: error });
+	});
+});
+
+describe("copying an invitation's link", () => {
+	it("asks for that invitation of that group", async () => {
+		const fetchMock = respond(200, { version: 1, link: LINK });
+
+		expect(await copy()).toBe(LINK);
+
+		const [url, init] = fetchMock.mock.calls[0] ?? [];
+		expect(url).toBe("https://coord.example.test/v1/admin/person-invitations/copy");
+		expect(sent(init)).toStrictEqual({
+			version: 1,
+			group_id: "group-a",
+			invitation_id: "invitation-a",
+		});
+	});
+
+	it("refuses another version and an unusable link", async () => {
+		respond(200, { version: 2, link: LINK });
+		await expect(copy()).rejects.toThrow("person_invitation_response_invalid");
+		respond(200, { version: 1, link: "https://coord.example.test/#x" });
+		await expect(copy()).rejects.toThrow("person_invitation_response_invalid");
+	});
+
+	it("passes on why there is no link, and nothing else of the answer", async () => {
+		respond(409, { error: "invitation_link_unavailable" });
+		await expect(copy()).rejects.toMatchObject({ code: "invitation_link_unavailable" });
+		respond(404, { error: "invitation_not_found" });
+		await expect(copy()).rejects.toMatchObject({ code: "invitation_not_found" });
+		respond(500, { error: "secret internal text" });
+		await expect(copy()).rejects.toMatchObject({ code: "coordinator_unavailable" });
 	});
 });

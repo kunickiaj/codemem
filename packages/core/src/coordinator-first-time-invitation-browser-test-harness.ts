@@ -1,7 +1,7 @@
 /**
  * The browser steps of a first-time Team invitation's second sign-in, on both coordinator stores,
- * driven through the ordinary link start, callback and confirmation handlers. Nothing mounts them
- * for this attempt: each test builds them here.
+ * driven through the ordinary link start, callback and confirmation handlers, which each test
+ * builds here. The join route's tests go through the coordinator's own routes.
  */
 import { expect, it, vi } from "vitest";
 import { renderAuthBrowserNotice } from "./coordinator-auth-browser-view.js";

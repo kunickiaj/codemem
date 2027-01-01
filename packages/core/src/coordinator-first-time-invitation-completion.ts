@@ -3,8 +3,7 @@
  * device signs one request that writes everything or nothing: the enrollment, the account link, the
  * ownership record, the Team's roster, the reviewed Space memberships and the approved invitation.
  * It gives exactly the plan that the admin approved. It opens no browser session, and it never runs
- * the code that adds access after an event. Off unless a caller turns it on, and nothing routes here
- * yet.
+ * the code that adds access after an event. Off unless a caller turns it on.
  *
  * A request that wrote nothing leaves the attempt confirmed, so the same request can be sent again
  * while the attempt is in time. After a lost answer, the same request only reads.

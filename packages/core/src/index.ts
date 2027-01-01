@@ -491,6 +491,14 @@ export {
 	type PeerRemovalLookup,
 	queryPeerRemoval,
 } from "./coordinator-peer-revocation.js";
+export type { PersonInvitation } from "./coordinator-person-invitation.js";
+export {
+	type AdminPersonInvitationInput,
+	coordinatorCancelPersonInvitationAction,
+	coordinatorCopyPersonInvitationLinkAction,
+	coordinatorCreatePersonInvitationAction,
+	coordinatorListPersonInvitationsAction,
+} from "./coordinator-person-invitation-admin-client.js";
 export {
 	coordinatorApproveInvitedPersonAction,
 	coordinatorListWaitingApprovalsAction,

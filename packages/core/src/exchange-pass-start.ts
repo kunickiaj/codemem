@@ -9,6 +9,7 @@ import {
 	readRowsPage,
 } from "./exchange-start-apply.js";
 import {
+	attemptNow,
 	forgetForStartOver,
 	type StartedAnswer,
 	type StartOverStep,
@@ -39,13 +40,8 @@ const request = ({ run, space, reading }: Read, body: Record<string, unknown>) =
 export function startOver(read: Read, step?: RowsStep): void {
 	const { db } = read.run;
 	forgetForStartOver(db, read.reading, step);
-	const { peerDeviceId, stream } = read.reading;
-	const saved = db
-		.prepare(`SELECT attempt, saved_pages AS savedPages FROM exchange_positions
-			WHERE peer_device_id = ? AND stream = ?`)
-		.get(peerDeviceId, stream) as { attempt: number; savedPages: number };
 	// The answers about devices stay those that the reading was opened with.
-	read.reading = { ...read.reading, ...saved };
+	read.reading = { ...read.reading, ...attemptNow(db, read.reading) };
 }
 
 function startedAnswer(reply: Record<string, unknown>): StartedAnswer {
@@ -55,13 +51,19 @@ function startedAnswer(reply: Record<string, unknown>): StartedAnswer {
 	return { mark, removals_from, page, others_page };
 }
 
-async function askForStart(read: Read, others: boolean): Promise<StreamOutcome | null> {
+async function askForStart(
+	read: Read,
+	{ others = false, again = false }: { others?: boolean; again?: boolean },
+): Promise<StreamOutcome | null> {
 	const reply = await request(read, { start_over: true });
-	// The log is still read while only the rows of other devices wait.
-	if (reply.answer === "start_later") return others ? null : "start_over";
+	// The log is still read while only the rows of other devices wait, or a change that was left out.
+	if (reply.answer === "start_later") return others || again ? null : "start_over";
 	if (reply.answer === "no") return "refused";
 	if (reply.answer !== "start") throw new PassEndedError("protocol");
-	read.reading = saveStart(read.run.db, read.reading, startedAnswer(reply), { others });
+	read.reading = saveStart(read.run.db, read.reading, startedAnswer(reply), {
+		others,
+		...(again && { readAgainFrom: read.run.inbound.inboundScopeValidation }),
+	});
 	return null;
 }
 
@@ -153,7 +155,7 @@ export async function takeStartStep(
 	step: StartOverStep,
 ): Promise<StreamOutcome | null> {
 	if (step.step === "later") return "start_over";
-	if (step.step === "start") return askForStart(read, step.others === true);
+	if (step.step === "start") return askForStart(read, step);
 	if (step.step === "removals") return readRemovals(read, step.lookAhead);
 	return readRows(read, step);
 }

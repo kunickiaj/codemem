@@ -137,6 +137,7 @@ import {
 	withEnrollmentOwnership,
 } from "./coordinator-enrollment-ownership.js";
 import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
+import type { FirstTimeInvitationStorage } from "./coordinator-first-time-invitation-start.js";
 import {
 	adoptedCoordinator,
 	assertGroupAccessOpen,
@@ -2324,6 +2325,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	 */
 	readDeviceRebindBackend(): Promise<AuthLinkBackend | null> {
 		return readDeviceRebindBackend(createRawD1AuthLinkBackend(this.db));
+	}
+	/** For a first-time person's second sign-in and joining. */
+	firstTimeInvitationStorage(): FirstTimeInvitationStorage {
+		const { accountChangeBackend: backend, personInvitations: invitations } = this;
+		return { backend, invitations, options: {} };
 	}
 	readDeviceRejoinBackend(): Promise<AuthLinkBackend | null> {
 		return readDeviceRejoinBackend(createRawD1AuthLinkBackend(this.db));

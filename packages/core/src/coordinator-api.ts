@@ -101,6 +101,10 @@ import {
 } from "./coordinator-membership-effects.js";
 import { registerCoordinatorPeerRevocationCheckRoute } from "./coordinator-peer-revocation-route.js";
 import { registerCoordinatorPersonInvitationRoutes } from "./coordinator-person-invitation.js";
+import {
+	PERSON_INVITATION_DEVICE_PATHS,
+	registerPersonInvitationJoinRoutes,
+} from "./coordinator-person-invitation-join-route.js";
 import { registerCoordinatorPersonInvitationReviewRoutes } from "./coordinator-person-invitation-review-route.js";
 import {
 	createPersonInvitationSignInHandler,
@@ -313,7 +317,7 @@ function registerOptionalCoordinatorAuth(
 	deps: Omit<
 		Parameters<typeof registerCoordinatorDeviceAuthLinkRoutes>[1],
 		"config" | "storeFactory"
-	>,
+	> & { limiter: InMemoryRequestRateLimiter },
 ): void {
 	if (opts.authLink && opts.browserAuth) throw new Error("coordinator_auth_configuration_conflict");
 	const accountChanges = accountChangeOptions(opts);
@@ -346,7 +350,7 @@ function registerOptionalCoordinatorAuth(
 			DEVICE_REJOIN_START_PATH,
 			DEVICE_REJOIN_STATUS_PATH,
 			DEVICE_REJOIN_EVENTS_PATH,
-			PERSON_INVITATION_SIGN_IN_PATH,
+			...PERSON_INVITATION_DEVICE_PATHS,
 			"/v1/admin/auth-controller-reviews",
 		]) {
 			app.all(path, unavailable);
@@ -398,6 +402,8 @@ function registerBrowserHalfRoutes(
 			PERSON_INVITATION_SIGN_IN_PATH,
 			createPersonInvitationSignInHandler({ ...browserDeps, clientAddress: ready.clientAddress }),
 		);
+	if (ready.clientAddress && ready.auth.personInvitationJoins === true)
+		registerPersonInvitationJoinRoutes(app, { ...browserDeps, clientAddress: ready.clientAddress });
 	// Code entry is mounted only with a verified client address; without that page,
 	// a device could create attempts that no browser can ever claim.
 	if (ready.clientAddress) registerCoordinatorDeviceHeadlessLinkRoutes(app, browserDeps);
@@ -1623,9 +1629,7 @@ export function createCoordinatorApp(
 	if (!opts?.storeFactory || !opts.runtime || !opts.requestVerifier) {
 		throw new Error("createCoordinatorApp requires storeFactory, runtime, and requestVerifier.");
 	}
-	const runtime = opts.runtime;
-	const createStore = opts.storeFactory;
-	const requestVerifier = opts.requestVerifier;
+	const { runtime, storeFactory: createStore, requestVerifier } = opts;
 	const requestRateLimit = opts.requestRateLimit ?? {};
 	const rateLimiter = requestRateLimit.limiter ?? createInMemoryRequestRateLimiter();
 	const readLimit = Math.max(
@@ -1684,6 +1688,7 @@ export function createCoordinatorApp(
 		readRequestBytes,
 		parseJsonObject,
 		rateLimitedResponse: (c, key, options) => rateLimitedResponse(c, key, options.authenticated),
+		limiter: rateLimiter,
 	});
 
 	function optionalString(data: Record<string, unknown>, key: string): string | null {

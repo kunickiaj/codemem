@@ -54,13 +54,13 @@ export const hiddenField = (body: string, name: string) =>
 	new RegExp(`name="${name}" value="([^"]*)"`, "u").exec(body)?.[1] ?? "";
 const csrfOf = async (page: Response) => hiddenField(await page.text(), "csrf");
 
-const providerUrl = async (t: App, continued: Response) => {
+export const providerUrl = async (t: App, continued: Response) => {
 	const url = /content="0;url=([^"]+)"/u.exec(await continued.text())?.[1] ?? "";
 	return t.oidc.authorize(url.replaceAll("&amp;", "&")).href;
 };
 
 /** Submits a browser form with the jar's cookies and keeps what comes back. */
-async function submit(t: App, jar: Jar, url: string, fields: Record<string, string>) {
+export async function submit(t: App, jar: Jar, url: string, fields: Record<string, string>) {
 	const response = await t.app.request(url, {
 		method: "POST",
 		headers: {
@@ -145,7 +145,7 @@ export async function finish(
 }
 
 /** The ordinary sign-in, one request at a time. */
-async function normalSignIn(t: App, jar: Jar) {
+export async function normalSignIn(t: App, jar: Jar) {
 	const url = `${SIGN_IN_ORIGIN}/auth/sign-in`;
 	const page = await t.app.request(url, { headers: { cookie: jar.header() } });
 	expect(page.status).toBe(200);

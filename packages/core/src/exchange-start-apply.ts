@@ -1,7 +1,12 @@
 import { type Database, fromJson } from "./db.js";
 import { failureDecision, takenFromPeer } from "./exchange-apply.js";
 import { countExchangeFailure, forgetPassedFailures } from "./exchange-failures.js";
-import { ExchangePositionRefusedError, type ExchangeReading } from "./exchange-positions.js";
+import {
+	ExchangePositionRefusedError,
+	type ExchangeReading,
+	isReadAgain,
+} from "./exchange-positions.js";
+import { copiesStateWhenSkipped, passesListedDeletion } from "./exchange-skipped.js";
 import { saveRowsPage } from "./exchange-start-reading.js";
 import { hasExchangeWaiting } from "./exchange-waiting.js";
 import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
@@ -71,20 +76,29 @@ const asChange = (scopeId: string, item: SyncMemorySnapshotItem): ReplicationOp 
 	created_at: item.clock_updated_at,
 });
 
-/** Whether the row is the old side of a move, which a change page takes without asking the filter. */
-function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotItem): boolean {
-	if (item.op_type !== "delete") return false;
-	const payload = fromJson(item.payload_json) as { metadata_json?: Record<string, unknown> };
-	const evidence = projectMoveDeletionEvidence(db, {
+/** What a row that takes a memory away is: a deletion, or the old side of a move. */
+function inactiveEvidence(db: Database, scopeId: string, item: SyncMemorySnapshotItem) {
+	if (item.op_type !== "delete" || !isReadableItem(item)) return null;
+	const payload = fromJson(item.payload_json) as {
+		metadata_json?: Record<string, unknown>;
+		inactive_kind?: unknown;
+	};
+	return projectMoveDeletionEvidence(db, {
 		source: "snapshot",
 		key: item.entity_id,
 		scopeId,
 		origin: null,
 		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
 		metadata: payload.metadata_json ?? {},
+		wireKind: payload.inactive_kind,
 	});
+}
+
+/** Whether the row is the old side of a move, which a change page takes without asking the filter. */
+function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotItem): boolean {
+	const evidence = inactiveEvidence(db, scopeId, item);
 	// As for a change, only a move out of this Space counts.
-	return evidence.kind === "retracted" && evidence.marker?.old_scope_id === scopeId;
+	return evidence?.kind === "retracted" && evidence.marker?.old_scope_id === scopeId;
 }
 
 /**
@@ -165,18 +179,32 @@ function mergeRows(merging: Merging, items: SyncMemorySnapshotItem[]): Bootstrap
 	}
 }
 
+/** Who sent the rows, as for a change from the same pairing. No key matches an empty one. */
+const senderOf = ({ reading, options }: RowsPageToApply) => ({
+	peerDeviceId: reading.peerDeviceId,
+	pinnedFingerprint: options.authorCheck?.sender?.fingerprint ?? "",
+});
+
 export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRowsPage {
-	const { reading, step, answer, options, scanner } = input;
+	const { reading, step, answer, options, scanner, localDeviceId } = input;
 	const { peerDeviceId, stream } = reading;
 	const { next, mark } = answer;
+	const from = { reading, sender: senderOf(input) };
 	let applied = 0;
 	let stopped: string | null = null;
 	const merge = () => {
 		if (input.admit && !input.admit()) throw new ExchangePositionRefusedError();
-		// A removal that waits for a person was read before this row, so the row would undo it.
-		const unheld = answer.items.filter(
-			({ entity_id }) => !hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: entity_id }),
-		);
+		const readAgain = isReadAgain(db, reading, step);
+		const unheld = answer.items.filter((item) => {
+			// A removal that waits for a person was read before this row, so the row would undo it.
+			if (hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: item.entity_id })) return false;
+			if (!readAgain) return true;
+			const says = inactiveEvidence(db, spaceOf(reading), item)?.kind;
+			// The old side of a move is no deletion, so it is always taken.
+			if (!says || says === "retracted") return true;
+			const change = asChange(spaceOf(reading), item);
+			return !passesListedDeletion(db, from, { item, says, change, localDeviceId });
+		});
 		const items = receivable(db, input, unheld);
 		const boundary = boundaryOf(reading, step.mark);
 		const settings = {
@@ -197,7 +225,10 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		return result.ok;
 	};
 	const saved = saveRowsPage(db, reading, { step, next, mark }, () =>
-		recordingUnappliedWithin(db, merge, { isWaiting: () => false }),
+		recordingUnappliedWithin(db, merge, {
+			isWaiting: () => false,
+			copiesState: copiesStateWhenSkipped(db, from),
+		}),
 	);
 	return { reading: saved, applied, stopped };
 }
