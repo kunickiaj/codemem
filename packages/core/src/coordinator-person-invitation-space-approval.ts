@@ -2,8 +2,8 @@
  * An admin's reviewed approval of a person invitation to a Space, for a person whose account is
  * already linked and whose device is already enrolled. It adds that person to the Space's
  * audience, which gives their devices access. It links no account, enrolls no device and changes
- * no ownership. A device that lost the Space comes back only when the approval names it. Nothing
- * routes here yet, and the caller authenticates the admin.
+ * no ownership. A device that lost the Space comes back only when the approval names it. The caller
+ * authenticates the admin.
  */
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { requireReadBatch, snapshotGuard, writeGuarded } from "./coordinator-auth-read-set.js";
@@ -92,6 +92,22 @@ export interface EarlierTeamRemoval {
 	readonly removedAt: string;
 }
 
+/** One of the person's devices, and what the approval means for it. */
+export interface ReviewedDevice {
+	readonly deviceId: string;
+	/** The enrolled name, or null when it has none. */
+	readonly name: string | null;
+	readonly access:
+		| "gains"
+		| "has"
+		/** It lost the Space earlier and isn't picked to return. `plan.canReturn` says why. */
+		| "lost_earlier"
+		| "removed_or_blocked"
+		| "turned_off"
+		/** The Space, or a Team of it, keeps this device out. */
+		| "kept_out";
+}
+
 export interface PersonSpaceApprovalPreview {
 	readonly kind: "preview";
 	readonly digest: string;
@@ -104,6 +120,7 @@ export interface PersonSpaceApprovalPreview {
 	readonly returning: readonly string[];
 	readonly reviewedProjects: readonly FiledProject[];
 	readonly teamRemovals: readonly EarlierTeamRemoval[];
+	readonly devices: readonly ReviewedDevice[];
 }
 
 export interface PersonSpaceApproved {
@@ -343,19 +360,54 @@ async function commitApproval(
 	return { kind: "approved", commitId: write.commitId, identityId };
 }
 
+function accessOf(
+	{ plan, refusedInGroup }: PinnedAudiencePlan,
+	{ deviceId, enabled, keyRefused }: PinnedAudiencePlan["enrollments"][number],
+): ReviewedDevice["access"] {
+	if (plan.gains.includes(deviceId)) return "gains";
+	if (plan.unchanged.includes(deviceId)) return "has";
+	if (refusedInGroup.includes(deviceId) || keyRefused === 1) return "removed_or_blocked";
+	if (plan.staysRemoved.includes(deviceId)) return "lost_earlier";
+	return enabled === 1 ? "kept_out" : "turned_off";
+}
+
+async function reviewedDevices(
+	{ backend }: ApprovalContext,
+	groupId: string,
+	{ planned, identityId }: Planned,
+): Promise<ReviewedDevice[]> {
+	const [rows] = await backend.readBatch<{ deviceId: string; name: string | null }>([
+		{
+			sql: `SELECT device_id AS deviceId, display_name AS name FROM main.enrolled_devices
+			 WHERE group_id = ? AND identity_id = ?`,
+			values: [groupId, identityId],
+		},
+	]);
+	const names = new Map(rows?.map((row) => [row.deviceId, row.name]));
+	return planned.enrollments
+		.filter((row) => row.identityId === identityId)
+		.map((row) => ({
+			deviceId: row.deviceId,
+			name: names.get(row.deviceId) ?? null,
+			access: accessOf(planned, row),
+		}));
+}
+
 /** What the admin is shown. Other people's lost devices can't return here, so they're left out. */
 async function previewOf(
-	{ backend }: ApprovalContext,
+	context: ApprovalContext,
 	groupId: string,
 	approval: Planned,
 ): Promise<PersonSpaceApprovalPreview> {
+	const { backend } = context;
 	const { digest, device, identityId, planned, returning, teamRemovals } = approval;
 	const own = devicesOf(planned, identityId);
 	const canReturn = planned.plan.canReturn?.filter(({ deviceId }) => own.has(deviceId));
 	const plan = { ...planned.plan, canReturn };
 	const reviewedProjects = await readFiledProjects(backend, { groupId, scopeId: plan.scopeId });
 	const shown = { digest, device, identityId, plan, returning, teamRemovals };
-	return { kind: "preview", ...shown, reviewedProjects };
+	const devices = await reviewedDevices(context, groupId, approval);
+	return { kind: "preview", ...shown, reviewedProjects, devices };
 }
 
 export function personSpaceApprovalOperations(

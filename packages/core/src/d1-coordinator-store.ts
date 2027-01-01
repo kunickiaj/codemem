@@ -2266,8 +2266,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys);
 		const approvals = createRawD1AuthLinkBackend(db);
 		this.personTeamApprovals = personTeamApprovalOperations(approvals, this.personInvitations);
-		this.personInvitationReviews = personInvitationReviewOperations(approvals, this);
 		this.personSpaceApprovals = personSpaceApprovalOperations(approvals, this.personInvitations);
+		this.personInvitationReviews = personInvitationReviewOperations(approvals, this);
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend);
