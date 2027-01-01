@@ -5,7 +5,7 @@
  * authenticates the admin and verifies the claimant.
  *
  * A review that reads as current is not permission to finish: the write that completes it has to
- * run its guards. A Space review needs 0074, and its person can't finish it yet.
+ * run its guards. A Space review needs 0074. No route stages one yet.
  */
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
@@ -85,7 +85,8 @@ export interface FirstTimeStagedReview {
 
 export interface FirstTimeCurrentReview extends FirstTimeStagedReview {
 	readonly kind: "current";
-	readonly plan: FirstTimeTeamPlan;
+	/** `destinationKind` says whether the invitation is to a Team or to a Space. */
+	readonly plan: FirstTimeTeamPlan | FirstTimeSpacePlan;
 	/** Abort a write batch unless this review and everything that lets it count still hold. */
 	readonly guards: readonly AuthLinkStatement[];
 }
@@ -398,6 +399,7 @@ async function stageReview<Plan extends Reviewable>(
 }
 
 interface ReviewRow extends FirstTimeStagedReview {
+	readonly destinationKind: "team" | "space";
 	readonly destinationId: string;
 	readonly teamName: string | null;
 }
@@ -408,11 +410,12 @@ interface ReviewRow extends FirstTimeStagedReview {
  */
 const REVIEW_SQL = `SELECT json_object('approvalId', r.approval_id, 'identityId', r.identity_id,
  'digest', r.review_digest, 'approvedByDeviceId', r.approved_by_device_id,
- 'expiresAt', r.expires_at, 'destinationId', p.destination_id, 'teamName', ${TEAM_NAME}) AS row
+ 'expiresAt', r.expires_at, 'destinationKind', p.destination_kind, 'destinationId', p.destination_id,
+ 'teamName', ${TEAM_NAME}) AS row
  FROM ${TABLE} r
  JOIN main.coordinator_person_invitations p
   ON p.invitation_id = r.invitation_id AND p.claimed_at = r.claimed_at
- WHERE r.invitation_id = ? AND p.group_id = ? AND p.destination_kind = 'team'
+ WHERE r.invitation_id = ? AND p.group_id = ? AND p.destination_kind IN ('team', 'space')
   AND p.state = 'claimed' AND p.claim_issuer = ? AND p.claim_subject = ?
   AND p.claim_device_id = ? AND p.claim_public_key = ?
   AND r.expires_at <= p.expires_at AND r.expires_at > ?
@@ -440,9 +443,14 @@ async function staleUnlessGone(
 	return latest.rows.review[0]?.approvalId === approvalId ? { kind: "stale" } : null;
 }
 
+type Destinations = Record<
+	ReviewRow["destinationKind"],
+	Destination<FirstTimeTeamPlan | FirstTimeSpacePlan>
+>;
+
 async function readReview(
 	context: Context,
-	team: Destination<FirstTimeTeamPlan>,
+	destinations: Destinations,
 	wanted: FirstTimeReviewClaimant,
 ): ReturnType<FirstTimeInvitationReviewOperations["read"]> {
 	if (!(await storageReady(context))) return null;
@@ -453,11 +461,18 @@ async function readReview(
 	);
 	const [row] = seen.rows.review;
 	if (!row) return null;
-	const { destinationId, teamName, ...review } = row;
-	const target = { groupId, invitationId, config, destinationKind: "team" as const, destinationId };
-	const plan = await matchingPlan(team, target, { ...review, teamName }, seen.rows.approver[0]);
+	const { destinationKind, destinationId, teamName, ...review } = row;
+	const destination = destinations[destinationKind];
+	const target = { groupId, invitationId, config, destinationKind, destinationId };
+	const named = { ...review, teamName };
+	const plan = await matchingPlan(destination, target, named, seen.rows.approver[0]);
 	if (!plan) return staleUnlessGone(context, wanted, review.approvalId);
-	const guards = [context.storageGuard, seen.guards.review, seen.guards.approver, ...plan.guards];
+	const guards = [
+		...destination.storageGuards,
+		seen.guards.review,
+		seen.guards.approver,
+		...plan.guards,
+	];
 	// The same rows and the same plan conditions, checked together in one batch.
 	if (!(await guardsHold(context.backend, guards)))
 		return staleUnlessGone(context, wanted, review.approvalId);
@@ -551,7 +566,7 @@ export function firstTimeInvitationReviewOperations(
 		stage: (request) => stageReview(context, team, request, request.teamName),
 		previewSpace: (request) => previewReview(context, space, request, request.spaceName),
 		stageSpace: (request) => stageReview(context, space, request, request.spaceName),
-		read: (claim) => readReview(context, team, claim),
+		read: (claim) => readReview(context, { team, space }, claim),
 		waiting: (groupId) => waitingApprovals(context, groupId),
 		clearDead: () => clearDead(context),
 	};

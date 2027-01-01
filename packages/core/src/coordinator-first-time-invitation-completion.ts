@@ -1,7 +1,8 @@
 /**
- * Finishes a first-time Team invitation. The person has confirmed in the browser, and now their
- * device signs one request that writes everything or nothing: the enrollment, the account link, the
- * ownership record, the Team's roster, the reviewed Space memberships and the approved invitation.
+ * Finishes a first-time Team or Space invitation. The person has confirmed in the browser, and now
+ * their device signs one request that writes everything or nothing: the enrollment, the account
+ * link, the ownership record, the Team's roster or the Space's audience, the reviewed Space
+ * memberships and the approved invitation.
  * It gives exactly the plan that the admin approved. It opens no browser session, and it never runs
  * the code that adds access after an event. Off unless a caller turns it on.
  *
@@ -37,8 +38,10 @@ import {
 	readFirstTimeClaim,
 } from "./coordinator-first-time-invitation-start.js";
 import { isInvitationAttemptId } from "./coordinator-invitation-link-attempt-id.js";
+import { carryKeptAccess } from "./coordinator-kept-access.js";
 import { verifyOwnerEnrollmentSignature } from "./coordinator-owner-enrollment-proof.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 /** Signed requests that one claimed key can send in a minute, a retry included. */
@@ -83,11 +86,16 @@ export function firstTimeCompletionMessage(
 export type FirstTimeCompletionResult =
 	| {
 			readonly kind: "joined";
-			/** Null in the answer to a retry: the coordinator deletes the name once the person joins. */
+			/**
+			 * Null for a Space invitation, and in the answer to a retry: the coordinator deletes the
+			 * name once the person joins.
+			 */
 			readonly teamName: string | null;
+			/** Only in the first answer for a Space invitation. */
+			readonly spaceName?: string;
 			readonly access: FirstTimeJoinAccess;
 	  }
-	/** The person joined with this request, but the link, the device or the Team has ended since. */
+	/** The person joined with this request, but the link, the device or their place has ended since. */
 	| { readonly kind: "joined_but_ended" }
 	/** An admin has to approve again. It never says why. */
 	| { readonly kind: "approval_needed" }
@@ -101,6 +109,7 @@ export type FirstTimeCompletionResult =
 interface Context extends FirstTimeSignInStorage {
 	readonly config: CoordinatorAuthBrowserConfig;
 	readonly limiter: InMemoryRequestRateLimiter;
+	readonly layout: StorageLayoutOptions;
 }
 
 interface Request extends FirstTimeCompletion, Proofs {}
@@ -230,8 +239,22 @@ async function write(context: Context, request: Request, ready: Ready) {
 		enrolled: attempt.enrolled === 1,
 		now: context.clock(),
 	});
-	return writeGuarded(backend, review.guards, statements);
+	const written = await writeGuarded(backend, review.guards, statements);
+	if (written === "committed") await afterWrite(context, review);
+	return written;
 }
+
+/** As after every save of a Space: kept entries move on to its new revision. It gives no access. */
+async function afterWrite({ backend, layout }: Context, { plan }: FirstTimeCurrentReview) {
+	if (plan.destinationKind !== "space") return;
+	const { scopeId, revision } = plan.plan;
+	await carryKeptAccess(backend, { scopeId, from: revision, to: revision + 1 }, layout);
+}
+
+const shownName = (plan: FirstTimeCurrentReview["plan"]) =>
+	plan.destinationKind === "team"
+		? { teamName: plan.teamName }
+		: { teamName: null, spaceName: plan.spaceName };
 
 const claimOf = (context: Context, { invitationId }: Request) =>
 	readFirstTimeClaim(context, "p.invitation_id", invitationId);
@@ -278,7 +301,7 @@ async function finish(
 	const { plan } = judged.review;
 	return {
 		kind: "joined",
-		teamName: plan.teamName,
+		...shownName(plan),
 		access: firstTimeJoinAccess(plan, claim.deviceId),
 	};
 }
@@ -333,6 +356,7 @@ export function firstTimeInvitationCompletion(
 		...firstTimeSignInStorage(backend, invitations, options),
 		config: options.config,
 		limiter: options.limiter,
+		layout: { checkTemp: options.checkTemp },
 	};
 	return { complete: (request) => complete(context, request) };
 }

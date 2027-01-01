@@ -7,6 +7,8 @@
  * Nothing here names the Team, the admin, a person or an account, and nothing is written.
  */
 import { isFreshDeviceRejoinStart } from "./coordinator-device-rejoin-start-input.js";
+import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { notBlockedSql, spacePlaceSql } from "./coordinator-first-time-invitation-finished.js";
 import {
 	currentFirstTimeReview,
 	type FirstTimeSignInStorage,
@@ -66,7 +68,8 @@ export type PersonInvitationStatus =
 	 * This device belongs to the person that an admin approved. The approval deletes which device
 	 * claimed, so any of that person's devices on the Team gets this answer, also after the link ran
 	 * out: a device that was offline still has to learn that it joined. It names the device's own
-	 * group and person, which the device needs to set itself up.
+	 * group and person, which the device needs to set itself up. For a Space invitation, the asking
+	 * device also has to be a member of the Space now, and neither removed nor blocked.
 	 */
 	| { readonly kind: "joined"; readonly groupId: string; readonly identityId: string }
 	| { readonly kind: "unavailable" };
@@ -86,12 +89,21 @@ interface StoredStatus {
 const OWN_SIGN_IN = `SELECT 1 FROM ${SIGN_INS} s WHERE s.invitation_id = p.invitation_id
  AND s.device_id = i.device_id AND s.public_key = i.public_key`;
 
-/** The approved person's own device, while both it and their place on the Team are there. */
+/** The asking device's own access to the Space, as a completion retry judges it. */
+const ON_SPACE = `${spacePlaceSql({
+	group: "p.group_id",
+	device: "i.device_id",
+	space: "p.destination_id",
+	identity: "p.approved_identity_id",
+})} AND ${notBlockedSql("i.device_id", "i.key_id")}`;
+
+/** The approved person's own device, while it and their place on the Team or Space are there. */
 const JOINED = `p.state = 'approved' AND EXISTS (SELECT 1 FROM main.enrolled_devices e
   WHERE e.group_id = p.group_id AND e.device_id = i.device_id AND e.public_key = i.public_key
    AND e.identity_id = p.approved_identity_id AND e.enabled = 1)
  AND (p.destination_kind <> 'team' OR EXISTS (SELECT 1 FROM main.coordinator_team_members m
-  WHERE m.team_id = p.destination_id AND m.identity_id = p.approved_identity_id))`;
+  WHERE m.team_id = p.destination_id AND m.identity_id = p.approved_identity_id))
+ AND (p.destination_kind <> 'space' OR (${ON_SPACE}))`;
 
 async function readStatus(
 	invitations: PersonInvitationOperations,
@@ -106,6 +118,7 @@ async function readStatus(
 		token_digest: await personTokenDigest(token),
 		device_id: deviceId,
 		public_key: publicKey,
+		key_id: await ed25519KeyId(publicKey),
 	});
 	const sql = `WITH ${cte}
 SELECT p.invitation_id AS invitationId, p.state AS state, p.expires_at AS expiresAt,

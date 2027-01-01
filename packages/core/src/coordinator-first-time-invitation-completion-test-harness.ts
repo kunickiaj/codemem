@@ -61,8 +61,9 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 /** Only the write batch of a completion has this. */
 export const WRITE = "SET state = 'finalized'";
-const secret = () => encodeCoordinatorAuthProof32(crypto.getRandomValues(new Uint8Array(32)));
-const hashOf = async (value: string) =>
+export const secret = () =>
+	encodeCoordinatorAuthProof32(crypto.getRandomValues(new Uint8Array(32)));
+export const hashOf = async (value: string) =>
 	hashCoordinatorAuthProofBytes32(
 		new Uint8Array(Buffer.from(value.replaceAll("-", "+").replaceAll("_", "/"), "base64")),
 	);
@@ -88,14 +89,18 @@ export async function signed(
 	return { ...request, signature: device.sign(message) };
 }
 
-export function completionFor(s: Session, backend: AuthLinkBackend = s.backend) {
+export function completionFor(
+	s: Session,
+	backend: AuthLinkBackend = s.backend,
+	config = STORE_CONFIG,
+) {
 	const [invitations, options] = s.storage;
 	const limiter = createInMemoryRequestRateLimiter();
 	const spent = vi.fn((key: string, limit: number) => limiter.check(key, limit));
 	const completion = firstTimeInvitationCompletion(backend, invitations, {
 		...options,
 		enabled: true,
-		config: STORE_CONFIG,
+		config,
 		limiter: { check: spent },
 	});
 	if (!completion) throw new Error("completion is off");
@@ -171,7 +176,7 @@ const CHANGED = [
 ];
 const DELETED = Object.keys(ADDED).filter((table) => Number(ADDED[table]) < 0);
 
-function growth(before: Tables, after: Tables) {
+export function growth(before: Tables, after: Tables) {
 	const counts = Object.keys(after).map((table) => [
 		table,
 		(after[table]?.length ?? 0) - (before[table]?.length ?? 0),
@@ -180,7 +185,7 @@ function growth(before: Tables, after: Tables) {
 }
 
 /** Rows that were there before and are gone or different now. */
-const touched = (before: Tables, after: Tables) =>
+export const touched = (before: Tables, after: Tables) =>
 	Object.keys(before).filter((table) => {
 		const now = new Set(after[table]?.map((row) => JSON.stringify(row)));
 		return before[table]?.some((row) => !now.has(JSON.stringify(row)));

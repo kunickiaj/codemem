@@ -82,13 +82,6 @@ function registerStaging(run: Run) {
 			expect(waiting).toMatchObject([{ invitationId: context.id, digest: shown.digest }]);
 		}));
 
-	it("isn't yet read as a review that its person can finish", () =>
-		run(async (setup) => {
-			const context = await claimedSpace(setup);
-			expect(await stage(context)).toMatchObject({ kind: "staged" });
-			expect(await read(context)).toBeNull();
-		}));
-
 	it("says when the review needs approval again, and replaces only the one seen", () =>
 		run(async (setup) => {
 			const context = await claimedSpace(setup);
@@ -169,6 +162,18 @@ function registerRaces(run: Run) {
 }
 
 function registerRefusals(run: Run) {
+	it("is read as current by its person, only with the storage that 0074 changed", () =>
+		run(async (setup) => {
+			const context = await claimedSpace(setup);
+			expect(await stage(context)).toMatchObject({ kind: "staged" });
+			expect(await read(context)).toMatchObject({
+				kind: "current",
+				plan: { destinationKind: "space", spaceName: "Field notes" },
+			});
+			await without0074(context.sql, "reviewsOnly");
+			expect(await read(context)).toEqual({ kind: "stale" });
+		}));
+
 	it("refuses with a reason on a coordinator without 0074", () =>
 		run(async (setup) => {
 			const context = await claimedSpace(setup);

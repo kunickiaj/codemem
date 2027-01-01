@@ -126,12 +126,16 @@ function spaceFacts(reading: AudienceReading, { scopeId }: AudiencePlan) {
 	return [scopeId, revision, entries, deniedDeviceIds, snapshot.members];
 }
 
-/** What completion writes for the Space. */
-function spaceWrites(
-	planned: PinnedAudiencePlan,
+/**
+ * What a first-time person's completion writes for the Space: the reviewed audience and its
+ * memberships, under the admin device that approved it. Staging builds the same statements to
+ * refuse a plan that D1 couldn't write.
+ */
+export function spaceWrites(
+	reviewed: AudiencePlan,
 	{ commitId, signedBy, now }: { commitId: string; signedBy: string; now: string },
 ): AuthLinkStatement[] {
-	const plan = { ...planned.plan, revision: planned.plan.revision + 1 };
+	const plan = { ...reviewed, revision: reviewed.revision + 1 };
 	const entries = JSON.stringify(plan.entries.map((entry) => Object.values(entryRow(entry))));
 	const write = { plan, commitId, signedBy, now, entries };
 	const spaces = [{ ...plan, returns: [] }];
@@ -149,7 +153,7 @@ function fitsCompletion(
 ) {
 	// Completion has its own ID and time, of the same size.
 	const commit = { commitId: globalThis.crypto.randomUUID(), now: new Date(0).toISOString() };
-	const writes = spaceWrites(planned, { ...commit, signedBy: signedBy.deviceId });
+	const writes = spaceWrites(planned.plan, { ...commit, signedBy: signedBy.deviceId });
 	return fitsOneWrite([...guards, ...writes]);
 }
 
