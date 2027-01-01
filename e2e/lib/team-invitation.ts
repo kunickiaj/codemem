@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { assert, assertStatus } from "./assert.js";
 import { ADMIN_SECRET, CLI_PREFIX, GROUP_ID, parseJson } from "./coordinator.js";
 import { COORDINATOR_HTTPS_URL, TLS_ENV } from "./coordinator-https.js";
@@ -16,7 +17,7 @@ const ACCEPT = "/api/account/team-invitation";
 /** What `TeamInvitationViewV1` in packages/core holds, as far as the scenarios read it. */
 export interface InvitationView {
 	device: { name: string; shortKey: string } | null;
-	invitation: { key: string; coordinator: string; state: string } | null;
+	invitation: { key: string; coordinator: string; state: string; expiresAt: string | null } | null;
 	problem: string | null;
 	joining: boolean;
 	joined: { teamName: string | null; access: string | null } | null;
@@ -396,6 +397,71 @@ export async function invite(
 	return post(ctx, OWNER, TEAM(teamId), artifact, { email });
 }
 
+/** Creates an invitation and returns the whole answer, also when nobody knows whether it was saved. */
+export function requestInvitation(
+	ctx: ScenarioContext,
+	teamId: string,
+	email: string,
+	artifact: string,
+): Promise<{ status: number; body: { error?: string; detail?: string } }> {
+	return request(ctx, OWNER, TEAM(teamId), artifact, { email });
+}
+
+/** The open invitations for an address in the admin's list. */
+export async function listedFor(ctx: ScenarioContext, teamId: string, email: string, artifact: string) {
+	const { body } = await request<{ items?: Array<{ invitationId: string; email: string }> }>(
+		ctx,
+		OWNER,
+		TEAM(teamId),
+		artifact,
+	);
+	assert(body.items, `the Team's invitations: ${JSON.stringify(body)}`);
+	return body.items.filter((item) => item.email === email);
+}
+
+/** "Copy link" in the admin's list. */
+export async function copyLink(
+	ctx: ScenarioContext,
+	teamId: string,
+	invitationId: string,
+	artifact: string,
+): Promise<string> {
+	const { link } = await post<{ link: string }>(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/link`, artifact, {});
+	return link;
+}
+
+/** What the admin's device sends to approve or to cancel. */
+export const invitationRequests = {
+	approve: ({ teamId, invitationId, reviewed }: Omit<Approval, "artifact">) => ({
+		path: `${TEAM(teamId)}/${invitationId}/approve`,
+		body: {
+			digest: reviewed.digest,
+			replaces: reviewed.replaces,
+			adminDevicesUpgraded: reviewed.needsUpgradeConfirmation,
+		},
+	}),
+	cancel: (teamId: string, invitationId: string) => ({
+		path: `${TEAM(teamId)}/${invitationId}/cancel`,
+		body: {},
+	}),
+};
+
+/** Sends requests from the admin's device at the same time. */
+export function together(
+	ctx: ScenarioContext,
+	requests: ReadonlyArray<{ path: string; body: Record<string, unknown> }>,
+	artifact: string,
+): Array<{ status: number; body: { result?: string; error?: string; detail?: string } }> {
+	const script = `const answers = await Promise.all(JSON.parse(process.argv.at(-1)).map(async ({ path, body }) => {
+		const response = await fetch("http://127.0.0.1:38888" + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+		return { status: response.status, body: await response.json() };
+	})); console.log(JSON.stringify(answers));`;
+	const command = ["node", "--input-type=module", "-e", script, JSON.stringify(requests)];
+	const result = ctx.compose.exec(OWNER, command, artifact, 120_000);
+	assertStatus(result.status, 0, `the admin's requests failed: ${result.stderr}`);
+	return parseJson(result.stdout, artifact);
+}
+
 /** The ID of the person whose device this is. The device has it once they joined. */
 export function personOn(ctx: ScenarioContext, service: string, artifact: string): string {
 	const { actor_id: identityId } = readConfig(ctx, service, artifact);
@@ -429,6 +495,8 @@ export interface InvitedPersonReview {
 	digest: string;
 	replaces: string | null;
 	needsUpgradeConfirmation: boolean;
+	/** What was approved before, or null. */
+	approval: unknown;
 	spaces: Array<{ name: string; gains: Array<{ name: string }> }>;
 }
 
@@ -465,11 +533,8 @@ export function requestApproval(
 	ctx: ScenarioContext,
 	{ teamId, invitationId, reviewed, artifact }: Approval,
 ): Promise<{ status: number; body: { result?: string; error?: string; detail?: string } }> {
-	return request(ctx, OWNER, `${TEAM(teamId)}/${invitationId}/approve`, artifact, {
-		digest: reviewed.digest,
-		replaces: reviewed.replaces,
-		adminDevicesUpgraded: reviewed.needsUpgradeConfirmation,
-	});
+	const { path, body } = invitationRequests.approve({ teamId, invitationId, reviewed });
+	return request(ctx, OWNER, path, artifact, body);
 }
 
 export async function approve(ctx: ScenarioContext, approval: Approval): Promise<void> {
@@ -524,6 +589,36 @@ export async function removeFromTeam(
 		revokeInvitationIds: [],
 	});
 	assert(removed.state === "removed", `the removal: ${JSON.stringify(removed)}`);
+}
+
+/** Whether the admin's device has any record of a person. */
+export function adminKnows(ctx: ScenarioContext, identityId: string, artifact: string): boolean {
+	const script = [
+		"import { DatabaseSync } from 'node:sqlite';",
+		"const db = new DatabaseSync('/data/mem.sqlite', { readOnly: true });",
+		"console.log(db.prepare('SELECT COUNT(*) AS n FROM actors WHERE actor_id = ?').get(process.argv.at(-1)).n);",
+	].join("\n");
+	const result = ctx.compose.exec(OWNER, ["node", "--input-type=module", "-e", script, identityId], artifact, 30_000);
+	assertStatus(result.status, 0, `reading the admin's people failed: ${result.stderr}`);
+	return result.stdout.trim() !== "0";
+}
+
+/** `codemem coordinator team remove-person`, with yes as the answer to its questions. */
+export async function removeOnCommandLine(
+	ctx: ScenarioContext,
+	options: { teamId: string; identityId: string; artifact: string },
+): Promise<string> {
+	const { teamId, identityId, artifact } = options;
+	const { stdout } = await coordinatorCommand(ctx, ["team", "remove-person", teamId, identityId], artifact);
+	return stripVTControlCharacters(stdout);
+}
+
+/** Sharing → Teams → Remove member: the people that the coordinator has in the Team. */
+export async function removablePeople(ctx: ScenarioContext, teamId: string, artifact: string): Promise<string[]> {
+	const path = `/api/sync/recipient-policy/v1/teams/${encodeURIComponent(teamId)}/member-removals/people`;
+	const { people } = await post<{ people: Array<{ identityId: string }> | null }>(ctx, OWNER, path, artifact, {});
+	assert(people, "the coordinator has no member list for the Team");
+	return people.map(({ identityId }) => identityId);
 }
 
 /**

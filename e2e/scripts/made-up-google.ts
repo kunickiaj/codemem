@@ -1,8 +1,9 @@
 /**
- * What both coordinators of the team-invitation scenario share: a page that stands for Google's
- * sign-in, and a count of the rows that give a device access.
+ * What both coordinators of the team-invitation scenarios share: a page that stands for Google's
+ * sign-in, a count of the rows that give a device access, and answers that are lost or late.
  */
 import { createServer } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { oidcFixture } from "../../packages/core/src/coordinator-oidc-test-fixtures.ts";
 
 export const PUBLIC_HOST = "coordinator:7443";
@@ -13,6 +14,36 @@ const MEMBERSHIPS = "SELECT COUNT(*) AS n FROM coordinator_scope_memberships WHE
 
 /** Runs a query that counts a device's rows in the coordinator's database. */
 type CountRows = (sql: string, deviceId: string) => Promise<number>;
+
+/** What happens to the next POST whose path ends like this. Each happens once. */
+const losing = new Set<string>();
+const delaying = new Map<string, number>();
+
+/**
+ * Carries out a request. When its answer is to be lost, the coordinator has saved everything and then
+ * closes the connection without a word. A refused request doesn't count, because it saved nothing.
+ */
+export async function answerOrLose(
+	request: Request,
+	connection: { outgoing: { destroy(): unknown } },
+	carryOut: () => Response | Promise<Response>,
+): Promise<Response> {
+	const { pathname } = new URL(request.url);
+	const isPost = request.method === "POST";
+	const late = isPost ? [...delaying.keys()].find((end) => pathname.endsWith(end)) : undefined;
+	if (late) {
+		const ms = delaying.get(late);
+		delaying.delete(late);
+		await sleep(ms);
+	}
+	const answer = await carryOut();
+	const lost = isPost && answer.ok ? [...losing].find((end) => pathname.endsWith(end)) : undefined;
+	if (lost) {
+		losing.delete(lost);
+		connection.outgoing.destroy();
+	}
+	return answer;
+}
 
 /**
  * The fake browser asks `/` for the sign-in and tells it which account to use. The coordinator gets
@@ -32,6 +63,14 @@ export function serveTestPort(
 			const memberships = await countRows(MEMBERSHIPS, device);
 			const active = await countRows(`${MEMBERSHIPS} AND status = 'active'`, device);
 			response.end(JSON.stringify({ enrolled, memberships, active }));
+			return;
+		}
+		if (pathname === "/next") {
+			const path = searchParams.get("path");
+			const delay = Number(searchParams.get("delay"));
+			if (path && delay > 0) delaying.set(path, delay);
+			else if (path) losing.add(path);
+			response.end(JSON.stringify({ open: [...losing, ...delaying.keys()] }));
 			return;
 		}
 		// One sign-in at a time: the next token is for the account chosen last.

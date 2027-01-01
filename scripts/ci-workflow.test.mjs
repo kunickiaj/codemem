@@ -191,6 +191,8 @@ const specializedScenarios = [
 	{ name: "Sharing Domains", script: "e2e:sharing-domains" },
 	{ name: "Team Invitation", script: "e2e:team-invitation" },
 	{ name: "Team Invitation on the Worker", script: "e2e:team-invitation-worker" },
+	{ name: "Team Invitation Repeats", script: "e2e:team-invitation-repeats" },
+	{ name: "Team Invitation Repeats on the Worker", script: "e2e:team-invitation-repeats-worker" },
 	{ name: "Viewer Onboarding", script: "e2e:viewer-onboarding" },
 ];
 

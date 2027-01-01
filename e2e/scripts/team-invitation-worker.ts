@@ -14,7 +14,7 @@ import { rootCertificates } from "node:tls";
 // Only the CLI has this package. Resolving it from here would need a dependency of the repo root.
 import { serve } from "../../packages/cli/node_modules/@hono/node-server/dist/index.mjs";
 import { oidcFixture, PROVIDER } from "../../packages/core/src/coordinator-oidc-test-fixtures.ts";
-import { PUBLIC_HOST, publicUrl, serveTestPort } from "./made-up-google.ts";
+import { answerOrLose, PUBLIC_HOST, publicUrl, serveTestPort } from "./made-up-google.ts";
 
 const ORIGIN = `https://${PUBLIC_HOST}`;
 const DB_PATH = "/data/coordinator.sqlite";
@@ -123,22 +123,25 @@ async function addFirstDevice(): Promise<void> {
 	}
 }
 
+async function askWorker(request: Request): Promise<Response> {
+	await addFirstDevice();
+	const headers = new Headers(request.headers);
+	// Cloudflare sets this at its edge. All of this fleet comes through one proxy.
+	headers.set("CF-Connecting-IP", "192.0.2.1");
+	const { method } = request;
+	const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
+	const answer = await worker.dispatchFetch(publicUrl(request).href, { method, headers, body, redirect: "manual" });
+	return new Response(answer.status === 204 ? null : await answer.arrayBuffer(), {
+		status: answer.status,
+		headers: [...answer.headers],
+	});
+}
+
 serve({
 	hostname: "0.0.0.0",
 	port: 7347,
-	fetch: async (request: Request) => {
-		await addFirstDevice();
-		const headers = new Headers(request.headers);
-		// Cloudflare sets this at its edge. All of this fleet comes through one proxy.
-		headers.set("CF-Connecting-IP", "192.0.2.1");
-		const { method } = request;
-		const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
-		const answer = await worker.dispatchFetch(publicUrl(request).href, { method, headers, body, redirect: "manual" });
-		return new Response(answer.status === 204 ? null : await answer.arrayBuffer(), {
-			status: answer.status,
-			headers: [...answer.headers],
-		});
-	},
+	fetch: (request: Request, connection) =>
+		answerOrLose(request, connection, () => askWorker(request)),
 });
 serveTestPort(oidc, async (sql, deviceId) => {
 	const row = await db.prepare(sql).bind(deviceId).first();

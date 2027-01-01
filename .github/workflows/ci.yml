@@ -599,6 +599,12 @@ jobs:
           - name: Team Invitation on the Worker
             script: e2e:team-invitation-worker
             artifact: team-invitation-worker
+          - name: Team Invitation Repeats
+            script: e2e:team-invitation-repeats
+            artifact: team-invitation-repeats
+          - name: Team Invitation Repeats on the Worker
+            script: e2e:team-invitation-repeats-worker
+            artifact: team-invitation-repeats-worker
           - name: Viewer Onboarding
             script: e2e:viewer-onboarding
             artifact: viewer-onboarding

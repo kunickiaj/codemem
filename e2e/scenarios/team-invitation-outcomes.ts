@@ -93,7 +93,7 @@ export function assertNoAccessYet(
 	assert(held.size === 0, `${service} has memories before it joins: ${[...held].join(", ")}`);
 }
 
-const stateIs = (view: InvitationView, state: string, when: string) =>
+export const stateIs = (view: InvitationView, state: string, when: string) =>
 	assert(view.invitation?.state === state, `${when}: ${JSON.stringify(view)}`);
 
 interface KnownPerson {
@@ -104,7 +104,7 @@ interface KnownPerson {
 }
 
 /** The person opens a new invitation on a device and signs in, until it waits for an admin. */
-async function waitForAdmin(
+export async function waitForAdmin(
 	ctx: ScenarioContext,
 	options: { service: string; teamId: string; account: Account; replaces?: boolean; artifact: string },
 ) {

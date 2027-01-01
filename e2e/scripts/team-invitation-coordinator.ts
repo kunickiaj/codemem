@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { serve } from "../../packages/cli/node_modules/@hono/node-server/dist/index.mjs";
 import { BetterSqliteCoordinatorStore } from "../../packages/core/src/better-sqlite-coordinator-store.ts";
 import { personSignInApp } from "../../packages/core/src/coordinator-person-invitation-app-test-harness.ts";
-import { PUBLIC_HOST, publicUrl, serveTestPort } from "./made-up-google.ts";
+import { answerOrLose, PUBLIC_HOST, publicUrl, serveTestPort } from "./made-up-google.ts";
 
 const DB_PATH = "/data/coordinator.sqlite";
 
@@ -28,7 +28,8 @@ serve({
 	port: 7347,
 	// The app checks for the platform's own Response, as on Workers, where it signs people in.
 	overrideGlobalObjects: false,
-	fetch: (request: Request) => app.fetch(new Request(publicUrl(request), request)),
+	fetch: (request: Request, connection) =>
+		answerOrLose(request, connection, () => app.fetch(new Request(publicUrl(request), request))),
 });
 serveTestPort(oidc, async (sql, deviceId) => {
 	const file = new DatabaseSync(DB_PATH, { readOnly: true });
