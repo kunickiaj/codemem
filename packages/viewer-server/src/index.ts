@@ -43,6 +43,7 @@ import { adoptedRefusedAccessRoutes } from "./routes/adopted-refused-access.js";
 import type { CheckoutSnapshot } from "./routes/checkout-attempts.js";
 import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/checkout-shadow.js";
 import { type ConfigRouteOptions, configRoutes } from "./routes/config.js";
+import { copyChoiceRoutes } from "./routes/copy-choice.js";
 import { enrolledDeviceBlockRoutes } from "./routes/device-block-enrolled.js";
 import { removedDeviceBlockRoutes } from "./routes/device-block-removed.js";
 import { deviceQuestionRoutes } from "./routes/device-questions.js";
@@ -508,6 +509,16 @@ function registerViewerDeviceRemoval(
 	}
 }
 
+function registerMemoryRoutes(
+	app: Hono,
+	storeFactory: () => MemoryStore,
+	authority: AppOptions["viewerAuthority"],
+) {
+	app.route("/", memoryRoutes(storeFactory, authority));
+	app.route("/", copyChoiceRoutes(storeFactory, authority));
+	app.route("/", memoryToolRoutes(storeFactory));
+}
+
 export function createApp(opts?: AppOptions) {
 	const storeFactory = opts?.storeFactory ?? getStore;
 	const sweeper = opts?.sweeper ?? null;
@@ -524,8 +535,7 @@ export function createApp(opts?: AppOptions) {
 	app.route("/", healthRoutes(storeFactory));
 	app.route("/", diagnosticsRoutes(storeFactory));
 	app.route("/", statsRoutes(storeFactory));
-	app.route("/", memoryRoutes(storeFactory, opts?.viewerAuthority));
-	app.route("/", memoryToolRoutes(storeFactory));
+	registerMemoryRoutes(app, storeFactory, opts?.viewerAuthority);
 	registerThinHostRoutes(app, storeFactory, opts);
 	app.route("/", fileContextRoutes(storeFactory));
 	app.route(

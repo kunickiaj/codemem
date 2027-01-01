@@ -116,6 +116,8 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	[route("/api/pack/trace")]: unrelated,
 	[route("/api/prompt-pack-ledger")]: unrelated,
 	[route("/api/memory-tools/:name")]: unrelated,
+	[route("/api/memories/copies/show")]: unrelated,
+	[route("/api/memories/copies/use")]: unrelated,
 	[route("/api/memories/correction")]: unrelated,
 	[route("/api/memories/distill_candidates")]: unrelated,
 	[route("/api/memories/expand")]: unrelated,

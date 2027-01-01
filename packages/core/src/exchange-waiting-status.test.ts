@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setCopyAside } from "./copies-set-aside.js";
 import type { ExchangeStream } from "./exchange-positions.js";
 import { noteExchangeWaiting } from "./exchange-waiting.js";
 import { isWaiting, readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
@@ -163,6 +164,20 @@ describe("what waits", () => {
 			`The removal of "Title of a" from Sam's laptop ${why}`,
 			`The removal of "Title of b" from Sam's laptop ${why} ${ENDED}`,
 		]);
+	});
+});
+
+describe("a choice between copies", () => {
+	it("no longer asks for a choice once one copy was picked", () => {
+		copies("key", ["work", "old", "work"]);
+		waits();
+		setCopyAside(db, 2, STAMP);
+		expect(read().devices[0]?.label).toBe("Waiting for your choice");
+		setCopyAside(db, 3, STAMP);
+		expect(read().devices[0]?.label).toBe("Incomplete");
+		expect(waitingLines(read())[0]).toBe(
+			`An update to "Title of key" from Sam's laptop is waiting. This device tries again on each sync.`,
+		);
 	});
 
 	it("asks for a choice when an update waits beside a removal", () => {

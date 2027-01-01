@@ -8,7 +8,9 @@ import { setAsideCopyIds } from "./copies-set-aside.js";
 import {
 	type CopyChoice,
 	chooseCopy,
+	compareCopies,
 	listSetAsideCopies,
+	newestSetAsideCopies,
 	previewCopyChoice,
 	showCopyAgain,
 } from "./copy-choice.js";
@@ -398,6 +400,44 @@ describe("what sync tries again after the choice", () => {
 	});
 });
 
+describe("comparing the copies", () => {
+	const answers = (id: number) => {
+		const compared = compareCopies(store, id);
+		if (compared.status !== "copies") throw new Error(compared.status);
+		return Object.fromEntries(compared.copies.map(({ id, answer }) => [id, answer]));
+	};
+
+	it("gives for every copy the answer that choosing it gives", () => {
+		const [one, other] = two();
+		const third = add({ title: "three" });
+		forget(third);
+		const expected = { [one]: "choice", [other]: "choice", [third]: "not_in_use" };
+		for (const id of [one, other, third]) {
+			expect(answers(id)).toEqual(expected);
+			expect(expected[id]).toBe(previewCopyChoice(store, id).status);
+		}
+		choose(one);
+		expect(answers(other)).toEqual({ ...expected, [one]: "already_chosen" });
+	});
+
+	it("gives what fits each choice, whichever copy it was asked with", () => {
+		const [one, other] = two();
+		const compared = compareCopies(store, one);
+		expect(compared).toMatchObject({ texts_differ: true, shown: preview(other).shown });
+		expect(compared).toEqual(compareCopies(store, other));
+		store.db.prepare("UPDATE memory_items SET title = 'same'").run();
+		expect(compareCopies(store, one)).toMatchObject({ texts_differ: false });
+	});
+
+	it("names no copy that can't be read", () => {
+		const [one, other] = two();
+		hide(other);
+		expect(compareCopies(store, one)).toEqual({ status: "nothing_to_choose" });
+		expect(compareCopies(store, other)).toEqual({ status: "not_found" });
+		expect(compareCopies(store, 999)).toEqual({ status: "not_found" });
+	});
+});
+
 describe("showing a copy again", () => {
 	it("takes the choice back and says which copy is newer", () => {
 		const one = add({ title: "one", rev: 3 });
@@ -466,6 +506,21 @@ describe("the copies that were set aside", () => {
 		choose(other);
 		expect(listSetAsideCopies(store)).toMatchObject([{ id: one, newer_than_used: false }]);
 		expect(showCopyAgain(store, one)).toEqual({ status: "shown", newer_copy: other });
+	});
+
+	it("can be cut off after the latest ones, with their number", () => {
+		const [first, second, third, last] = ["one", "two", "three", "four"].map((title) =>
+			add({ title }),
+		) as [number, number, number, number];
+		choose(last);
+		showCopyAgain(store, second);
+		const { shown } = preview(last);
+		chooseCopy(store, { keepId: last, shown, now: "2027-01-01T00:00:00.000Z" });
+		const { copies, total } = newestSetAsideCopies(store, 2);
+		expect([copies.map(({ id }) => id), total]).toEqual([[second, first], 3]);
+		expect(listSetAsideCopies(store).map(({ id }) => id)).toEqual([second, first, third]);
+		hide(second);
+		expect(newestSetAsideCopies(store, 2)).toMatchObject({ copies: [{}, {}], total: 2 });
 	});
 
 	it("leave out one that can't be read, and one that was forgotten", () => {

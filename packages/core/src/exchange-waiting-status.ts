@@ -4,6 +4,7 @@
  * that applies, refuses or sends a change may import this.
  */
 
+import { setAsideAmong } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { storedPlacementId } from "./memory-placement.js";
@@ -97,6 +98,7 @@ interface Copy {
 	space: string;
 	live: 0 | 1;
 	placementId: string | null;
+	setAside: boolean;
 }
 
 interface Placed extends Row {
@@ -106,19 +108,44 @@ interface Placed extends Row {
 
 export function readWaitingChanges(db: Database, options: WaitingReadOptions): WaitingReport {
 	return db.transaction(() => {
-		const rows = readRows(db);
-		if (rows.length === 0) return { devices: [], hidden: 0 };
-		const copies = Map.groupBy(readCopies(db), ({ key }) => key);
-		const visible = new Set(options.visibleScopeIds());
-		const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
+		const { placed, hidden } = readPlaced(db, options);
+		if (placed.length === 0) return { devices: [], hidden };
 		const labels = readSpaceLabels(db);
 		const devices = [...Map.groupBy(placed, ({ peer }) => peer).values()];
 		return {
 			devices: devices.map((changes) => describeDevice(changes, { labels, options })),
-			hidden: rows.length - placed.length,
+			hidden,
 		};
 	})();
 }
+
+/**
+ * For each change that waits for a person's choice, its device and the copies it is about. It isn't
+ * cut off, because only the caller can tell which of them a person can still choose between.
+ */
+export const readCopiesOfWaitingChoices = (
+	db: Database,
+	options: Pick<UnappliedReadOptions, "visibleScopeIds">,
+): Array<{ peer: string; ids: number[] }> =>
+	readPlaced(db, options)
+		.placed.filter(waitsForChoice)
+		.map(({ peer, copies }) => ({ peer, ids: copies.map(({ id }) => id) }));
+
+function readPlaced(
+	db: Database,
+	{ visibleScopeIds }: Pick<UnappliedReadOptions, "visibleScopeIds">,
+): { placed: Placed[]; hidden: number } {
+	const rows = readRows(db);
+	if (rows.length === 0) return { placed: [], hidden: 0 };
+	const copies = Map.groupBy(readCopies(db), ({ key }) => key);
+	const visible = new Set(visibleScopeIds());
+	const placed = rows.flatMap((row) => place(row, copies.get(row.key) ?? [], visible));
+	return { placed, hidden: rows.length - placed.length };
+}
+
+/** Picking a copy doesn't settle a notice, which is a removal outside the Spaces. */
+const waitsForChoice = (change: Placed): boolean =>
+	change.stream !== "notices" && causeOf(change) === "two_copies";
 
 /** Without a pairing, nothing reads the change again, so it doesn't wait. */
 const readRows = (db: Database) =>
@@ -137,7 +164,15 @@ const readCopies = (db: Database): Copy[] => {
 			FROM memory_items WHERE import_key IN (SELECT memory_key FROM exchange_waiting)
 			ORDER BY id`)
 		.all() as Omit<Copy, "placementId">[];
-	return copies.map((copy) => ({ ...copy, placementId: storedPlacementId(db, copy.id) }));
+	const setAside = setAsideAmong(
+		db,
+		copies.map(({ id }) => id),
+	);
+	return copies.map((copy) => ({
+		...copy,
+		placementId: storedPlacementId(db, copy.id),
+		setAside: setAside.has(copy.id),
+	}));
 };
 
 /** Empty when the change involves a Space that is hidden now, or when nothing shows its Space. */
@@ -163,14 +198,10 @@ function describeDevice(changes: readonly Placed[], context: Context): WaitingDe
 	const spaces = [
 		...Map.groupBy(changes, ({ stream, spaceId }) => `${stream}\0${spaceId}`).values(),
 	];
-	// Picking a copy doesn't settle a notice, which is a removal outside the Spaces.
-	const forChoice = changes.some(
-		(change) => change.stream !== "notices" && causeOf(change) === "two_copies",
-	);
 	return {
 		peer_device_id: peer,
 		name: from,
-		label: forChoice ? "Waiting for your choice" : "Incomplete",
+		label: changes.some(waitsForChoice) ? "Waiting for your choice" : "Incomplete",
 		count: changes.length,
 		spaces: spaces.map((inSpace) => describeSpace(inSpace, from, context)),
 	};
@@ -211,7 +242,9 @@ const accessEnded = ({ opType }: Placed): boolean => opType === ACCESS_CLEANUP_O
 
 /** A removal is for a copy without a placement in one Space. The row doesn't say in which one. */
 function couldMeanSeveral({ opType, copies }: Placed): boolean {
-	if (opType !== ACCESS_CLEANUP_OP_TYPE) return copies.length > 1;
+	// Once a person picked a copy, the next try can go through.
+	if (opType !== ACCESS_CLEANUP_OP_TYPE)
+		return copies.filter(({ setAside }) => !setAside).length > 1;
 	const spaces = copies.filter(({ placementId }) => placementId === null).map(({ space }) => space);
 	return new Set(spaces).size < spaces.length;
 }
