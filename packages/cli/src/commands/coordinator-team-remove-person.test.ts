@@ -82,12 +82,14 @@ afterEach(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-async function removePerson(...options: string[]) {
+const removePerson = (...options: string[]) => remove("ada", ...options);
+
+async function remove(person: string, ...options: string[]) {
 	const { dbPath, keysDir = "" } = coordinator.target.device;
 	const paths = ["--db-path", dbPath, "--keys-dir", keysDir];
 	messages.length = 0;
 	await buildCoordinatorCommand().parseAsync(
-		["team", "remove-person", team, "ada", ...paths, ...options],
+		["team", "remove-person", team, person, ...paths, ...options],
 		{ from: "user" },
 	);
 	return messages.join("\n");
@@ -569,4 +571,40 @@ it("runs a removal again when email invitations couldn't be checked", async () =
 		"Ada is already removed from Core, but may still have pending email invitations.",
 	);
 	expect(text).toContain("The coordinator couldn't check email invitations for Ada.");
+});
+
+/** Zoe joined with `other`. Only the coordinator has her in the Team. */
+async function zoeJoins() {
+	giveOwner(coordinator, "laptop", "ada");
+	giveOwner(coordinator, "other", "zoe");
+	coordinator.db
+		.prepare("UPDATE enrolled_devices SET display_name = ? WHERE device_id = 'other'")
+		.run("Zoe\u001b[2J phone");
+	coordinator.db
+		.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')")
+		.run(team, GROUP);
+	await storeRoster(coordinator, { groupId: GROUP, teamId: team }, { people: ["ada", "zoe"] });
+}
+
+it("removes somebody whom this device has no record of", async () => {
+	await zoeJoins();
+
+	const text = await remove("zoe");
+
+	expect(text).toContain("Remove Zoe [2J phone (zoe) from Core");
+	expect(text).toContain("Zoe [2J phone (zoe) is removed.");
+	expect(process.exitCode).toBeUndefined();
+	expect(access()).toEqual([["laptop"], ["laptop"]]);
+});
+
+it("says that nobody has the ID only when the coordinator does, and names who is in the Team", async () => {
+	expect(await remove("nobody")).toContain("This device has no record of this person in the Team");
+	await zoeJoins();
+	const text = await remove("nobody");
+	expect(text).toContain("This person isn't in the Team. The coordinator's member list has:");
+	expect(text).toContain("\n  zoe: Zoe [2J phone (zoe)");
+
+	coordinator.fetch.mockRejectedValue(new TypeError("fetch failed"));
+	expect(await remove("zoe")).toContain("The coordinator couldn't be reached");
+	expect(process.exitCode).toBe(1);
 });

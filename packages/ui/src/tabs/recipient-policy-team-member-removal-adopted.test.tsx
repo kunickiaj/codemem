@@ -57,6 +57,7 @@ beforeEach(() => {
 	answers = { preview: [], commit: [] };
 	sent = [];
 	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		if (url.endsWith("/people")) return Response.json({ state: "listed", people: null });
 		sent.push(JSON.parse(String(init.body)));
 		const answer = answers[url.split("/").at(-1) ?? ""]?.shift();
 		if (!answer) throw new Error(`unexpected request: ${url}`);

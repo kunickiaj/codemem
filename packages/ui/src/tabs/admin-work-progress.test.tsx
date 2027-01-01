@@ -76,7 +76,12 @@ it("stops the removal of a person when it closes, and refreshes Sharing", async 
 	act(() =>
 		render(
 			<RecipientPolicyTeamMemberRemoval
-				actions={{ preview: async () => preview, commit: save.commit, retryRevokes: vi.fn() }}
+				actions={{
+					people: async () => null,
+					preview: async () => preview,
+					commit: save.commit,
+					retryRevokes: vi.fn(),
+				}}
 				disabled={false}
 				members={[{ identityId: "casey", displayName: "Casey" }]}
 				onRemoved={onRemoved}

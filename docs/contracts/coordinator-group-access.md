@@ -794,6 +794,11 @@ batch also ends the person's memberships in every active Space that names the Te
 An adoption gives each device its own entry, and a removal doesn't change audiences. So the admin
 device that removes a person also takes their devices' own entries out of the Spaces:
 
+- The person doesn't have to be in the admin device's records. Without a usable record there, the
+  preview and the commit read the Team's roster. Somebody on it is named after their device and
+  the start of their ID. `member_not_found` means that the roster was read and doesn't have
+  them. A Team without a roster gives `member_unknown_here`, and a coordinator that can't be
+  asked gives `coordinator_unavailable` or `rate_limited`.
 - The preview lists each active Space where one of the person's devices has its own entry. It
   finds the devices in the admin device's records, the enrollments and the ownership records.
   When these disagree, it also names the other people, because it may not be this person's device.

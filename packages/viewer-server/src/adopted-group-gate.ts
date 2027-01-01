@@ -187,6 +187,7 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	[route(`${POLICY}/invites/preview`)]: unrelated,
 	[route(`${POLICY}/teams/:teamId/invitations/revoke`)]: endsAccess,
 	[route(`${POLICY}/teams/:teamId/devices/:deviceId/decision`)]: off(TEAM_DEVICES),
+	[route(`${POLICY}/teams/:teamId/member-removals/people`)]: unrelated,
 	[route(`${POLICY}/teams/:teamId/member-removals/preview`)]: unrelated,
 	[route(`${POLICY}/teams/:teamId/member-removals/commit`)]: handledByRoute,
 	[route(`${POLICY}/teams/:teamId/recovery/preview`)]: unrelated,

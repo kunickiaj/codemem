@@ -41,6 +41,7 @@ const PREVIEW = {
 
 function actions(overrides: Partial<TeamMemberRemovalActions> = {}): TeamMemberRemovalActions {
 	return {
+		people: vi.fn().mockResolvedValue(null),
 		preview: vi.fn().mockResolvedValue(PREVIEW),
 		commit: vi.fn().mockResolvedValue({
 			appliedHere: true,
@@ -54,7 +55,12 @@ function actions(overrides: Partial<TeamMemberRemovalActions> = {}): TeamMemberR
 	};
 }
 
-function mount(removal: TeamMemberRemovalActions, onRemoved = vi.fn()) {
+const KNOWN = [
+	{ identityId: "identity-brian", displayName: "Brian" },
+	{ identityId: "identity-casey", displayName: "Casey" },
+];
+
+function mount(removal: TeamMemberRemovalActions, onRemoved = vi.fn(), members = KNOWN) {
 	const element = document.getElementById("mount");
 	if (!element) throw new Error("mount missing");
 	act(() =>
@@ -62,10 +68,8 @@ function mount(removal: TeamMemberRemovalActions, onRemoved = vi.fn()) {
 			<RecipientPolicyTeamMemberRemoval
 				actions={removal}
 				disabled={false}
-				members={[
-					{ identityId: "identity-brian", displayName: "Brian" },
-					{ identityId: "identity-casey", displayName: "Casey" },
-				]}
+				isOwn={(identityId) => identityId === "identity-me"}
+				members={members}
 				onRemoved={onRemoved}
 				teamId="team-product"
 				teamName="Product"
@@ -185,6 +189,8 @@ describe("removing a member from a Team", () => {
 	it.each([
 		["removal_preview_stale", "Something changed since you reviewed this removal."],
 		["team_link_conflict", "This Team's coordinator group is unclear, so removals are paused."],
+		["member_not_found", "This person is no longer a member."],
+		["member_unknown_here", "This device has no record of this person in the Team"],
 		["member_already_removed", "This person was already removed from the Team."],
 	] as const)("explains a refused removal: %s", async (code, message) => {
 		const removal = actions({
@@ -197,6 +203,64 @@ describe("removing a member from a Team", () => {
 
 		expect(document.querySelector('[role="alert"]')?.textContent).toContain(message);
 		expect(button("Remove Casey").disabled).toBe(false);
+	});
+});
+
+describe("listing members whom this device doesn't know", () => {
+	const ZOE = { identityId: "identity-zoe", displayName: "Zoe's phone (5f0c11d2)" };
+	const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 0))));
+	const names = () =>
+		[...document.querySelectorAll("fieldset label")].map((label) => label.textContent);
+
+	it("adds them to the known ones, and reviews one", async () => {
+		const removal = actions({
+			people: vi
+				.fn()
+				.mockResolvedValue([
+					{ identityId: "identity-casey", displayName: "Casey's laptop (casey)" },
+					{ identityId: "identity-me", displayName: "My laptop (me)" },
+					ZOE,
+				]),
+		});
+		mount(removal);
+		expect(names()).toEqual(["Brian", "Casey"]);
+		expect(dialogText()).toContain("Reading the coordinator's member list…");
+		await settle();
+
+		expect(names()).toEqual(["Brian", "Casey", ZOE.displayName]);
+		expect(dialogText()).not.toContain("Reading the coordinator's member list…");
+		choose(ZOE.displayName);
+		await press("Review removal");
+		expect(removal.preview).toHaveBeenCalledWith(
+			{ teamId: "team-product", identityId: "identity-zoe" },
+			expect.anything(),
+		);
+	});
+
+	it("says that members may be missing when the list can't be read, and reads it again", async () => {
+		const people = vi
+			.fn()
+			.mockRejectedValueOnce(new TeamMemberRemovalApiError(503, "coordinator_unavailable"))
+			.mockResolvedValue([ZOE]);
+		mount(actions({ people }), vi.fn(), []);
+		await settle();
+		expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+			"The coordinator's member list couldn't be read.",
+		);
+		expect(dialogText()).not.toContain("no other members");
+
+		await press("Try again");
+		expect(names()).toEqual([ZOE.displayName]);
+		expect(document.querySelector('[role="alert"]')).toBeNull();
+	});
+
+	it("says when there is nobody else, and stops reading when it closes", async () => {
+		const people = vi.fn().mockResolvedValue([]);
+		mount(actions({ people }), vi.fn(), []);
+		await settle();
+		expect(dialogText()).toContain("This Team has no other members.");
+		act(() => button("Cancel").click());
+		expect(people.mock.calls[0]?.[1].signal.aborted).toBe(true);
 	});
 });
 
