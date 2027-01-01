@@ -14,7 +14,7 @@ const item: TeamInvitation = {
 
 const view = (overrides: Partial<InvitedPersonReview> = {}): InvitedPersonReview => ({
 	person: "first_time",
-	identityId: "identity-new",
+	shortId: "identity",
 	name: null,
 	device: { name: "Laptop", shortKey: "SHA256:aaaa...bbbb" },
 	digest: "digest",
@@ -112,17 +112,17 @@ describe("approving an invited person", () => {
 	});
 
 	it("says that a known person's name is from this device", async () => {
-		const known = view({ person: "known", name: "Sam", identityId: "identity-sam" });
+		const known = view({ person: "known", name: "Sam", shortId: "sam-1234" });
 		await open({ review: vi.fn().mockResolvedValue(known) });
 
-		expect(mount.textContent).toContain("This device's records call them Sam identity-sam");
+		expect(mount.textContent).toContain("This device's records call them Sam (sam-1234).");
 	});
 
 	it("says when this device has no name for a known person", async () => {
 		await open({ review: vi.fn().mockResolvedValue(view({ person: "known", name: null })) });
 
 		expect(mount.textContent).toContain(
-			"You already share with this person, but this device has no name for them: identity-new.",
+			"this device has no name for them. Their ID starts with identity.",
 		);
 	});
 

@@ -194,7 +194,7 @@ export function InvitationRow({ item, state, onReview }: RowProps) {
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
 				<div className="recipient-policy-team-device-name">
-					<strong>{email}</strong>
+					<strong className="team-email-address">{email}</strong>
 					<span className="small">
 						{STATUS[status]} · Expires {formatTimestamp(expiresAt)}
 					</span>

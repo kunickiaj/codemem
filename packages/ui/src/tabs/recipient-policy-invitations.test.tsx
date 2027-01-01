@@ -1145,7 +1145,7 @@ it("shows loading, error, and empty states without exposing internal language", 
 			document.getElementById("mount") as HTMLElement,
 		),
 	);
-	expect(document.body.textContent).toContain("No active Teams or Identities are available");
+	expect(document.body.textContent).toContain("No active Teams or people are available");
 	expect(document.body.textContent).not.toMatch(/\b(scope|grant|actor|filter|epoch|cursor)\b/i);
 });
 

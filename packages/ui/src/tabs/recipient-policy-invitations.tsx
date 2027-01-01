@@ -1146,7 +1146,7 @@ function InvitationLanding({
 				</div>
 				{teams.length === 0 && identities.length === 0 ? (
 					<p className="small" role="status">
-						No active Teams or Identities are available.
+						No active Teams or people are available.
 					</p>
 				) : null}
 			</article>

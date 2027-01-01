@@ -68,7 +68,8 @@ export async function cancelTeamInvitation(teamId: string, id: string): Promise<
 
 export interface InvitedPersonReview {
 	person: "known" | "first_time";
-	identityId: string;
+	/** The start of the person's ID, which tells two people with one name apart. */
+	shortId: string;
 	/** This device's name for a known person. */
 	name: string | null;
 	/** What the admin compares with the person before approving. */

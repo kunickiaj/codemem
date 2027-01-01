@@ -9,6 +9,7 @@ import {
 	isStrictRecipientPolicyId,
 } from "@codemem/core";
 import { type Coordinator, deviceLabels, Refused } from "./space-access.js";
+import { labelsFor } from "./space-access-people.js";
 import { signedTarget } from "./team-access.js";
 
 /*
@@ -82,23 +83,28 @@ async function names({ coordinator, groupId }: InvitationTeam) {
 	return { space: (id: string) => spaces.get(id) || "Unnamed Space", device, enrolled };
 }
 
-const PERSON_SQL = "SELECT display_name FROM actors WHERE actor_id = ?";
+const PEOPLE_SQL = "SELECT actor_id, display_name FROM actors";
+
+/** This device's name for a person, and the start of their ID, which no other person's starts with. */
+function personLabel({ coordinator }: InvitationTeam, identityId: string) {
+	const rows = coordinator.store.db.prepare(PEOPLE_SQL).raw().all() as [string, string | null][];
+	return labelsFor(new Map(rows), [identityId], "")(identityId);
+}
 
 async function described(team: InvitationTeam, view: InvitedPersonReviewView) {
 	const { space, device, enrolled } = await names(team);
-	const known = team.coordinator.store.db.prepare(PERSON_SQL).pluck();
-	const personName = (known.get(view.identityId) as string | undefined)?.trim();
+	const { name: personName, shortId } = personLabel(team, view.identityId);
 	// A new person's device isn't registered yet, so it goes by the name that they compared.
 	const labelled = (id: string) =>
 		enrolled.has(id) ? device(id) : { ...device(id), name: view.device.name };
 	return {
 		person: view.person,
 		/**
-		 * The approval is for this ID. The name is only this device's record of it, so the page
-		 * shows both.
+		 * The approval is for the person with this ID. The name is only this device's record of
+		 * them, so the page shows both.
 		 */
-		identityId: view.identityId,
-		name: view.person === "known" ? personName?.trim() || null : null,
+		shortId,
+		name: view.person === "known" ? personName || null : null,
 		device: view.device,
 		teamName: view.teamName,
 		digest: view.digest,

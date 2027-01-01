@@ -1501,7 +1501,7 @@ describe("recipient policy management dialog", () => {
 		act(() => {
 			openRecipientPolicyManagement({ mode: "project-add", projectIds: ["git:codemem"] });
 		});
-		expect(document.body.textContent).toContain("No active Teams or Identities are available");
+		expect(document.body.textContent).toContain("No active Teams or people are available");
 		expect(
 			[...document.querySelectorAll<HTMLButtonElement>("button")].find(
 				(button) => button.textContent === "Review changes",

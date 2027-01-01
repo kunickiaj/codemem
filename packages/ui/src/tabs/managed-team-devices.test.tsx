@@ -564,7 +564,7 @@ describe("Devices dialog of a Team", () => {
 
 const invitedPerson = {
 	person: "known" as const,
-	identityId: "identity-grace",
+	shortId: "identity",
 	name: "Grace",
 	device: { name: "Tablet", shortKey: "SHA256:aaaa...bbbb" },
 	digest: "digest",
