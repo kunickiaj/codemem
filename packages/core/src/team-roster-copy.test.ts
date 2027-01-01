@@ -145,7 +145,7 @@ it("brings a person and a device choice to another admin device on its own", asy
 
 	await turn(second);
 
-	expect(members(second)).toEqual(["ada"]);
+	expect(members(second)).toEqual(["ada", "phone-person"]);
 	expect(choices(second)).toEqual([["tablet", "included"]]);
 	expect(copyOf(second)).toEqual(copyOf(first));
 	expect(copyOf(second)?.contents?.memberIdentityIds).toContain("ada");
@@ -243,7 +243,7 @@ it("keeps a removal that it read once, and doesn't record the person again", asy
 	});
 
 	expect(copyOf(first)?.removedIdentityIds).toEqual(["ada"]);
-	expect(members(first)).toEqual([]);
+	expect(members(first)).toEqual(["phone-person"]);
 });
 
 it("takes over an exclusion, and no inclusion for a device of another person here", async () => {
@@ -333,7 +333,7 @@ it("adds a person without an excluded device to a Team that takes every device",
 
 	await turn(second);
 
-	expect(members(second)).toEqual(["ada"]);
+	expect(members(second)).toEqual(["ada", "phone-person"]);
 	expect(readTeamDeviceEligibility(second, team.teamId)).toMatchObject({
 		status: "eligible",
 		eligibleDeviceIds: ["watch"],
@@ -465,16 +465,14 @@ it("doesn't let an earlier inclusion count for a device that the coordinator has
 it("records only what the answer says, and not what the copy has", async () => {
 	const older = await readTeamRoster(on(second), team);
 	await addAda(first);
-	second.exec("DELETE FROM identity_devices");
-	second.exec("DELETE FROM actors WHERE actor_id = 'ada'");
+	second.exec("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'ada'");
 	await readTeamRoster(on(second), team);
-	insertActor(second, "ada");
-	bindDevice(second, "tablet", "ada");
+	second.exec("UPDATE actors SET status = 'active' WHERE actor_id = 'ada'");
 
 	keepTeamRoster(on(second), { view: older, readAt: new Date().toISOString() });
 
 	expect(copyOf(second)?.contents?.memberIdentityIds).toContain("ada");
-	expect(members(second)).toEqual([]);
+	expect(members(second)).toEqual(["phone-person"]);
 	expect(choices(second)).toEqual([]);
 });
 

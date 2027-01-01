@@ -319,7 +319,7 @@ it("previews a person's waiting devices, then adds them and records them here", 
 		spaces: [{ spaceId: "space-a", gains: [{ shortId: "tablet" }] }],
 	});
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 
 	expect(preview.body).toMatchObject({ needsUpgradeConfirmation: true });
 	const confirmed = { ...addAda, digest: preview.body.digest, adminDevicesUpgraded: true };
@@ -328,7 +328,7 @@ it("previews a person's waiting devices, then adds them and records them here", 
 
 	expect(saved.body).toMatchObject({ saved: true });
 	expect(coordinator.membersOf("space-a")).toEqual(["phone", "tablet"]);
-	expect(localMembers()).toEqual(["ada"]);
+	expect(localMembers()).toEqual(["ada", "phone-person"]);
 });
 
 it("saves nothing when the person's devices changed after the preview", async () => {
@@ -343,7 +343,7 @@ it("saves nothing when the person's devices changed after the preview", async ()
 	});
 
 	expect(saved).toMatchObject({ status: 409, body: { error: "space_access_changed" } });
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 });
 
 it("doesn't save one person with another person's preview", async () => {
@@ -358,7 +358,7 @@ it("doesn't save one person with another person's preview", async () => {
 	});
 
 	expect(saved.status).toBe(409);
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 });
 
 it("says why a removed person can't be added", async () => {
@@ -429,7 +429,7 @@ it("saves nothing when a device of the person changes while it is saving", async
 
 	expect(saved).toMatchObject({ status: 409, body: { error: "space_access_changed" } });
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 });
 
 it("has nothing to save for a person who is on the coordinator's list already", async () => {
@@ -439,7 +439,7 @@ it("has nothing to save for a person who is on the coordinator's list already", 
 	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
 
 	expect(preview.body).toMatchObject({ nothingToSave: true, changesTeam: false });
-	expect(localMembers()).toEqual(["ada"]);
+	expect(localMembers()).toEqual(["ada", "phone-person"]);
 });
 
 it("doesn't offer a person whose devices have no ownership record", async () => {

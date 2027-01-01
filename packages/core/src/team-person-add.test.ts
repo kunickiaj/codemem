@@ -29,7 +29,10 @@ let db: InstanceType<typeof Database>;
 let coordinator: AdoptedCoordinator;
 let context: TeamChoiceContext;
 
-/** A Team of one person's `phone`, named by one Space, and Ada's `tablet` outside it. */
+/**
+ * A Team of one person's `phone`, named by one Space, and Ada's `tablet` outside it. Reading the
+ * Team makes `phone-person` known here, because the coordinator confirms the phone as theirs.
+ */
 async function setUp(deviceMode: "person_all_devices" | "reviewed_allowlist", own: string[]) {
 	coordinator = await adoptedCoordinator({
 		directory,
@@ -76,20 +79,20 @@ const add = (...include: string[]) =>
 		{ addIdentityId: NEW },
 	);
 const localMembers = () =>
-	db.prepare("SELECT identity_id FROM policy_team_memberships").pluck().all();
+	db.prepare("SELECT identity_id FROM policy_team_memberships").pluck().all().sort();
 
 it("previews who gains access, then adds the person and records them here", async () => {
 	await setUp("person_all_devices", []);
 	const reviewed = await add();
 	expect(reviewed.roster?.preview.scopes).toMatchObject([{ gains: ["tablet"] }]);
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).resolves.toEqual({
 		state: "saved",
 	});
 
 	expect(coordinator.membersOf(SPACE)).toEqual(["phone", "tablet"]);
-	expect(localMembers()).toEqual([NEW]);
+	expect(localMembers()).toEqual([NEW, "phone-person"]);
 });
 
 it("names the devices that wait in a reviewed Team, and includes the chosen ones", async () => {
@@ -120,7 +123,7 @@ it("records nothing here when the coordinator saves nothing", async () => {
 	});
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toThrow();
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 });
 
 it("announces no record here for a person whose device the coordinator doesn't have as theirs", async () => {
@@ -139,7 +142,7 @@ it("announces no record here for a person whose device the coordinator doesn't h
 
 	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
 	expect(coordinator.membersOf(SPACE)).toEqual(["phone", "tablet"]);
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 });
 
 it("can't add a removed person again", async () => {
@@ -153,14 +156,14 @@ it("can't add a removed person again", async () => {
 	await expect(add()).rejects.toMatchObject({ code: "person_removed" });
 });
 
-it("doesn't write a member that this device doesn't know", async () => {
+it("records the added person here although this device didn't know them", async () => {
 	await setUp("person_all_devices", []);
 	db.prepare("DELETE FROM actors WHERE actor_id = ?").run(NEW);
 
 	await expect(saveTeamDeviceChoices(context, await add(), CONFIRMED)).resolves.toEqual({
 		state: "saved",
 	});
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual([NEW, "phone-person"]);
 });
 
 it("can't add a person whose removal only this device has", async () => {
@@ -177,5 +180,5 @@ it("can't add a person whose removal only this device has", async () => {
 		code: "person_removed",
 	});
 	expect(coordinator.membersOf(SPACE)).toEqual(["phone"]);
-	expect(localMembers()).toEqual([]);
+	expect(localMembers()).toEqual(["phone-person"]);
 });
