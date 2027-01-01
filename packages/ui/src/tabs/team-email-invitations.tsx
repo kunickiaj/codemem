@@ -145,7 +145,8 @@ export function SentLink({ link }: { link: Link }) {
 
 interface RowProps {
 	item: TeamInvitation;
-	state: Invitations;
+	/** Left out, the row only offers the review, as a Space's does. */
+	state?: Invitations;
 	onReview: () => void;
 }
 
@@ -183,7 +184,7 @@ export function InvitationRow({ item, state, onReview }: RowProps) {
 		<button
 			aria-label={`${label} for ${email}`}
 			className={BUTTON}
-			disabled={state.busy || off}
+			disabled={state?.busy || off}
 			onClick={run}
 			type="button"
 		>
@@ -201,11 +202,11 @@ export function InvitationRow({ item, state, onReview }: RowProps) {
 				</div>
 				<div className="team-access-actions">
 					{HAS_REVIEW.has(status) ? action("Review", onReview) : null}
-					{HAS_LINK.has(status) ? action("Copy link", () => void state.copy(item)) : null}
-					{action("Cancel invitation", () => setConfirming(true), confirming)}
+					{state && HAS_LINK.has(status) ? action("Copy link", () => void state.copy(item)) : null}
+					{state ? action("Cancel invitation", () => setConfirming(true), confirming) : null}
 				</div>
 			</div>
-			{confirming ? (
+			{confirming && state ? (
 				<ConfirmCancel
 					action={action}
 					onCancel={() => void state.cancel(item)}

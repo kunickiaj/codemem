@@ -17,6 +17,7 @@ import {
 	type SpaceAccessPreview,
 	type SpaceSaveInvitations,
 } from "../lib/api/space-access";
+import type { SpaceInvitation } from "../lib/api/space-invitations";
 import { showGlobalNotice } from "../lib/notice";
 import { AddPeoplePicker } from "./add-people-picker";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
@@ -28,6 +29,11 @@ import {
 } from "./include-in-team";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
+import {
+	SpaceEmailInvitations,
+	SpaceInvitationApproval,
+	type SpaceInvitationCalls,
+} from "./space-invitation-approval";
 import { ReviewedInvitations, savedInvitationsText, savesNothing } from "./space-save-invitations";
 
 interface Choices {
@@ -63,7 +69,6 @@ type Step =
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
-type Failed = Extract<Step, { name: "failed" }>;
 
 const messageFor = (error: unknown) =>
 	error instanceof SpaceAccessError
@@ -135,7 +140,7 @@ function useSteps(calls: AccessCalls, { run, stop }: ReturnType<typeof useAdminW
 			stop();
 		};
 	}, [calls, start]);
-	const reload = ({ teamOutcomes }: Failed) => setStart({ teamOutcomes });
+	const reload = ({ teamOutcomes }: Pick<Choices, "teamOutcomes">) => setStart({ teamOutcomes });
 	return { step, setStep, reload };
 }
 
@@ -849,12 +854,57 @@ export function AccessSteps({
 	}
 }
 
+/** The access steps, or the review of an invited person in their place. */
+function WithEmailInvitations({
+	target,
+	calls,
+	flow,
+	onSaved,
+	children,
+}: {
+	target: ManagedSpace;
+	calls?: SpaceInvitationCalls;
+	flow: Flow;
+	onSaved: () => void;
+	children: ComponentChildren;
+}) {
+	const [invitation, setInvitation] = useState<SpaceInvitation | null>(null);
+	/** An approval may have changed who has access, so the Space is read again. */
+	const isStale = useRef(false);
+	const { step } = flow;
+	if (!calls || step.name !== "choose") return <>{children}</>;
+	if (invitation)
+		return (
+			<SpaceInvitationApproval
+				calls={calls}
+				item={invitation}
+				onAdded={() => {
+					isStale.current = true;
+					onSaved();
+				}}
+				onBack={() => {
+					setInvitation(null);
+					if (isStale.current) flow.reload(step);
+					isStale.current = false;
+				}}
+				space={target}
+			/>
+		);
+	return (
+		<>
+			<SpaceEmailInvitations calls={calls} onReview={setInvitation} space={target} />
+			{children}
+		</>
+	);
+}
+
 export function SpaceAccessDialog({
 	target,
 	note,
 	onClose,
 	onInvite,
 	onSaved,
+	emailInvitations,
 }: {
 	target: ManagedSpace;
 	/** Shown above the devices. */
@@ -862,6 +912,8 @@ export function SpaceAccessDialog({
 	onClose: () => void;
 	onInvite?: () => void;
 	onSaved: () => void;
+	/** Lists who signed in from an email invitation to this Space, to approve them. */
+	emailInvitations?: SpaceInvitationCalls;
 }) {
 	const calls = useMemo<AccessCalls>(
 		() => ({
@@ -899,7 +951,14 @@ export function SpaceAccessDialog({
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
 					{note}
-					<AccessSteps flow={flow} onInvite={onInvite} />
+					<WithEmailInvitations
+						calls={emailInvitations}
+						flow={flow}
+						onSaved={onSaved}
+						target={target}
+					>
+						<AccessSteps flow={flow} onInvite={onInvite} />
+					</WithEmailInvitations>
 					<AdminWorkProgress progress={flow.progress} />
 				</div>
 			</div>

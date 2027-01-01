@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type DeviceLabel, SpaceAccessError } from "../lib/api/space-access";
 import type {
@@ -12,6 +13,7 @@ import { nameWithId } from "./name-with-id";
 /*
  * What approving an invited person gives, and the approval itself. Only the admin's button sends
  * it: after an answer that doesn't say whether it was saved, this only reads the review again.
+ * `space-invitation-approval.tsx` shows a Space's review in the same frame.
  */
 
 export interface ApprovalCalls {
@@ -28,10 +30,25 @@ interface Props {
 	onAdded?: () => void;
 }
 
-const SAVED = {
-	added: "Added to the Team. Their devices get access the next time they sync.",
-	waiting_for_sign_in: "Approved. Ask them to open the invitation link and sign in again.",
-};
+/** What a review of either destination says about the person and the approval. */
+export interface ReviewedPerson
+	extends Pick<
+		InvitedPersonReview,
+		"person" | "name" | "shortId" | "device" | "digest" | "approval" | "needsUpgradeConfirmation"
+	> {}
+
+interface Approval<Review extends ReviewedPerson> {
+	review: () => Promise<Review>;
+	approve: (
+		review: Review,
+		adminDevicesUpgraded: boolean,
+	) => Promise<"added" | "waiting_for_sign_in">;
+	/** Said once the person is added. */
+	added: string;
+	onAdded?: () => void;
+}
+
+const WAITING = "Ask them to open the invitation link and sign in again.";
 
 const textOf = (cause: unknown) =>
 	cause instanceof SpaceAccessError ? cause.message : "Couldn't finish the request.";
@@ -39,23 +56,29 @@ const textOf = (cause: unknown) =>
 const isUnconfirmed = (cause: unknown) => !(cause instanceof SpaceAccessError) || !cause.isRefusal;
 
 /** What a review read after an unconfirmed approval says about it. */
-const afterUnconfirmed = ({ approval }: InvitedPersonReview) =>
+const afterUnconfirmed = ({ approval }: ReviewedPerson) =>
 	approval && !approval.needsApprovalAgain
-		? `The approval was saved. ${SAVED.waiting_for_sign_in.slice("Approved. ".length)}`
+		? `The approval was saved. ${WAITING}`
 		: "The approval isn't saved so far. Check the access below, then approve again.";
 
-function useApproval({ teamId, item, calls, onAdded }: Props) {
-	const [review, setReview] = useState<InvitedPersonReview | null>(null);
+const savedText = (result: "added" | "waiting_for_sign_in", added: string) =>
+	result === "added" ? added : `Approved. ${WAITING}`;
+
+function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) {
+	const { added, onAdded } = approval;
+	const [review, setReview] = useState<Review | null>(null);
 	const [error, setError] = useState("");
 	const [note, setNote] = useState("");
 	const [busy, setBusy] = useState(true);
+	/** An approval was sent and has no answer yet. Leaving then would miss what it changed. */
+	const [saving, setSaving] = useState(false);
 	const open = useRef(true);
 	/** Reads the review, and says what it shows about an approval that wasn't confirmed. */
 	const load = async (unconfirmed?: string) => {
 		setBusy(true);
 		setError("");
 		try {
-			const next = await calls.review(teamId, item.invitationId);
+			const next = await approval.review();
 			if (!open.current) return;
 			setReview(next);
 			setNote(unconfirmed ? afterUnconfirmed(next) : "");
@@ -75,18 +98,19 @@ function useApproval({ teamId, item, calls, onAdded }: Props) {
 	}, []);
 	const approve = async (adminDevicesUpgraded: boolean) => {
 		if (!review) return;
-		const { digest, replaces } = review;
 		setBusy(true);
+		setSaving(true);
 		setNote("");
 		try {
-			const approval = { digest, replaces, adminDevicesUpgraded };
-			const result = await calls.approve(teamId, item.invitationId, approval);
+			const result = await approval.approve(review, adminDevicesUpgraded);
 			if (result === "added") onAdded?.();
 			if (!open.current) return;
+			setSaving(false);
 			setReview(null);
-			setNote(SAVED[result]);
+			setNote(savedText(result, added));
 		} catch (cause) {
 			if (!open.current) return;
+			setSaving(false);
 			if (isUnconfirmed(cause)) {
 				onAdded?.();
 				return load("Couldn't confirm the approval.");
@@ -96,7 +120,7 @@ function useApproval({ teamId, item, calls, onAdded }: Props) {
 		}
 		setBusy(false);
 	};
-	return { review, error, note, busy, load, approve };
+	return { review, error, note, busy, saving, load, approve };
 }
 
 const names = (devices: readonly DeviceLabel[]) => devices.map(nameWithId).join(", ");
@@ -124,7 +148,7 @@ function SpaceAccess({ space }: { space: InvitedPersonReview["spaces"][number] }
 	);
 }
 
-function WhoTheyAre({ review }: { review: InvitedPersonReview }) {
+function WhoTheyAre({ review }: { review: ReviewedPerson }) {
 	const { person, name, shortId } = review;
 	if (person !== "known") return <p>They are new. Approving adds them as a person.</p>;
 	if (!name)
@@ -141,7 +165,7 @@ function WhoTheyAre({ review }: { review: InvitedPersonReview }) {
 	);
 }
 
-function Person({ review, email }: { review: InvitedPersonReview; email: string }) {
+function Person({ review, email }: { review: ReviewedPerson; email: string }) {
 	const { device } = review;
 	return (
 		<>
@@ -182,21 +206,27 @@ function Access({ review }: { review: InvitedPersonReview }) {
 	);
 }
 
-type State = ReturnType<typeof useApproval>;
+type State<Review extends ReviewedPerson> = ReturnType<typeof useApproval<Review>>;
 
 /** The way in for someone this device knows, whose account isn't connected yet. */
-const AlreadyKnown = () => (
+const AlreadyKnown = ({ then }: { then: string }) => (
 	<p className="small">
 		If you already know this person here, don't approve. Ask them to use Add a device on a device
-		they already use, and to sign in with Google on both. Then cancel this invitation and add them
-		by name.
+		they already use, and to sign in with Google on both. Then {then}.
 	</p>
 );
 
+interface DecisionProps<Review extends ReviewedPerson> {
+	state: State<Review>;
+	/** What to do after that, for someone this device knows already. */
+	then: string;
+	onBack: () => void;
+}
+
 /** The buttons, and what has to be read or ticked before approving. */
-function Decision({ state, onBack }: { state: State; onBack: () => void }) {
+function Decision<Review extends ReviewedPerson>({ state, then, onBack }: DecisionProps<Review>) {
 	const [upgraded, setUpgraded] = useState(false);
-	const { review, error, busy } = state;
+	const { review, error, busy, saving } = state;
 	const approval = review?.approval;
 	// Nothing to approve while an approval still matches what the admin approved.
 	const pending = review && (!approval || approval.needsApprovalAgain) ? review : null;
@@ -218,9 +248,9 @@ function Decision({ state, onBack }: { state: State; onBack: () => void }) {
 					<span>Every admin device runs codemem 0.55 or newer.</span>
 				</label>
 			) : null}
-			{pending?.person === "first_time" ? <AlreadyKnown /> : null}
+			{pending?.person === "first_time" ? <AlreadyKnown then={then} /> : null}
 			<div className="recipient-policy-team-device-confirm">
-				<button className="settings-button" onClick={onBack} type="button">
+				<button className="settings-button" disabled={saving} onClick={onBack} type="button">
 					Back
 				</button>
 				{error ? (
@@ -249,10 +279,18 @@ function Decision({ state, onBack }: { state: State; onBack: () => void }) {
 	);
 }
 
-export function TeamInvitationApproval(props: Props) {
+interface FrameProps<Review extends ReviewedPerson> extends Approval<Review> {
+	email: string;
+	then: string;
+	onBack: () => void;
+	/** What the approval gives, below who the person is. */
+	children: (review: Review, state: State<Review>) => ComponentChildren;
+}
+
+export function InvitationApproval<Review extends ReviewedPerson>(props: FrameProps<Review>) {
 	const state = useApproval(props);
 	const { review, error, note, busy } = state;
-	const { email } = props.item;
+	const { email } = props;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => heading.current?.focus(), []);
 	return (
@@ -266,11 +304,30 @@ export function TeamInvitationApproval(props: Props) {
 			{review ? (
 				<>
 					<Person email={email} review={review} />
-					<Access review={review} />
+					{props.children(review, state)}
 				</>
 			) : null}
 			{/* A new review asks for the confirmation again. */}
-			<Decision key={review?.digest} onBack={props.onBack} state={state} />
+			<Decision key={review?.digest} onBack={props.onBack} state={state} then={props.then} />
 		</section>
+	);
+}
+
+export function TeamInvitationApproval({ teamId, item, calls, onBack, onAdded }: Props) {
+	const { invitationId } = item;
+	return (
+		<InvitationApproval<InvitedPersonReview>
+			added="Added to the Team. Their devices get access the next time they sync."
+			approve={({ digest, replaces }, adminDevicesUpgraded) =>
+				calls.approve(teamId, invitationId, { digest, replaces, adminDevicesUpgraded })
+			}
+			email={item.email}
+			onAdded={onAdded}
+			onBack={onBack}
+			review={() => calls.review(teamId, invitationId)}
+			then="cancel this invitation and add them by name"
+		>
+			{(review) => <Access review={review} />}
+		</InvitationApproval>
 	);
 }
