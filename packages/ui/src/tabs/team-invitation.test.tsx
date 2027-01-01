@@ -11,6 +11,13 @@ vi.mock("../components/primitives/radix-dialog", () => ({
 	),
 }));
 vi.mock("./sync/sync-dialogs", () => ({ openSyncConfirmDialog: confirm }));
+const links = vi.hoisted(() => ({ accepted: true }));
+vi.mock("@codemem/core/recipient-policy-contract", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@codemem/core/recipient-policy-contract")>()),
+	get PERSON_INVITATION_LINKS_ACCEPTED() {
+		return links.accepted;
+	},
+}));
 vi.mock("./project-sharing", () => ({ openProjectShareFlow: vi.fn() }));
 
 import type { TeamInvitationView } from "../lib/api/team-invitation";
@@ -58,6 +65,7 @@ function answer(path: string): Answer {
 }
 
 beforeEach(() => {
+	links.accepted = true;
 	sent = [];
 	answers = {};
 	confirm.mockReset();
@@ -162,11 +170,13 @@ describe("opening a Team invitation link", () => {
 		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(text);
 	});
 
-	it("reviews the value as an older invitation while links are off", async () => {
+	it("sends nothing about a Team invitation while links are off", async () => {
+		links.accepted = false;
 		await show();
+		expect(fetch).not.toHaveBeenCalled();
 		expect(button("Open invitation")).toBeUndefined();
 		await paste();
-		expect(sent.map(([path]) => path)).toEqual([`${ROOT}/open`, "/api/sync/invites/inspect"]);
+		expect(sent.map(([path]) => path)).toEqual(["/api/sync/invites/inspect"]);
 	});
 });
 

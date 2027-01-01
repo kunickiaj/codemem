@@ -1,4 +1,5 @@
 /** How the Viewer opens and follows a Team invitation link. */
+import { PERSON_INVITATION_LINKS_ACCEPTED } from "@codemem/core/recipient-policy-contract";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AccountRequestError } from "../lib/api/account";
 import {
@@ -63,8 +64,6 @@ async function openWithAnswers(link: string): Promise<TeamInvitationView | null>
 
 export type TeamInvitationOpening =
 	| { kind: "opened" | "declined" }
-	/** This codemem doesn't accept these links. */
-	| { kind: "unsupported" }
 	| { kind: "refused"; text: string };
 
 const ENDED: readonly string[] = ["joined", "cancelled", "expired", "unavailable"];
@@ -89,7 +88,7 @@ function useInvitationView() {
 	};
 	const load = (answer: Promise<TeamInvitationView>) => {
 		const asked = revision.current;
-		// The next reading tries again. The first one fails while this codemem doesn't accept links.
+		// The next reading tries again.
 		answer.catch(orCurrent).then(
 			(next) => revision.current === asked && show(next),
 			() => {},
@@ -102,6 +101,7 @@ type InvitationView = ReturnType<typeof useInvitationView>;
 
 function useInvitationReading({ view, load }: InvitationView, shown: boolean): void {
 	useEffect(() => {
+		if (!PERSON_INVITATION_LINKS_ACCEPTED) return;
 		const controller = new AbortController();
 		load(getTeamInvitation(controller.signal));
 		return () => controller.abort();
@@ -207,7 +207,6 @@ export function useTeamInvitation() {
 			return { kind: "opened" };
 		} catch (cause) {
 			if (!(cause instanceof AccountRequestError)) return { kind: "refused", text: REQUEST_FAILED };
-			if (cause.status === 404) return { kind: "unsupported" };
 			return { kind: "refused", text: OPEN_REFUSALS[cause.code] ?? REQUEST_FAILED };
 		}
 	};

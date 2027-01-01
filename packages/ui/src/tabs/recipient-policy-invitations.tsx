@@ -1,4 +1,7 @@
-import { EXACT_PROJECT_SHARES_PAUSED } from "@codemem/core/recipient-policy-contract";
+import {
+	EXACT_PROJECT_SHARES_PAUSED,
+	PERSON_INVITATION_LINKS_ACCEPTED,
+} from "@codemem/core/recipient-policy-contract";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
@@ -926,12 +929,11 @@ async function openInvitationLink(
 	team: TeamInvitationControls,
 ): Promise<boolean> {
 	const link = state.inviteValue.current.trim();
-	if (!isTeamInvitationLink(link)) return false;
+	if (!PERSON_INVITATION_LINKS_ACCEPTED || !isTeamInvitationLink(link)) return false;
 	state.setBusy(true);
 	state.setError("");
 	try {
 		const result = await team.open(link);
-		if (result.kind === "unsupported") return false;
 		if (result.kind === "opened") state.setMode(null);
 		if (result.kind === "refused") state.setError(result.text);
 		return true;

@@ -1399,7 +1399,6 @@ export {
 	startInvitationSignIn,
 } from "./person-invitation-accept.js";
 export {
-	PERSON_INVITATION_LINKS_ACCEPTED,
 	type PersonInvitationLink,
 	parsePersonInvitationLink,
 } from "./person-invitation-link.js";
@@ -1411,6 +1410,7 @@ export {
 } from "./person-invitation-store.js";
 export type { AcceptedInvitationState } from "./person-invitation-store-schema.js";
 export {
+	PERSON_INVITATION_LINKS_ACCEPTED,
 	TEAM_INVITATION_JOIN_WARNING,
 	type TeamInvitationViewV1,
 	teamInvitationProblemText,
