@@ -134,13 +134,14 @@ export async function writeRows(write: Write, step: RowsStep): Promise<StreamOut
 	const request = rowsRequest(write, snapshot);
 	if (!request) return "too_large";
 	const { body, left } = request;
+	if (left) {
+		write.tooLarge = true;
+		// Kept before the page goes, because the reply can get lost after the peer stored it. Storing
+		// it counts as a change, which would hold this page back, so the page is then built again.
+		if (recordUnsentMemory(run.db, run.link.peer.deviceId, left)) return null;
+	}
 	try {
 		const reply = await ask(run.link, "write", body, () => !changed() && admitted());
-		// Only now, because storing it counts as a change, which would hold the page back.
-		if (left) {
-			recordUnsentMemory(run.db, run.link.peer.deviceId, left);
-			write.tooLarge = true;
-		}
 		return afterStep(write, reply, others);
 	} catch (error) {
 		// The next pass builds the page by what is true then.

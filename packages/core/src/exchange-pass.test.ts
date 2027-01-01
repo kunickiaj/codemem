@@ -1579,6 +1579,26 @@ describe("a stored memory that no request can carry", () => {
 		30_000,
 	);
 
+	it("is named although the reply to the page without it got lost", async () => {
+		forgetPeerPosition();
+		stored("huge", { key: "key:a", body: "x".repeat(1_100_000) });
+		stored("after it", { key: "key:b" });
+		const through = sendTo(peer);
+		const losing: ExchangeSend = async (kind, body, signal, beforeWrite) => {
+			const reply = await through(kind, body, signal, beforeWrite);
+			const text = new TextDecoder().decode(body);
+			if (text.includes('"items":[]')) throw new Error("the reply got lost");
+			return reply;
+		};
+
+		expect(spaceResult(await pass({ send: losing }))).toMatchObject({ out: "failed" });
+
+		expect(unsent()).toMatchObject([{ titles: ["huge"] }]);
+		await pass();
+		expect(titles(peer)).toContain("after it");
+		expect(unsent()).toMatchObject([{ titles: ["huge"] }]);
+	});
+
 	it("goes without an author's statement that there is no room for", async () => {
 		forgetPeerPosition();
 		stored("first", { key: "key:a" });

@@ -404,22 +404,26 @@ function recordWithheld(db: Database, peerDeviceId: string, op: ReplicationOp): 
 
 /**
  * Keeps a memory of a start over that no request can carry, for status. It is listed with the
- * notices that a peer didn't get, under an entry of its own that no notice reads.
+ * notices that a peer didn't get, under an entry of its own that no notice reads. True when it
+ * wasn't listed yet.
  */
 export function recordUnsentMemory(
 	db: Database,
 	peerDeviceId: string,
 	{ memoryKey, scopeId, rev }: { memoryKey: string; scopeId: string; rev: number },
-): void {
-	db.prepare(`INSERT OR IGNORE INTO withheld_notices
+): boolean {
+	const stored = db
+		.prepare(`INSERT OR IGNORE INTO withheld_notices
 			(peer_device_id, op_id, memory_key, scope_id, withheld_at)
-		VALUES (?, ?, ?, ?, ?)`).run(
-		peerDeviceId,
-		`row:${rev}:${scopeId}:${memoryKey}`,
-		memoryKey,
-		scopeId,
-		new Date().toISOString(),
-	);
+		VALUES (?, ?, ?, ?, ?)`)
+		.run(
+			peerDeviceId,
+			`row:${rev}:${scopeId}:${memoryKey}`,
+			memoryKey,
+			scopeId,
+			new Date().toISOString(),
+		);
+	return stored.changes > 0;
 }
 
 const tooLargeForRequest = (op: ReplicationOp) =>
