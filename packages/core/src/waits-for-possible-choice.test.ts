@@ -29,6 +29,7 @@ import {
 	SNAPSHOTS,
 	THIRD,
 } from "./two-copies-test-fixtures.js";
+import { listedForCopyChoice } from "./unapplied-changes.js";
 import { readUnappliedChanges, unappliedLines } from "./unapplied-changes-status.js";
 
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
@@ -233,13 +234,46 @@ function seenByAuthor(names: readonly string[], type: Kind): { waits: boolean; c
 	return { waits: true, chosen };
 }
 
+/** Every one and every two readable copies. */
+function readableSets(): string[][] {
+	const names = [...Object.keys(STATES).filter((name) => !isLost(name)), ...Object.keys(SPECIAL)];
+	const pairs = names.flatMap((a, i) => names.slice(i).map((b) => [a, b]));
+	return [...names.map((name) => [name]), ...pairs];
+}
+
+/** The copies after whose choice the device reads again for a text that a snapshot left out. */
+function readAgainAfter(names: readonly string[], type: Kind, deliver: Deliver): string[] {
+	return names.filter((name, index) => {
+		if (isLost(name)) return false;
+		run("DELETE FROM unapplied_changes");
+		const key = nextKey();
+		const ids = build(names, key);
+		const payload = type === "upsert, deleted" && { payload_json: deletedText(key, 5) };
+		deliver(store.db, AUTHOR, [{ ...version(key, 5), ...payload, op_type: "upsert" }]);
+		const listed = listedForCopyChoice(store.db, key).length > 0;
+		return choose(ids[index] as number) && listed;
+	});
+}
+
 describe("a lost copy beside one or two others", () => {
-	const readable = [
-		...Object.keys(STATES).filter((name) => !isLost(name)),
-		...Object.keys(SPECIAL),
-	];
-	const pairs = readable.flatMap((a, i) => readable.slice(i).map((b) => [a, b]));
-	const sets = [...readable.map((name) => [name]), ...pairs];
+	const sets = readableSets();
+
+	it.each<[type: Kind, when: string, moved: [] | [from: string, to: string]]>([
+		["upsert", "as it is", []],
+		["upsert, deleted", "after the Project moved away", [NAMED, ELSEWHERE]],
+		["upsert, deleted", "after the Project moved here", [ELSEWHERE, NAMED]],
+	])("isn't shown by reading again after a snapshot: %s, %s", (type, _when, [from, to]) => {
+		endAccess();
+		if (from && to) recordMove(from, to);
+		const [, merge] = SNAPSHOTS[0];
+		let any = false;
+		for (const names of sets) {
+			const without = readAgainAfter(names, type, merge);
+			any ||= without.length > 0;
+			expect([names, readAgainAfter([...names, "lost"], type, merge)]).toEqual([names, without]);
+		}
+		expect(any).toBe(true);
+	});
 
 	it.each<[type: Kind, when: string, moved: [] | [from: string, to: string]]>([
 		["upsert", "as it is", []],
