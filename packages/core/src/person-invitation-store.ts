@@ -51,8 +51,9 @@ export class InvitationReplacementRequiredError extends Error {
 }
 
 /**
- * Keeps the row of a link that was opened before, with how far it got. Another open one is only
- * forgotten on this device when `replaceOpen` says so.
+ * Keeps the row of a link that was opened before, with how far it got. One that ended without a join
+ * starts over, because the coordinator's answer can change: it also refuses a device whose clock is
+ * wrong. Another open one is only forgotten on this device when `replaceOpen` says so.
  */
 export function saveAcceptedInvitation(
 	db: Database,
@@ -63,9 +64,10 @@ export function saveAcceptedInvitation(
 	return db
 		.transaction(() => {
 			const known = readAcceptedInvitation(db, key);
-			if (known) return known;
+			if (known && (known.token !== null || known.state === "joined")) return known;
 			const open = readOpenInvitation(db);
 			if (open && !replaceOpen) throw new InvitationReplacementRequiredError();
+			if (known) forgetAcceptedInvitation(db, key);
 			if (open) forgetAcceptedInvitation(db, open.key);
 			const now = new Date().toISOString();
 			db.prepare(

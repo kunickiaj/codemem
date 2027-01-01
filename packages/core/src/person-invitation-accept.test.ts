@@ -542,6 +542,20 @@ describe("an invitation that ended", () => {
 			expectNoSecret(device, [context.token]);
 		}));
 
+	it("goes on when its link is opened again after the clock of the device was wrong", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { context, device, refresh } = await waiting(setup);
+			const before = (await refresh()).invitation;
+			const now = () => Date.now() + 10 * 60_000;
+			const refused = await refreshInvitation(before, { ...device, now });
+			expect(refused.invitation.state).toBe("cancelled");
+			const link = { origin: SIGN_IN_ORIGIN, token: context.token };
+			const again = openPersonInvitation(link, device, { ...CONFIRMED, replaceOpen: false });
+			expect(again.state).toBe("sign_in_needed");
+			const { state, invitationId } = (await refresh()).invitation;
+			expect([state, invitationId]).toEqual(["waiting", before.invitationId]);
+		}));
+
 	it("is cleared at the next start once it expired", () =>
 		withSqliteCoordinator(async (setup) => {
 			const all = await waiting(setup);

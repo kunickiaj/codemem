@@ -74,7 +74,8 @@ async function viewer({ serves = true, started = SYNCS } = {}) {
 		sent.push([name, JSON.parse(String(init?.body))]);
 		const planned = answers[name];
 		const answer = typeof planned === "function" ? await planned() : planned;
-		return answer ? Response.json({ version: 1, ...answer }) : Response.json({}, { status: 503 });
+		if (!answer) return Response.json({}, { status: 503 });
+		return Response.json({ version: 1, ...answer }, { status: Number(answer.http ?? 200) });
 	}) as typeof globalThis.fetch;
 	const lookup = async () => ["93.184.216.34"];
 	const service = new TeamInvitationService(
@@ -240,6 +241,23 @@ describe("a Team invitation that the Viewer follows", () => {
 			invitation: { state: "joined" },
 			restartNeeded: true,
 		});
+	});
+
+	it("starts over when the person opens a link again that couldn't be used", async () => {
+		const { call, opened, answers, bodies } = await viewer();
+		const key = await opened();
+		answers.status = { http: 404, error: "invitation_unavailable" };
+		expect((await call("refresh", { key })).body.invitation).toMatchObject({
+			state: "unavailable",
+		});
+		expect((await call("open", { link: LINK })).body.invitation).toMatchObject({
+			key,
+			state: "sign_in_needed",
+		});
+		answers.status = { ...APPROVED, status: "waiting" };
+		expect((await call("refresh", { key })).body.invitation).toMatchObject({ state: "waiting" });
+		await call("forget", { key });
+		expect(bodies.join("")).not.toContain(TOKEN);
 	});
 
 	it("joins with the second sign-in and sets this device up", async () => {
