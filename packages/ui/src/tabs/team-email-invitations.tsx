@@ -147,12 +147,12 @@ function SentLink({ link }: { link: Link }) {
 	);
 }
 
-function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) {
+/** Cancelling asks once more, in place of the row's other buttons. */
+function RowActions({ item, state }: { item: TeamInvitation; state: State }) {
 	const [confirming, setConfirming] = useState(false);
-	const { email, status, expiresAt } = item;
 	const action = (label: string, run: () => void) => (
 		<button
-			aria-label={`${label} for ${email}`}
+			aria-label={`${label} for ${item.email}`}
 			className={BUTTON}
 			disabled={state.busy}
 			onClick={run}
@@ -161,6 +161,23 @@ function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) 
 			{label}
 		</button>
 	);
+	if (confirming)
+		return (
+			<div className="team-access-actions">
+				{action("Keep invitation", () => setConfirming(false))}
+				{action("Confirm cancellation", () => void state.cancel(item))}
+			</div>
+		);
+	return (
+		<div className="team-access-actions">
+			{action("Copy link", () => void state.copy(item))}
+			{action("Cancel invitation", () => setConfirming(true))}
+		</div>
+	);
+}
+
+function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) {
+	const { email, status, expiresAt } = item;
 	return (
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
@@ -170,19 +187,7 @@ function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) 
 						{STATUS[status]} · Expires {formatTimestamp(expiresAt)}
 					</span>
 				</div>
-				<div className="team-access-actions">
-					{confirming ? (
-						<>
-							{action("Keep invitation", () => setConfirming(false))}
-							{action("Confirm cancellation", () => void state.cancel(item))}
-						</>
-					) : (
-						<>
-							{action("Copy link", () => void state.copy(item))}
-							{action("Cancel invitation", () => setConfirming(true))}
-						</>
-					)}
-				</div>
+				<RowActions item={item} state={state} />
 			</div>
 		</li>
 	);
