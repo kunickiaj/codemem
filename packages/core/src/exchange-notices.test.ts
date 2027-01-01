@@ -1221,6 +1221,25 @@ describe("a withheld notice and what its reader has", () => {
 		expect(listed()).toBe(0);
 	});
 
+	it("notes the position of a page that replaces an answer", () => {
+		const keys = [`${KEY}-a`, `${KEY}-b`];
+		for (const key of keys) {
+			addMemory(owner, { key });
+			cleanup(SPACE, { key });
+		}
+		const before = asks(null, null, { inRequest: true }).position;
+		owner.prepare("UPDATE memory_items SET active = 0").run();
+		const answer = asks(before);
+		expect([...answer.keys].sort()).toEqual(keys);
+
+		owner.prepare("UPDATE memory_items SET active = 1 WHERE import_key = ?").run(keys[0]);
+		const replaced = asks(before, before, { unsent: answer.ops });
+		expect(replaced.keys).toEqual([keys[1]]);
+		asks(replaced.position);
+
+		expect(listed()).toBe(0);
+	});
+
 	it.each([
 		["large", HUGE, "huge"],
 		["small", KEY, KEY],

@@ -150,21 +150,26 @@ export function nextNoticePage(db: Database, request: NoticeRequest): NoticePage
  * request couldn't carry.
  */
 function noticesToCarry(db: Database, request: NoticeRequest, allowed: readonly ReplicationOp[]) {
-	const { reader, inRequest } = request;
+	const { writer, reader, inRequest } = request;
 	const sendable = allowed.filter((op) => !holdBack(db, op, reader.deviceId));
-	const fits = (op: ReplicationOp) => !inRequest || !tooLargeForRequest(op);
+	// A peer applies only what this device wrote under its own ID. Others are never sent.
+	const own = (op: ReplicationOp) =>
+		op.device_id === writer.deviceId && op.clock_device_id === writer.deviceId;
+	const fits = (op: ReplicationOp) => own(op) && (!inRequest || !tooLargeForRequest(op));
 	const goes = sendable.filter(fits);
 	for (const op of sendable) if (!fits(op)) recordWithheld(db, reader.deviceId, op);
 	// Behind the others, so that one of them only goes when the page has room for it.
 	return { goes, carried: [...goes, ...passedOver(db, request, sendable).filter(fits)] };
 }
 
+const holdsAll = (page: readonly ReplicationOp[], ops: readonly ReplicationOp[]) => {
+	const held = new Set(page.map((op) => op.op_id));
+	return ops.every((op) => held.has(op.op_id));
+};
+
 /** True while every notice of `ops` is on the page that was decided again. */
-export function carriesAll(again: NoticePage, ops: readonly ReplicationOp[]): boolean {
-	if (again.answer !== "page") return false;
-	const goes = new Set(again.ops.map((op) => op.op_id));
-	return ops.every((op) => goes.has(op.op_id));
-}
+export const carriesAll = (again: NoticePage, ops: readonly ReplicationOp[]): boolean =>
+	again.answer === "page" && holdsAll(again.ops, ops);
 
 /**
  * Only one notice that large fits a page. Puts those that went behind the others that wait for an
@@ -213,8 +218,8 @@ function noteCarried(
 	carried: readonly ReplicationOp[],
 	position: string,
 ): void {
-	// A page that is decided again keeps the position of the first.
-	if (unsent) return;
+	// A page that is decided again replaces the first only when it leaves out one of its notices.
+	if (unsent && holdsAll(carried, unsent)) return;
 	const note = db.prepare(
 		"UPDATE withheld_notices SET sent_position = ? WHERE peer_device_id = ? AND op_id = ?",
 	);

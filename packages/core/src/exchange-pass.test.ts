@@ -893,6 +893,26 @@ describe("a notice for a memory that is shared there again", () => {
 	});
 });
 
+describe("a notice that isn't stored under this device's ID", () => {
+	it("is never sent, so nothing waits for it, and it stays listed", async () => {
+		noticed(peer, "key:old");
+		caller
+			.prepare("UPDATE replication_ops SET device_id = 'local' WHERE entity_id = 'key:old'")
+			.run();
+		const listed = () => readUndeliveredRemovals(caller, { visibleScopeIds: () => SPACES });
+
+		await pass();
+		expect(listed()).toHaveLength(1);
+		memory = newExchangeMemory();
+		const result = await passFrom(peer);
+
+		expect(result.notices).toBe("done");
+		expect(titles(peer)).toContain("to remove");
+		expect(countExchangeWaiting(peer, streamOf(peer, "notices"))).toBe(0);
+		expect(listed()).toHaveLength(1);
+	});
+});
+
 describe("cleanup notices that are too large for a request", () => {
 	const HUGE = `key:${"k".repeat(NOTICE_LARGEST_BYTES)}`;
 

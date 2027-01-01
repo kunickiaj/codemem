@@ -67,7 +67,7 @@ export function addExchangeWaitingSchema(db: Database): void {
 			PRIMARY KEY (peer_device_id, stream, memory_key)
 		) STRICT, WITHOUT ROWID;
 		-- Notices that a peer didn't get with the list: held back because the memory is shared there
-		-- again, or too large for a request.
+		-- again, too large for a request, or not one that a peer can apply.
 		CREATE TABLE IF NOT EXISTS withheld_notices (
 			peer_device_id TEXT NOT NULL,
 			op_id TEXT NOT NULL,

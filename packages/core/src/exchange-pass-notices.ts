@@ -57,7 +57,7 @@ const streamOf = ({ link }: PassRun) =>
 		stream: "notices",
 	}) as const;
 
-/** The peer only takes notices that this device wrote itself. */
+/** This device's page for the next request. */
 function ownPage(run: PassRun, peerRead: PeerRead) {
 	const { db, localDeviceId, logId, link } = run;
 	const build = (unsent?: readonly ReplicationOp[]) =>
@@ -74,9 +74,7 @@ function ownPage(run: PassRun, peerRead: PeerRead) {
 	const next = build();
 	if (next.answer === "not_paired") throw new PassEndedError("unpaired");
 	if (next.answer !== "page") return { outcome: next.answer };
-	const ops = next.ops.filter(
-		(op) => op.device_id === localDeviceId && op.clock_device_id === localDeviceId,
-	);
+	const { ops } = next;
 	const page: CallerNoticePage = {
 		ops,
 		position: next.position,
