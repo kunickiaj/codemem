@@ -1475,7 +1475,7 @@ The invite is single-use, expires, and is limited to the reviewed Projects. It n
 
 Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, choosing a Project's Space in **Projects**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
 
-When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing.
+When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing. If one of their devices then shares nothing with this device any more and only the [relay](relay.md) connects the two, they no longer sync, and the copies stay on that device.
 
 ### Accept any invitation in Sharing
 
