@@ -1,0 +1,15 @@
+# Added after docker-compose.e2e-team-invitation.yml to run the scenario on the Worker with D1.
+services:
+  coordinator:
+    command:
+      [
+        "pnpm",
+        "exec",
+        "tsx",
+        "--conditions",
+        "source",
+        "e2e/scripts/team-invitation-worker.ts"
+      ]
+    healthcheck:
+      # It builds the Worker first.
+      start_period: 180s
