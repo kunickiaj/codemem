@@ -120,7 +120,11 @@ const PASS_ERRORS: ReadonlyMap<unknown, PeerMismatch> = new Map([
 
 /** A peer's refusal of today's changes or snapshots, inside the text that today's sync records. */
 const TODAYS_SYNC_REFUSED =
-	/(?:peer ops (?:fetch|push) failed \(409: |snapshot fetch failed: )(exchange_required|other_pair_kind)(?![\w:])/;
+	/(?:(?:peer (?:scoped )?ops (?:fetch|push)|channel pull) failed \(409: |snapshot fetch failed: )(exchange_required|other_pair_kind)(?![\w:])/;
+
+/** The code with which the peer refused today's sync, if that is what the error says. */
+export const todaysSyncRefusalCode = (error: unknown): string | null =>
+	(typeof error === "string" && TODAYS_SYNC_REFUSED.exec(error)?.[1]) || null;
 
 /** The mismatch that an attempt's error names. */
 export function peerMismatch(
@@ -130,7 +134,7 @@ export function peerMismatch(
 ): PeerMismatch | null {
 	const ended = PASS_ERRORS.get(error);
 	if (ended) return ended;
-	const refusal = typeof error === "string" ? TODAYS_SYNC_REFUSED.exec(error)?.[1] : undefined;
+	const refusal = todaysSyncRefusalCode(error);
 	if (!refusal) return null;
 	if (refusal === "other_pair_kind") return "other_pair_kind";
 	// The peer only says that it uses the exchange. Why this device doesn't is its own to know, and

@@ -122,7 +122,6 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 			"The other device knows this one from a coordinator group, but not the other way round, so nothing moves between them. Check that both use the same coordinator URL and group.",
 		isWarning: true,
 	},
-
 	noise_required: {
 		state: "needs-review",
 		badgeLabel: "Encrypted sync failed",

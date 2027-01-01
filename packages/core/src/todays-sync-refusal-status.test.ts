@@ -38,6 +38,8 @@ const refusals = (code: string) => {
 	return [
 		fetch,
 		`peer ops push failed (409: ${code})`,
+		`peer scoped ops fetch failed (409: ${code})`,
+		`channel pull failed (409: ${code})`,
 		`snapshot fetch failed: ${code}`,
 		summarizeAddressErrors(addresses.map((address) => ({ address, error: fetch }))) as string,
 	];
