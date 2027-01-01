@@ -91,6 +91,15 @@ describe("the memories of a page that have another copy", () => {
 	});
 });
 
+function list(ids: readonly number[], reason = "two_copies", dismissedAt: string | null = null) {
+	store.db
+		.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
+			change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
+			SELECT peer_device_id, COALESCE(pairing_instance_id, ''), ?, ?, 'change', ?, 'pull', ?, ?, ?, ?
+			FROM sync_peers WHERE peer_device_id = ?`)
+		.run(NAMED, `${ids}`, reason, JSON.stringify(ids), at(1), at(1), dismissedAt, AUTHOR);
+}
+
 describe("the memories to choose for under a device", () => {
 	const wait = (key: string, change: Partial<Parameters<typeof noteExchangeWaiting>[1]> = {}) =>
 		noteExchangeWaiting(store.db, {
@@ -103,14 +112,6 @@ describe("the memories to choose for under a device", () => {
 			...change,
 		});
 
-	function list(ids: readonly number[], reason = "two_copies", dismissedAt: string | null = null) {
-		store.db
-			.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
-				change_token, kind, reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
-				SELECT peer_device_id, COALESCE(pairing_instance_id, ''), ?, ?, 'change', ?, 'pull', ?, ?, ?, ?
-				FROM sync_peers WHERE peer_device_id = ?`)
-			.run(NAMED, `${ids}`, reason, JSON.stringify(ids), at(1), at(1), dismissedAt, AUTHOR);
-	}
 	const offered = (limit = 10) => readDeviceCopyChoices(store, limit);
 
 	it("are those of its waiting and its listed changes, each once", () => {
@@ -172,14 +173,17 @@ describe("the memories to choose for under a device", () => {
 		expect(offered()).toEqual([]);
 	});
 
-	it("are none for a change that involves a Space hidden here, although two copies can be read", () => {
-		const third = hold(store.db, { title: "Title of key" }, "key");
-		const ids = [...twice("key"), third];
-		wait("key");
-		list(ids);
-		expect(offered()).toHaveLength(1);
-		hide(third);
-		expect(offered()).toEqual([]);
+	it.each([
+		["the same for a change that waits", true],
+		["none for one that is listed", false],
+	])("are %s, when a third copy is hidden here", (_what, waits) => {
+		const ids = [...twice("key"), hold(store.db, { title: "Title of key" }, "key")];
+		if (waits) wait("key");
+		else list(ids);
+		const without = offered();
+		expect(without).toHaveLength(1);
+		hide(ids[2] as number);
+		expect(offered()).toEqual(waits ? without : []);
 	});
 
 	it("name no copy that was set aside, while two others are undecided", () => {

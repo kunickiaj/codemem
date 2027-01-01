@@ -1,4 +1,7 @@
-/* A change waits for a person only while they can choose a copy and the choice settles the change. */
+/*
+ * A change waits for a person only while choosing a copy ends the wait. Whether a text waits doesn't
+ * show its author that this device holds a copy in a Space it lost.
+ */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,7 +66,17 @@ const endAccess = () =>
 		LOCAL,
 	);
 
-type Kind = "upsert" | "delete";
+const recordMove = (sourceScopeId: string, boundaryScopeId: string) =>
+	recordProjectBoundaryMigration(store.db, {
+		sourceScopeId,
+		boundaryScopeId,
+		state: "committed",
+		generation: 1,
+		additionalSourceScopeIds: [],
+	});
+
+/** The last one is an edit that says the memory is deleted. */
+type Kind = "upsert" | "delete" | "upsert, deleted";
 
 /** The author's text at this revision. A deletion says the same. */
 const version = (key: string, rev: number) => ({
@@ -83,14 +96,22 @@ const version = (key: string, rev: number) => ({
 	}),
 });
 
+const deletedText = (key: string, rev: number) =>
+	JSON.stringify({
+		...JSON.parse(version(key, rev).payload_json),
+		active: 0,
+		deleted_at: at(rev),
+	});
+
 /** Sends the author's change, and gives the reason it is listed for now, if it is. */
 function send(key: string, type: Kind, rev: number): string | null {
 	run("DELETE FROM unapplied_changes");
 	const change = {
 		...version(key, rev),
+		...(type === "upsert, deleted" && { payload_json: deletedText(key, rev) }),
 		op_id: `${key}-${rev}`,
 		entity_type: "memory_item",
-		op_type: type,
+		op_type: type === "delete" ? "delete" : "upsert",
 		device_id: AUTHOR,
 		created_at: at(rev),
 		scope_id: NAMED,
@@ -133,6 +154,13 @@ const STATES: Record<string, State> = {
 	"elsewhere, private": { space: ELSEWHERE, private: true },
 	"elsewhere, set aside": { space: ELSEWHERE, is: "set aside" },
 };
+/** Copies that the change isn't simply newer than, or that name their place. */
+const SPECIAL: Record<string, State> = {
+	"here, newer": { rev: 7 },
+	"elsewhere, newer": { space: ELSEWHERE, rev: 7 },
+	"here, placed": { placement: "placement-here" },
+	"elsewhere, placed": { space: ELSEWHERE, placement: "placement-elsewhere" },
+};
 
 function keep({ is, ...copy }: State, key: string): number {
 	const id = hold(store.db, { title: "stored", ...copy }, key);
@@ -159,7 +187,7 @@ function combinations(): string[][] {
 let lastKey = 0;
 const nextKey = () => KEY.replace(/\d{12}$/, String(++lastKey).padStart(12, "0"));
 const build = (names: readonly string[], key: string) =>
-	names.map((name) => keep(STATES[name] as State, key));
+	names.map((name) => keep((STATES[name] ?? SPECIAL[name]) as State, key));
 
 /** Whether the change is applied after the person picks one of the copies, whichever it is. */
 const choiceApplies = (names: readonly string[], type: Kind): boolean =>
@@ -169,11 +197,15 @@ const choiceApplies = (names: readonly string[], type: Kind): boolean =>
 		return choose(ids[index] as number) && send(key, type, 6) === null;
 	});
 
+const isLost = (name: string) => name.startsWith("lost");
+
 describe("the author's change, for every combination of two and three copies", () => {
 	it.each<Kind>(["upsert", "delete"])("waits exactly if a choice applies it: %s", (type) => {
 		endAccess();
 		const wrong: string[] = [];
 		for (const names of combinations()) {
+			// A lost copy still counts for a text, so a choice can end the wait without applying it.
+			if (type === "upsert" && names.some(isLost)) continue;
 			const key = nextKey();
 			build(names, key);
 			const reason = send(key, type, 5);
@@ -181,6 +213,54 @@ describe("the author's change, for every combination of two and three copies", (
 				wrong.push(`${names.join(" | ")}: ${reason}`);
 		}
 		expect(wrong).toEqual([]);
+	});
+});
+
+/**
+ * What the author sees of its change: whether it waits. If so, also whether it still does at the two
+ * passes after the person chose a copy, for each copy that they can choose.
+ */
+function seenByAuthor(names: readonly string[], type: Kind): { waits: boolean; chosen: string[] } {
+	const first = nextKey();
+	build(names, first);
+	if (!waits(send(first, type, 5))) return { waits: false, chosen: [] };
+	const chosen = names.flatMap((name, index) => {
+		const key = nextKey();
+		const ids = build(names, key);
+		if (!choose(ids[index] as number)) return [];
+		return [`${name}: ${[1, 2].map(() => waits(send(key, type, 5)))}`];
+	});
+	return { waits: true, chosen };
+}
+
+describe("a lost copy beside one or two others", () => {
+	const readable = [
+		...Object.keys(STATES).filter((name) => !isLost(name)),
+		...Object.keys(SPECIAL),
+	];
+	const pairs = readable.flatMap((a, i) => readable.slice(i).map((b) => [a, b]));
+	const sets = [...readable.map((name) => [name]), ...pairs];
+
+	it.each<[type: Kind, when: string, moved: [] | [from: string, to: string]]>([
+		["upsert", "as it is", []],
+		["delete", "as it is", []],
+		["upsert", "after the Project moved away", [NAMED, ELSEWHERE]],
+		["upsert", "after the Project moved here", [ELSEWHERE, NAMED]],
+		["upsert, deleted", "after the Project moved away", [NAMED, ELSEWHERE]],
+	])("isn't shown to the author by a wait: %s, %s", (type, _when, [from, to]) => {
+		endAccess();
+		if (from && to) recordMove(from, to);
+		for (const names of sets) {
+			const without = seenByAuthor(names, type);
+			for (const lost of ["lost", "lost, forgotten"])
+				expect([names, lost, seenByAuthor([...names, lost], type)]).toEqual([names, lost, without]);
+			// Every wait can be ended.
+			if (without.waits)
+				expect([names, without.chosen]).toEqual([
+					names,
+					expect.arrayContaining([expect.stringMatching(/: false,false$/)]),
+				]);
+		}
 	});
 });
 
@@ -218,7 +298,12 @@ describe("a copy in a Space that this device lost", () => {
 		endAccess();
 		const [here, , lost] = build(["here", "elsewhere", "lost"], KEY) as [number, number, number];
 		run("UPDATE memory_items SET title = 'Title in the lost Space' WHERE id = ?", lost);
-		expect(send(KEY, "upsert", 5)).toBe("copies_not_settled");
+		expect(send(KEY, "upsert", 5)).toBe("two_copies");
+		expect(previewCopyChoice(store, here)).toMatchObject({
+			choice: { others: [{ space: { id: ELSEWHERE } }] },
+		});
+		expect(choose(here)).toBe(true);
+		for (const _pass of [1, 2]) expect(send(KEY, "upsert", 5)).toBe("copies_not_settled");
 
 		const { entries, ...report } = readUnappliedChanges(store.db, {
 			visibleScopeIds: () => store.visibleScopeIds(),
@@ -231,8 +316,6 @@ describe("a copy in a Space that this device lost", () => {
 		]);
 
 		run("DELETE FROM memory_items WHERE id = ?", lost);
-		expect(send(KEY, "upsert", 5)).toBe("two_copies");
-		expect(choose(here)).toBe(true);
 		expect(send(KEY, "upsert", 5)).toBeNull();
 	});
 });
@@ -309,7 +392,6 @@ describe("a text beside a copy in a Space", () => {
 			"that changed since",
 			["UPDATE scope_memberships SET membership_epoch = 0 WHERE $LOST AND $HERE"],
 		],
-		["with no record", ["DELETE FROM replication_scopes WHERE $LOST"]],
 		[
 			"of a coordinator that hasn't answered",
 			[NO_MEMBERSHIP, "UPDATE scope_membership_cache_state SET last_success_at = NULL"],
@@ -319,7 +401,7 @@ describe("a text beside a copy in a Space", () => {
 			[NO_MEMBERSHIP, "UPDATE scope_membership_cache_state SET last_error = 'offline'"],
 		],
 	])("waits while access isn't known, and is offered afterwards: %s", (_what, statements) => {
-		const ids = build(["here", "elsewhere", "lost"], KEY);
+		const ids = build(["here", "lost"], KEY);
 		const restore = changeAccess(statements);
 		expect(send(KEY, "upsert", 5)).toBe("two_copies");
 
@@ -327,7 +409,7 @@ describe("a text beside a copy in a Space", () => {
 
 		expect(send(KEY, "upsert", 5)).toBe("two_copies");
 		expect(previewCopyChoice(store, ids[0] as number)).toMatchObject({
-			choice: { others: [{}, { space: { id: LOST } }] },
+			choice: { others: [{ space: { id: LOST } }] },
 		});
 		expect(choose(ids[0] as number)).toBe(true);
 		expect(send(KEY, "upsert", 5)).toBeNull();
@@ -337,7 +419,7 @@ describe("a text beside a copy in a Space", () => {
 		["that it was removed from", "UPDATE scope_memberships SET status = 'revoked'"],
 		["that the coordinator's answer doesn't give it", "DELETE FROM scope_memberships"],
 	])("is listed when this device has no access: %s", (_what, statement) => {
-		build(["here", "elsewhere", "lost"], KEY);
+		build(["here", "lost"], KEY);
 		run(`${statement} WHERE scope_id = ? AND device_id = ?`, LOST, LOCAL);
 		expect(send(KEY, "upsert", 5)).toBe("copies_not_settled");
 	});
@@ -358,13 +440,7 @@ describe("a text beside a copy in a Space", () => {
 	});
 
 	it.each(SNAPSHOTS)("counts as lost for a %s snapshot too", (_how, deliver) => {
-		recordProjectBoundaryMigration(store.db, {
-			sourceScopeId: NAMED,
-			boundaryScopeId: LOST,
-			state: "committed",
-			generation: 1,
-			additionalSourceScopeIds: [],
-		});
+		recordMove(NAMED, LOST);
 		const reasons = () => {
 			run("DELETE FROM unapplied_changes");
 			const key = nextKey();
@@ -388,7 +464,7 @@ describe("a text beside a copy in a Space", () => {
 	});
 
 	it("is listed when the coordinator refuses this device", () => {
-		build(["here", "elsewhere", "lost"], KEY);
+		build(["here", "lost"], KEY);
 		const [coordinatorId, groupId] = store.db
 			.prepare("SELECT coordinator_id, group_id FROM replication_scopes WHERE scope_id = ?")
 			.raw()
@@ -398,7 +474,7 @@ describe("a text beside a copy in a Space", () => {
 	});
 
 	it("waits beside a copy in a Space that only this device has", () => {
-		build(["here", "elsewhere", "lost"], KEY);
+		build(["here", "lost"], KEY);
 		changeAccess([
 			NO_MEMBERSHIP,
 			"UPDATE replication_scopes SET authority_type = 'local' WHERE $LOST",

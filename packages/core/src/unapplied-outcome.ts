@@ -1,4 +1,4 @@
-import { isCopyPicked, setAsideCopyIds } from "./copies-set-aside.js";
+import { isCopyPicked } from "./copies-set-aside.js";
 import type { Database } from "./db.js";
 import { allAreCreator } from "./memory-placement.js";
 import { endedAccessCheck } from "./scope-visibility.js";
@@ -13,7 +13,7 @@ import type { UnappliedItem, UnappliedReason } from "./unapplied-changes.js";
  */
 export type UnappliedOutcome = "waits" | "left_out";
 
-/** A change waits only if picking a copy settles it. Waiting wouldn't get any other one applied. */
+/** A change waits only if picking a copy ends the wait. Waiting wouldn't get any other one applied. */
 const OUTCOMES: Record<UnappliedReason, UnappliedOutcome> = {
 	two_copies: "waits",
 	several_copies: "waits",
@@ -61,7 +61,7 @@ export function reasonForUnclearCopy(
 		allAreCreator(db, change.entity_id, devices) &&
 		hasSharedCopy(db, change) &&
 		!isCopyPicked(db, change.entity_id, untouched) &&
-		canBePicked(db, change, { localDeviceId, untouched });
+		canBePicked(db, change, localDeviceId);
 	return settles ? reason : "copies_not_settled";
 }
 
@@ -76,35 +76,29 @@ function hasSharedCopy(
 	return copies.some(storedSyncVisibilityAllowed);
 }
 
-interface CountedCopy {
-	id: number;
+interface StoredCopy {
 	scope_id: string | null;
 	visibility: string | null;
 	metadata_json: string | null;
-	in_use: 0 | 1;
 }
 
 /**
  * Whether a person can pick a copy so that the change is applied. A forgotten copy can't be picked.
- * Neither can one in a Space that this device can't read any more. Such a copy still counts for a
- * text, whatever is picked among the others. While the access isn't known, the change waits for it.
+ * Neither can one in a Space that this device can't read any more. For a text, its caller leaves out
+ * such copies before it asks (`lost-copies.ts`).
  */
 function canBePicked(
 	db: Database,
 	{ entity_id: key, op_type: type, scope_id: scopeId }: UnclearChange,
-	{ localDeviceId, untouched }: { localDeviceId: string; untouched: readonly number[] },
+	localDeviceId: string,
 ): boolean {
-	const copies = db
-		.prepare(`SELECT id, scope_id, visibility, metadata_json,
-				COALESCE(active, 1) = 1 AND deleted_at IS NULL AS in_use
-			FROM memory_items WHERE import_key = ?`)
-		.all(key) as CountedCopy[];
-	const ended = endedAccessCheck(db, localDeviceId);
+	const inUse = db
+		.prepare(`SELECT scope_id, visibility, metadata_json FROM memory_items
+			WHERE import_key = ? AND COALESCE(active, 1) = 1 AND deleted_at IS NULL`)
+		.all(key) as StoredCopy[];
+	if (type !== "delete")
+		return inUse.filter((copy) => copy.scope_id === scopeId).some(storedSyncVisibilityAllowed);
 	// A deletion changes only copies in its own Space, and none of the others stand in its way.
-	if (type === "delete") return copies.some((copy) => copy.in_use && !ended(copy.scope_id));
-	const ignored = [...untouched, ...setAsideCopyIds(db, key)];
-	const counted = copies.filter(({ id }) => !ignored.includes(id));
-	if (counted.some((copy) => ended(copy.scope_id))) return false;
-	const here = copies.filter((copy) => copy.in_use && copy.scope_id === scopeId);
-	return here.some(storedSyncVisibilityAllowed);
+	const ended = endedAccessCheck(db, localDeviceId);
+	return inUse.some((copy) => !ended(copy.scope_id));
 }

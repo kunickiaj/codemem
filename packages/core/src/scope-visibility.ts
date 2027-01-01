@@ -77,7 +77,7 @@ export function endedAccessCheck(
 ): (scopeId: string | null) => boolean {
 	const denials = readSpaceReadDenials(db, deviceId);
 	return (scopeId) => {
-		if (!scopeId?.trim()) return false;
+		if (!deviceId.trim() || !scopeId?.trim()) return false;
 		const access = getEffectiveCachedScopeAuthorization(db, { deviceId, scopeId });
 		const { scope, membership, cacheStates } = access;
 		if (!scope) return false;

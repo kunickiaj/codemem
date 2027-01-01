@@ -71,6 +71,14 @@ describe("a change that could mean several copies", () => {
 		);
 	});
 
+	it("lets the author's deletion wait when this device has no ID to check access with", () => {
+		addCopy(SPACE);
+		addCopy(SPACE);
+		const deletion = { entity_id: KEY, op_type: "delete", scope_id: SPACE };
+		const unnamed = { devices: [AUTHOR], localDeviceId: "" };
+		expect(reasonForUnclearCopy(db, "two_copies", deletion, unnamed)).toBe("two_copies");
+	});
+
 	it.each([
 		["the author's edit", {}, true],
 		["the author's deletion", { op_type: "delete" }, true],

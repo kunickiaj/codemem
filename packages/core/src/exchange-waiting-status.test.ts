@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setCopyAside } from "./copies-set-aside.js";
 import type { ExchangeStream } from "./exchange-positions.js";
 import { noteExchangeWaiting } from "./exchange-waiting.js";
-import { isWaiting, readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
+import {
+	isWaiting,
+	readCopiesOfWaitingChoices,
+	readWaitingChanges,
+	waitingLines,
+} from "./exchange-waiting-status.js";
 import { storePlacementId } from "./memory-placement.js";
 import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
 
@@ -225,6 +230,7 @@ describe("what this device may not show", () => {
 		["the Space that it is for", { stream: "space:secret" as ExchangeStream }, ["work", "old"]],
 		["the Space of one of the copies", {}, ["work", "secret"]],
 		["the Space of a removal's copy", { stream: "notices" as const }, ["secret"]],
+		["one Space of a removal", { stream: "notices" as const }, ["work", "old", "secret"]],
 		["the Space of a removal without a copy", { stream: "notices" as const }, []],
 	])("only counts a change when it can't see %s", (_what, change, spaces) => {
 		copies("key", spaces);
@@ -235,6 +241,26 @@ describe("what this device may not show", () => {
 			"1 change is waiting in a Space not available on this device.",
 		]);
 	});
+
+	it.each(["upsert", "delete"])(
+		"shows a choice as if the hidden copy weren't there: %s",
+		(opType) => {
+			copies("key", ["work", "old"]);
+			waits({ opType });
+			const without = read();
+			expect(without.devices[0]?.needs_choice).toBe(true);
+			copies("key", ["secret"]);
+
+			const asked: Array<readonly number[]> = [];
+			const canChoose = (ids: readonly number[]) => asked.push(ids) > 0;
+			expect(read({ canChoose })).toEqual(without);
+			expect(asked).toEqual([[1, 2]]);
+			const visibleScopeIds = () => ["work", "old"];
+			expect(readCopiesOfWaitingChoices(db, { visibleScopeIds })).toEqual([
+				{ peer: PEER, ids: [1, 2] },
+			]);
+		},
+	);
 
 	it("doesn't show the title of a copy that is no longer in use", () => {
 		copies("key", ["work", "old"], { active: 0 });

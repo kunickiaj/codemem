@@ -51,6 +51,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/legacy-source-cutoff.ts",
 		"core/src/local-copy-removal.ts",
 		"core/src/local-origin-claim.ts",
+		"core/src/lost-copies.ts",
 		"core/src/memory-author-decision.ts",
 		"core/src/memory-copy-lookups.ts",
 		"core/src/memory-copy-provenance.ts",

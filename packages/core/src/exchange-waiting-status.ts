@@ -41,7 +41,7 @@ export interface WaitingDevice {
 	name: string;
 	/** Shown where the device would otherwise read as synced. */
 	label: string;
-	/** Whether a person can settle one of the changes by choosing a copy. */
+	/** Whether a person can end the wait of one of the changes by choosing a copy. */
 	needs_choice: boolean;
 	count: number;
 	spaces: WaitingSpace[];
@@ -160,7 +160,7 @@ function readPlaced(
 	return { placed, hidden: rows.length - placed.length };
 }
 
-/** Picking a copy doesn't settle a notice, which is a removal outside the Spaces. */
+/** Picking a copy doesn't end the wait of a notice, which is a removal outside the Spaces. */
 const waitsForChoice = (change: Placed): boolean =>
 	change.stream !== "notices" && causeOf(change) === "two_copies";
 
@@ -192,8 +192,13 @@ const readCopies = (db: Database): Copy[] => {
 	}));
 };
 
-/** Empty when the change involves a Space that is hidden now, or when nothing shows its Space. */
-function place(row: Row, copies: readonly Copy[], visible: ReadonlySet<string>): Placed[] {
+/**
+ * Empty when the change involves a Space that is hidden now, or when nothing shows its Space. When
+ * the other copies alone make a person choose, the change is shown as if those were all.
+ */
+function place(row: Row, all: readonly Copy[], visible: ReadonlySet<string>): Placed[] {
+	const seen = all.filter(({ space }) => visible.has(space));
+	const copies = row.stream !== "notices" && seen.length > 1 ? seen : all;
 	const spaces = [...new Set(copies.map(({ space }) => space))];
 	if (spaces.some((space) => !visible.has(space))) return [];
 	if (row.stream === "notices") {

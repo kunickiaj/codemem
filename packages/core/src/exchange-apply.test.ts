@@ -4,6 +4,8 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { chooseCopy, previewCopyChoice } from "./copy-choice.js";
+import { readDeviceCopyChoices } from "./copy-choice-offers.js";
 import { toJson } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
 import { applySpacePage, GO_BACK_AFTER_MS, goBackIfDue, newApplyPace } from "./exchange-apply.js";
@@ -30,6 +32,7 @@ import { applyRowsPage } from "./exchange-start-apply.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { nextStartOverStep, saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
 import { countExchangeWaiting, readExchangeWaiting } from "./exchange-waiting.js";
+import { readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
 import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -42,6 +45,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { MemoryStore } from "./store.js";
 import {
 	applyReplicationOps,
 	recordReplicationOp,
@@ -54,6 +58,7 @@ import {
 	pairedSnapshotSender,
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+import { readUnappliedChanges, unappliedLines } from "./unapplied-changes-status.js";
 
 /** A change with this title makes the whole apply throw, which no single savepoint catches. */
 const EXPLODES = "explodes";
@@ -501,6 +506,52 @@ describe("a change that waits for a copy to be picked", () => {
 	});
 });
 
+const loseOtherSpace = () =>
+	reader
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?")
+		.run(OTHER_SPACE, READER);
+
+/** Lets the owner into the third Space too, so that a copy there counts for its changes. */
+async function shareThirdSpace(): Promise<void> {
+	reader
+		.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`)
+		.run(THIRD_SPACE, OWNER, NOW);
+	await refreshTestScopeRows(reader, {}, { keysDir: join(dir, READER) });
+	await confirmRecords(reader);
+}
+
+/** Starts the reading device again, with what it has stored. Uses its store in between. */
+function reopenReader<T>(use: (store: MemoryStore) => T): T {
+	const path = join(dir, `reader-${made++}.sqlite`);
+	writeFileSync(path, reader.serialize());
+	reader.close();
+	const runtimeSigningKey = { deviceId: READER, publicKey: CANONICAL_PUBLIC_KEY };
+	const store = new MemoryStore(path, { runtimeSigningKey });
+	const result = use(store);
+	store.close();
+	reader = new Database(path);
+	return result;
+}
+
+/** What Devices and the commands say about the changes from the owner. */
+function shownAbout(store: MemoryStore): string {
+	const options = {
+		visibleScopeIds: () => store.visibleScopeIds(),
+		titleOf: (id: number) => store.get(id)?.title ?? null,
+	};
+	const waits = readWaitingChanges(store.db, options);
+	const unapplied = readUnappliedChanges(store.db, options);
+	const choices = readDeviceCopyChoices(store, 10);
+	return JSON.stringify([
+		waits,
+		waitingLines(waits),
+		unapplied,
+		unappliedLines(unapplied),
+		choices,
+	]);
+}
+
 describe("a change that no choice of a copy would settle", () => {
 	const forgetCopies = () =>
 		reader
@@ -550,11 +601,7 @@ describe("a change that no choice of a copy would settle", () => {
 
 	it("passes a text beside a copy in a Space that this device lost", async () => {
 		twoCopies(TWO);
-		reader
-			.prepare(
-				"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
-			)
-			.run(OTHER_SPACE, READER);
+		loseOtherSpace();
 		written("new text", TWO);
 		written("later");
 
@@ -563,6 +610,44 @@ describe("a change that no choice of a copy would settle", () => {
 		expect(titles()).toEqual(new Set(["copy one", "later"]));
 		expect(listed()).toHaveLength(1);
 		expect(changesAfterSaved()).toBe(0);
+	});
+
+	it("waits beside a lost copy until a person chooses, then is listed and stays listed", async () => {
+		await shareThirdSpace();
+		twoCopies(TWO, THIRD_SPACE);
+		addMemory(reader, TWO, "copy in the lost Space", OTHER_SPACE);
+		loseOtherSpace();
+		written("new text", TWO);
+		writtenMany(SPACE_PAGE_LIMIT + 1, "later");
+		await applyAll();
+		expect(waiting(TWO)?.reason).toBe("two_copies");
+		expect(titles()).not.toContain(`later-${SPACE_PAGE_LIMIT}`);
+
+		const { before, after } = reopenReader((store) => {
+			const before = shownAbout(store);
+			const [offer] = readDeviceCopyChoices(store, 10);
+			const keepId = offer?.choices[0]?.memory_id as number;
+			const found = previewCopyChoice(store, keepId);
+			if (found.status !== "choice") throw new Error(found.status);
+			const { shown } = found.choice;
+			expect(chooseCopy(store, { keepId, shown, now: NOW }).status).toBe("chosen");
+			return { before, after: shownAbout(store) };
+		});
+		expect(before).toMatch(/Waiting for your choice/);
+		for (const shown of [before, after]) expect(shown).not.toMatch(/other|lost Space/);
+
+		expect(goBackIfDue(reader, { peerDeviceId: OWNER, stream }, Date.now())).toBe(true);
+		await applyAll();
+
+		for (const _pass of ["the next one", "after a restart"]) {
+			expect(titles()).toContain(`later-${SPACE_PAGE_LIMIT}`);
+			expect(titles()).not.toContain("new text");
+			expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(0);
+			expect(listed()).toEqual([{ reason: "copies_not_settled", kind: "content" }]);
+			expect(changesAfterSaved()).toBe(0);
+			expect(reopenReader(shownAbout)).not.toMatch(/other|lost Space|Waiting/);
+			await applyAll();
+		}
 	});
 
 	it("stops waiting once the last copy in use is forgotten, at the next return", async () => {

@@ -66,6 +66,7 @@ import {
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { loggedOpId } from "./logged-op-id.js";
+import { decideWithoutCopies, lostCopyIds } from "./lost-copies.js";
 import {
 	type ArrivingBatch,
 	type ArrivingEffect,
@@ -227,7 +228,7 @@ import {
 	recordingUnapplied,
 	type UnappliedReason,
 } from "./unapplied-changes.js";
-import { reasonForUnclearCopy } from "./unapplied-outcome.js";
+import { reasonForUnclearCopy, unappliedOutcome } from "./unapplied-outcome.js";
 import { compareVersions, readVersionClock } from "./version-clock.js";
 import {
 	ownWriterStatement,
@@ -6864,19 +6865,47 @@ function skipOwnRetiredOrAppliedOp(
 	return applied;
 }
 
-/** Why a change without a clear copy is listed. It says whether picking a copy would settle it. */
+/**
+ * Why a change without a clear copy is listed. It says whether picking a copy would end the wait.
+ *
+ * The sender sees from the read position whether its text waits. So that is decided without the
+ * copies in Spaces that this device lost, and doesn't show that there are any. Such a copy still
+ * counts for the text itself, which then isn't applied after the choice either.
+ */
 function unclearCopyReason(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	{ reason, localDeviceId }: { reason: UnclearReason; localDeviceId: string },
 ): UnappliedReason {
+	const lost = op.op_type === "upsert" ? lostCopyIds(db, op.entity_id, localDeviceId) : [];
+	if (lost.length > 0) {
+		const decide = () => reasonWithoutTarget(db, op, options, localDeviceId);
+		const alone = decideWithoutCopies(db, lost, decide);
+		return alone && unappliedOutcome(alone) === "waits" ? alone : "copies_not_settled";
+	}
 	const devices = [inboundSender(options), op.device_id, op.clock_device_id];
 	const untouched = untouchedCopyIds(db, op, options, localDeviceId);
 	return reasonForUnclearCopy(db, reason, op, { devices, localDeviceId, untouched });
 }
 
 type UnclearReason = Parameters<typeof reasonForUnclearCopy>[1];
+
+/** The reason to leave out a text as the copies are stored now, or null when one is clearly meant. */
+function reasonWithoutTarget(
+	db: Database,
+	op: ReplicationOp,
+	options: CheckedApplyOptions,
+	localDeviceId: string,
+): UnappliedReason | null {
+	const plan = inboundApplyMovePlan(db, op, options);
+	if (!plan) {
+		const target = targetWithoutMove(db, options, op, options, localDeviceId);
+		return reasonToLeaveOut(db, op, localDeviceId, options, target);
+	}
+	if (!plan.unclear || plan.withoutText) return null;
+	return unclearCopyReason(db, op, options, { reason: plan.unclear, localDeviceId });
+}
 
 /** What a text does here: it goes to one stored copy or a new one, or it changes nothing. */
 export type TextPlacement =
