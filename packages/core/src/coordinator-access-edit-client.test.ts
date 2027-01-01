@@ -600,9 +600,13 @@ describe("requests and refusals", () => {
 	])("keeps no unlisted text from %s", async (_name, error, problem) => {
 		const { target } = adminDevice();
 		const unlisted = error === "audience_plan_changed" ? "printable-secret" : undefined;
-		answer({ error, problem, subject_id: unlisted, scope_id: unlisted }, 409);
+		answer(
+			{ error, problem, subject_id: unlisted, scope_id: unlisted, message: "printable-secret" },
+			409,
+		);
 		const failure = await coordinatorPreviewSpaceAudienceAction(target, edit).catch((e) => e);
 		expect(failure.code).toBe(error);
+		expect(JSON.stringify({ ...failure, text: failure.message })).not.toContain("printable-secret");
 		expect([failure.problem, failure.subjectId, failure.scopeId]).toEqual([
 			undefined,
 			undefined,
