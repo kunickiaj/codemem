@@ -503,7 +503,7 @@ function itemFields(
 		reason,
 		copiesState: frames.get(db)?.copiesState?.({ key: item.entity_id, reason }),
 		key: memoryToken(item.entity_id),
-		writer: token("writer", item.clock_device_id),
+		writer: writerTokenOf(item.clock_device_id),
 		kind: itemKind(item),
 		version: Number.isSafeInteger(item.clock_rev) && item.clock_rev >= 0 ? item.clock_rev : null,
 		changedAt: fixedTime(item.clock_updated_at),
@@ -546,10 +546,7 @@ function refusedVersion(item: UnappliedItem): string {
 	return token("change", JSON.stringify(changeParts({ ...item, op_type })));
 }
 
-export function itemKind({
-	op_type,
-	payload_json,
-}: Pick<UnappliedItem, "op_type" | "payload_json">): UnappliedKind {
+function itemKind({ op_type, payload_json }: UnappliedItem): UnappliedKind {
 	if (op_type === "delete") return "deletion";
 	const payload = storedPayload(payload_json);
 	if (op_type === "reassign_scope") return payload.side === "old" ? "move_old" : "move_new";
@@ -565,8 +562,9 @@ function storedPayload(text: string | null | undefined): { side?: unknown; delet
 	}
 }
 
-/** How the list names a memory. */
+/** How the list names a memory, and the device that wrote a version of it. */
 export const memoryToken = (key: string): string => token("key", key);
+export const writerTokenOf = (deviceId: string): string => token("writer", deviceId);
 
 /** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
 function token(field: string, value: string): string {
@@ -629,12 +627,13 @@ function store(db: Database, frame: Frame): void {
 	}
 }
 
-/** False when the list has no room, which it then says. */
+/** False when the list has no room, which it then says. Today's sync gives no state of the copies. */
 function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
 	const copyIds = JSON.stringify(seen.copyIds);
 	const known = db
-		.prepare(`UPDATE unapplied_changes SET last_seen_at = ?, copy_ids = ?, copies_state = ?
+		.prepare(`UPDATE unapplied_changes SET last_seen_at = ?, copy_ids = ?,
+				copies_state = COALESCE(?, copies_state)
 			WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
 				AND change_token IN (?, ?)`)
 		.run(now, copyIds, seen.copiesState ?? null, ...identity, seen.earlierChange ?? seen.change);

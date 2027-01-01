@@ -78,18 +78,9 @@ function startTimes(db: Database, { peerDeviceId, stream }: StreamOfPeer, now: D
 	return age >= -CLOCK_CORRECTION_MS && age < QUIET_MS ? times : [];
 }
 
-/**
- * Counts a start that is asked for. Unpairing keeps the count. One for changes that were left out
- * takes the place of the last one, so that it doesn't make the others wait longer and longer.
- */
-function noteStartAsked(
-	db: Database,
-	reading: ExchangeReading,
-	now: Date,
-	{ again = false }: { again?: boolean } = {},
-): void {
-	const earlier = startTimes(db, reading, now);
-	const times = [...(again ? earlier.slice(0, -1) : earlier), now.getTime()].slice(-KEPT_STARTS);
+/** Counts a start that is asked for. Unpairing keeps the count. */
+function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void {
+	const times = [...startTimes(db, reading, now), now.getTime()].slice(-KEPT_STARTS);
 	db.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
 		VALUES (?, ?, 'reader', ?)
 		ON CONFLICT DO UPDATE SET started_at = excluded.started_at`).run(
@@ -113,12 +104,12 @@ function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverSte
 function takeStart(
 	db: Database,
 	reading: ExchangeReading,
-	{ now, ignoreLimit, again }: { now: Date; ignoreLimit?: boolean; again?: boolean },
+	{ now, ignoreLimit }: { now: Date; ignoreLimit?: boolean },
 ): StartOverStep {
 	return db
 		.transaction(() => {
 			const next: StartOverStep = ignoreLimit ? { step: "start" } : startStep(db, reading, now);
-			if (next.step === "start") noteStartAsked(db, reading, now, { again });
+			if (next.step === "start") noteStartAsked(db, reading, now);
 			return next;
 		})
 		.immediate();
@@ -136,9 +127,24 @@ export interface NextStepOptions {
 
 const DAY_MS = 24 * HOUR_MS;
 
+/** Whether any start began in the last day, for whatever reason. */
+function startedInLastDay(db: Database, reading: ExchangeReading, now: Date): boolean {
+	const readAgainAt = db
+		.prepare(`SELECT read_again_at FROM exchange_starts
+			WHERE peer_device_id = ? AND stream = ? AND role = 'reader' AND read_again_at IS NOT NULL`)
+		.pluck()
+		.all(reading.peerDeviceId, reading.stream) as string[];
+	const times = [...startTimes(db, reading, now), ...readAgainAt.map((time) => Date.parse(time))];
+	return times.some((time) => {
+		const age = now.getTime() - time;
+		return age >= -CLOCK_CORRECTION_MS && age < DAY_MS;
+	});
+}
+
 /**
  * A start because a change that was left out is free now. Not while a change waits, which a start
- * over would pass, and at most once in a day, whatever the last start was for.
+ * over would pass, and at most once in a day. Its time is kept apart from the other starts, so that
+ * none of them has to wait for it.
  */
 function readAgainStep(
 	db: Database,
@@ -146,11 +152,23 @@ function readAgainStep(
 	{ now, readAgainFrom: sender }: NextStepOptions,
 ): StartOverStep | null {
 	if (!sender || countExchangeWaiting(db, reading) > 0) return null;
-	const last = startTimes(db, reading, now).at(-1);
-	if (last !== undefined && now.getTime() - last < DAY_MS) return null;
+	if (startedInLastDay(db, reading, now)) return null;
 	if (!skippedChangeIsFree(db, { reading, sender })) return null;
-	const start = takeStart(db, reading, { now, again: true });
-	return start.step === "start" ? { step: "start", again: true } : null;
+	return db
+		.transaction((): StartOverStep | null => {
+			// Another pass may have taken it since.
+			if (startedInLastDay(db, reading, now)) return null;
+			db.prepare(`INSERT INTO exchange_starts
+					(peer_device_id, stream, role, started_at, read_again_at)
+				VALUES (?, ?, 'reader', '[]', ?)
+				ON CONFLICT DO UPDATE SET read_again_at = excluded.read_again_at`).run(
+				reading.peerDeviceId,
+				reading.stream,
+				now.toISOString(),
+			);
+			return { step: "start", again: true };
+		})
+		.immediate();
 }
 
 /**
@@ -174,7 +192,9 @@ export function nextStartOverStep(
 		if (lookAhead !== null) return { step: "removals", lookAhead };
 		return rowsStep(snapshotPage, false);
 	}
-	if (!direct || snapshotOthersPage === null) return readAgainStep(db, reading, options);
+	// In front of the rows from other devices, which can wait for long. They begin anew then.
+	const again = readAgainStep(db, reading, options);
+	if (again || !direct || snapshotOthersPage === null) return again;
 	const others = rowsStep(snapshotOthersPage, true);
 	if (others.step !== "rows" || others.page !== "") return others;
 	// The log is read while this start waits, so there is no `later` here.

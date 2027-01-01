@@ -17,6 +17,7 @@ import { noteReadAgain, skippedChangeIsFree } from "./exchange-skipped.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
 import { nextStartOverStep, saveStart } from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { applyReplicationOps } from "./sync-replication.js";
 import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import {
 	AUTHOR,
@@ -78,6 +79,7 @@ function change(key: string, type: "upsert" | "delete", rev = 4) {
 			origin_device_id: AUTHOR,
 			active: type === "upsert" ? 1 : 0,
 			deleted_at: type === "upsert" ? null : at(rev),
+			...(type === "delete" && { inactive_kind: "deleted" }),
 		}),
 		clock_rev: rev,
 		clock_updated_at: at(rev),
@@ -104,12 +106,7 @@ const sendRow = (op: ReturnType<typeof change>, { others = false } = {}) =>
 		reading: open(),
 		step: { others, mark: "mark" },
 		answer: {
-			items: [
-				{
-					...op,
-					...(op.op_type === "delete" && { inactive_kind: "deleted" }),
-				} as unknown as SyncMemorySnapshotItem,
-			],
+			items: [op as unknown as SyncMemorySnapshotItem],
 			next: null,
 		},
 		options: pairedSnapshotSender(db, LOCAL, AUTHOR),
@@ -140,11 +137,12 @@ const list = (key: string, copy: number, sender = AUTHOR) =>
 		);
 
 describe("schema step 59", () => {
-	it("adds both columns to an earlier store, keeps its rows and can run again", () => {
+	it("adds its columns to an earlier store, keeps its rows and can run again", () => {
 		hold(db, { title: "stale", space: MINE }, OLD_ID);
 		send(change(OLD_ID, "upsert"));
 		db.exec("ALTER TABLE unapplied_changes DROP COLUMN copies_state");
 		db.exec("ALTER TABLE exchange_positions DROP COLUMN start_kind");
+		db.exec("ALTER TABLE exchange_starts DROP COLUMN read_again_at");
 		addReadAgainSchema(db);
 		addReadAgainSchema(db);
 
@@ -274,6 +272,24 @@ describe("the state of the copies", () => {
 		expect(isFree()).toBe(false);
 	});
 
+	it("is kept when today's sync lists the same change again", () => {
+		for (const title of ["one", "two"]) hold(db, { title }, OLD_ID);
+		const op = change(OLD_ID, "delete");
+		send(op);
+		const before = row();
+		db.exec("UPDATE unapplied_changes SET last_seen_at = 'before'");
+		applyReplicationOps(db, [op], LOCAL, undefined, {
+			...pairedSender(db, AUTHOR),
+			inboundScopeValidation: inbound(),
+			unappliedStream: NAMED,
+		});
+
+		expect(db.prepare("SELECT last_seen_at FROM unapplied_changes").pluck().all()).not.toEqual([
+			"before",
+		]);
+		expect(row()).toEqual(before);
+	});
+
 	it("is renewed when the same change is listed again", () => {
 		const first = hold(db, { title: "stale", space: MINE }, OLD_ID);
 		const op = change(OLD_ID, "upsert");
@@ -291,14 +307,18 @@ describe("the state of the copies", () => {
 
 describe("how often a start is asked for", () => {
 	const HOUR_MS = 60 * 60 * 1000;
-	const next = (hour: number, position: string | null = "position") => {
+	const next = (
+		hour: number,
+		position: string | null = "position",
+		others: string | null = null,
+	) => {
 		const reading = open();
 		const saved = {
 			...reading,
 			position,
 			olderCursor: null,
 			snapshotPage: null,
-			snapshotOthersPage: null,
+			snapshotOthersPage: others,
 			lookAhead: null,
 		};
 		return nextStartOverStep(db, reading, saved, {
@@ -318,20 +338,17 @@ describe("how often a start is asked for", () => {
 		expect(hours).toEqual([0, 24, 48]);
 	});
 
-	it("doesn't make another start wait longer", () => {
-		for (let day = 0; day < 8; day++)
-			expect(next(day * 24)).toEqual({ step: "start", again: true });
+	it("doesn't make another start wait", () => {
+		for (const hour of [0, 1, 3]) expect(next(hour, null)).toEqual({ step: "start" });
+		for (const day of [2, 3, 4]) expect(next(day * 24)).toEqual({ step: "start", again: true });
 
-		expect(next(7 * 24, null)).toMatchObject({ step: "later" });
-		expect(next(7 * 24 + 1, null)).toEqual({ step: "start" });
+		expect(next(4 * 24, null)).toEqual({ step: "start" });
 	});
 
-	it("keeps the wait that other starts have reached", () => {
-		for (const hour of [0, 1, 3]) expect(next(hour, null)).toEqual({ step: "start" });
-		expect(next(27)).toEqual({ step: "start", again: true });
-
-		expect(next(30, null)).toMatchObject({ step: "later" });
-		expect(next(31, null)).toEqual({ step: "start" });
+	it("comes before rows from other devices, which can wait for long", () => {
+		const others = JSON.stringify(["mark", "page"]);
+		expect(next(0, "position", others)).toEqual({ step: "start", again: true });
+		expect(next(1, "position", others)).toMatchObject({ step: "rows", others: true });
 	});
 
 	it("is not within a day of a start for another reason", () => {
@@ -414,6 +431,41 @@ describe("a row that deletes a memory whose deletion is listed", () => {
 				expect(left(db)).toMatch(/^one \+ two, /);
 			},
 		);
+	});
+
+	it.each([
+		["leaves the copies", "is the listed one", 4, /^one \+ two, /],
+		["removes the copies", "is another version", 5, /^nothing/],
+	])("%s when it no longer says that it is a deletion and %s", (_does, _which, rev, expected) => {
+		listDeletion();
+		markReadAgain(db, open());
+		const deletion = change(OLD_ID, "delete", rev);
+		const payload = { ...JSON.parse(deletion.payload_json), inactive_kind: "inactive" };
+		sendRow({ ...deletion, payload_json: JSON.stringify(payload) });
+
+		expect(left(db)).toMatch(expected);
+	});
+
+	it("takes the old side of a move, as any other start over does", () => {
+		listDeletion();
+		markReadAgain(db, open());
+		const moved = change(OLD_ID, "delete", 6);
+		const marker = {
+			operation_id: "move",
+			memory_id: OLD_ID,
+			revision: 6,
+			side: "old",
+			old_scope_id: NAMED,
+			new_scope_id: ELSEWHERE,
+		};
+		const payload = {
+			...JSON.parse(moved.payload_json),
+			inactive_kind: "retracted",
+			metadata_json: { last_scope_reassignment: marker },
+		};
+		sendRow({ ...moved, payload_json: JSON.stringify(payload) });
+
+		expect(left(db)).toMatch(/^nothing/);
 	});
 
 	it("removes the copy that is left once the copies are settled", () => {

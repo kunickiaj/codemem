@@ -76,20 +76,29 @@ const asChange = (scopeId: string, item: SyncMemorySnapshotItem): ReplicationOp 
 	created_at: item.clock_updated_at,
 });
 
-/** Whether the row is the old side of a move, which a change page takes without asking the filter. */
-function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotItem): boolean {
-	if (item.op_type !== "delete") return false;
-	const payload = fromJson(item.payload_json) as { metadata_json?: Record<string, unknown> };
-	const evidence = projectMoveDeletionEvidence(db, {
+/** What a row that takes a memory away is: a deletion, or the old side of a move. */
+function inactiveEvidence(db: Database, scopeId: string, item: SyncMemorySnapshotItem) {
+	if (item.op_type !== "delete" || !isReadableItem(item)) return null;
+	const payload = fromJson(item.payload_json) as {
+		metadata_json?: Record<string, unknown>;
+		inactive_kind?: unknown;
+	};
+	return projectMoveDeletionEvidence(db, {
 		source: "snapshot",
 		key: item.entity_id,
 		scopeId,
 		origin: null,
 		clock: [item.clock_rev, item.clock_updated_at, item.clock_device_id],
 		metadata: payload.metadata_json ?? {},
+		wireKind: payload.inactive_kind,
 	});
+}
+
+/** Whether the row is the old side of a move, which a change page takes without asking the filter. */
+function isMoveOldSide(db: Database, scopeId: string, item: SyncMemorySnapshotItem): boolean {
+	const evidence = inactiveEvidence(db, scopeId, item);
 	// As for a change, only a move out of this Space counts.
-	return evidence.kind === "retracted" && evidence.marker?.old_scope_id === scopeId;
+	return evidence?.kind === "retracted" && evidence.marker?.old_scope_id === scopeId;
 }
 
 /**
@@ -189,7 +198,11 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		const unheld = answer.items.filter((item) => {
 			// A removal that waits for a person was read before this row, so the row would undo it.
 			if (hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: item.entity_id })) return false;
-			return !(readAgain && passesListedDeletion(db, from, item));
+			if (!readAgain) return true;
+			const says = inactiveEvidence(db, spaceOf(reading), item)?.kind;
+			// The old side of a move is no deletion, so it is always taken.
+			if (!says || says === "retracted") return true;
+			return !passesListedDeletion(db, from, { item, says });
 		});
 		const items = receivable(db, input, unheld);
 		const boundary = boundaryOf(reading, step.mark);
