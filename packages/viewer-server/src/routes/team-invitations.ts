@@ -10,15 +10,14 @@ import {
 	RemoteCoordinatorRequestError,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
-import {
-	answer,
-	type Coordinator,
-	coordinatorFor,
-	Refused,
-	type SpaceAccessRouteOptions,
-} from "./space-access.js";
+import { answer, coordinatorFor, Refused, type SpaceAccessRouteOptions } from "./space-access.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 import { managedGroup, signedTarget } from "./team-access.js";
+import {
+	approveInvitedPerson,
+	type InvitationTeam,
+	reviewInvitedPerson,
+} from "./team-invitation-review.js";
 
 /*
  * Email invitations to a Team, in a group whose Spaces the coordinator manages. The coordinator
@@ -63,11 +62,7 @@ async function changing<T>(run: () => Promise<T>, unconfirmed: string): Promise<
 	}
 }
 
-interface Opened {
-	readonly coordinator: Coordinator;
-	readonly groupId: string;
-	readonly teamId: string;
-}
+type Opened = InvitationTeam;
 
 /** A coordinator without these routes, or one whose storage for them isn't in place. */
 const withoutInvitations = (error: unknown) =>
@@ -157,6 +152,20 @@ async function ofTeam({ coordinator, groupId, teamId }: Opened, invitationId: st
 	return { target, ids: { groupId, invitationId } };
 }
 
+function registerApproval(app: Hono, team: (c: Context, work: AdminWork) => Promise<Opened>) {
+	app.post(`${INVITATION}/review`, (c) =>
+		answer(c, async (work) =>
+			reviewInvitedPerson(await team(c, work), c.req.param("invitation_id")),
+		),
+	);
+	app.post(`${INVITATION}/approve`, (c) =>
+		answer(c, async (work) => {
+			const body = await parseViewerJsonBody(c);
+			return approveInvitedPerson(await team(c, work), c.req.param("invitation_id"), body);
+		}),
+	);
+}
+
 export function teamInvitationRoutes(
 	getStore: StoreFactory,
 	options: SpaceAccessRouteOptions = {},
@@ -210,5 +219,6 @@ export function teamInvitationRoutes(
 			return { status: result.status };
 		}),
 	);
+	registerApproval(app, requireOpen);
 	return app;
 }

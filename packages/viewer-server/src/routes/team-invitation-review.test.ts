@@ -1,0 +1,188 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as core from "@codemem/core";
+import { CoordinatorAccessEditError, MemoryStore } from "@codemem/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { addTeam, adoptedCoordinator } from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { teamInvitationRoutes } from "./team-invitations.js";
+
+vi.mock("@codemem/core", async (original) => {
+	const actual = await original<typeof core>();
+	return {
+		...actual,
+		coordinatorReviewInvitedPersonAction: vi.fn(),
+		coordinatorApproveInvitedPersonAction: vi.fn(),
+	};
+});
+
+const review = vi.mocked(core.coordinatorReviewInvitedPersonAction);
+const approve = vi.mocked(core.coordinatorApproveInvitedPersonAction);
+const ONE = "/api/sync/team-invitations/team-a/invitation-a";
+
+let directory: string;
+let store: MemoryStore;
+let app: ReturnType<typeof teamInvitationRoutes>;
+
+beforeEach(async () => {
+	directory = mkdtempSync(join(tmpdir(), "team-invitation-review-"));
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
+	const coordinator = await adoptedCoordinator({
+		directory,
+		groupId: "group-a",
+		deviceIds: ["phone"],
+		spaces: { "space-a": ["phone"] },
+	});
+	addTeam(coordinator, { groupId: "group-a", teamId: "team-a", scopeIds: ["space-a"] });
+	const { device, remoteUrl, adminSecret } = coordinator.target;
+	vi.stubEnv("CODEMEM_KEYS_DIR", device.keysDir);
+	store = new MemoryStore(device.dbPath);
+	app = teamInvitationRoutes(() => store, {
+		readCoordinatorConfig: () =>
+			({
+				syncCoordinatorUrl: remoteUrl,
+				syncCoordinatorAdminSecret: adminSecret,
+				syncCoordinatorGroups: ["group-a"],
+			}) as never,
+	});
+});
+
+afterEach(() => {
+	store.close();
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	review.mockReset();
+	approve.mockReset();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+async function post(action: string, body: object = {}) {
+	const response = await app.request(`${ONE}/${action}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+const view = (overrides: object = {}) =>
+	({
+		person: "first_time",
+		identityId: "identity-new",
+		device: { name: "Laptop", shortKey: "SHA256:aaaaaaaa...bbbbbbbb" },
+		teamName: null,
+		digest: "digest",
+		approval: null,
+		contents: { deviceMode: "reviewed_allowlist" },
+		scopes: [{ scopeId: "space-a", gains: ["device-new"], loses: [] }],
+		projects: [{ scopeId: "space-a", projects: [{ projectName: "garden" }] }],
+		currentScopes: [],
+		warnings: [{ message: "A warning" }],
+		needsUpgradeConfirmation: true,
+		...overrides,
+	}) as never;
+
+const failure = (code: string, options: object = {}) =>
+	new CoordinatorAccessEditError(409, code, options);
+
+describe("reviewing an invited person", () => {
+	it("names the Spaces and the new device, and asks about this Team", async () => {
+		review.mockResolvedValue(view());
+
+		const { body } = await post("review");
+
+		expect(body).toMatchObject({
+			person: "first_time",
+			name: null,
+			replaces: null,
+			reviewedDevicesOnly: true,
+			spaces: [
+				{ spaceId: "space-a", name: "space-a", gains: [{ name: "Laptop" }], projects: ["garden"] },
+			],
+			warnings: ["A warning"],
+			needsUpgradeConfirmation: true,
+		});
+		expect(review.mock.calls[0]?.[1]).toMatchObject({
+			groupId: "group-a",
+			teamId: "team-a",
+			invitationId: "invitation-a",
+		});
+	});
+
+	it("offers to replace only an approval that no longer matches", async () => {
+		const approval = { approvalId: "approval", approvedAt: "now", needsApprovalAgain: true };
+		review.mockResolvedValue(view({ approval }));
+
+		await expect(post("review")).resolves.toMatchObject({ body: { replaces: "approval" } });
+
+		review.mockResolvedValue(view({ approval: { ...approval, needsApprovalAgain: false } }));
+		await expect(post("review")).resolves.toMatchObject({ body: { replaces: null } });
+	});
+
+	it.each([
+		[
+			"its advice",
+			failure("team_name_missing", { guidance: "Approve on a device that shows the name." }),
+			"Approve on a device that shows the name.",
+		],
+		[
+			"that it changed",
+			failure("approval_plan_changed"),
+			"This invitation changed while you were reviewing it. Review it again.",
+		],
+		[
+			"that it is approved",
+			failure("invitation_approved"),
+			"This invitation was already approved. Reload the page.",
+		],
+	])("passes on %s when the coordinator refuses", async (_name, error, detail) => {
+		review.mockRejectedValue(error);
+
+		await expect(post("review")).resolves.toMatchObject({ status: 409, body: { detail } });
+	});
+});
+
+describe("approving an invited person", () => {
+	it("sends what the admin reviewed", async () => {
+		approve.mockResolvedValue({ result: "waiting_for_sign_in" } as never);
+
+		await expect(
+			post("approve", { digest: "digest", adminDevicesUpgraded: true }),
+		).resolves.toMatchObject({ body: { result: "waiting_for_sign_in" } });
+
+		expect(approve.mock.calls[0]?.[1]).toMatchObject({
+			digest: "digest",
+			replaces: null,
+			adminDevicesUpgraded: true,
+		});
+	});
+
+	it("shows a repeated approval of an added person as done", async () => {
+		approve.mockRejectedValue(failure("invitation_approved"));
+
+		await expect(post("approve", { digest: "digest" })).resolves.toMatchObject({
+			status: 200,
+			body: { result: "added" },
+		});
+	});
+
+	it("says to review again when the approval may have been saved", async () => {
+		approve.mockRejectedValue(failure("coordinator_unavailable", { mayHaveApplied: true }));
+
+		await expect(post("approve", { digest: "digest" })).resolves.toMatchObject({
+			body: {
+				error: "space_access_unconfirmed",
+				detail:
+					"The coordinator didn't confirm the approval. Review the invitation again to see whether it was saved.",
+			},
+		});
+		expect(approve).toHaveBeenCalledTimes(1);
+	});
+
+	it("approves nothing without a reviewed digest", async () => {
+		await expect(post("approve")).resolves.toMatchObject({ status: 400 });
+		expect(approve).not.toHaveBeenCalled();
+	});
+});
