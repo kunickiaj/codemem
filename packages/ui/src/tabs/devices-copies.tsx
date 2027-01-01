@@ -11,6 +11,7 @@ import {
 import { formatDate } from "../lib/format";
 import { openCopyChoiceDialog } from "./copy-choice/copy-choice-dialog";
 import { shownText, spaceOf, titleOf } from "./copy-choice/copy-choice-text";
+import { restartFeedOnNextLoad } from "./feed";
 
 export interface DeviceCopiesApi {
 	load: typeof loadDeviceCopies;
@@ -59,6 +60,7 @@ export function useDeviceCopies({
 		return () => controller.abort();
 	}, [api, revision]);
 	const refresh = async () => {
+		restartFeedOnNextLoad();
 		await load();
 		await onChanged?.();
 	};

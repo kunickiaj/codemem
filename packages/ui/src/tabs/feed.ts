@@ -55,7 +55,15 @@ export const FEED_QUERY_DEBOUNCE_MS = 250;
 
 import { ensureFeedRenderBoundary, renderIntoFeedMount } from "./feed/data/mount";
 
+let hasOutdatedCards = false;
+
+/** Makes the next load start over, for a change after which cards that are already here may be wrong. */
+export function restartFeedOnNextLoad(): void {
+	hasOutdatedCards = true;
+}
+
 function resetPagination(project: string) {
+	hasOutdatedCards = false;
 	lastFeedProject = project;
 	lastFeedScope = state.feedScopeFilter;
 	lastFeedQuery = state.feedQuery.trim();
@@ -478,6 +486,7 @@ function shouldRestartFeedPagination(
 ): boolean {
 	return Boolean(
 		options.restart ||
+			hasOutdatedCards ||
 			project !== lastFeedProject ||
 			state.feedScopeFilter !== lastFeedScope ||
 			hasKnownFeedActorChanged(lastFeedActor, state.viewerActorId) ||

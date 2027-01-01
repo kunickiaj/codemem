@@ -12,6 +12,9 @@ import {
 } from "./devices-copies";
 import { DeviceWaitingChanges } from "./devices-waiting-changes";
 
+const restartFeed = vi.hoisted(() => vi.fn());
+vi.mock("./feed", () => ({ restartFeedOnNextLoad: restartFeed }));
+
 let mount: HTMLElement;
 beforeEach(() => {
 	mount = document.createElement("div");
@@ -90,6 +93,7 @@ describe("the memories to choose for", () => {
 		expect(mount.querySelectorAll("ul")).toHaveLength(1);
 		await press("Choose a copy of Release");
 		expect(api.choose).toHaveBeenCalledWith(2, expect.any(Function));
+		expect(restartFeed).toHaveBeenCalledOnce();
 		expect(mount.querySelector("ul")).toBeNull();
 		expect(document.activeElement?.id).toBe("devices-heading");
 	});
@@ -106,6 +110,7 @@ describe("the memories to choose for", () => {
 		await show(api);
 		await press("Choose a copy of Deploy");
 		expect(api.load).toHaveBeenCalledOnce();
+		expect(restartFeed).not.toHaveBeenCalled();
 	});
 
 	it("name the command where this Viewer can't store a choice", async () => {
@@ -161,6 +166,7 @@ describe("the copies not used here", () => {
 		await show(api);
 		await press("Show again: Deploy steps");
 		expect(api.show).toHaveBeenCalledWith(7);
+		expect(restartFeed).toHaveBeenCalledOnce();
 		expect(document.activeElement?.textContent).toBe(
 			'"Deploy steps" is shown on this device again. Another copy has a newer text.',
 		);
