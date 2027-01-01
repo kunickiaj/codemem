@@ -32,8 +32,11 @@ const ADMIN_SECRET = "synthetic-admin-secret";
 /** Any fixed moment. Every run starts here, so stored times repeat. */
 const START = Date.parse("2026-01-05T09:00:00Z");
 const REPLY_TIMEOUT_MS = 60_000;
-/** Longer than the longest wait after failed passes (30 minutes) or failed pulls (10 minutes). */
-const PAST_ANY_BACKOFF_MS = 31 * 60_000;
+/**
+ * Longer than any wait before something is tried again: failed passes (30 minutes), and a second
+ * start over or a change that waits (up to a day).
+ */
+const PAST_ANY_BACKOFF_MS = 25 * 60 * 60_000;
 /** The daemon's default interval. */
 const PASS_INTERVAL_MS = 2 * 60_000;
 const MAX_SETTLE_ROUNDS = 10;
@@ -195,7 +198,7 @@ export class DeviceHarness {
 			sync_coordinator_url: this.coordinatorUrl,
 			sync_coordinator_group: GROUP,
 			// Longer than the time `settle` skips, so a device that just ran a pass isn't taken for offline.
-			sync_coordinator_presence_ttl_s: 24 * 60 * 60,
+			sync_coordinator_presence_ttl_s: 48 * 60 * 60,
 		};
 		writeFileSync(join(dir, "config.json"), JSON.stringify(config));
 		const seed = this.options.devices.indexOf(id) + 1;

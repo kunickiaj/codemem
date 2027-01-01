@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES, setPeerProjectFilter } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEGACY_SOURCE_GENERATION_PARAM } from "../../core/src/legacy-source-generation-wire.js";

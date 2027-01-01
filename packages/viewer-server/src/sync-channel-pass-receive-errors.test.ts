@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import {

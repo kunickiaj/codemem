@@ -115,6 +115,7 @@ function sendRow(deletion: Deletion, { readAgain = false } = {}): void {
 	const { stopped } = applyRowsPage(db, {
 		reading: saveRemovalsRead(db, started, { more: false, stopped: null }),
 		localDeviceId: LOCAL,
+		direct: true,
 		step: { others: false, mark: "mark" },
 		answer: {
 			items: [{ ...version(deletion), payload_json: JSON.stringify(payload) }],

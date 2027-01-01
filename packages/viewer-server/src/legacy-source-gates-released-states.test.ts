@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /*
  * The sync routes and the channel pass, over every state a release could leave for a moved
  * Space. After startup each one answers as it does on a store with no such state.

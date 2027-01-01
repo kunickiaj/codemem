@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /*
  * What the sync routes answer a paired device for the same access state.
  *

@@ -47,65 +47,65 @@ const holds = (text: string, title = "one") => {
 const gone = (copies: Copies) => copies.one?.live !== true;
 
 const DELIVERIES: Record<string, Delivery> = {
-	"a new memory": { today: [1, 1, 2, 5], change: write, arrived: holds("version 1") },
+	"a new memory": { today: [1, 1, 2, 1], change: write, arrived: holds("version 1") },
 	"an edit": {
-		today: [1, 1, 2, 5],
+		today: [1, 1, 2, 1],
 		before: write,
 		change: (harness) => harness.edit(WRITER, "one", "version 2"),
 		arrived: holds("version 2"),
 	},
 	"a deletion": {
-		today: [1, 1, 2, 5],
+		today: [1, 1, 2, 1],
 		before: write,
 		change: (harness) => harness.forget(WRITER, "one"),
 		arrived: gone,
 	},
 	"1,200 new memories": {
-		today: [5, 5, 6, 6],
+		today: [1, 1, 2, 1],
 		async change(harness) {
 			for (let count = 1; count <= MANY; count += 1) await write(harness, "alpha", `${count}`);
 		},
 		arrived: (copies) => Object.keys(copies).length === MANY,
 	},
 	"a new memory in each of three Spaces": {
-		today: [1, 1, 2, 5],
+		today: [1, 1, 2, 1],
 		async change(harness) {
 			for (const project of ["alpha", "beta", "gamma"]) await write(harness, project, project);
 		},
 		arrived: (copies) => Object.keys(copies).length === 3,
 	},
 	"a Project that moves to another shared Space": {
-		today: [2, 3, 2, 3],
+		today: [2, 3, 2, 2],
 		before: write,
 		change: (harness) => harness.recordProject("alpha", "green"),
 		arrived: (copies) => copies.one?.space === "green" && copies.one.readable,
 	},
 	"a Project that moves to a Space without the reader": {
-		today: [1, 1, 2, 2],
+		today: [1, 1, 2, 1],
 		before: write,
 		change: (harness) => harness.recordProject("alpha", "own"),
 		arrived: gone,
 	},
 	"a memory in a Space that the reader joins": {
-		today: [2, null, 2, 5],
+		today: [2, 3, 2, 2],
 		before: (harness) => write(harness, "delta"),
 		change: (harness) => harness.grant("own", READER),
 		arrived: holds("version 1"),
 	},
 	"the end of the reader's access": {
-		today: [2, null, 2, 6],
+		today: [2, null, 2, 2],
 		before: write,
 		change: (harness) => harness.revoke("red", READER),
 		arrived: gone,
 	},
 	"a memory whose Project gets its record later": {
-		today: [2, 3, 2, 5],
+		today: [2, 3, 2, 2],
 		before: (harness) => write(harness, "epsilon"),
 		change: (harness) => harness.recordProject("epsilon", "red"),
 		arrived: holds("version 1"),
 	},
 	"a memory pruned before the reader read it": {
-		today: [1, 1, 2, 5],
+		today: [1, 1, 2, 1],
 		async change(harness) {
 			await write(harness);
 			await harness.prune(WRITER);
@@ -113,7 +113,7 @@ const DELIVERIES: Record<string, Delivery> = {
 		arrived: holds("version 1"),
 	},
 	"a memory written during a coordinator outage": {
-		today: [2, 3, 2, 5],
+		today: [2, 3, 2, 2],
 		async change(harness) {
 			await harness.coordinatorReachable(false);
 			await write(harness);

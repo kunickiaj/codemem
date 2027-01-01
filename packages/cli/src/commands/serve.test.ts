@@ -1109,6 +1109,8 @@ describe("serve relay wiring", () => {
 			vi.spyOn(core, "readCoordinatorSyncConfig").mockReturnValue({ syncEnabled: true } as never);
 			// The fixture store has no database for the startup pause release.
 			vi.spyOn(core, "releaseSpaceMovePauses").mockReturnValue(undefined);
+			// Nor a device for an exchange to answer as.
+			vi.spyOn(core, "createDeviceExchangeServer").mockReturnValue(undefined);
 			vi.spyOn(core, "ObserverClient").mockImplementation(class {} as never);
 			vi.spyOn(core, "RawEventSweeper").mockImplementation(
 				class {

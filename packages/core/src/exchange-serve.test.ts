@@ -17,6 +17,7 @@ import {
 	type ExchangeServerOptions,
 } from "./exchange-serve.js";
 import {
+	countStart,
 	forgetForStartOver,
 	nextStartOverStep,
 	saveRemovalsRead,
@@ -1159,7 +1160,10 @@ async function takeStep(
 	const next = nextStartOverStep(reader, reading, saved, { direct: overDirect, now });
 	const from = overDirect ? direct : peer;
 	if (next?.step === "start") {
-		saveStart(reader, reading, (await startOver(SPACE, serve(), from)).body as never, next);
+		saveStart(reader, reading, (await startOver(SPACE, serve(), from)).body as never, {
+			...next,
+			now,
+		});
 		return { step: next.others ? "start_others" : "start", keys: [] };
 	}
 	if (next?.step === "removals") {
@@ -1321,19 +1325,19 @@ describe("starting over: the rows from other devices", () => {
 });
 
 describe("starting over: what a reader's steps keep to", () => {
-	it("decides about a start while no other process can write", () => {
-		const path = join(dir, "reader.sqlite");
-		const store = readingStore(path);
+	it("saves the start of only one of two passes that both decided to start", async () => {
+		const store = readingStore();
 		const { reading, saved } = store.open();
-		const options = { direct: false, now: new Date(STAMP) };
-		expect(nextStartOverStep(store.reader, reading, saved, options)?.step).toBe("start");
-		const other = new Database(path);
-		other.exec("BEGIN IMMEDIATE");
-		store.reader.pragma("busy_timeout = 0");
-		// Even a `later`, which writes nothing, is decided under the write lock.
-		expect(() => nextStartOverStep(store.reader, reading, saved, options)).toThrow("locked");
-		other.close();
-		store.reader.close();
+		const options = { direct: false, now: new Date() };
+		for (const _pass of [1, 2])
+			expect(nextStartOverStep(store.reader, reading, saved, options)?.step).toBe("start");
+		const started = (await startOver(SPACE, serve())).body as never;
+		saveStart(store.reader, reading, started);
+		expect(() => saveStart(store.reader, reading, started)).toThrow("exchange_position_refused");
+		const counted = store.reader.prepare(
+			"SELECT json_array_length(started_at) FROM exchange_starts",
+		);
+		expect(counted.pluck().all()).toEqual([1]);
 	});
 
 	it("starts at once, then after 1, 2, 4 and at most 24 hours, unless a person asks", () => {
@@ -1342,7 +1346,9 @@ describe("starting over: what a reader's steps keep to", () => {
 		const ask = (hours: number, ignoreLimit = false) => {
 			const { reading, saved } = store.open();
 			const options = { direct: false, now: at(hours), ignoreLimit };
-			return nextStartOverStep(store.reader, reading, saved, options)?.step;
+			const step = nextStartOverStep(store.reader, reading, saved, options)?.step;
+			if (step === "start") countStart(store.reader, reading, options.now);
+			return step;
 		};
 		expect([ask(0), ask(0.5), ask(1), ask(2.5), ask(3), ask(6), ask(7)]).toEqual([
 			"start",

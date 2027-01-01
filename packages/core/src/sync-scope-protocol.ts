@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { type DeliveryDenial, sendingRefusals, spaceDecision } from "./delivery-decision.js";
+import { exchangeHasRead } from "./exchange-positions.js";
 import * as schema from "./schema.js";
 import type { CachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import type { SyncCapability } from "./sync-capability.js";
@@ -319,7 +320,7 @@ function listAuthorizedScopeMembershipsForPeer(
  * display and the `/api/sync/status` / `/api/sync/peers` viewer payload.
  *
  * Renders the intersection of local + peer scope memberships against the
- * per-scope cursor state stored in `replication_cursors_v2`. Consumers use
+ * per-scope cursor state in `replication_cursors_v2` and the exchange's positions. Consumers use
  * this surface to show "synced / pending" per Space instead of the legacy
  * peer-level `last_sync=ok`, which is the diagnostic gap that hid the
  * codemem-ruu6 regression while ~18k scoped rows silently failed to
@@ -374,7 +375,10 @@ export function listPerPeerScopeSyncState(
 			membership_epoch: scope.membership_epoch,
 			last_applied_cursor: lastApplied,
 			last_acked_cursor: hasNullBaselineBootstrapMarker ? null : lastAcked,
-			bootstrapped: lastApplied != null || hasNullBaselineBootstrapMarker,
+			bootstrapped:
+				lastApplied != null ||
+				hasNullBaselineBootstrapMarker ||
+				exchangeHasRead(db, peerDeviceId, scope.scope_id),
 		};
 	});
 }

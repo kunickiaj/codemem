@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backfillScopeIds } from "../../core/src/scope-backfill.js";

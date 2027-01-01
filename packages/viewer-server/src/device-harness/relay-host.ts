@@ -131,6 +131,12 @@ function setUpAdmission(db: Database.Database, config: RelayGroupClientConfig): 
 export interface RelayHost {
 	/** Reports the relay as healthy now. Admission refuses a report that is a minute old. */
 	reportHealthy(): void;
+	/**
+	 * Gives each device its whole budget again. A device's clock stands still during its pass and
+	 * its relay client skips the wait between two connections, so the budget would run out in a
+	 * pass that the coordinator admits over real time.
+	 */
+	refillDevices(): void;
 }
 
 export function openRelay(
@@ -175,5 +181,11 @@ export function openRelay(
 	const reportHealthy = db.transaction(() => {
 		for (const scope of ["authority", "realm"]) report.run(Date.now(), scope);
 	});
-	return { reportHealthy: () => reportHealthy.immediate() };
+	const refill = db.prepare(`UPDATE admission_budget_buckets
+		SET units = last_capacity - 60000, granted = 1, exec_id = lower(hex(randomblob(16)))
+		WHERE pool = 'device' AND last_capacity > 0`);
+	return {
+		reportHealthy: () => reportHealthy.immediate(),
+		refillDevices: () => void refill.run(),
+	};
 }

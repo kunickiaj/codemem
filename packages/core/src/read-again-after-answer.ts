@@ -4,7 +4,7 @@ import type { Database } from "./db.js";
 import { countDeviceAnswer } from "./device-answers.js";
 import type { DeviceQuestion } from "./device-questions.js";
 import { asExchangeWrite } from "./exchange-log.js";
-import { forgetExchangePositions, spaceStream } from "./exchange-positions.js";
+import { forgetExchangePositions, forgetReaderStarts, spaceStream } from "./exchange-positions.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
 import { takeSpacesRefusedSinceReadAgain, UNKNOWN_SPACE } from "./refused-memory-text.js";
@@ -65,9 +65,13 @@ function forgetReadPosition(db: Database, deviceId: string, space: string): void
 		forgetCoordinatorFreePosition(db, deviceId);
 }
 
-/** Lets the next pass read this Space from the start, in a direct pull and through the relay. */
+/**
+ * Lets the next pass read this Space from the start, in a direct pull and through the relay. For
+ * what a person asked for, so no earlier start makes it wait.
+ */
 export function forgetSpacePosition(db: Database, deviceId: string, scopeId: string): void {
 	clearReplicationCursorLastApplied(db, deviceId, scopeId);
+	forgetReaderStarts(db, { peerDeviceId: deviceId, stream: spaceStream(scopeId) });
 	// Creating a missing table would make every other question that a person still sees outdated.
 	if (tableExists(db, "sync_channel_progress")) clearSyncChannelProgress(db, deviceId, scopeId);
 }

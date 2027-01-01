@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
 	buildPairingPayload,
+	createDeviceExchangeServer,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
 	loadPublicKey,
@@ -53,6 +54,7 @@ process.env.CODEMEM_CONFIG = join(spec.dir, "config.json");
 
 const store = openStore();
 const heldPulls = new HeldPullWaits();
+const exchange = createDeviceExchangeServer(store, { keysDir });
 
 let relayConfig: RelayGroupClientConfig | null = null;
 /** The relay clients as `serve` builds them, without the real seconds they wait between two connections. */
@@ -66,6 +68,7 @@ const relay = createViewerRelayReachability({
 			: { status: "disabled", groupId, reason: "relay_opt_out" },
 	pairPacingByGroup: new Map([[spec.group, simulatedRelayPairPacing().pairPacing]]),
 	log: (message) => console.error(message),
+	exchange,
 });
 
 async function useRelay(config: RelayGroupClientConfig | null): Promise<void> {
@@ -100,7 +103,10 @@ function listen(): Promise<number> {
 	const limiter = createSyncListenerLimiter();
 	const storeFactory = () => store;
 	const app = createSyncApp({ storeFactory, syncRequestRateLimit: { limiter } });
-	const createServer = createGuardedSyncServer({ limiter, directNoise: { storeFactory, keysDir } });
+	const createServer = createGuardedSyncServer({
+		limiter,
+		directNoise: { storeFactory, keysDir, exchange },
+	});
 	return new Promise((resolve) => {
 		serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0, createServer }, ({ port }) =>
 			resolve(port),

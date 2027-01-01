@@ -15,7 +15,7 @@ import {
 import { addReadAgainSchema } from "./exchange-schema.js";
 import { noteReadAgain, skippedChangeIsFree } from "./exchange-skipped.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
-import { nextStartOverStep, saveStart } from "./exchange-start-reading.js";
+import { countStart, nextStartOverStep, saveStart } from "./exchange-start-reading.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { applyReplicationOps } from "./sync-replication.js";
@@ -111,6 +111,7 @@ const sendRow = (op: ReturnType<typeof change>, { others = false } = {}) =>
 	applyRowsPage(db, {
 		reading: open(),
 		localDeviceId: LOCAL,
+		direct: true,
 		step: { others, mark: "mark" },
 		answer: {
 			items: [op as unknown as SyncMemorySnapshotItem],
@@ -329,11 +330,15 @@ describe("how often a start is asked for", () => {
 			snapshotOthersPage: others,
 			lookAhead: null,
 		};
-		return nextStartOverStep(db, reading, saved, {
+		const now = new Date(Date.parse(at(1)) + hour * HOUR_MS);
+		const step = nextStartOverStep(db, reading, saved, {
 			direct: true,
-			now: new Date(Date.parse(at(1)) + hour * HOUR_MS),
+			now,
 			readAgainFrom: inbound(),
 		});
+		// As a pass does once it has saved the start.
+		if (step?.step === "start" && !step.again) countStart(db, reading, now);
+		return step;
 	};
 	beforeEach(() => {
 		const blocking = hold(db, { title: "stale", space: MINE }, OLD_ID);

@@ -243,7 +243,7 @@ async function take(reader: Device, reading: ExchangeReading, step: StartOverSte
 	if (step.step === "start") {
 		const answer = startSpaceOver(author.db, request(reader), { now });
 		if (answer.answer !== "start") throw new Error(`no start: ${answer.answer}`);
-		saveStart(db, reading, answer, { others: step.others });
+		saveStart(db, reading, answer, { others: step.others, now });
 	}
 	if (step.step === "removals") {
 		const from = { kind: "look_ahead", value: step.lookAhead } as const;
@@ -254,7 +254,8 @@ async function take(reader: Device, reading: ExchangeReading, step: StartOverSte
 	if (step.step === "rows") {
 		const answer = nextSnapshotPage(author.db, { ...request(reader), ...step });
 		if (answer.answer !== "snapshot_page") throw new Error(`no rows: ${answer.answer}`);
-		applyRowsPage(db, { reading, step, answer, options: pairedSnapshotSender(db, id, AUTHOR) });
+		const options = pairedSnapshotSender(db, id, AUTHOR);
+		applyRowsPage(db, { reading, step, answer, options, direct: true });
 	}
 }
 

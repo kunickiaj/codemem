@@ -24,12 +24,24 @@ export type SyncServerMode =
 	| {
 			readonly kind: "relay";
 			readonly peerPin: (request: Request) => string | null;
+			/**
+			 * Set this in every transport you write. Run the function right before the first byte of
+			 * the answer, and send what it returns, if anything: a refusal in place of the answer, or
+			 * the prepared body with those fields replaced. Without it, access that ends while an
+			 * answer waits is not noticed.
+			 */
 			readonly recheckBeforeSending?: KeepReadRecheck;
 			readonly maxEntryBytes?: number;
 	  }
 	| {
 			readonly kind: "noise-direct";
 			readonly peer: (request: Request) => NoiseChannelPeer | null;
+			/**
+			 * Set this in every transport you write. Run the function right before the first byte of
+			 * the answer, and send what it returns, if anything: a refusal in place of the answer, or
+			 * the prepared body with those fields replaced. Without it, access that ends while an
+			 * answer waits is not noticed.
+			 */
 			readonly recheckBeforeSending?: KeepReadRecheck;
 			readonly maxEntryBytes?: number;
 	  };

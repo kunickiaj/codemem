@@ -20,9 +20,12 @@ import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { resumeProjectScopeSync } from "./project-scope-resume.js";
+import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { readStreamAgain } from "./read-again-after-answer.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -33,6 +36,7 @@ import {
 	recordReplicationOp,
 	setReplicationCursor,
 } from "./sync-replication.js";
+import { listPerPeerScopeSyncState } from "./sync-scope-protocol.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 
 /** Gives every row of a page an author's statement of this length, as far as it is not 0. */
@@ -1252,6 +1256,203 @@ describe("what a start over that a caller writes is held to", () => {
 			send: sendTo(peer, { direct: true }),
 		});
 		expect(listed()).toEqual(["author_not_checked"]);
+	});
+});
+
+describe("a start whose answer can't be saved", () => {
+	it("is asked for again in the next pass, also when no write succeeds", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		const send = sendTo(peer);
+		let answered = false;
+		const thenLocked: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (answered || reply.body.answer !== "start") return reply;
+			answered = true;
+			// As when other work holds the store while the answer is being saved, for longer than a
+			// write waits.
+			for (const [name, write] of lockedWrites)
+				caller.exec(`CREATE TEMP TRIGGER ${name} BEFORE ${write}
+					BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+			return reply;
+		};
+		const lockedWrites = [
+			["locked_positions", "UPDATE ON main.exchange_positions"],
+			["locked_starts", "INSERT ON main.exchange_starts"],
+			["locked_counts", "UPDATE ON main.exchange_starts"],
+		];
+		await pass({ send: thenLocked }).catch(() => {});
+		expect(answered).toBe(true);
+		for (const [name] of lockedWrites) caller.exec(`DROP TRIGGER ${name}`);
+
+		await pass();
+
+		expect(titles(caller)).toContain("only stored");
+	});
+
+	it("counts an answer that isn't valid, so that the peer isn't asked in the next pass", async () => {
+		forgetOlderPosition();
+		const send = sendTo(peer);
+		let asked = 0;
+		const invalid: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (reply.body.answer !== "start") return reply;
+			asked++;
+			return { ...reply, body: { ...reply.body, mark: 1 } };
+		};
+
+		await pass({ send: invalid }).catch(() => {});
+		await pass({ send: invalid }).catch(() => {});
+
+		expect(asked).toBe(1);
+	});
+});
+
+describe("what status says about a Space read over the exchange", () => {
+	const received = () =>
+		listPerPeerScopeSyncState(caller, {
+			localDeviceId: CALLER,
+			peerDeviceId: PEER,
+			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
+			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
+		}).map(({ scope_id, bootstrapped }) => [scope_id, bootstrapped]);
+
+	it("is received once the peer's stored memories are in, and not before", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		expect(received()).toContainEqual([SPACE, false]);
+
+		await pass();
+
+		expect(received()).toContainEqual([SPACE, true]);
+	});
+});
+
+describe("a start that gets no answer", () => {
+	const lost = async () => {
+		throw new Error("connection lost");
+	};
+
+	it.each<[string, (send: ExchangeSend) => ExchangeSend]>([
+		["the request is lost", () => lost],
+		[
+			"the reply is lost",
+			(send) => async (kind, body) => {
+				await send(kind, body);
+				return lost();
+			},
+		],
+		["the peer is busy", () => async () => ({ status: 200, body: { answer: "later" } })],
+	])("is asked for again in the next pass when %s", async (_why, fail) => {
+		forgetOlderPosition();
+		stored("only stored");
+		const send = sendTo(peer);
+		let failed = false;
+		const once: ExchangeSend = (kind, body) => {
+			if (failed || !new TextDecoder().decode(body).includes('"start_over":true'))
+				return send(kind, body);
+			failed = true;
+			return fail(send)(kind, body);
+		};
+		await pass({ send: once });
+		expect(failed).toBe(true);
+
+		await pass();
+
+		expect(titles(caller)).toContain("only stored");
+	});
+});
+
+describe("a Space that a person has read again", () => {
+	const stop = () =>
+		recordProjectScopeWithdrawal(caller, {
+			scopeId: SPACE,
+			canonicalProjectIdentity: "garden",
+			groupId: GROUP,
+			now: new Date().toISOString(),
+		});
+	const resume = () =>
+		resumeProjectScopeSync(caller, {
+			scopeId: SPACE,
+			deviceId: CALLER,
+			now: new Date().toISOString(),
+		});
+
+	it.each([
+		["a Project is resumed", stop, resume],
+		["a listed change is asked for again", () => {}, () => readStreamAgain(caller, PEER, SPACE)],
+	])("doesn't wait out an earlier start when %s", async (_action, before, act) => {
+		// This device has only just copied the Space from its start.
+		forgetOlderPosition();
+		stored("first copy");
+		await pass();
+		expect(titles(caller)).toContain("first copy");
+		before();
+		// Only a read from the start brings a memory that the peer's log doesn't carry.
+		stored("only stored");
+		await pass();
+		expect(titles(caller)).not.toContain("only stored");
+
+		act();
+		await pass();
+
+		expect(titles(caller)).toContain("only stored");
+	});
+});
+
+describe("a page of rows that arrives over relay", () => {
+	/** Says that `author` wrote every row that the page carries. */
+	function namingAuthor(items: { payload_json: string }[], author: string): void {
+		for (const item of items)
+			item.payload_json = JSON.stringify({
+				...JSON.parse(item.payload_json),
+				origin_device_id: author,
+			});
+	}
+	/** A peer whose rows name `author`, whether it writes them or answers with them. */
+	function rowsNaming(author: string, direct = false): ExchangeSend {
+		const send = sendTo(peer, { direct });
+		return async (kind, body) => {
+			const asked = JSON.parse(new TextDecoder().decode(body));
+			if (kind === "write" && asked.snapshot) namingAuthor(asked.snapshot.items, author);
+			const reply = await send(kind, new TextEncoder().encode(JSON.stringify(asked)));
+			if (reply.body.answer === "snapshot_page")
+				namingAuthor(reply.body.items as { payload_json: string }[], author);
+			return reply;
+		};
+	}
+	const listed = (db: Store) => db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+	const rowsLeft = (db: Store) =>
+		db
+			.prepare("SELECT snapshot_page FROM exchange_positions WHERE stream = ?")
+			.pluck()
+			.get(spaceStream(SPACE));
+
+	it.each([
+		["written to this device", forgetPeerPosition, () => storedHere("only stored"), () => peer],
+		["this device asks for", forgetOlderPosition, () => stored("only stored"), () => caller],
+	])("takes nothing of a page %s that names another author", async (_how, forget, make, reader) => {
+		forget();
+		make();
+
+		await pass({ send: rowsNaming("third-device") }).catch(() => {});
+
+		expect(titles(reader())).not.toContain("only stored");
+		expect(listed(reader())).toEqual([]);
+		// The page is still to come.
+		expect(rowsLeft(reader())).toEqual(expect.any(String));
+	});
+
+	it("takes the peer's own memory that another device changed last", async () => {
+		forgetOlderPosition();
+		const id = stored("only stored");
+		peer
+			.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+			.run(toJson({ clock_device_id: "third-device" }), id);
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+
+		expect(titles(caller)).toContain("only stored");
 	});
 });
 

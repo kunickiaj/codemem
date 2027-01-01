@@ -1,3 +1,4 @@
+import "./exchange-off-test-fixtures.js";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordCoordinatorDeviceRemoved } from "./coordinator-removal-notice.js";

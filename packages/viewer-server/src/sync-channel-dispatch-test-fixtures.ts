@@ -14,6 +14,7 @@ import {
 	SYNC_CAPABILITY_HEADER,
 } from "@codemem/core";
 import { vi } from "vitest";
+import { recordDeviceCoordinatorHistory } from "../../core/src/coordinator-history.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import type { SyncChannelRequest } from "./sync-channel-dispatch.js";
 
@@ -53,6 +54,8 @@ export async function channelStore(options: { passiveOnly?: boolean } = {}) {
 			new Date().toISOString(),
 		);
 	seedMemberships(store, [localDeviceId, peerDeviceId]);
+	// A peer that reaches this device over the relay is one that a coordinator vouched for.
+	recordDeviceCoordinatorHistory(store.db, { deviceId: peerDeviceId, source: "peer_trust" });
 	if (!options.passiveOnly)
 		await refreshTestScopeRows(store.db, {
 			[localDeviceId]: localPublicKey,

@@ -1,8 +1,10 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import * as p from "@clack/prompts";
 import {
 	buildBaseUrl,
 	buildDirectPeerAuthHeaders,
 	DeviceIdentityError,
+	devicesReadInSpace,
 	ensureDeviceIdentity,
 	MemoryStore,
 	mergeSpacesFromPeer,
@@ -12,10 +14,14 @@ import {
 	peerTransportExecutor,
 	type RequestJsonExecutor,
 	readPairingInstanceId,
+	readPeerFromStart,
 	resolveDbPath,
+	runSyncPass,
 	schema,
+	spaceLabel,
 	syncProtocolMismatch,
 	syncStatusHeaders,
+	syncsOverExchange,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { eq } from "drizzle-orm";
@@ -24,6 +30,8 @@ import { helpStyle } from "../help-style.js";
 import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
 
 export interface SyncBootstrapOptions {
+	/** How long a copy waits when the peer asks it to. Set by tests. */
+	waitMs?: number;
 	peer?: string;
 	bootstrapGrant?: string;
 	pageSize: string;
@@ -216,9 +224,7 @@ async function copyFromPeer(
 	const name = peer.name || peerDeviceId;
 	if (!opts.json) {
 		p.intro("codemem sync bootstrap");
-		p.log.info(
-			`Merging ${name}'s memories into this device. Nothing is removed because ${name} lacks it. Newer changes and deletions from ${name} apply.`,
-		);
+		p.log.info(copyIntro(name));
 	}
 	const { spaces, refused } = await mergeSpacesFromPeer(store.db, {
 		peerDeviceId,
@@ -243,6 +249,135 @@ async function copyFromPeer(
 		return;
 	}
 	reportMerged(context, name, spaces);
+}
+
+/** As for a manual sync: a peer that still has more after this many passes waits for the next. */
+const PASSES_PER_RUN = 30;
+
+const copyIntro = (name: string) =>
+	`Merging ${name}'s memories into this device. Nothing is removed because ${name} lacks it. Newer changes and deletions from ${name} apply.`;
+
+/** The peer takes a limited number of requests a minute, so a large copy waits and goes on. */
+const WAIT_MS = 15_000;
+const WAITS_PER_RUN = 40;
+
+/** Passes with the peer until one neither says that there is more nor asks this device to wait. */
+async function passesWithPeer(
+	store: MemoryStore,
+	peerDeviceId: string,
+	{ keysDir, waitMs = WAIT_MS, onWait }: { keysDir?: string; waitMs?: number; onWait: () => void },
+) {
+	const { db, dbPath, scanner } = store;
+	/** How each Space ended in the last pass that got to it. */
+	const outcomes = new Map<string, string>();
+	let applied = 0;
+	let waits = 0;
+	let passes = 0;
+	for (;;) {
+		const result = await runSyncPass(db, peerDeviceId, { keysDir, dbPath, scanner });
+		applied += result.opsIn;
+		for (const { scopeId, in: read } of result.exchangeSpaces ?? []) outcomes.set(scopeId, read);
+		if (result.busy && waits < WAITS_PER_RUN) {
+			if (waits++ === 0) onWait();
+			await sleep(waitMs);
+		} else if (!result.more || ++passes >= PASSES_PER_RUN) return { ...result, applied, outcomes };
+	}
+}
+
+interface SharedMemory {
+	id: number;
+	scope_id: string | null;
+	rev: number | null;
+}
+
+const activeMemories = (db: MemoryStore["db"]) => {
+	const rows = db.prepare("SELECT id, scope_id, rev FROM memory_items WHERE active = 1").all();
+	return new Map((rows as SharedMemory[]).map((row) => [row.id, row]));
+};
+
+/** What the copy changed here in each of the peer's Spaces, as `--json` reports it. */
+function spacesCopied(
+	db: MemoryStore["db"],
+	peerDeviceId: string,
+	{ outcomes, before }: { outcomes: Map<string, string>; before: Map<number, SharedMemory> },
+): PeerSpaceMerge[] {
+	const after = activeMemories(db);
+	const changed = [...after.values()].filter((row) => before.get(row.id)?.rev !== row.rev);
+	const removed = [...before.values()].filter((row) => !after.has(row.id));
+	const ended = new Map(outcomes);
+	// A pass that stops partway through a Space reports nothing about it, also after storing there.
+	for (const { scope_id: scopeId } of [...changed, ...removed])
+		if (scopeId && !ended.has(scopeId) && devicesReadInSpace(db, scopeId).includes(peerDeviceId))
+			ended.set(scopeId, "failed");
+	return [...ended].map(([scopeId, read]) => ({
+		scopeId,
+		label: spaceLabel(db, scopeId),
+		applied: changed.filter((row) => row.scope_id === scopeId).length,
+		removed: removed.filter((row) => row.scope_id === scopeId).length,
+		...(read !== "done" && { skipped: read === "refused" ? "not_available" : "failed" }),
+	}));
+}
+
+/** What is still to come here after the last pass, as the command says it, or null for nothing. */
+function missingAfter(
+	{ ok, more, error, waiting }: Awaited<ReturnType<typeof passesWithPeer>>,
+	peerDeviceId: string,
+) {
+	// Starting the command again would start every Space over, so it names what goes on instead.
+	if (!ok || more)
+		return `Not copied completely: ${error ?? "not everything has arrived"}. Background sync continues the copy. To continue it now, run \`codemem sync once --peer ${peerDeviceId}\`.`;
+	if (!waiting?.incoming) return null;
+	const why = waiting.here
+		? "Run `codemem sync doctor` to see why."
+		: "The other device is still holding them back.";
+	return `Not copied completely: some changes are still being held back. ${why}`;
+}
+
+/**
+ * A device of one of this device's groups is synced over the exchange, so copying its memories
+ * again means that every Space starts over.
+ */
+async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBootstrapOptions) {
+	const peerDeviceId = peer.peer_device_id;
+	const name = peer.name || peerDeviceId;
+	const grant = opts.bootstrapGrant?.trim();
+	// The pass sends it to pin this device, and clears it once the peer has answered.
+	if (grant) {
+		drizzle(store.db)
+			.update(schema.syncPeers)
+			.set({ pending_bootstrap_grant_id: grant })
+			.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))
+			.run();
+	}
+	if (!opts.json) {
+		p.intro("codemem sync bootstrap");
+		p.log.info(copyIntro(name));
+	}
+	readPeerFromStart(store.db, peerDeviceId);
+	const before = activeMemories(store.db);
+	const result = await passesWithPeer(store, peerDeviceId, {
+		keysDir: opts.keysDir,
+		waitMs: opts.waitMs,
+		onWait: () => {
+			if (!opts.json) p.log.info(`Waiting for ${name}, which limits how fast it can be asked.`);
+		},
+	});
+	const { applied } = result;
+	const missing = missingAfter(result, peerDeviceId);
+	const complete = missing === null;
+	const summary = missing ?? `Done. ${applied} added, updated or removed.`;
+	if (!complete) process.exitCode = 1;
+	if (opts.json) {
+		const spaces = spacesCopied(store.db, peerDeviceId, {
+			outcomes: result.outcomes,
+			before,
+		});
+		const { applied, deleted } = totals(spaces);
+		const error = complete ? null : summary;
+		console.log(JSON.stringify({ ok: complete, applied, deleted, error, spaces }));
+		return;
+	}
+	p.outro(summary);
 }
 
 /**
@@ -279,6 +414,7 @@ async function bootstrapStore(
 			] as const,
 	)();
 	if (!peer || !peerKeyReady(store, peer, opts)) return;
+	if (syncsOverExchange(store.db, peerDeviceId)) return startOverWithPeer(store, peer, opts);
 	const pairing = {
 		peerDeviceId,
 		pinnedFingerprint: String(peer.pinned_fingerprint),

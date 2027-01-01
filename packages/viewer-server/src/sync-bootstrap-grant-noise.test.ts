@@ -35,7 +35,7 @@ async function seed() {
 	return { ...f, read, lookups };
 }
 
-const PIN_PATH = "/v2/bootstrap-pin";
+const PIN_PATH = "/v3/bootstrap-pin";
 /** What an earlier worker sends with its grant: the marked status, or an ordinary one. */
 const EARLIER_REQUESTS = ["/v1/status?transport=noise1", "/v1/status"];
 

@@ -41,6 +41,8 @@ export interface RowsPageToApply {
 		"authorCheck" | "legacySourceInbound" | "recordsReadSinceArrival"
 	>;
 	scanner?: SecretScanner;
+	/** Whether the page came over a direct connection, which also brings rows of other devices. */
+	direct: boolean;
 	/** Whether this device may still store content of the Space. Asked where it is stored. */
 	admit?: () => boolean;
 }
@@ -185,8 +187,24 @@ const senderOf = ({ reading, options }: RowsPageToApply) => ({
 	pinnedFingerprint: options.authorCheck?.sender?.fingerprint ?? "",
 });
 
+/** Whether the row can be stored only as the peer's own memory. One that can't be read never is. */
+const staysThePeers = (peerDeviceId: string, item: SyncMemorySnapshotItem): boolean =>
+	!isReadableItem(item) ||
+	(fromJson(item.payload_json) as { origin_device_id?: unknown }).origin_device_id === peerDeviceId;
+
+/**
+ * Refuses, before any of it is applied, a page with a row that its connection may not bring. Rows of
+ * other devices come only over a direct connection, whatever the peer calls the page.
+ */
+function checked(input: RowsPageToApply): RowsPageToApply {
+	const { direct, answer, reading } = input;
+	if (!direct && !answer.items.every((item) => staysThePeers(reading.peerDeviceId, item)))
+		throw new Error("exchange_rows_page_invalid");
+	return input;
+}
+
 export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRowsPage {
-	const { reading, step, answer, options, scanner, localDeviceId } = input;
+	const { reading, step, answer, options, scanner, localDeviceId } = checked(input);
 	const { peerDeviceId, stream } = reading;
 	const { next, mark } = answer;
 	const from = { reading, sender: senderOf(input) };

@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { dirname, join } from "node:path";
 import { MemoryStore, syncOnce } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";

@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { dirname, join } from "node:path";
 import { fingerprintPublicKey, type MemoryStore } from "@codemem/core";
 import Database from "better-sqlite3";

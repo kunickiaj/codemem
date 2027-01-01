@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { ownerHttpRequest, plaintextSyncWire } from "./owner-handoff-fixture.mjs";
 
+// The journeys sync with `syncOnce`, the sync from before 0.56. Group devices use it only with the
+// exchange off, and the exchange needs the encrypted channel that these plaintext bundles leave out.
+const TODAYS_SYNC = JSON.stringify({ sync_exchange: false });
+
 const require = createRequire(new URL("../package.json", import.meta.url));
 const coreRequire = createRequire(new URL("../../core/package.json", import.meta.url));
 const Database = coreRequire("better-sqlite3");
@@ -130,7 +134,7 @@ export async function journeyFixture(t) {
 	const directory = await mkdtemp(join(artifacts, "qualified-owner-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));
 	const configPath = join(directory, "config.json");
-	await writeFile(configPath, "{}");
+	await writeFile(configPath, TODAYS_SYNC);
 	const envNames = ["CODEMEM_CONFIG", "CODEMEM_ACTOR_ID", "CODEMEM_DEVICE_ID", "CODEMEM_KEYS_DIR", "CODEMEM_DB", "CODEMEM_ACTOR_DISPLAY_NAME", "CODEMEM_SYNC_COORDINATOR_GROUP", "CODEMEM_SYNC_COORDINATOR_GROUPS", "CODEMEM_WORKSPACE_ID",
 		"CODEMEM_SYNC_COORDINATOR_URL", "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET"];
 	const saved = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
@@ -250,7 +254,7 @@ export async function journeyFixture(t) {
 			const paths = { dbPath: join(base, "memory.sqlite"), configPath: join(base, "config.json"),
 				keysDir: join(base, "keys"), stateDir: join(base, "enrollment") };
 			await mkdir(paths.keysDir, { recursive: true });
-			await writeFile(paths.configPath, "{}", { mode: 0o600 });
+			await writeFile(paths.configPath, TODAYS_SYNC, { mode: 0o600 });
 			const previousConfig = process.env.CODEMEM_CONFIG;
 			process.env.CODEMEM_CONFIG = paths.configPath;
 			try {

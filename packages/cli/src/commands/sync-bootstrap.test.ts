@@ -1,3 +1,4 @@
+import "../../../core/src/exchange-off-test-fixtures.js";
 import { writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -186,7 +187,7 @@ type PlainExchange = {
 	body: string;
 };
 
-const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v2/noise");
+const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v3/noise");
 
 it("bootstraps over Noise with no plaintext sync request, and promotes the seed", async () => {
 	const s = await seedAndWorker({ gate: true });
@@ -265,7 +266,7 @@ it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
 	// One plaintext request, signed and answered with the pin only.
 	expect(s.plainExchanges).toEqual([
 		{
-			target: "/v2/bootstrap-pin",
+			target: "/v3/bootstrap-pin",
 			grant: "grant-1",
 			signature: expect.stringMatching(/^v3:/),
 			status: 200,

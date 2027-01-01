@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /*
  * What crosses between two real stores while a Space's content waits on one of them, through
  * syncOnce, the sync routes and a relay channel. Nothing here stands in for the settings: each

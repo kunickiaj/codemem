@@ -1378,7 +1378,8 @@ const rowsNow = ({ mark, page }: { mark: string; page: string }) =>
 
 function rows({ step, answer } = rowsPage()) {
 	const options = pairedSnapshotSender(reader, READER, OWNER);
-	const input = { reading: reading(), localDeviceId: READER, step, answer, options };
+	const from = { reading: reading(), localDeviceId: READER, direct: true };
+	const input = { ...from, step, answer, options };
 	return applyRowsPage(reader, input);
 }
 

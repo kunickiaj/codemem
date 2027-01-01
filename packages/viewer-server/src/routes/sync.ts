@@ -261,6 +261,7 @@ import {
 	takeOutRefusedChanges,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
+	todaysSyncRefusal,
 	updatePeerAddresses,
 	upsertCoordinatorGroupPreference,
 	VERSION,
@@ -5786,6 +5787,30 @@ interface DirectReadSelection {
 	other?: ReadonlySet<string>;
 }
 
+/** The answer to a request for today's changes or snapshots that this device doesn't serve. */
+function refusedTodaysSync(
+	c: Context,
+	store: MemoryStore,
+	peerDeviceId: string,
+	mode: SyncServerMode,
+): Response | null {
+	const reason = todaysSyncRefusal(store.db, peerDeviceId, { relay: mode.kind === "relay" });
+	return reason ? c.json({ error: reason }, 409) : null;
+}
+
+/** The answer to a push that is turned away: too many requests, or today's sync isn't served. */
+function pushTurnedAway(
+	c: Context,
+	store: MemoryStore,
+	{ deviceId }: { deviceId: string },
+	{
+		mode,
+		rateLimited,
+	}: { mode: SyncServerMode; rateLimited: SyncChannelReadOptions["rateLimitedResponse"] },
+): Response | null {
+	return rateLimited(c, deviceId, true) ?? refusedTodaysSync(c, store, deviceId, mode);
+}
+
 function serveAuthorizedSnapshot(
 	c: Context,
 	store: MemoryStore,
@@ -5793,6 +5818,8 @@ function serveAuthorizedSnapshot(
 	options: DirectReadSelection & { mode: SyncServerMode; sourceOnly?: boolean },
 ) {
 	const peerDeviceId = auth.deviceId;
+	const refused = refusedTodaysSync(c, store, peerDeviceId, options.mode);
+	if (refused) return refused;
 	const read = () => {
 		const { localDeviceId, scope: scopeRequest } = openPeerRead(c, store, auth, options.mode);
 		if (!scopeRequest.ok) return syncScopeResetResponse(c, scopeRequest.reason);
@@ -5992,6 +6019,8 @@ function serveAuthenticatedPeerOps(
 	auth: AuthenticatedSyncPeer,
 	{ mode, selected, other }: DirectReadSelection & { mode: SyncServerMode },
 ) {
+	const refused = refusedTodaysSync(c, store, auth.deviceId, mode);
+	if (refused) return refused;
 	const read = () => {
 		const { localDeviceId, scope, reply } = openPeerRead(c, store, auth, mode);
 		if (!scope.ok) return syncScopeResetResponse(c, scope.reason);
@@ -6436,8 +6465,8 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			logDirectPeerAuthDiagnostic(auth.reason);
 			return rateLimitedResponse(c, c.req.path, false) ?? c.json(unauthorizedPayload(), 401);
 		}
-		const limited = rateLimitedResponse(c, auth.deviceId, true);
-		if (limited) return limited;
+		const early = pushTurnedAway(c, store, auth, { mode, rateLimited: rateLimitedResponse });
+		if (early) return early;
 		const peerDeviceId = auth.deviceId;
 
 		let body: Record<string, unknown>;

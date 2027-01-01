@@ -25,3 +25,21 @@ export function exchangeClosedTo(db: Database, peerDeviceId: string): ExchangeCl
 /** Whether this device calls the peer over the exchange. Otherwise today's sync does. */
 export const syncsOverExchange = (db: Database, peerDeviceId: string): boolean =>
 	exchangeClosedTo(db, peerDeviceId) === null;
+
+/** Why this device doesn't serve the peer today's changes and snapshots. Status and pairing go on. */
+export type TodaysSyncRefusal = "exchange_required" | "other_pair_kind";
+
+/**
+ * A peer that is synced over the exchange gets nothing the old way, also from a build of its own
+ * that has the exchange off. Over the relay, only a group peer does, and only while the exchange is
+ * off here: a pair without a coordinator syncs directly.
+ */
+export function todaysSyncRefusal(
+	db: Database,
+	peerDeviceId: string,
+	{ relay }: { relay: boolean },
+): TodaysSyncRefusal | null {
+	if (syncsOverExchange(db, peerDeviceId)) return "exchange_required";
+	if (relay && !deviceHasCoordinatorHistory(db, peerDeviceId)) return "other_pair_kind";
+	return null;
+}

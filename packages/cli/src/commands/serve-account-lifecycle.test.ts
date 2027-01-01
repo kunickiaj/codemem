@@ -95,6 +95,8 @@ vi.mock("@codemem/core", async (original) => ({
 	readCoordinatorSyncConfig: mocks.syncConfig,
 	// The fixture store has no database for the startup pause release.
 	releaseSpaceMovePauses: () => undefined,
+	// Nor a device for an exchange to answer as.
+	createDeviceExchangeServer: () => undefined,
 	runSyncDaemon: vi.fn(() => {
 		throw new Error("Unexpected sync daemon");
 	}),

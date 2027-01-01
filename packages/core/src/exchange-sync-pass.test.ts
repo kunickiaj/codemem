@@ -2,7 +2,9 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExchangePassResult } from "./exchange-pass.js";
 import type { ExchangeAttempt, ExchangePeerSyncOptions } from "./exchange-peer-sync.js";
+import { addExchangeWaitingSchema } from "./exchange-schema.js";
 import { runExchangeSyncPass } from "./exchange-sync-pass.js";
+import { noteExchangeWaiting } from "./exchange-waiting.js";
 
 const calls = vi.hoisted(() => ({
 	attempt: null as unknown,
@@ -19,6 +21,8 @@ let db: InstanceType<typeof Database>;
 
 beforeEach(() => {
 	db = new Database(":memory:");
+	// The real call brings the schema up to date before anything is counted.
+	addExchangeWaitingSchema(db);
 });
 
 afterEach(() => {
@@ -50,6 +54,7 @@ describe("a pass of the exchange as the daemon reads it", () => {
 			opsIn: 2,
 			opsOut: 3,
 			addressErrors: [],
+			exchangeSpaces: [{ scopeId: "space-a", in: "done" }],
 		});
 		expect(calls.options[0]).toMatchObject({
 			peerDeviceId: "peer",
@@ -65,6 +70,39 @@ describe("a pass of the exchange as the daemon reads it", () => {
 		["there are more removal notices", pass({ notices: "more" })],
 	])("says there is more when %s", async (_when, result) => {
 		expect(await resultOf({ pass: result })).toMatchObject({ more: true });
+	});
+
+	const space = (into: "done" | "waiting" | "too_large", out: "done" | "waiting" | "too_large") =>
+		pass({ spaces: [{ space: "a", in: into, out }] });
+
+	it.each([
+		["something waits to come here", space("waiting", "done"), true],
+		["a change too large hides a wait in what comes in", space("too_large", "done"), true],
+		["the peer keeps something of this device's", space("done", "waiting"), false],
+		["a removal notice waits", pass({ notices: "waiting" }), false],
+	])("says that changes wait when %s", async (_when, result, incoming) => {
+		expect(await resultOf({ pass: result })).toMatchObject({
+			waiting: { incoming, here: false },
+		});
+	});
+
+	it("says nothing waits for a memory too large to send, which status names itself", async () => {
+		expect(await resultOf({ pass: space("done", "too_large") })).not.toHaveProperty("waiting");
+	});
+
+	it("counts what this device keeps waiting, also when the pass didn't reach its Space", async () => {
+		noteExchangeWaiting(db, {
+			peerDeviceId: "peer",
+			stream: "space:other",
+			memoryKey: "memory",
+			opId: "op",
+			opType: "upsert",
+			reason: "two_copies",
+		});
+
+		expect(await resultOf({ pass: pass({ spaces: [] }) })).toMatchObject({
+			waiting: { incoming: true, here: true },
+		});
 	});
 
 	it("says why a pass didn't work, by what the connection said or else the pass", async () => {

@@ -845,6 +845,12 @@ export {
 } from "./eval-scenarios.js";
 export { createDeviceExchangeServer } from "./exchange-device-server.js";
 export {
+	syncsOverExchange,
+	type TodaysSyncRefusal,
+	todaysSyncRefusal,
+} from "./exchange-peer-kind.js";
+export { readPeerFromStart } from "./exchange-positions.js";
+export {
 	isWaiting,
 	memoriesWaitingForAccess,
 	readUndeliveredRemovals,
@@ -1616,6 +1622,7 @@ export {
 } from "./raw-event-flush.js";
 export * from "./raw-event-ingest.js";
 export { RawEventSweeper } from "./raw-event-sweeper.js";
+export { devicesReadInSpace } from "./read-again-after-answer.js";
 export {
 	provisionRecipientPolicyBoundary,
 	RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE,
@@ -2055,6 +2062,7 @@ export {
 	readShownRepositoryIdentitySnapshot,
 	savedProjectNames,
 } from "./shown-repository-identities.js";
+export { spaceLabel } from "./space-access-change.js";
 export {
 	type AccessReview,
 	reviewSpaceAccess,

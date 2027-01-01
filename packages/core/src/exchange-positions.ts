@@ -250,6 +250,17 @@ export const isReadAgain = (
 			WHERE peer_device_id = ? AND stream = ? AND start_kind IN (?, ?)`)
 		.get(peerDeviceId, stream, READ_AGAIN, others ? READ_AGAIN : READ_AGAIN_OWN_ROWS) !== undefined;
 
+/**
+ * Whether the exchange has this Space from the peer: the peer's stored memories are in, and this
+ * device reads its log.
+ */
+export function exchangeHasRead(db: Database, peerDeviceId: string, scopeId: string): boolean {
+	if (!tableExists(db, "exchange_positions")) return false;
+	const read = db.prepare(`SELECT 1 FROM exchange_positions
+		WHERE peer_device_id = ? AND stream = ? AND position IS NOT NULL`);
+	return read.get(peerDeviceId, spaceStream(scopeId)) !== undefined;
+}
+
 /** Lets the next pass read these streams from the start: one peer's, one Space's, or one of both. */
 export function forgetExchangePositions(
 	db: Database,
@@ -266,6 +277,40 @@ export function forgetExchangePositions(
 		clearExchangeWaiting(db, { peerDeviceId, stream });
 		clearExchangeFailures(db, { peerDeviceId, stream });
 	})();
+}
+
+/**
+ * Lets this device's next start there happen right away, for what a person asked for. Waits after
+ * earlier starts hold back only what codemem reads again on its own. The peer's limit still counts.
+ */
+export function forgetReaderStarts(
+	db: Database,
+	{ peerDeviceId, stream }: { peerDeviceId: string; stream?: ExchangeStream },
+): void {
+	if (!tableExists(db, "exchange_starts")) return;
+	db.prepare(`DELETE FROM exchange_starts
+		WHERE peer_device_id = ? AND stream = COALESCE(?, stream) AND role = 'reader'`).run(
+		peerDeviceId,
+		stream ?? null,
+	);
+}
+
+/**
+ * A person asked to copy a peer's memories again, as with `codemem sync bootstrap`. Every Space is
+ * read from the start, also one that would otherwise go on at an earlier release's position, and
+ * this device's own wait between two starts begins again. The peer's limit still counts.
+ */
+export function readPeerFromStart(db: Database, peerDeviceId: string): void {
+	db.transaction(() => {
+		forgetExchangePositions(db, { peerDeviceId });
+		// Opening forgets a row without a pairing again, and with it the earlier position.
+		db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+				writer_log_id, accept_filter_hash, continues_older)
+			SELECT peer_device_id, 'space:' || scope_id, '', '', '', 0 FROM replication_cursors_v2
+			WHERE peer_device_id = ?
+			ON CONFLICT DO NOTHING`).run(peerDeviceId);
+		forgetReaderStarts(db, { peerDeviceId });
+	}).immediate();
 }
 
 /**
