@@ -500,7 +500,7 @@ Apply `0069` before deploying a Worker that needs it. Creating a person invitati
 `503 person_invitations_unavailable` until the history is installed and holds exactly one matching entry for
 each removal. Existing removals keep their effect, and new removals can still be recorded without the history.
 The upgraded Worker refuses Space audience and Team roster edits for adopted groups if `0069` is missing,
-so apply `0068` through `0070` in the same rollout.
+and turning a device on again, so apply `0068` through `0070` in the same rollout.
 
 With `0069` applied and before `0070`, an older Worker can return `200 existing` for a first removal
 because D1 counts the history insert too. The removal is recorded and takes effect. The updated Worker returns
@@ -561,10 +561,17 @@ invitation does not clear them. The normal controls can lift a removal only thro
 of the affected device. They cannot repair an unreadable key or lift the removal of a device that
 cannot return.
 
-Once `0070` applies, new removal requests to a `0.55.2` Worker return `503 team_member_removal_unavailable`
-when they try to record, preview, or list Team removals. This applies even before anyone is readmitted. If the
-rollout is delayed or you roll back to `0.55.2`, Team removals stay unavailable until a compatible Worker is
-back. Keep the migration ledger and the new trigger in place.
+Once `0070` applies, a 0.55 Worker refuses these requests, even before anyone is readmitted:
+
+| Request | Answer |
+| --- | --- |
+| Record, preview or list Team removals | `503 team_member_removal_unavailable` |
+| Show or change a Team's people and devices, in an adopted group | `503 audience_unavailable` |
+| Change who has access to a Space that is shared with a Team, in an adopted group | `409 audience_evidence_incomplete` |
+
+Devices keep syncing, and Spaces that aren't shared with a Team can still be changed. If the rollout is delayed or
+you roll back to 0.55, these requests stay unavailable until a compatible Worker is back. Keep the migration ledger
+and the new trigger in place.
 
 If a Team removal can't wait, use `codemem coordinator device disable <group> <device>` for each affected
 enrolled device. This stops the device from receiving any of the group's Projects. Keep the devices disabled
