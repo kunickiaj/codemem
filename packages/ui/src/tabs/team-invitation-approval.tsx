@@ -70,6 +70,8 @@ function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) 
 	const [error, setError] = useState("");
 	const [note, setNote] = useState("");
 	const [busy, setBusy] = useState(true);
+	/** An approval was sent and has no answer yet. Leaving then would miss what it changed. */
+	const [saving, setSaving] = useState(false);
 	const open = useRef(true);
 	/** Reads the review, and says what it shows about an approval that wasn't confirmed. */
 	const load = async (unconfirmed?: string) => {
@@ -97,15 +99,18 @@ function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) 
 	const approve = async (adminDevicesUpgraded: boolean) => {
 		if (!review) return;
 		setBusy(true);
+		setSaving(true);
 		setNote("");
 		try {
 			const result = await approval.approve(review, adminDevicesUpgraded);
 			if (result === "added") onAdded?.();
 			if (!open.current) return;
+			setSaving(false);
 			setReview(null);
 			setNote(savedText(result, added));
 		} catch (cause) {
 			if (!open.current) return;
+			setSaving(false);
 			if (isUnconfirmed(cause)) {
 				onAdded?.();
 				return load("Couldn't confirm the approval.");
@@ -115,7 +120,7 @@ function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) 
 		}
 		setBusy(false);
 	};
-	return { review, error, note, busy, load, approve };
+	return { review, error, note, busy, saving, load, approve };
 }
 
 const names = (devices: readonly DeviceLabel[]) => devices.map(nameWithId).join(", ");
@@ -221,7 +226,7 @@ interface DecisionProps<Review extends ReviewedPerson> {
 /** The buttons, and what has to be read or ticked before approving. */
 function Decision<Review extends ReviewedPerson>({ state, then, onBack }: DecisionProps<Review>) {
 	const [upgraded, setUpgraded] = useState(false);
-	const { review, error, busy } = state;
+	const { review, error, busy, saving } = state;
 	const approval = review?.approval;
 	// Nothing to approve while an approval still matches what the admin approved.
 	const pending = review && (!approval || approval.needsApprovalAgain) ? review : null;
@@ -245,7 +250,7 @@ function Decision<Review extends ReviewedPerson>({ state, then, onBack }: Decisi
 			) : null}
 			{pending?.person === "first_time" ? <AlreadyKnown then={then} /> : null}
 			<div className="recipient-policy-team-device-confirm">
-				<button className="settings-button" onClick={onBack} type="button">
+				<button className="settings-button" disabled={saving} onClick={onBack} type="button">
 					Back
 				</button>
 				{error ? (

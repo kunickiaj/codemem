@@ -198,6 +198,19 @@ describe("approving someone to a Space", () => {
 		expect(review).toHaveBeenLastCalledWith(SPACE, "one", undefined);
 	});
 
+	it("can't be left while the approval has no answer", async () => {
+		let answer: (result: "added") => void = () => {};
+		const approve = vi.fn(() => new Promise<"added">((resolve) => (answer = resolve)));
+		await open({ approve });
+
+		await press("Approve");
+
+		expect(button("Back")?.disabled).toBe(true);
+		await act(async () => answer("added"));
+		await settle();
+		expect(button("Back")?.disabled).toBe(false);
+	});
+
 	it("doesn't send an unconfirmed approval again, and reads the review", async () => {
 		const review = vi
 			.fn()
