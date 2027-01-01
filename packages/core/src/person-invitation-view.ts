@@ -38,6 +38,10 @@ export interface TeamInvitationText {
 export const TEAM_INVITATION_JOIN_WARNING =
 	"Accepting permanently turns off syncing without a coordinator for this device’s key, even if nobody approves you. This includes other codemem profiles that use the same key.";
 
+/** An admin can't approve a device that somebody they already know hasn't connected to themselves. */
+const OTHER_DEVICE =
+	"If you already share memories with this admin on another device, use Add a device there to connect this one, and sign in with Google on both. Then tell the admin.";
+
 const TEXTS: Record<AcceptedInvitationState, TeamInvitationText> = {
 	sign_in_needed: {
 		title: "Accept your invitation",
@@ -51,7 +55,7 @@ const TEXTS: Record<AcceptedInvitationState, TeamInvitationText> = {
 	},
 	waiting: {
 		title: "Waiting for approval",
-		text: "An admin needs to approve you. Until then, this device doesn’t get any of the Team’s memories.",
+		text: `An admin needs to approve you. Until then, this device doesn’t get any of the Team’s memories. ${OTHER_DEVICE}`,
 		action: "Check again",
 	},
 	approved: {
@@ -62,7 +66,7 @@ const TEXTS: Record<AcceptedInvitationState, TeamInvitationText> = {
 	joined: { title: "You joined the Team", text: "", action: null },
 	cancelled: {
 		title: "This invitation was cancelled",
-		text: "The admin can still add you directly.",
+		text: `Ask the admin what to do next. ${OTHER_DEVICE}`,
 		action: null,
 	},
 	expired: {
@@ -72,7 +76,7 @@ const TEXTS: Record<AcceptedInvitationState, TeamInvitationText> = {
 	},
 	unavailable: {
 		title: "This invitation can’t be used",
-		text: "It was cancelled, it expired, or it was accepted on another device. Ask the admin for a new invitation.",
+		text: `It was cancelled, it expired, or it was accepted on another device. Ask the admin what to do next. ${OTHER_DEVICE}`,
 		action: null,
 	},
 };
