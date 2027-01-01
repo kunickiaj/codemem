@@ -92,7 +92,7 @@ function refusal(status: number, body: Fields | null): PersonInvitationFailure {
 	if (status === 429) return failed("try_again_later");
 	const named = ["invitation_unavailable", "approval_needed", "sign_in_again"] as const;
 	const reason = named.find((name) => name === body?.error);
-	if (reason && (status === 404 || status === 409)) return failed(reason);
+	if (reason) return failed(reason);
 	return status === 404 ? failed("unsupported") : UNKNOWN;
 }
 

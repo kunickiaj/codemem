@@ -172,6 +172,7 @@ describe("answers and addresses that can't be used", () => {
 		["another version", { ...WAITING, version: 2 }],
 		["an unknown state", { ...WAITING, status: "other" }],
 		["no invitation", { ...WAITING, invitation_id: undefined }],
+		["no coordinator", { ...WAITING, coordinator_id: undefined }],
 		["a time that isn't one", { ...WAITING, expires_at: "soon" }],
 		["a join without a person", { version: 1, status: "joined", group_id: "adopted" }],
 		["a list", [WAITING]],
@@ -190,6 +191,20 @@ describe("answers and addresses that can't be used", () => {
 		[302, {}, "unknown"],
 	])("names the refusal of a %i answer, and no text of it", async (status, body, reason) => {
 		expect(await statusFrom(answering(body, status))).toEqual({ kind: "failed", reason });
+	});
+
+	it("passes on no Team name that could mislead", async () => {
+		const joinWith = async (changes: object) => {
+			const answer = { version: 1, result: "joined", team_name: "Design", access: "all" };
+			const ask = await requestsTo(answering({ ...answer, ...changes }));
+			const approval = { coordinatorId: "coordinator", invitationId: "invitation" };
+			const [runtimeVerifier, completionSecret] = [(await secret()).text, (await secret()).text];
+			return ask.join(approval, { attemptId: "attempt", runtimeVerifier, completionSecret });
+		};
+		expect(await joinWith({})).toEqual({ kind: "joined", teamName: "Design", access: "all" });
+		expect(await joinWith({ result: "joined_but_ended" })).toEqual({ kind: "joined_but_ended" });
+		for (const changes of [{ team_name: "De\u202esign" }, { team_name: 7 }, { access: "other" }])
+			expect(await joinWith(changes)).toEqual({ kind: "failed", reason: "unknown" });
 	});
 
 	it("reports a lost answer", async () => {
