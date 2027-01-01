@@ -1,0 +1,456 @@
+/** Accepting a Team invitation on a real store, against a real coordinator app on SQLite. */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CoordinatorJoinConfirmationRequiredError } from "./coordinator-actions.js";
+import { prepare, TEAM_NAME } from "./coordinator-first-time-invitation-plan-test-harness.js";
+import { cancel } from "./coordinator-first-time-invitation-review-test-harness.js";
+import { keyHasManagedMark } from "./coordinator-free-attestation.js";
+import {
+	personSignInApp,
+	SIGN_IN_ORIGIN,
+} from "./coordinator-person-invitation-app-test-harness.js";
+import {
+	cookieJar,
+	finish,
+	hiddenField,
+	providerUrl,
+	submit,
+} from "./coordinator-person-invitation-claim-test-harness.js";
+import { consenting } from "./coordinator-person-invitation-join-route-test-harness.js";
+import { adminOf } from "./coordinator-person-invitation-review-test-harness.js";
+import { PERSON_INVITATION_SEED } from "./coordinator-person-invitation-schema-test-harness.js";
+import {
+	type App,
+	type Device,
+	invite,
+	newDevice,
+	type Setup,
+} from "./coordinator-person-invitation-sign-in-test-harness.js";
+import { withSqliteCoordinator } from "./coordinator-person-invitation-sqlite-test-harness.js";
+import { exportMemories } from "./export-import.js";
+import {
+	type InvitedDevice,
+	invitedDevice,
+	joinApprovedInvitation,
+	openPersonInvitation,
+	refreshInvitation,
+	settleExpiredInvitation,
+	startInvitationSignIn,
+} from "./person-invitation-accept.js";
+import {
+	forgetAcceptedInvitation,
+	InvitationReplacementRequiredError,
+	listAcceptedInvitations,
+	readOpenInvitation,
+} from "./person-invitation-store.js";
+import { MemoryStore } from "./store.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+// Keep the marks of this device's key out of OS key stores.
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:child_process")>();
+	return {
+		...actual,
+		execFileSync: vi.fn((command: string, ...rest: unknown[]) => {
+			if (command === "security" || command === "secret-tool")
+				throw new Error("external key stores forbidden");
+			return Reflect.apply(actual.execFileSync, actual, [command, ...rest]);
+		}),
+	};
+});
+
+const SERVED = { reviews: true, joins: true } as const;
+const CONFIRMED = { confirmCoordinatorJoin: true, replaceOpen: false };
+const PERSON = "local-person";
+const PAST = "2026-01-01T00:00:00.000Z";
+const saved = { ...process.env };
+const config = () => JSON.parse(readFileSync(process.env.CODEMEM_CONFIG as string, "utf8"));
+const setConfig = (value: object) =>
+	writeFileSync(process.env.CODEMEM_CONFIG as string, JSON.stringify(value));
+let dir: string;
+let store: MemoryStore | undefined;
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-accept-invitation-"));
+	process.env.CODEMEM_CONFIG = join(dir, "config.json");
+	delete process.env.CODEMEM_ACTOR_ID;
+	delete process.env.CODEMEM_DEVICE_ID;
+	setConfig({ actor_id: PERSON, actor_display_name: "Robin", sync_device_name: "Laptop" });
+});
+afterEach(() => {
+	store?.close();
+	store = undefined;
+	process.env = { ...saved };
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const through = (t: App) => ((url, init) => t.app.request(String(url), init)) as typeof fetch;
+
+/** codemem as its store was just created: no key, no person and no settings. */
+function justInstalled(fetch: typeof globalThis.fetch) {
+	setConfig({});
+	const keysDir = join(dir, "keys");
+	store = new MemoryStore(join(dir, "device.sqlite"), { keysDir });
+	return withOptions(store, keysDir, fetch);
+}
+
+/** codemem on this device, with its key, its person and a store. */
+function installed({ id, publicKey, privateKey }: Device, fetch: typeof globalThis.fetch) {
+	const [path, keysDir] = [join(dir, "device.sqlite"), join(dir, "keys")];
+	mkdirSync(keysDir);
+	const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+	writeFileSync(join(keysDir, "device.key"), pem, { mode: 0o600 });
+	writeFileSync(join(keysDir, "device.key.pub"), publicKey);
+	const first = new MemoryStore(path, { keysDir });
+	first.db
+		.prepare(
+			"INSERT INTO sync_device (device_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?)",
+		)
+		.run(id, publicKey, fingerprintPublicKey(publicKey), PAST);
+	first.db
+		.prepare(
+			`INSERT INTO actors (actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES (?, 'Robin', 1, 'active', ?, ?)`,
+		)
+		.run(PERSON, PAST, PAST);
+	first.close();
+	store = new MemoryStore(path, { keysDir });
+	return withOptions(store, keysDir, fetch);
+}
+
+function withOptions(store: MemoryStore, keysDir: string, fetch: typeof globalThis.fetch) {
+	const configPath = process.env.CODEMEM_CONFIG as string;
+	const lookup = async () => ["93.184.216.34"];
+	return { store, keysDir, configPath, fetch, lookup } satisfies InvitedDevice;
+}
+
+/** Someone new signed in on this device, and waits. `joinAnswers` can lose what joining answers. */
+async function waiting(setup: Setup, joinAnswers: (answer: Response) => Response = (a) => a) {
+	const context = await prepare(setup);
+	const t = await personSignInApp(setup.storeFactory, SERVED);
+	const device = installed(context.claimant, async (url, init) => {
+		const answer = await through(t)(url, init);
+		return String(url).endsWith("/joins") ? joinAnswers(answer) : answer;
+	});
+	const link = { origin: SIGN_IN_ORIGIN, token: context.token };
+	openPersonInvitation(link, device, CONFIRMED);
+	const refresh = async () => {
+		const open = readOpenInvitation(device.store.db);
+		if (!open) throw new Error("No invitation is open");
+		return refreshInvitation(open, device);
+	};
+	const approve = async () => {
+		const admin = await adminOf(context, t);
+		expect((await admin.approve(await admin.shown())).status).toBe(200);
+		return (await refresh()).invitation;
+	};
+	return { context, t, device, refresh, approve };
+}
+
+/** The first sign-in in the browser. Gives the page that names this device. */
+async function signIn(
+	t: App,
+	invitation: ReturnType<typeof openPersonInvitation>,
+	device: InvitedDevice,
+	claims: object,
+) {
+	const started = await startInvitationSignIn(invitation, device);
+	if (started.kind !== "open_browser") throw new Error(started.reason);
+	const jar = cookieJar();
+	const page = await t.app.request(started.url);
+	jar.apply(page);
+	const text = await page.text();
+	const [path, query] = started.url.split("?") as [string, string];
+	const { response } = await submit(t, jar, path, {
+		...Object.fromEntries(new URLSearchParams(query)),
+		csrf: hiddenField(text, "csrf"),
+		confirmation: hiddenField(text, "confirmation"),
+	});
+	await finish(t, { jar, callbackUrl: await providerUrl(t, response) }, claims);
+	return text;
+}
+
+/** Confirms the second sign-in, and lets the browser send the result to this device. */
+const confirming = (t: App) => async (url: string) => {
+	const query = new URL(url).searchParams;
+	const attemptId = String(query.get("attempt_id"));
+	const client = { startCode: String(query.get("start_code")) };
+	const { jar, text } = await consenting({ t }, { client, attemptId });
+	const fields = { attempt_id: attemptId, csrf: hiddenField(text, "csrf") };
+	const { response } = await submit(t, jar, `${SIGN_IN_ORIGIN}/auth/link/confirm`, fields);
+	const page = (await response.text()).replaceAll("&amp;", "&");
+	const target = /http:\/\/127\.0\.0\.1:\d+\/[^"'\s;<]*/u.exec(page)?.[0];
+	// Not `fetch`, whose headers say that no person opened the page.
+	const status = await new Promise((resolve, reject) => {
+		get(String(target), (answer) => resolve(answer.resume().statusCode)).on("error", reject);
+	});
+	expect(status).toBe(200);
+};
+
+/** Nothing that leaves this device by other ways, or stays on it, holds the link or the Team. */
+function expectNoSecret({ store: { db, dbPath } }: InvitedDevice, secrets: string[]) {
+	const tables = db
+		.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND sql NOT LIKE '%VIRTUAL%'")
+		.pluck()
+		.all() as string[];
+	const rows = tables.map((name) => db.prepare(`SELECT * FROM "${name}"`).all());
+	const all = JSON.stringify([rows, config(), exportMemories({ dbPath })]);
+	for (const secret of secrets) expect(all).not.toContain(secret);
+}
+
+describe("accepting a Team invitation on this device", () => {
+	it("goes from the link to waiting, and says when another account signed in", () =>
+		withSqliteCoordinator(async (setup) => {
+			for (const sql of PERSON_INVITATION_SEED) await setup.query(sql);
+			const t = await personSignInApp(setup.storeFactory, SERVED);
+			const { token } = await invite(t);
+			const device = installed(newDevice("device-new"), through(t));
+			const invitation = openPersonInvitation({ origin: SIGN_IN_ORIGIN, token }, device, CONFIRMED);
+			const state = async () => (await refreshInvitation(invitation, device)).invitation.state;
+			expect(await state()).toBe("sign_in_needed");
+			const shown = await signIn(t, invitation, device, { email: "other@example.test" });
+			expect(shown).toContain("Laptop");
+			expect(shown).toContain(invitedDevice(device).shortKey);
+			expect(await state()).toBe("wrong_account");
+			await signIn(t, invitation, device, {});
+			expect(await state()).toBe("waiting");
+			expect(config()).not.toHaveProperty("sync_coordinator_url");
+		}));
+
+	it("gives a codemem that was just installed a key and a person, which join", () =>
+		withSqliteCoordinator(async (setup) => {
+			const context = await prepare(setup);
+			await cancel(context);
+			const t = await personSignInApp(setup.storeFactory, SERVED);
+			const { id, token } = await invite(t);
+			const device = justInstalled(through(t));
+			const invitation = openPersonInvitation({ origin: SIGN_IN_ORIGIN, token }, device, CONFIRMED);
+			await signIn(t, invitation, device, { sub: "subject-new" });
+			const waits = (await refreshInvitation(invitation, device)).invitation;
+			expect(waits).toMatchObject({ state: "waiting", invitationId: id });
+			const admin = await adminOf({ ...context, id }, t);
+			expect((await admin.approve(await admin.shown())).status).toBe(200);
+			const approved = (await refreshInvitation(invitation, device)).invitation;
+			const result = await joinApprovedInvitation(approved, device, confirming(t));
+			expect(result).toMatchObject({ kind: "joined", progress: { problem: null } });
+			expect(config()).toMatchObject({
+				actor_id: device.store.actorId,
+				sync_coordinator_group: "adopted",
+			});
+		}));
+
+	it("joins after the approval and sets this device up", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { t, context, device, refresh, approve } = await waiting(setup);
+			expect((await refresh()).invitation.state).toBe("waiting");
+			const approved = await approve();
+			expect(approved.state).toBe("approved");
+			// Until now, nothing about this device has changed.
+			expect(config()).not.toHaveProperty("sync_coordinator_url");
+			expect(keyHasManagedMark(device.store.db, device)).toBe(false);
+			expect(await joinApprovedInvitation(approved, device, confirming(t))).toEqual({
+				kind: "joined",
+				teamName: TEAM_NAME,
+				access: "all",
+				progress: {
+					invitation: expect.objectContaining({ state: "joined", token: null }),
+					problem: null,
+				},
+			});
+			const [own] = await context.sql(
+				`SELECT identity_id FROM enrolled_devices WHERE device_id = '${context.claimant.id}'`,
+			);
+			expect(own?.identity_id).not.toBe(PERSON);
+			expect(device.store.actorId).toBe(own?.identity_id);
+			expect(config()).toMatchObject({
+				actor_id: own?.identity_id,
+				sync_coordinator_url: SIGN_IN_ORIGIN,
+				sync_coordinator_group: "adopted",
+				sync_enabled: true,
+			});
+			expect(keyHasManagedMark(device.store.db, device)).toBe(true);
+			expectNoSecret(device, [context.token, TEAM_NAME]);
+		}));
+
+	const ANOTHER = { sync_coordinator_url: "https://another.example.test" };
+	it.each([
+		["sets this device up", {}, { invitation: { state: "joined" }, problem: null }],
+		["says what is in the way", ANOTHER, { problem: "setup_failed" }],
+	])(
+		"learns that it joined although every answer got lost, and %s",
+		(_name, changes, progress) =>
+			withSqliteCoordinator(async (setup) => {
+				const lost = vi.fn(() => Response.json({}, { status: 503 }));
+				const { t, device, approve } = await waiting(setup, lost);
+				const approved = await approve();
+				setConfig({ ...config(), ...changes });
+				const result = await joinApprovedInvitation(approved, device, confirming(t));
+				expect(result).toMatchObject({ kind: "joined", teamName: null, access: null, progress });
+				expect(lost).toHaveBeenCalledTimes(3);
+			}),
+		30_000,
+	);
+});
+
+describe("joining when something goes wrong", () => {
+	it("leaves this device alone when its person gave up while the answer was on its way", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { t, device, approve } = await waiting(setup);
+			const approved = await approve();
+			const before = config();
+			const fetch: typeof globalThis.fetch = async (url, init) => {
+				const answer = await device.fetch(url, init);
+				if (String(url).endsWith("/status"))
+					forgetAcceptedInvitation(device.store.db, approved.key);
+				return answer;
+			};
+			const result = await joinApprovedInvitation(approved, { ...device, fetch }, confirming(t));
+			expect(result).toMatchObject({ kind: "joined", progress: { problem: null } });
+			expect(listAcceptedInvitations(device.store.db)).toEqual([]);
+			expect([config(), device.store.actorId]).toEqual([before, PERSON]);
+		}));
+
+	it("finishes the setup later when something on this device was in the way", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { t, device, refresh, approve } = await waiting(setup);
+			const approved = await approve();
+			const before = config();
+			setConfig({ ...before, sync_coordinator_url: "https://another.example.test" });
+			const result = await joinApprovedInvitation(approved, device, confirming(t));
+			expect(result).toMatchObject({ kind: "joined", progress: { problem: "setup_failed" } });
+			expect(readOpenInvitation(device.store.db)?.state).toBe("approved");
+			const { sync_coordinator_url: _, ...repaired } = config();
+			setConfig(repaired);
+			expect(await refresh()).toMatchObject({ invitation: { state: "joined" }, problem: null });
+			expect(config()).toMatchObject({ sync_coordinator_url: SIGN_IN_ORIGIN });
+		}));
+
+	it("stops when the browser can't be opened, and can start again", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { t, device, approve } = await waiting(setup);
+			const approved = await approve();
+			const broken = () => Promise.reject(new Error("no browser"));
+			expect(await joinApprovedInvitation(approved, device, broken)).toEqual({
+				kind: "browser_stopped",
+			});
+			expect(await joinApprovedInvitation(approved, device, confirming(t))).toMatchObject({
+				kind: "joined",
+			});
+		}));
+});
+
+describe("an invitation that ended", () => {
+	const DAY = 86_400_000;
+	const start = Date.now();
+	/** Every invitation here lasts an hour. */
+	const later = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: start + ms });
+	afterEach(() => vi.useRealTimers());
+	const states = ({ store: { db } }: InvitedDevice) =>
+		listAcceptedInvitations(db).map(({ state, token }) => [state, token]);
+
+	it("is cancelled when the coordinator takes it away", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { context, device, refresh } = await waiting(setup);
+			await refresh();
+			await cancel(context);
+			expect((await refresh()).invitation.state).toBe("cancelled");
+			expectNoSecret(device, [context.token]);
+		}));
+
+	it("is cleared at the next start once it expired", () =>
+		withSqliteCoordinator(async (setup) => {
+			const all = await waiting(setup);
+			await all.refresh();
+			const unasked = vi.fn<typeof globalThis.fetch>();
+			await settleExpiredInvitation({ ...all.device, fetch: unasked });
+			expect(unasked).not.toHaveBeenCalled();
+			expect(states(all.device)).toEqual([["waiting", all.context.token]]);
+			later(DAY);
+			await settleExpiredInvitation(all.device);
+			expect(states(all.device)).toEqual([["expired", null]]);
+		}));
+
+	it("keeps an expired link for 30 days while nobody answers", () =>
+		withSqliteCoordinator(async (setup) => {
+			const all = await waiting(setup);
+			await all.refresh();
+			const fetch = vi.fn(() => Promise.reject(new Error("offline")));
+			const offline = (days: number) => {
+				later(days * DAY);
+				return settleExpiredInvitation({ ...all.device, fetch });
+			};
+			await offline(29);
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(states(all.device)).toEqual([["waiting", all.context.token]]);
+			await offline(31);
+			expect(states(all.device)).toEqual([]);
+		}));
+
+	it("still sets this device up when its person joined before the end", () =>
+		withSqliteCoordinator(async (setup) => {
+			const all = await waiting(setup, () => Response.json({}, { status: 409 }));
+			const approved = await all.approve();
+			const offline = { ...all.device };
+			const send = all.device.fetch;
+			offline.fetch = (async (url, init) => {
+				const answer = await send(url, init);
+				return String(url).endsWith("/status") ? Response.json({}, { status: 503 }) : answer;
+			}) as typeof fetch;
+			const result = await joinApprovedInvitation(approved, offline, confirming(all.t));
+			expect(result).toEqual({ kind: "failed", reason: "unknown" });
+			later(DAY);
+			await settleExpiredInvitation(all.device);
+			expect(states(all.device)).toEqual([["joined", null]]);
+			expect(config()).toMatchObject({ sync_coordinator_group: "adopted" });
+		}));
+});
+
+describe("opening an invitation link", () => {
+	const LINK = { origin: "https://coordinator.example.test", token: "a".repeat(43) };
+	const OTHER = { ...LINK, token: "b".repeat(43) };
+	const fetch = vi.fn<typeof globalThis.fetch>();
+	const open =
+		(device: InvitedDevice, link = LINK, answers = {}) =>
+		() =>
+			openPersonInvitation(link, device, { ...CONFIRMED, ...answers });
+
+	it("saves nothing until the person confirmed what joining takes away", () => {
+		const device = installed(newDevice("device-new"), fetch);
+		const unconfirmed = { confirmCoordinatorJoin: false };
+		expect(open(device, LINK, unconfirmed)).toThrow(CoordinatorJoinConfirmationRequiredError);
+		expect(listAcceptedInvitations(device.store.db)).toEqual([]);
+		expect(open(device)().state).toBe("sign_in_needed");
+		// The same link isn't asked about twice, and another one is.
+		expect(open(device, LINK, unconfirmed)().state).toBe("sign_in_needed");
+		const other = { ...LINK, token: "u".repeat(43) };
+		expect(open(device, other, unconfirmed)).toThrow(CoordinatorJoinConfirmationRequiredError);
+		expect(keyHasManagedMark(device.store.db, device)).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("asks before another link replaces the first", () => {
+		const device = installed(newDevice("device-new"), fetch);
+		const first = open(device)();
+		expect(open(device)()).toEqual(first);
+		expect(open(device, OTHER)).toThrow(InvitationReplacementRequiredError);
+		expect(open(device, OTHER, { replaceOpen: true })().token).toBe(OTHER.token);
+		expect(listAcceptedInvitations(device.store.db)).toHaveLength(1);
+	});
+
+	it("refuses a link of another coordinator than the one in use", () => {
+		const device = installed(newDevice("device-new"), fetch);
+		setConfig({ ...config(), sync_coordinator_url: "https://another.example.test" });
+		expect(open(device)).toThrow("already enrolled with coordinator");
+		setConfig({ ...config(), sync_coordinator_url: LINK.origin });
+		expect(open(device)().state).toBe("sign_in_needed");
+	});
+
+	it("refuses while the environment fixes this device's person", () => {
+		const device = installed(newDevice("device-new"), fetch);
+		process.env.CODEMEM_ACTOR_ID = "someone";
+		expect(open(device)).toThrow("local_identity_override_set");
+	});
+});

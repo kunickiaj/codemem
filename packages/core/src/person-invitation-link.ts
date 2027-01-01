@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { PERSON_INVITATION_LINK_PATH } from "./coordinator-person-invitation.js";
 import { coordinatorUrlRefusal } from "./coordinator-url-policy.js";
 
+/** Whether this codemem accepts these links. It stays off until the whole flow has been tested. */
+export const PERSON_INVITATION_LINKS_ACCEPTED: boolean = false;
+
 export interface PersonInvitationLink {
 	/** The coordinator's address. */
 	readonly origin: string;

@@ -1383,6 +1383,24 @@ export {
 	removePeerFromThisDevice,
 } from "./peer-removal.js";
 export {
+	type InvitationConfirmations,
+	type InvitationProblem,
+	type InvitationProgress,
+	type InvitedDevice,
+	invitedDevice,
+	type JoinInvitationResult,
+	joinApprovedInvitation,
+	openPersonInvitation,
+	refreshInvitation,
+	settleExpiredInvitation,
+	startInvitationSignIn,
+} from "./person-invitation-accept.js";
+export {
+	PERSON_INVITATION_LINKS_ACCEPTED,
+	type PersonInvitationLink,
+	parsePersonInvitationLink,
+} from "./person-invitation-link.js";
+export {
 	type AcceptedInvitation,
 	forgetAcceptedInvitation,
 	InvitationReplacementRequiredError,

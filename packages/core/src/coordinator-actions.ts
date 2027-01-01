@@ -192,7 +192,7 @@ function normalizeCoordinatorUrl(value: string): string {
 	return stripTrailingSlashes(value.trim());
 }
 
-function assertInviteConfigCompatibility(
+export function assertInviteConfigCompatibility(
 	config: Record<string, unknown>,
 	constraint: {
 		coordinatorUrl: string;
@@ -233,7 +233,7 @@ function inviteIdentityConstraint(
 	return { actorId: identity.actorId, compatibleExistingActorIds };
 }
 
-function updateInviteConfig(opts: {
+export function updateInviteConfig(opts: {
 	configPath?: string | null;
 	coordinatorUrl: string;
 	groupId: string;
@@ -3312,6 +3312,25 @@ export class CoordinatorJoinConfirmationRequiredError extends Error {
 	}
 }
 
+type JoiningDevice = Pick<InviteJoinTransport, "device" | "confirmed" | "config">;
+
+/** Throws the question that the user still has to answer. Changes nothing. */
+export function assertJoinConfirmed(
+	conn: Database,
+	{ device, confirmed, config }: JoiningDevice,
+): void {
+	// Only a durable mark on the key means joining takes nothing more away.
+	if (confirmed || keyHasManagedMark(conn, { keysDir: device.keysDir })) return;
+	throw new CoordinatorJoinConfirmationRequiredError(
+		coordinatorJoinPairedPreview(conn, {
+			localDeviceId: device.deviceId,
+			config,
+			attestation: { keysDir: device.keysDir },
+			readContext: () => localReadContext(conn, device.keysDir),
+		}),
+	);
+}
+
 /**
  * A coordinator can enroll this device's key as soon as it receives the join, signed or not,
  * and before any setting is saved here. So before the request, the store records that history
@@ -3319,21 +3338,11 @@ export class CoordinatorJoinConfirmationRequiredError extends Error {
  * refuses the join. That permanently turns off sync without a coordinator for this key, so a
  * store that isn't managed yet needs the user's confirmation first.
  */
-function prepareStoreForJoin({ device, confirmed, config }: InviteJoinTransport): void {
+export function prepareStoreForJoin(join: JoiningDevice): void {
+	const { device } = join;
 	const conn = connect(device.dbPath);
 	try {
-		// Only a durable mark on the key means joining takes nothing more away.
-		const keyManaged = keyHasManagedMark(conn, { keysDir: device.keysDir });
-		if (!confirmed && !keyManaged) {
-			throw new CoordinatorJoinConfirmationRequiredError(
-				coordinatorJoinPairedPreview(conn, {
-					localDeviceId: device.deviceId,
-					config,
-					attestation: { keysDir: device.keysDir },
-					readContext: () => localReadContext(conn, device.keysDir),
-				}),
-			);
-		}
+		assertJoinConfirmed(conn, join);
 		recordStoreCoordinatorHistory(conn, "enrollment");
 		markCoordinatorManaged(conn, { keysDir: device.keysDir });
 	} finally {
@@ -3387,7 +3396,7 @@ const INVITE_JOIN_REFUSALS = new Set([
 	"recipient_invite_review_unavailable",
 ]);
 
-function readInviteConfig(configPath?: string | null): Record<string, unknown> {
+export function readInviteConfig(configPath?: string | null): Record<string, unknown> {
 	return configPath ? readCodememConfigFileAtPath(configPath) : readCodememConfigFile();
 }
 
