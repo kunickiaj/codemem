@@ -856,6 +856,13 @@ describe("peers this device won't sync with directly", () => {
 			"Coordinator differs",
 			"This device knows the other one from a coordinator group",
 		],
+		["off_here", "needs-review", "Settings differ", "This device has sync_exchange turned off"],
+		[
+			"other_pair_kind_here",
+			"needs-review",
+			"Coordinator differs",
+			"The other device knows this one from a coordinator group",
+		],
 		[
 			"legacy_not_allowed",
 			"needs-review",

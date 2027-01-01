@@ -64,6 +64,7 @@ import {
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity, fingerprintPublicKey } from "./sync-identity.js";
 import { writeWithoutWaiting } from "./sync-locked-store.js";
+import { todaysSyncRefusalCode } from "./sync-outdated-peers.js";
 import {
 	recordSyncAttempt,
 	type SyncFailureCategory,
@@ -1098,7 +1099,9 @@ function failedPullResult(context: Context, result: SyncScopeResult): SyncScopeR
 	);
 	// Only guidance composed here from a checked refusal is kept. Peer text never is.
 	const guidance = result.entryTooLarge ? syncEntryTooLargeMessage(result.entryTooLarge) : null;
-	const error = guidance ? `channel pull failed: ${guidance}` : "channel pull failed";
+	const refusal = todaysSyncRefusalCode(result.error);
+	const answer = refusal ? ` (409: ${refusal})` : "";
+	const error = guidance ? `channel pull failed: ${guidance}` : `channel pull failed${answer}`;
 	return failedResult({ ...result, peerAnswered: true }, context.factory, error);
 }
 

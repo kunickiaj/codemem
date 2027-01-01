@@ -1475,7 +1475,7 @@ The invite is single-use, expires, and is limited to the reviewed Projects. It n
 
 Changing who receives a Project works only on a device that holds the coordinator admin secret, because that device applies the change to the coordinator. That covers **Projects → Update sharing**, choosing a Project's Space in **Projects**, the Projects of a person or Team in **Sharing**, and moving a Project out of **This device only** in **Projects**. On other devices, these controls are turned off and say which device makes changes, and the Viewer refuses such a save. You can still keep a Project in **This device only** on any device.
 
-When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing.
+When you remove someone from a Project, their devices receive nothing more from it, and each one removes its copies of that Project's memories when it next syncs with this device. Their other Projects keep syncing. If one of their devices then shares nothing with this device any more and only the [relay](relay.md) connects the two, they no longer sync, and the copies stay on that device.
 
 ### Accept any invitation in Sharing
 
@@ -1571,10 +1571,10 @@ Devices and `codemem sync doctor` also say when a device's codemem version may b
 
 Two devices can also reach each other and still exchange nothing, because they are set up differently:
 
-- **Settings differ**: the named device has `sync_exchange` turned off and this one has it on. Set `sync_exchange` to the same value in the configuration of both.
-- **Coordinator differs**: this device knows the named one from a coordinator group, but not the other way round. Check that both use the same coordinator URL and group.
+- **Settings differ**: one of the two has `sync_exchange` turned off and the other one has it on. The message says which. Set `sync_exchange` to the same value in the configuration of both.
+- **Coordinator differs**: one of the two knows the other from a coordinator group, but not the other way round. Check that both use the same coordinator URL and group.
 
-`codemem status`, `codemem sync doctor`, `codemem sync peers` and `codemem sync once` say so too. A device finds this out when it calls the other one, so only one of the two shows it. The message goes away with its next sync that works. A device that can't reach the other one at all shows only that.
+`codemem status`, `codemem sync doctor`, `codemem sync peers` and `codemem sync once` say so too. Each device finds this out when it calls the other one, so one of them can show it before the other. The message goes away with its next sync that works. A device that can't reach the other one at all shows only that.
 
 | Identity setup state | Meaning | What to do |
 | --- | --- | --- |
