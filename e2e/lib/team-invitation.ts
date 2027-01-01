@@ -481,17 +481,22 @@ export async function removeFromTeam(
 	assert(removed.state === "removed", `the removal: ${JSON.stringify(removed)}`);
 }
 
-/** The rows that give a device access on the coordinator, read from its database. */
+/**
+ * The rows that give a device access on the coordinator, read from its database. `memberships`
+ * also has those that ended, and `active` doesn't.
+ */
 export function accessRows(
 	ctx: ScenarioContext,
 	deviceId: string,
 	artifact: string,
-): { enrolled: number; memberships: number } {
+): { enrolled: number; memberships: number; active: number } {
 	const script = [
 		"import { DatabaseSync } from 'node:sqlite';",
 		"const db = new DatabaseSync('/data/coordinator.sqlite', { readOnly: true });",
-		"const count = (from) => db.prepare('SELECT COUNT(*) AS n FROM ' + from + ' WHERE device_id = ?').get(process.argv.at(-1)).n;",
-		"console.log(JSON.stringify({ enrolled: count('enrolled_devices'), memberships: count('coordinator_scope_memberships') }));",
+		"const count = (rows) => db.prepare('SELECT COUNT(*) AS n FROM ' + rows).get(process.argv.at(-1)).n;",
+		"const memberships = 'coordinator_scope_memberships WHERE device_id = ?';",
+		"const active = count(memberships + \" AND status = 'active'\");",
+		"console.log(JSON.stringify({ enrolled: count('enrolled_devices WHERE device_id = ?'), memberships: count(memberships), active }));",
 	].join("\n");
 	const result = ctx.compose.exec("coordinator", ["node", "--input-type=module", "-e", script, deviceId], artifact, 30_000);
 	assertStatus(result.status, 0, `reading the coordinator's rows failed: ${result.stderr}`);

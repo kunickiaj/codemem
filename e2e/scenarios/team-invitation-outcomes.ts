@@ -311,10 +311,17 @@ export async function removePerson(
 	options: { from: InvitedTeam; stays: InvitedTeam; identityId: string; device: string },
 ): Promise<void> {
 	const { from, stays, identityId, device } = options;
+	const { device_id: deviceId } = readPeerIdentity(ctx, device, "109-identity");
+	const before = accessRows(ctx, deviceId, "109-rows");
 	await removeFromTeam(ctx, { teamId: from.teamId, identityId, artifact: "110-remove" });
+	// Each Space syncs on its own, so a missing memory alone could also be one that is late.
+	const after = accessRows(ctx, deviceId, "110-rows");
+	assert(
+		after.active === before.active - 1,
+		`the device has access to ${after.active} Spaces after the removal, and had ${before.active}`,
+	);
 	remember(ctx, from.project, "written after the removal", "111-admin-after-removal");
 	remember(ctx, stays.project, "written for the other Team", "112-admin-other-team");
-	// Once the later memory arrived, the earlier one would have arrived too.
 	await waitForTitles(ctx, device, ["written for the other Team"], "113-still-receives");
 	assertHoldsNone(titlesOn(ctx, device, "114-removed-final"), ["written after the removal"], device, "a memory of the Team that it left");
 	assert(titlesOn(ctx, OWNER, "115-admin-final").has("written after the removal"), "the memory wasn't saved");
