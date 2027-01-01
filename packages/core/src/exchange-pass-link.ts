@@ -32,6 +32,10 @@ export type PassEnd =
 	| "unauthorized"
 	/** The peer doesn't speak this exchange as this device does. */
 	| "protocol"
+	/** The peer has the exchange turned off. */
+	| "peer_off"
+	/** To the peer, the two are a pair without a coordinator. */
+	| "other_pair_kind"
 	/** A request couldn't be sent. Inside a Space, that Space fails instead. */
 	| "send_failed";
 
@@ -137,5 +141,7 @@ export async function ask(
 	if (reply.status !== 200) throw new ExchangeRequestError(reply.status);
 	if (reply.body.answer === "later") throw new PassEndedError("later");
 	if (reply.body.answer === "unsupported") throw new PassEndedError("protocol");
+	if (reply.body.answer === "off") throw new PassEndedError("peer_off");
+	if (reply.body.answer === "other_pair_kind") throw new PassEndedError("other_pair_kind");
 	return reply.body;
 }

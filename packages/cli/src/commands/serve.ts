@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import * as p from "@clack/prompts";
 import {
 	canonicalViewerDbPath,
+	createDeviceExchangeServer,
 	createGrantedRecallHost,
 	createLocalRecallHost,
 	createTurnHost,
@@ -1468,6 +1469,7 @@ export function syncListenerOptions(
 	>,
 	appOpts: import("@codemem/server").AppOptions & { storeFactory: () => MemoryStore },
 	syncConfig: Pick<ReturnType<typeof readCoordinatorSyncConfig>, "syncHost" | "syncPort">,
+	exchange?: import("@codemem/server").ViewerRelayReachabilityOptions["exchange"],
 ) {
 	const limiter = serverModule.createSyncListenerLimiter();
 	const syncApp = serverModule.createSyncApp({
@@ -1484,6 +1486,7 @@ export function syncListenerOptions(
 			directNoise: {
 				storeFactory: appOpts.storeFactory,
 				keysDir,
+				exchange,
 			},
 		}),
 	};
@@ -1503,28 +1506,39 @@ export function serveRelayOptions(
 	store: MemoryStore,
 	config: Record<string, unknown>,
 	signal: AbortSignal,
+	exchange?: import("@codemem/server").ViewerRelayReachabilityOptions["exchange"],
 ): import("@codemem/server").ViewerRelayReachabilityOptions {
 	return {
 		store,
 		config,
+		exchange,
 		keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 		signal,
 		log: logRelay,
 	};
 }
 
-function createServeSyncTransports(
+export function createServeSyncTransports(
 	server: Pick<typeof import("@codemem/server"), "createViewerRelayReachability">,
 	store: MemoryStore,
 	config: Record<string, unknown>,
 	syncConfig: ReturnType<typeof readCoordinatorSyncConfig>,
 	signal: AbortSignal,
-) {
+): {
+	relay: ServeRelay | null;
+	coordinatorRefresh: ReturnType<typeof createServeCoordinatorRefresh>;
+	exchange: import("@codemem/server").ViewerRelayReachabilityOptions["exchange"];
+} {
+	// The direct and the relay listener answer with one server, which limits what a peer may ask.
+	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+	const exchange = syncConfig.syncEnabled
+		? createDeviceExchangeServer(store, { keysDir })
+		: undefined;
 	const relay = syncConfig.syncEnabled
-		? server.createViewerRelayReachability(serveRelayOptions(store, config, signal))
+		? server.createViewerRelayReachability(serveRelayOptions(store, config, signal, exchange))
 		: null;
 	const coordinatorRefresh = createServeCoordinatorRefresh({ store, signal });
-	return { relay, coordinatorRefresh };
+	return { relay, coordinatorRefresh, exchange };
 }
 
 type RecallOwner = {
@@ -1684,7 +1698,7 @@ export async function startForegroundViewer(
 	const syncAbort = new AbortController();
 	const syncEnabled = syncConfig.syncEnabled;
 	const accountLink = createViewerAccountLink(store, invocation, serverModule);
-	const { relay, coordinatorRefresh } = createServeSyncTransports(
+	const { relay, coordinatorRefresh, exchange } = createServeSyncTransports(
 		serverModule,
 		store,
 		config,
@@ -1714,7 +1728,7 @@ export async function startForegroundViewer(
 	let syncServer: ReturnType<typeof serve> | null = null;
 	let syncListenerReady = false;
 	if (syncEnabled) {
-		syncServer = serve(syncListenerOptions(serverModule, appOpts, syncConfig), (info) => {
+		syncServer = serve(syncListenerOptions(serverModule, appOpts, syncConfig, exchange), (info) => {
 			syncListenerReady = true;
 			p.log.step(`Sync protocol listening on http://${info.address}:${info.port}`);
 		});

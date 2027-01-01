@@ -142,6 +142,22 @@ it("looks through each peer's whole log, as no later run remembers how far it go
 	expect(mocks.pass.mock.calls[0]?.[2]).toMatchObject({ wholeLog: true });
 });
 
+it.each([
+	["a pass says there is no more", 2, 3],
+	["it has made thirty passes", 100, 30],
+])("repeats a peer's pass until %s", async (_when, passesWithMore, passes) => {
+	const result = { ok: true, opsIn: 0, opsOut: 0, addressErrors: [] };
+	let made = 0;
+	mocks.pass.mockImplementation(async () =>
+		++made <= passesWithMore ? { ...result, more: true } : result,
+	);
+
+	await syncCommand.parseAsync(["once", "--db-path", dbPath], { from: "user" });
+
+	expect(mocks.pass).toHaveBeenCalledTimes(passes);
+	expect(vi.mocked(console.log).mock.calls.at(-1)?.[0]).toBe("- peer-a: ok");
+});
+
 it("checks a stored removal from sharing for the chosen peers before the first pass", async () => {
 	const recheck = mocks.recheck.mockImplementationOnce(async () => {
 		mocks.calls.push("recheck");

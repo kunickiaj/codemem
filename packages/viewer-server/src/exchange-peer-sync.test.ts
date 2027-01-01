@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ExchangeServer, RELAY_LOGICAL_ORIGIN } from "@codemem/core/internal/relay-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +35,8 @@ const refresh = vi.hoisted(() => ({ requested: vi.fn(async () => {}) }));
 const asked = vi.hoisted(() => ({
 	status: vi.fn(),
 	answer: null as string | null,
+	/** The status that every address is said to answer with, in place of asking it. */
+	status_of_every_address: null as Record<string, unknown> | null,
 	/** Runs once the peer has answered a status. */
 	after: null as (() => void) | null,
 }));
@@ -93,6 +98,7 @@ vi.mock("../../core/src/sync-pass.js", async (original) => {
 	const readPeerStatus: typeof real.readPeerStatus = (request, baseUrl, limits) => {
 		asked.status(request.refreshAuthorization);
 		if (asked.answer) return Promise.reject(new Error(asked.answer));
+		if (asked.status_of_every_address) return Promise.resolve(asked.status_of_every_address);
 		return real.readPeerStatus(request, baseUrl, limits).then((status) => {
 			asked.after?.();
 			return status;
@@ -121,6 +127,7 @@ afterEach(async () => {
 	protocol.mismatch = null;
 	asked.answer = null;
 	asked.after = null;
+	asked.status_of_every_address = null;
 	opening.hook = null;
 	searching.hook = null;
 	records.read = null;
@@ -361,7 +368,65 @@ describe("one call with a peer over the exchange", () => {
 	}, 60_000);
 });
 
+describe("an address without Noise", () => {
+	it.each([
+		["the two never synced", false, "legacy_not_allowed"],
+		["the two synced over Noise before", true, "noise_required"],
+	])(
+		"gets no exchange request when %s",
+		async (_when, syncedBefore, refusal) => {
+			const { f, sync } = await caller();
+			// So that it isn't only the status that says how the peer is to be reached.
+			if (syncedBefore) expect(await sync()).toMatchObject({ ok: true });
+			const requests: string[] = [];
+			const plain = createServer((request, response) => {
+				request.on("data", (chunk) => requests.push(String(chunk)));
+				requests.push(`${request.method} ${request.url}`);
+				response.writeHead(404).end();
+			});
+			await new Promise<void>((resolve) => plain.listen(0, "127.0.0.1", resolve));
+			cleanups.push(() => new Promise((resolve) => plain.close(resolve)));
+			saveAddresses(f, (plain.address() as AddressInfo).port);
+			asked.status_of_every_address = {};
+			protocol.mismatch = "";
+			f.seed("client", "from A");
+
+			const attempt = await sync();
+
+			expect(attempt).toMatchObject({ ok: false, transport: "direct" });
+			expect(attempt.error).toContain(refusal);
+			// Only the request for the encrypted connection arrived there.
+			expect(requests.length).toBeGreaterThan(0);
+			expect(requests.filter((seen) => !seen.startsWith("GET /"))).toEqual([]);
+			expect(requests.join()).not.toMatch(/exchange|from A/);
+		},
+		60_000,
+	);
+});
+
 describe("a call that may not go on", () => {
+	it("sends nothing more once this device turns the exchange off", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "codemem-exchange-off-"));
+		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+		const off = join(dir, "config.json");
+		writeFileSync(off, JSON.stringify({ sync_exchange: false }));
+		const kinds: string[] = [];
+		const { f, sync } = await caller((devices) => async (peer, kind, body) => {
+			kinds.push(kind);
+			const answer = await devices.exchange(peer, kind, body);
+			vi.stubEnv("CODEMEM_CONFIG", off);
+			return answer;
+		});
+
+		expect(await sync()).toMatchObject({ ok: false, pass: { ended: "unpaired" } });
+		const after = await sync();
+
+		expect(kinds).toEqual(["authorize"]);
+		expect(after.error).toBe("sync over the exchange is turned off on this device");
+		expect(asked.status).toHaveBeenCalledTimes(1);
+		expect(attempts(f)).toEqual([]);
+	}, 60_000);
+
 	it("sends nothing after a removal that arrives while a request's connection opens", async () => {
 		const { f, sync } = await caller(removedAfterAuthorize);
 		f.seed("client", "from A");

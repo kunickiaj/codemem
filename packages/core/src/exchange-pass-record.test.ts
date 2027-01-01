@@ -247,3 +247,14 @@ it("keeps a refusal that comes after another failure in the same pass", () => {
 
 	expect(directions().receive).toBe("scope_rejected");
 });
+
+it.each(["peer_off", "other_pair_kind"] as const)(
+	"records why the peer didn't answer when the pass ended as %s",
+	(ended) => {
+		record(pass({ ended, notices: null, spaces: [] }));
+
+		expect(attempts()).toEqual([
+			{ ok: 0, error: `exchange_pass_${ended}`, failure_category: "compatibility" },
+		]);
+	},
+);

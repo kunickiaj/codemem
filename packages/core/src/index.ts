@@ -843,6 +843,7 @@ export {
 	getInjectionEvalScenarioPrompts,
 	INJECTION_EVAL_SCENARIO_PACKS,
 } from "./eval-scenarios.js";
+export { createDeviceExchangeServer } from "./exchange-device-server.js";
 export {
 	isWaiting,
 	memoriesWaitingForAccess,

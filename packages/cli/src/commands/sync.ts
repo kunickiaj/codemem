@@ -353,7 +353,27 @@ function printSyncOnceSummary(
 	for (const line of waitingSpacesLines(waitingSpaces, "command")) console.log(line);
 }
 
-/** One pass with each peer. Without --json it also prints a line for each. */
+/** A peer that keeps saying there is more gets this many passes. Each pass takes 90 s at most. */
+const PASSES_PER_PEER = 30;
+
+/** Passes with one peer until one doesn't say that there is more. */
+async function syncPeerUntilDone(
+	store: MemoryStore,
+	peerDeviceId: string,
+	keysDir: string | undefined,
+) {
+	for (let passes = 1; ; passes++) {
+		const result = await runSyncPass(store.db, peerDeviceId, {
+			keysDir,
+			dbPath: store.dbPath,
+			scanner: store.scanner,
+			wholeLog: true,
+		});
+		if (!result.more || passes === PASSES_PER_PEER) return result;
+	}
+}
+
+/** One call with each peer. Without --json it also prints a line for each. */
 async function syncPeersOnce(
 	store: MemoryStore,
 	peerDeviceIds: string[],
@@ -361,12 +381,7 @@ async function syncPeersOnce(
 ) {
 	const results = [];
 	for (const peerDeviceId of peerDeviceIds) {
-		const result = await runSyncPass(store.db, peerDeviceId, {
-			keysDir,
-			dbPath: store.dbPath,
-			scanner: store.scanner,
-			wholeLog: true,
-		});
+		const result = await syncPeerUntilDone(store, peerDeviceId, keysDir);
 		const heldBack = changesHeldBack(result);
 		results.push({
 			peer_device_id: peerDeviceId,

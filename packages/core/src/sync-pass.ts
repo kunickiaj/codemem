@@ -194,6 +194,8 @@ export interface SyncResult {
 	busy?: true;
 	/** This pass made the first copy from the peer. Its errors never block shared saves. */
 	firstContact?: true;
+	/** A pass of the single exchange stopped with more to send or read. */
+	more?: true;
 	error?: string;
 	failureCategory?: SyncFailureCategory;
 	receiveFailureCode?: SyncTransferErrorCode;

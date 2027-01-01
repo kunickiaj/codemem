@@ -9,8 +9,13 @@ import { mustStartOverWithEveryPeer } from "./exchange-log.js";
 import { NOTICE_LARGEST_BYTES } from "./exchange-notices.js";
 import { newExchangeMemory, REFUSED_SPACE_WAIT_MS, runExchangePass } from "./exchange-pass.js";
 import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
+import type { ExchangeClosed } from "./exchange-peer-kind.js";
 import { forgetExchangePositions, readPositionForPeer, spaceStream } from "./exchange-positions.js";
-import { AUTHORIZE_SPACE_LIMIT, createExchangeServer } from "./exchange-serve.js";
+import {
+	AUTHORIZE_SPACE_LIMIT,
+	createExchangeServer,
+	type ExchangeAnswer,
+} from "./exchange-serve.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
@@ -193,8 +198,21 @@ function seed(): void {
 }
 
 /** How `from` reaches the answering side of the other store. */
-function sendTo(answering: Store, { direct = false } = {}): ExchangeSend {
+function sendTo(
+	answering: Store,
+	{
+		direct = false,
+		closedTo,
+		answered,
+	}: {
+		direct?: boolean;
+		closedTo?: () => ExchangeClosed;
+		/** Runs on each answer before its last check. */
+		answered?: (answer: ExchangeAnswer) => void;
+	} = {},
+): ExchangeSend {
 	const serve = createExchangeServer({
+		closedTo,
 		db: answering,
 		localDeviceId: deviceOf(answering),
 		localPublicKey: CANONICAL_PUBLIC_KEY,
@@ -205,6 +223,7 @@ function sendTo(answering: Store, { direct = false } = {}): ExchangeSend {
 		beforeWrite?.();
 		sent.push(kind);
 		const answer = await serve(from, kind, body);
+		answered?.(answer);
 		const reply = answer.recheck?.() ?? { status: answer.status, body: answer.body };
 		answer.release?.();
 		return JSON.parse(JSON.stringify(reply));
@@ -273,6 +292,50 @@ afterEach(() => {
 	caller.close();
 	peer.close();
 	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a peer that doesn't answer the exchange", () => {
+	it("checks the pairing again before it says that content waits", async () => {
+		for (let index = 0; index < 45; index++) written(caller, `from the caller ${index}`);
+		let waited = false;
+		const sentBack: number[] = [];
+		const through = sendTo(peer, {
+			answered: (answer) => {
+				if (answer.body.answer !== "removals_only") return;
+				waited = true;
+				peer.prepare("DELETE FROM sync_peers").run();
+			},
+		});
+
+		const result = await pass({
+			send: async (kind, body, signal, beforeWrite) => {
+				// Runs while the apply lets other requests be answered.
+				if (kind === "write")
+					setImmediate(() => peer.prepare("DELETE FROM project_space_cache_state").run());
+				const reply = await through(kind, body, signal, beforeWrite);
+				if (kind === "write") sentBack.push(reply.status);
+				return reply;
+			},
+		});
+
+		expect(waited).toBe(true);
+		// The reply that would have said it says only that the device isn't known.
+		expect(sentBack).toEqual([401]);
+		expect(result.ended).toBe("unauthorized");
+	});
+
+	it.each([
+		["off", "peer_off"],
+		["other_pair_kind", "other_pair_kind"],
+	] as const)("ends when the peer answers `%s`, and sends nothing more", async (why, ended) => {
+		written(caller, "from the caller");
+
+		const result = await pass({ send: sendTo(peer, { closedTo: () => why }) });
+
+		expect(result).toMatchObject({ ended, notices: null, spaces: [] });
+		expect(sent).toEqual(["authorize"]);
+		expect(titles(peer)).not.toContain("from the caller");
+	});
 });
 
 describe("a pass", () => {
@@ -678,7 +741,8 @@ describe("whose turn it is", () => {
 		const stored = () => [...titles(peer)].filter((title) => title.startsWith("from the"));
 		const position = () => readPositionForPeer(peer, streamOf(peer)).position;
 
-		expect(spaceResult(await pass({ send: interrupting }))?.out).toBe("refused");
+		// The peer says its content waits, which is no refusal.
+		expect(spaceResult(await pass({ send: interrupting }))?.out).toBe("waiting");
 		expect(stored()).toHaveLength(20);
 		const stopped = position();
 		setAuthority(authority);
