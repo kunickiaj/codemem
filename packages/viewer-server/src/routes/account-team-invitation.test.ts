@@ -59,7 +59,9 @@ type Json = Record<string, unknown>;
 /** A function decides when and what the coordinator answers. */
 type Answer = Json | (() => Json | undefined | Promise<Json | undefined>);
 
-async function viewer({ serves = true } = {}) {
+const SYNCS = { syncEnabled: true, syncCoordinatorUrl: COORDINATOR };
+
+async function viewer({ serves = true, started = SYNCS } = {}) {
 	const keysDir = join(dir, "keys");
 	const store = new MemoryStore(join(dir, "local.sqlite"), { keysDir });
 	const sent: Array<[string, Json]> = [];
@@ -77,7 +79,7 @@ async function viewer({ serves = true } = {}) {
 	const lookup = async () => ["93.184.216.34"];
 	const service = new TeamInvitationService(
 		{ store, keysDir, configPath: process.env.CODEMEM_CONFIG, fetch, lookup },
-		{ syncIsOff: true },
+		started,
 	);
 	close = async () => {
 		await service.close();
@@ -226,6 +228,20 @@ describe("a Team invitation that the Viewer follows", () => {
 		expect(sent.every(([, request]) => typeof request.signature === "string")).toBe(true);
 	});
 
+	it.each([
+		["sync was off", { ...SYNCS, syncEnabled: false }],
+		["it had no coordinator, so relay isn't set up", { ...SYNCS, syncCoordinatorUrl: "" }],
+	])("asks for a restart after joining when %s at the start", async (_name, started) => {
+		const { call, opened, answers } = await viewer({ started });
+		const key = await opened();
+		expect((await call()).body).toMatchObject({ restartNeeded: false });
+		answers.status = JOINED;
+		expect((await call("refresh", { key })).body).toMatchObject({
+			invitation: { state: "joined" },
+			restartNeeded: true,
+		});
+	});
+
 	it("joins with the second sign-in and sets this device up", async () => {
 		const { call, approved, confirm, answers, store, bodies } = await viewer();
 		const key = await approved();
@@ -238,7 +254,7 @@ describe("a Team invitation that the Viewer follows", () => {
 		expect((await call()).body).toMatchObject({
 			invitation: { state: "joined" },
 			joined: { teamName: "Design", access: "some" },
-			restartNeeded: true,
+			restartNeeded: false,
 		});
 		expect(store.actorId).toBe("identity-a");
 		expect(JSON.parse(readFileSync(String(process.env.CODEMEM_CONFIG), "utf8"))).toMatchObject({

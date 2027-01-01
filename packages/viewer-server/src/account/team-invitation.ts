@@ -25,7 +25,7 @@ export type TeamInvitationBrowser = { url: string } | { view: TeamInvitationView
 
 export class TeamInvitationService {
 	readonly #device: InvitedDevice;
-	readonly #syncIsOff: boolean;
+	readonly #needsRestart: boolean;
 	/** The second sign-in. Never rejects. */
 	#running: Promise<void> | null = null;
 	#asking: { readonly key: string; readonly answer: Promise<InvitationProgress | null> } | null =
@@ -36,9 +36,16 @@ export class TeamInvitationService {
 	#turn = new AbortController();
 	#closed = false;
 
-	constructor(device: InvitedDevice, { syncIsOff }: { syncIsOff: boolean }) {
+	/**
+	 * `started` is what the service started with. It sets up sync, and relay with its coordinator,
+	 * only then, so a device that had neither needs a restart after joining.
+	 */
+	constructor(
+		device: InvitedDevice,
+		started: { readonly syncEnabled: boolean; readonly syncCoordinatorUrl: string },
+	) {
 		this.#device = device;
-		this.#syncIsOff = syncIsOff;
+		this.#needsRestart = !started.syncEnabled || !started.syncCoordinatorUrl.trim();
 	}
 
 	#newest(): AcceptedInvitation | null {
@@ -81,7 +88,7 @@ export class TeamInvitationService {
 			problem: this.#problem,
 			joining: this.#running !== null,
 			joined: team && { teamName: team.teamName, access: team.access },
-			restartNeeded: isJoined && this.#syncIsOff,
+			restartNeeded: isJoined && this.#needsRestart,
 		};
 	}
 

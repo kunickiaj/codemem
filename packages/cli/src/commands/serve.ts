@@ -1097,7 +1097,7 @@ function createViewerAccountLink(
 	store: MemoryStore,
 	invocation: ResolvedServeInvocation,
 	serverModule: typeof import("@codemem/server"),
-	syncEnabled: boolean,
+	syncConfig: ReturnType<typeof readCoordinatorSyncConfig>,
 ) {
 	const configPath = resolveCodememConfigPath(invocation.configPath ?? undefined).resolved.path;
 	const keysDir = dirname(resolveKeyPaths(process.env.CODEMEM_KEYS_DIR?.trim() || undefined)[0]);
@@ -1132,10 +1132,7 @@ function createViewerAccountLink(
 			readCoordinatorSyncConfig(readCodememConfigFileAtPath(configPath)).syncCoordinatorTimeoutS,
 	});
 	const teamInvitation = PERSON_INVITATION_LINKS_ACCEPTED
-		? new serverModule.TeamInvitationService(
-				{ store, keysDir, configPath },
-				{ syncIsOff: !syncEnabled },
-			)
+		? new serverModule.TeamInvitationService({ store, keysDir, configPath }, syncConfig)
 		: undefined;
 	void teamInvitation?.settleExpired().catch(() => {});
 	let actualBoundPort: number | null = null;
@@ -1708,7 +1705,7 @@ export async function startForegroundViewer(
 	const { dbPath, preparedDb, store, rawEventProcessing, config, syncConfig } = runtime;
 	const syncAbort = new AbortController();
 	const syncEnabled = syncConfig.syncEnabled;
-	const accountLink = createViewerAccountLink(store, invocation, serverModule, syncEnabled);
+	const accountLink = createViewerAccountLink(store, invocation, serverModule, syncConfig);
 	const { relay, coordinatorRefresh, exchange } = createServeSyncTransports(
 		serverModule,
 		store,
