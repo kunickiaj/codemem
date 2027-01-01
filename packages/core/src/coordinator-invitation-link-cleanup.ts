@@ -28,11 +28,8 @@ const ATTEMPTS = "main.coordinator_auth_link_attempts";
 const REVIEWS = "main.coordinator_invitation_link_reviews";
 const INVITATIONS = "main.coordinator_person_invitations";
 
-/**
- * Rows read in one run. Kept rows are read again each time, so more of them than this, all older
- * than the attempts to delete, would hold the deletion up.
- */
-const READ_LIMIT = 256;
+/** Rows read at a time. Rows that are kept never stop the ones behind them from being found. */
+const PAGE_ROWS = 256;
 
 /** Takes the coordinator and the newest creation time that is old enough. */
 const ENDED = `a.coordinator_id = ? AND a.created_at_ms <= ? AND a.state IN ('failed','expired')
@@ -66,20 +63,41 @@ function storagePresent(checkTemp: boolean | undefined) {
 	return present.map((sql) => `(SELECT present FROM (${sql})) IS 1`);
 }
 
-/** The oldest ended attempts that the invitation sign-in created. */
-async function endedInvitationAttempts(backend: AuthLinkBackend, ended: [string, number]) {
+interface EndedRow {
+	readonly id: string;
+	readonly origin: InvitationAttemptOrigin;
+}
+
+/** The next ended attempts after `last`, oldest first, whatever created them. */
+async function endedPage(
+	backend: AuthLinkBackend,
+	ended: readonly [coordinatorId: string, cutoff: number],
+	last: EndedRow | undefined,
+): Promise<EndedRow[]> {
 	const found = await backend.first<{ rows: string }>({
 		sql: `SELECT json_group_array(json(item)) AS rows FROM (
 		 SELECT json_object('id', a.attempt_id, 'origin', json_object(${ORIGIN})) AS item
 		 FROM ${ATTEMPTS} a WHERE ${ENDED} AND a.attempt_id GLOB 'invite-link:*'
-		 ORDER BY a.created_at_ms, a.attempt_id LIMIT ${READ_LIMIT})`,
-		values: ended,
+		  AND (a.created_at_ms, a.attempt_id) > (?, ?)
+		 ORDER BY a.created_at_ms, a.attempt_id LIMIT ${PAGE_ROWS})`,
+		values: [...ended, last?.origin.createdAtMs ?? -1, last?.id ?? ""],
 	});
-	const rows = JSON.parse(found?.rows ?? "[]") as { id: string; origin: InvitationAttemptOrigin }[];
-	const proven = await Promise.all(
-		rows.map(async ({ id, origin }) => id === (await invitationAttemptId(origin))),
-	);
-	return rows.filter((_row, index) => proven[index]).map(({ id }) => id);
+	return JSON.parse(found?.rows ?? "[]") as EndedRow[];
+}
+
+/** The oldest ended attempts that the invitation sign-in created, up to `limit`. */
+async function endedInvitationAttempts(
+	backend: AuthLinkBackend,
+	ended: readonly [coordinatorId: string, cutoff: number],
+	limit: number,
+): Promise<string[]> {
+	const ids: string[] = [];
+	let page: EndedRow[] = [];
+	do {
+		page = await endedPage(backend, ended, page.at(-1));
+		for (const { id, origin } of page) if (id === (await invitationAttemptId(origin))) ids.push(id);
+	} while (ids.length < limit && page.length === PAGE_ROWS);
+	return ids.slice(0, limit);
 }
 
 /** How many attempts were deleted. None where the invitation storage is missing or altered. */
@@ -94,7 +112,7 @@ export async function purgeEndedInvitationAttempts(
 	});
 	if (storage?.ready !== 1) return 0;
 	const cutoff = now - retentionMs;
-	const ids = (await endedInvitationAttempts(backend, [coordinatorId, cutoff])).slice(0, limit);
+	const ids = await endedInvitationAttempts(backend, [coordinatorId, cutoff], limit);
 	if (ids.length === 0) return 0;
 	const expired = new Date(now).toISOString();
 	// One batch: each attempt still has to be ended as it is deleted, or nothing is deleted at all.
