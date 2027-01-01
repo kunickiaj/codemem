@@ -20,9 +20,12 @@ import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals, readUnsentMemories } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { resumeProjectScopeSync } from "./project-scope-resume.js";
+import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
+import { readStreamAgain } from "./read-again-after-answer.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -1252,6 +1255,43 @@ describe("what a start over that a caller writes is held to", () => {
 			send: sendTo(peer, { direct: true }),
 		});
 		expect(listed()).toEqual(["author_not_checked"]);
+	});
+});
+
+describe("a Space that a person has read again", () => {
+	const stop = () =>
+		recordProjectScopeWithdrawal(caller, {
+			scopeId: SPACE,
+			canonicalProjectIdentity: "garden",
+			groupId: GROUP,
+			now: new Date().toISOString(),
+		});
+	const resume = () =>
+		resumeProjectScopeSync(caller, {
+			scopeId: SPACE,
+			deviceId: CALLER,
+			now: new Date().toISOString(),
+		});
+
+	it.each([
+		["a Project is resumed", stop, resume],
+		["a listed change is asked for again", () => {}, () => readStreamAgain(caller, PEER, SPACE)],
+	])("doesn't wait out an earlier start when %s", async (_action, before, act) => {
+		// This device has only just copied the Space from its start.
+		forgetOlderPosition();
+		stored("first copy");
+		await pass();
+		expect(titles(caller)).toContain("first copy");
+		before();
+		// Only a read from the start brings a memory that the peer's log doesn't carry.
+		stored("only stored");
+		await pass();
+		expect(titles(caller)).not.toContain("only stored");
+
+		act();
+		await pass();
+
+		expect(titles(caller)).toContain("only stored");
 	});
 });
 

@@ -269,6 +269,22 @@ export function forgetExchangePositions(
 }
 
 /**
+ * Lets this device's next start there happen right away, for what a person asked for. Waits after
+ * earlier starts hold back only what codemem reads again on its own. The peer's limit still counts.
+ */
+export function forgetReaderStarts(
+	db: Database,
+	{ peerDeviceId, stream }: { peerDeviceId: string; stream?: ExchangeStream },
+): void {
+	if (!tableExists(db, "exchange_starts")) return;
+	db.prepare(`DELETE FROM exchange_starts
+		WHERE peer_device_id = ? AND stream = COALESCE(?, stream) AND role = 'reader'`).run(
+		peerDeviceId,
+		stream ?? null,
+	);
+}
+
+/**
  * A person asked to copy a peer's memories again, as with `codemem sync bootstrap`. Every Space is
  * read from the start, also one that would otherwise go on at an earlier release's position, and
  * this device's own wait between two starts begins again. The peer's limit still counts.
@@ -282,9 +298,7 @@ export function readPeerFromStart(db: Database, peerDeviceId: string): void {
 			SELECT peer_device_id, 'space:' || scope_id, '', '', '', 0 FROM replication_cursors_v2
 			WHERE peer_device_id = ?
 			ON CONFLICT DO NOTHING`).run(peerDeviceId);
-		db.prepare("DELETE FROM exchange_starts WHERE peer_device_id = ? AND role = 'reader'").run(
-			peerDeviceId,
-		);
+		forgetReaderStarts(db, { peerDeviceId });
 	}).immediate();
 }
 
