@@ -66,7 +66,9 @@ export async function readFiledProjectsOf(
 	if (scopeIds.length === 0) return [];
 	const found = await backend.readBatch<FiledProject>(
 		scopeIds.map((scopeId) => ({
-			sql: `SELECT project_name AS projectName, revision FROM ${OF_SPACE} ORDER BY project_name`,
+			// The plus keeps SQLite on the index for the Space. Sorting by the bare column makes it read
+			// every Project of the group, once per Space.
+			sql: `SELECT project_name AS projectName, revision FROM ${OF_SPACE} ORDER BY +project_name`,
 			values: [groupId, scopeId],
 		})),
 	);
