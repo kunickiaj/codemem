@@ -6,7 +6,8 @@ import type { loadRemovableMembers, RemovableMember } from "../lib/api/team-memb
  * so the dialog also asks for the people whom the coordinator has in the Team.
  */
 
-type Listed = "asking" | "listed" | "failed";
+/** `no_list`: the coordinator keeps no member list, so only this device's records can be shown. */
+type Listed = "asking" | "listed" | "no_list" | "failed";
 
 export interface RemovableMembers {
 	readonly members: readonly RemovableMember[];
@@ -41,7 +42,7 @@ export function useRemovableMembers(input: {
 			setState(next);
 		};
 		load.current({ teamId }, { signal }).then(
-			(found) => show("listed", found ?? []),
+			(found) => (found ? show("listed", found) : show("no_list", [])),
 			() => show("failed", []),
 		);
 		return () => asking.abort();
@@ -70,5 +71,12 @@ export function MemberListStatus({ members, state, onRetry }: RemovableMembers) 
 				</button>
 			</div>
 		);
-	return members.length === 0 ? <p role="status">This Team has no other members.</p> : null;
+	if (members.length > 0) return null;
+	return (
+		<p role="status">
+			{state === "no_list"
+				? "This device has no record of other members in this Team."
+				: "This Team has no other members."}
+		</p>
+	);
 }

@@ -254,6 +254,14 @@ describe("listing members whom this device doesn't know", () => {
 		expect(document.querySelector('[role="alert"]')).toBeNull();
 	});
 
+	it("doesn't call a Team without a member list empty", async () => {
+		const people = vi.fn().mockResolvedValue(null);
+		mount(actions({ people }), vi.fn(), []);
+		await settle();
+		expect(dialogText()).not.toContain("no other members");
+		expect(dialogText()).toContain("This device has no record of other members in this Team.");
+	});
+
 	it("says when there is nobody else, and stops reading when it closes", async () => {
 		const people = vi.fn().mockResolvedValue([]);
 		mount(actions({ people }), vi.fn(), []);

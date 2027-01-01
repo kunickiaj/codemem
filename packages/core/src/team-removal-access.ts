@@ -105,17 +105,25 @@ export const isDeviceOfPerson = (
 	identityId: string,
 ): boolean => enrolled.some((row) => row.device_id === deviceId && mayBelongTo(row, identityId));
 
-/** The devices that are recorded as the person's, and not also as somebody else's. */
-export const devicesOfPerson = (
+/** What the coordinator says about whose a device is, as the review of a removal needs it. */
+export interface DevicesThere {
+	/** Recorded as the person's, and not also as somebody else's. */
+	readonly theirs: readonly NamedDevice[];
+	/** One of its records names somebody else, so it isn't listed as the person's. */
+	readonly othersIds: ReadonlySet<string>;
+}
+
+export function devicesThere(
 	enrolled: readonly CoordinatorEnrollment[],
 	identityId: string,
-): NamedDevice[] =>
-	enrolled
-		.filter((row) => mayBelongTo(row, identityId))
-		.filter((row) =>
-			[row.identity_id, row.ownership_identity_id].every((id) => !id || id === identityId),
-		)
-		.map(named);
+): DevicesThere {
+	const isOthers = (row: CoordinatorEnrollment) =>
+		[row.identity_id, row.ownership_identity_id].some((id) => id && id !== identityId);
+	return {
+		theirs: enrolled.filter((row) => mayBelongTo(row, identityId) && !isOthers(row)).map(named),
+		othersIds: new Set(enrolled.filter(isOthers).map((row) => row.device_id)),
+	};
+}
 
 /** Names what the coordinator's answer counts. The coordinator decides, so this saves nothing. */
 export function teamAccessOf(
