@@ -201,10 +201,15 @@ const choiceApplies = (names: readonly string[], type: Kind): boolean =>
 const isLost = (name: string) => name.startsWith("lost");
 
 describe("the author's change, for every combination of two and three copies", () => {
-	it.each<Kind>(["upsert", "delete"])("waits exactly if a choice applies it: %s", (type) => {
+	it.each<[type: Kind, copies: number]>([
+		["upsert", 2],
+		["upsert", 3],
+		["delete", 2],
+		["delete", 3],
+	])("waits exactly if a choice applies it: %s, %i copies", (type, copies) => {
 		endAccess();
 		const wrong: string[] = [];
-		for (const names of combinations()) {
+		for (const names of combinations().filter(({ length }) => length === copies)) {
 			// A lost copy still counts for a text, so a choice can end the wait without applying it.
 			if (type === "upsert" && names.some(isLost)) continue;
 			const key = nextKey();
@@ -255,8 +260,21 @@ function readAgainAfter(names: readonly string[], type: Kind, deliver: Deliver):
 	});
 }
 
-describe("a lost copy beside one or two others", () => {
-	const sets = readableSets();
+it.each<[type: Kind, names: [string, string], moved: [] | [from: string, to: string]]>([
+	["upsert", ["here", "elsewhere"], []],
+	["upsert, deleted", ["here", "here, newer"], [NAMED, ELSEWHERE]],
+	["upsert, deleted", ["here", "here, newer"], [ELSEWHERE, NAMED]],
+])("reads again after a choice, also beside a lost copy: %s, %j", (type, names, [from, to]) => {
+	endAccess();
+	if (from && to) recordMove(from, to);
+	const [, merge] = SNAPSHOTS[0];
+	for (const lost of [[], ["lost"]])
+		expect(readAgainAfter([...names, ...lost], type, merge)).toEqual(names);
+});
+
+/** In parts, because all of them together can take longer than one test may. */
+describe.each([1, 2, 3])("a lost copy beside one or two others, part %i of 3", (part) => {
+	const sets = readableSets().filter((_names, index) => index % 3 === part - 1);
 
 	it.each<[type: Kind, when: string, moved: [] | [from: string, to: string]]>([
 		["upsert", "as it is", []],
@@ -266,13 +284,10 @@ describe("a lost copy beside one or two others", () => {
 		endAccess();
 		if (from && to) recordMove(from, to);
 		const [, merge] = SNAPSHOTS[0];
-		let any = false;
 		for (const names of sets) {
 			const without = readAgainAfter(names, type, merge);
-			any ||= without.length > 0;
 			expect([names, readAgainAfter([...names, "lost"], type, merge)]).toEqual([names, without]);
 		}
-		expect(any).toBe(true);
 	});
 
 	it.each<[type: Kind, when: string, moved: [] | [from: string, to: string]]>([
