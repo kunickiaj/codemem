@@ -7,7 +7,7 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { toJson } from "./db.js";
 import { mustStartOverWithEveryPeer } from "./exchange-log.js";
 import { NOTICE_LARGEST_BYTES } from "./exchange-notices.js";
-import { SPACE_PAGE_LIMIT } from "./exchange-page.js";
+import { SPACE_PAGE_MS } from "./exchange-page.js";
 import { newExchangeMemory, REFUSED_SPACE_WAIT_MS, runExchangePass } from "./exchange-pass.js";
 import type { ExchangeRequestKind, ExchangeSend } from "./exchange-pass-link.js";
 import type { ExchangeClosed } from "./exchange-peer-kind.js";
@@ -214,8 +214,11 @@ function sendTo(
 		direct = false,
 		closedTo,
 		answered,
+		now,
 	}: {
 		direct?: boolean;
+		/** The answering side's clock for how long a page may take. */
+		now?: () => number;
 		closedTo?: () => ExchangeClosed;
 		/** Runs on each answer before its last check. */
 		answered?: (answer: ExchangeAnswer) => void;
@@ -223,6 +226,7 @@ function sendTo(
 ): ExchangeSend {
 	const serve = createExchangeServer({
 		closedTo,
+		now,
 		db: answering,
 		localDeviceId: deviceOf(answering),
 		localPublicKey: CANONICAL_PUBLIC_KEY,
@@ -1063,10 +1067,15 @@ describe("removals that a start over reads before the rows", () => {
 
 	describe("when they fill more than one page and the first one waits", () => {
 		const FIRST = newId(PEER);
+		/** The peer is so slow that each page ends after the first 100 entries of its log. */
+		const slowly = () => {
+			let time = 0;
+			return pass({ send: sendTo(peer, { now: () => (time += SPACE_PAGE_MS + 1) }) });
+		};
 
 		/** The peer removed all of them, and the caller has to read the Space from its start. */
 		async function manyRemoved(): Promise<void> {
-			const names = Array.from({ length: SPACE_PAGE_LIMIT + 5 }, (_, index) => `gone ${index}`);
+			const names = Array.from({ length: 60 }, (_, index) => `gone ${index}`);
 			const removed = [
 				written(peer, "first", { key: FIRST }),
 				...names.map((name) => written(peer, name)),
@@ -1083,10 +1092,10 @@ describe("removals that a start over reads before the rows", () => {
 			caller.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(FIRST);
 			addCopy(caller, PEER, "first", { key: FIRST });
 
-			await pass();
+			await slowly();
 			expect(titles(caller)).toEqual(new Set(["seed-managed", "only stored", "first"]));
 
-			expect(spaceResult(await pass())).toMatchObject({ in: "waiting" });
+			expect(spaceResult(await slowly())).toMatchObject({ in: "waiting" });
 
 			expect(titles(caller)).toEqual(new Set(["seed-managed", "only stored", "first"]));
 			expect(countExchangeWaiting(caller, streamOf(caller))).toBe(1);
@@ -1097,12 +1106,14 @@ describe("removals that a start over reads before the rows", () => {
 			caller.exec(`CREATE TRIGGER no_removal BEFORE UPDATE OF active ON memory_items
 				WHEN OLD.title = 'first' BEGIN SELECT RAISE(ABORT, 'transfer_paused'); END`);
 
-			await pass();
+			await slowly();
 			expect(titles(caller)).toContain("first");
+			// It is on the second page.
+			expect(titles(caller)).toContain("gone 59");
 			expect(titles(caller)).not.toContain("only stored");
 			caller.exec("DROP TRIGGER no_removal");
 
-			expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+			expect(spaceResult(await slowly())).toMatchObject({ in: "done" });
 			expect(titles(caller)).toEqual(new Set(["seed-managed", "only stored"]));
 			expect(countExchangeWaiting(caller, streamOf(caller))).toBe(0);
 		});
@@ -1119,21 +1130,21 @@ describe("a deletion that waits behind another waiting change and is free again"
 		vi.useRealTimers();
 	});
 
-	/** Syncs every hour, with records that are read again as often. Says after how many it was gone. */
+	/** Syncs every four hours, each time with current records. Says after how many it was gone. */
 	async function hoursUntilGone(title: string): Promise<number> {
-		for (let hours = 0; hours < 48; hours++) {
+		for (let hours = 0; hours < 48; hours += 4) {
 			for (const db of [caller, peer]) await confirmRecords(db, join(dir, deviceOf(db)));
 			await pass();
 			if (!titles(caller).has(title)) return hours;
-			vi.setSystemTime(Date.now() + HOUR_MS);
+			vi.setSystemTime(Date.now() + 4 * HOUR_MS);
 		}
 		throw new Error("never");
 	}
 
 	it.each([
 		// The sync after a full day goes back to what waits, and the next one applies it.
-		["is applied after a day behind the first page", { behind: true, settles: false }, 25],
-		["is applied an hour after the change in front", { behind: true, settles: true }, 1],
+		["is applied after a day behind the first page", { behind: true, settles: false }, 28],
+		["is applied by the sync after the change in front", { behind: true, settles: true }, 4],
 		["is applied at once on the first page", { behind: false, settles: false }, 0],
 	])("%s", async (_what, { behind, settles }, hours) => {
 		const waiting = newId(PEER);
