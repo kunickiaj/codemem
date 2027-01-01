@@ -69,6 +69,7 @@ export function newDevice(id: string) {
 	return {
 		id,
 		publicKey: `ssh-ed25519 ${blob.toString("base64")}`,
+		privateKey: keys.privateKey,
 		sign: (message: string | Uint8Array) => {
 			const bytes = typeof message === "string" ? Buffer.from(message) : message;
 			return sign(null, bytes, keys.privateKey).toString("base64url");

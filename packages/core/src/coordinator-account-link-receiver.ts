@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
 	type AccountReceiptOutcome,
@@ -54,7 +54,12 @@ const REJOIN_REFUSALS = [
 	"daily_limit",
 	"retry",
 ] as const;
-type ReceiverMode = "account_link" | "owner_enroll" | "device_rebind" | "device_rejoin";
+type ReceiverMode =
+	| "account_link"
+	| "owner_enroll"
+	| "device_rebind"
+	| "device_rejoin"
+	| "person_invitation";
 type Delivery =
 	| string
 	| CoordinatorOwnerEnrollmentCompletion
@@ -150,7 +155,7 @@ function readCompletion(
 function parseCompletionParams(
 	params: URLSearchParams,
 	attemptId: string,
-	mode: "account_link" | "owner_enroll",
+	mode: "account_link" | "owner_enroll" | "person_invitation",
 ): string | CoordinatorOwnerEnrollmentCompletion | null {
 	if (
 		[...params].length !== (mode === "owner_enroll" ? 3 : 2) ||
@@ -162,7 +167,7 @@ function parseCompletionParams(
 	if (params.get("attempt_id") !== attemptId) return null;
 	const completion = params.get("completion");
 	if (!completion || !decodeCoordinatorAuthProof32(completion)) return null;
-	if (mode === "account_link") return completion;
+	if (mode !== "owner_enroll") return completion;
 	const confirmationHash = params.get("confirmation");
 	if (!confirmationHash || !/^[0-9a-f]{64}$/.test(confirmationHash)) return null;
 	return { completionSecret: completion, confirmationHash };
@@ -308,7 +313,7 @@ async function createReceiver(
 	if (!validOptions(options)) throw new Error("Invalid account-link receiver options.");
 	if (mode !== "account_link" && options.coordinatorOrigin !== undefined)
 		throw new Error("Invalid owner-enrollment receiver options.");
-	const { attemptId, signal, port = 0, host = "127.0.0.1" } = options;
+	const { signal, port = 0, host = "127.0.0.1" } = options;
 	const receipt = mode === "account_link" ? createAccountLinkReceipt(options.intent) : null;
 	const page =
 		mode === "account_link" ? (receipt?.page ?? "Return to Codemem and check status.") : ownerPage;
@@ -322,7 +327,7 @@ async function createReceiver(
 				reply(response, 405, "Method not allowed.");
 				return;
 			}
-			const proof = readCompletion(request, authority, attemptId, mode);
+			const proof = readCompletion(request, authority, options.attemptId, mode);
 			if (!proof) {
 				reply(response, 400, "Invalid completion request.");
 				return;
@@ -412,5 +417,34 @@ export async function createCoordinatorDeviceRejoinReceiver(
 	return {
 		...receiver,
 		completion: receiver.completion as Promise<CoordinatorDeviceRejoinDelivery>,
+	};
+}
+
+export interface PersonInvitationReceiver extends Omit<CoordinatorAccountLinkReceiver, "close"> {
+	/** Takes the completion of this attempt only. Until then, it takes none. */
+	expect(attemptId: string): void;
+	close(): Promise<void>;
+}
+
+/**
+ * For the second sign-in of an invited person. The coordinator chooses the attempt's ID, and the
+ * signed start already names this address, so the receiver is there before the ID is.
+ */
+export async function createPersonInvitationReceiver({
+	signal,
+}: Pick<CoordinatorAccountLinkReceiverOptions, "signal">): Promise<PersonInvitationReceiver> {
+	const options = { attemptId: `unselected-${randomUUID()}`, signal };
+	const { destination, completion, close } = await createReceiver(
+		options,
+		"person_invitation",
+		"Your computer received the confirmation. Return to codemem to see the result.",
+	);
+	return {
+		destination,
+		completion: completion as Promise<string>,
+		close: () => close(),
+		expect: (attemptId) => {
+			options.attemptId = attemptId;
+		},
 	};
 }
