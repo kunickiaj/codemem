@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as database from "./db.js";
 import { withDiagnosticStoreSnapshot } from "./diagnostic-store-snapshot.js";
+import { listAcceptedInvitations, saveAcceptedInvitation } from "./person-invitation-store.js";
 import { MemoryStore } from "./store.js";
 
 let directory: string;
@@ -68,3 +69,17 @@ it.each(["success", "failure"])(
 		expect(readFileSync(sourcePath).equals(originalBytes)).toBe(true);
 	},
 );
+
+it("copies no link of an open Team invitation", async () => {
+	const token = "printable-secret".padEnd(43, "x");
+	const source = new MemoryStore(sourcePath);
+	const link = { origin: "https://coordinator.example.test", token };
+	saveAcceptedInvitation(source.db, link, { replaceOpen: false });
+	await withDiagnosticStoreSnapshot(sourcePath, async ({ db }) => {
+		expect(listAcceptedInvitations(db)).toEqual([]);
+		const files = [db.name, `${db.name}-wal`].filter(existsSync).map((path) => readFileSync(path));
+		expect(files.some((bytes) => bytes.includes(token))).toBe(false);
+	});
+	expect(listAcceptedInvitations(source.db)).toMatchObject([{ token }]);
+	source.close();
+});
