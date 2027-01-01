@@ -865,17 +865,17 @@ describe("starting over: how often", () => {
 			"start",
 			"start",
 			"start",
-			"later",
+			"start_later",
 		]);
 		db.prepare("DELETE FROM sync_peers").run();
 		insertTestPeer(db, PEER);
-		expect(started(await startOver()).answer).toBe("later");
+		expect(started(await startOver()).answer).toBe("start_later");
 		expect(started(await startOver("space-c")).answer).toBe("start");
 	});
 
 	it("never keeps a device out for longer than a day, whatever the clock did", async () => {
-		expect((await answers(5, "2027-01-01T00:00:00.000Z")).at(-1)).toBe("later");
-		expect(await answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["later"]);
+		expect((await answers(5, "2027-01-01T00:00:00.000Z")).at(-1)).toBe("start_later");
+		expect(await answers(1, "2027-01-01T23:59:00.000Z")).toEqual(["start_later"]);
 		expect(await answers(1, "2027-01-02T00:00:00.000Z")).toEqual(["start"]);
 		// Far back, then far ahead.
 		expect(await answers(1, "2020-01-01T00:00:00.000Z")).toEqual(["start"]);
@@ -885,8 +885,12 @@ describe("starting over: how often", () => {
 	it("counts the starts after a small correction of the clock, and writes nothing to refuse", async () => {
 		expect((await answers(4, "2027-01-01T00:00:00.000Z")).at(-1)).toBe("start");
 		const written = changes();
-		expect(await answers(3, "2026-12-31T23:59:00.000Z")).toEqual(["later", "later", "later"]);
-		expect(await answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["later"]);
+		expect(await answers(3, "2026-12-31T23:59:00.000Z")).toEqual([
+			"start_later",
+			"start_later",
+			"start_later",
+		]);
+		expect(await answers(1, "2027-01-01T00:00:00.000Z")).toEqual(["start_later"]);
 		expect(changes()).toBe(written);
 	});
 });

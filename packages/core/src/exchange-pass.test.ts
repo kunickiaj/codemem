@@ -16,6 +16,7 @@ import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import {
 	recordTestLocalIdentity,
@@ -34,6 +35,11 @@ const GROUP = "group-1";
 /** The device that runs the pass, and the one that answers it. */
 const CALLER = "recipient";
 const PEER = "owner";
+vi.mock("./project-space-sync-refresh.js", async (original) => {
+	const real = await original<typeof import("./project-space-sync-refresh.js")>();
+	return { ...real, rereadProjectSpaces: vi.fn(real.rereadProjectSpaces) };
+});
+
 const NOW = "2026-07-20T14:00:00.000Z";
 const SPACE = "managed";
 const SECOND = "other";
@@ -175,14 +181,14 @@ function seed(): void {
 }
 
 /** How `from` reaches the answering side of the other store. */
-function sendTo(answering: Store): ExchangeSend {
+function sendTo(answering: Store, { direct = false } = {}): ExchangeSend {
 	const serve = createExchangeServer({
 		db: answering,
 		localDeviceId: deviceOf(answering),
 		localPublicKey: CANONICAL_PUBLIC_KEY,
 		keysDir: join(dir, deviceOf(answering)),
 	});
-	const from = { deviceId: deviceOf(other(answering)), publicKey: CANONICAL_PUBLIC_KEY };
+	const from = { deviceId: deviceOf(other(answering)), publicKey: CANONICAL_PUBLIC_KEY, direct };
 	return async (kind, body) => {
 		sent.push(kind);
 		const answer = await serve(from, kind, body);
@@ -249,6 +255,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	caller.close();
 	peer.close();
 	rmSync(dir, { recursive: true, force: true });
@@ -793,6 +800,209 @@ function notice(writer: Store, key: string): void {
 	});
 	writer.prepare("UPDATE replication_ops SET created_at = ? WHERE op_id = ?").run(nextTime(), opId);
 }
+
+/** A memory that the peer has and that no entry of its log brings. */
+const stored = (title: string) => addCopy(peer, PEER, title);
+
+/** The caller has no position in the Space, also none of an earlier release. */
+const forgetOlderPosition = () =>
+	caller.prepare("DELETE FROM replication_cursors_v2 WHERE scope_id = ?").run(SPACE);
+
+const changePeerFilter = (excluded: string) =>
+	peer
+		.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+		.run(toJson([excluded]), CALLER);
+
+/** Runs `before` when the caller asks for rows, ahead of the request. */
+const beforeFirstRows = (before: () => void): ExchangeSend => {
+	const send = sendTo(peer);
+	let run = false;
+	return (kind, body) => {
+		if (!run && new TextDecoder().decode(body).includes('"snapshot"')) {
+			run = true;
+			before();
+		}
+		return send(kind, body);
+	};
+};
+
+describe("a Space that has to be read from its start", () => {
+	it("gets the peer's stored memories and then its log, in one pass", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		written(peer, "also in the log");
+
+		const result = await pass();
+
+		expect(spaceResult(result)).toMatchObject({ in: "done" });
+		expect(titles(caller)).toContain("only stored");
+		expect(titles(caller)).toContain("also in the log");
+	});
+
+	it("is read from its start when the peer's filter for this device changed", async () => {
+		stored("only stored");
+		await pass();
+		expect(titles(caller)).not.toContain("only stored");
+		changePeerFilter("another");
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+
+		expect(titles(caller)).toContain("only stored");
+	});
+
+	it("waits when the peer allows no more starts, and the pass goes on", async () => {
+		forgetOlderPosition();
+		const now = new Date().toISOString();
+		peer
+			.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
+				VALUES (?, ?, 'writer', ?)`)
+			.run(CALLER, spaceStream(SPACE), JSON.stringify([now, now, now, now]));
+
+		const result = await pass();
+
+		expect(result.ended).toBeNull();
+		expect(spaceResult(result)).toMatchObject({ in: "start_over" });
+		expect(spaceResult(result, SECOND)).toMatchObject({ in: "done" });
+	});
+
+	it("takes a removal from the peer's log before any row, so none brings the copy back", async () => {
+		const doomed = written(peer, "doomed");
+		await pass();
+		remove(peer, doomed);
+		changePeerFilter("another");
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+
+		expect(titles(caller)).not.toContain("doomed");
+	});
+
+	it("waits before it starts again when the history changes during a start", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+
+		const result = await pass({ send: beforeFirstRows(() => changePeerFilter("another")) });
+
+		expect(result.ended).toBeNull();
+		expect(spaceResult(result)).toMatchObject({ in: "start_over" });
+		expect(titles(caller)).not.toContain("only stored");
+		// As if the wait of this device were over.
+		caller.prepare("DELETE FROM exchange_starts").run();
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+		expect(titles(caller)).toContain("only stored");
+	});
+
+	it("goes on in a later pass when the peer has to wait before it sends rows", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		const unconfirm = () => peer.prepare("DELETE FROM project_space_cache_state").run();
+
+		expect(spaceResult(await pass({ send: beforeFirstRows(unconfirm) }))).toMatchObject({
+			in: "waiting",
+		});
+		expect(titles(caller)).not.toContain("only stored");
+		await confirmTestProjectSpaces(peer, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE, shed: SECOND },
+		});
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+		expect(titles(caller)).toContain("only stored");
+	});
+
+	it("reads the rows of other devices over a direct connection only", async () => {
+		forgetOlderPosition();
+		// Without the memory that both devices start with, only the third device's row can be listed.
+		peer.prepare("DELETE FROM memory_items").run();
+		addCopy(peer, "third-device", "from a third device");
+		// The author check can't confirm this author, so a row that arrives is listed.
+		const listed = () => caller.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+
+		await pass();
+		expect(listed()).toEqual([]);
+
+		await pass({
+			peer: { deviceId: PEER, publicKey: CANONICAL_PUBLIC_KEY, direct: true },
+			send: sendTo(peer, { direct: true }),
+		});
+		expect(listed()).toEqual(["author_not_checked"]);
+	});
+
+	it("stores a row after reading records that had refused it", async () => {
+		forgetOlderPosition();
+		const id = stored("moved here");
+		peer.prepare("UPDATE memory_items SET project = 'shed' WHERE id = ?").run(id);
+		peer.prepare("UPDATE sessions SET project = 'shed'").run();
+		const moved = {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE, shed: SPACE },
+			revisions: { shed: 2 },
+		};
+		await confirmTestProjectSpaces(peer, moved);
+		vi.mocked(rereadProjectSpaces).mockImplementationOnce(async (db) => {
+			await confirmTestProjectSpaces(db, moved);
+			return () => true;
+		});
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+
+		expect(titles(caller)).toContain("moved here");
+	});
+});
+
+describe("rows that are still to come in a start over", () => {
+	it("keeps the rows back while this device can only take removals", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		caller.prepare("DELETE FROM project_space_cache_state").run();
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "waiting" });
+
+		expect(titles(caller)).not.toContain("only stored");
+	});
+
+	it("stores no row when the Space stops taking content while the rows are on their way", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		const send = sendTo(peer);
+
+		const result = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (reply.body.answer === "snapshot_page")
+					caller.prepare("DELETE FROM project_space_cache_state").run();
+				return reply;
+			},
+		});
+
+		expect(spaceResult(result)).toMatchObject({ in: "more" });
+		expect(titles(caller)).not.toContain("only stored");
+	});
+
+	it("waits, and counts no failed row, while this device's records refuse one", async () => {
+		forgetOlderPosition();
+		// A Project that this device's records place in the other Space.
+		const id = stored("elsewhere");
+		peer.prepare("UPDATE memory_items SET project = 'shed' WHERE id = ?").run(id);
+		peer.prepare("UPDATE sessions SET project = 'shed'").run();
+		await confirmTestProjectSpaces(peer, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE, shed: SPACE },
+		});
+		vi.stubGlobal("fetch", async () => {
+			throw new Error("unreachable");
+		});
+
+		const result = await pass();
+
+		expect(spaceResult(result)).toMatchObject({ in: "waiting" });
+		expect(titles(caller)).not.toContain("elsewhere");
+		expect(caller.prepare("SELECT COUNT(*) FROM exchange_failures").pluck().get()).toBe(0);
+	});
+});
 
 describe("cleanup notices", () => {
 	it("go both ways in the same pass", async () => {

@@ -1,15 +1,23 @@
 import type { Database } from "./db.js";
 import { readDeviceAnswers } from "./device-answers.js";
-import { type ApplyPace, applySpacePage, goBackIfDue, type PageStop } from "./exchange-apply.js";
+import { type ApplyPace, applySpacePage, goBackIfDue } from "./exchange-apply.js";
 import { exchangeFilterHash, nextSpacePage, type SpaceReadFrom } from "./exchange-page.js";
 import {
 	ask,
-	ExchangeRequestError,
 	encodeRequest,
 	PageWithdrawnError,
 	PassEndedError,
 	type PassLink,
 } from "./exchange-pass-link.js";
+import {
+	admits,
+	fromFields,
+	type Page,
+	type Read,
+	requestPage,
+	stopReading,
+} from "./exchange-pass-read.js";
+import { startOver, takeStartStep } from "./exchange-pass-start.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
@@ -17,18 +25,15 @@ import {
 	spaceStream,
 } from "./exchange-positions.js";
 import { REQUEST_BODY_LIMIT, type SpaceAccess } from "./exchange-serve.js";
-import {
-	type PlaceForWriter,
-	placeForWriter,
-	readWrittenPage,
-	writesContent,
-} from "./exchange-serve-write.js";
+import { type PlaceForWriter, placeForWriter, writesContent } from "./exchange-serve-write.js";
+import { nextStartOverStep } from "./exchange-start-reading.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { SyncEntryTooLargeError } from "./sync-entry-size.js";
 import { writeWithoutWaiting } from "./sync-locked-store.js";
 import { type ApplyReplicationOpsOptions, prepareReply } from "./sync-replication.js";
 import { recordSyncTransferReceipts } from "./sync-transfer-activity.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -78,6 +83,10 @@ export interface PassRun {
 	deletedMemoryIds: number[];
 	/** The Spaces whose page this device refused in this pass. A `no` of the peer is not one. */
 	refusedHere: Set<string>;
+	/** Whether the connection is direct. Only over one are the rows of other devices read. */
+	direct: boolean;
+	/** How often the pass may still read the Project records again for a page of a start over. */
+	recordReads: number;
 }
 
 /** A Space that the peer takes part in, and where it is in this device's log. */
@@ -85,13 +94,6 @@ export interface AuthorizedSpace {
 	space: string;
 	answer: Exclude<SpaceAccess, "no">;
 	place: PlaceForWriter;
-}
-
-/** Where to go on. Reading ahead has its own place, once it has one. */
-function fromFields(place: PlaceForWriter, ahead: boolean): Record<string, string> {
-	if (ahead && place.look_ahead) return { look_ahead: place.look_ahead };
-	if (place.position) return { position: place.position };
-	return place.older_cursor ? { older_cursor: place.older_cursor } : {};
 }
 
 const FROM_KINDS = {
@@ -108,27 +110,8 @@ function fromOf(fields: Record<string, string>): SpaceReadFrom | null {
 const samePlace = (a: PlaceForWriter, b: PlaceForWriter, ahead: boolean) =>
 	JSON.stringify(fromFields(a, ahead)) === JSON.stringify(fromFields(b, ahead));
 
-/** An answer to a page request that carries no page. */
-function withoutPage(answer: unknown): StreamOutcome {
-	if (answer === "no") return "refused";
-	if (answer === "bad_position" || answer === "start_over") return answer;
-	throw new PassEndedError("protocol");
-}
-
-const STOPPED: Record<PageStop, StreamOutcome> = {
-	refused: "refused",
-	list_full: "waiting",
-	device_failed: "failed",
-};
-
-/** The stream of the peer's changes of one Space, and what one request of it needs. */
-interface Read {
-	run: PassRun;
-	space: AuthorizedSpace;
-	reading: ExchangeReading;
-}
-
-function openRead(run: PassRun, space: AuthorizedSpace): Read {
+/** The stream of the peer's changes of the Space, opened as it is now. */
+function openRead(run: PassRun, space: AuthorizedSpace) {
 	const { db, link } = run;
 	const stream = {
 		peerDeviceId: link.peer.deviceId,
@@ -137,76 +120,45 @@ function openRead(run: PassRun, space: AuthorizedSpace): Read {
 	};
 	// Read before the position, so that an answer given during the pass refuses what follows.
 	const deviceAnswers = readDeviceAnswers(db);
-	const { attempt, savedPages } = openExchangeStream(db, stream, {
-		writerLogId: run.peerLogId,
-		acceptFilterHash: exchangeFilterHash(db, link.peer.deviceId),
-	});
+	const saved = openSaved(run, stream);
+	const { attempt, savedPages } = saved;
 	return { run, space, reading: { ...stream, deviceAnswers, attempt, savedPages } };
 }
 
-/** Whether this device may still store what the peer sends in this Space. */
-function admits(run: PassRun, space: string, hasContent: boolean): boolean {
-	const access = run.access(space);
-	return access === "ready" || (access === "removals_only" && !hasContent);
-}
-
-interface Page {
-	ahead: boolean;
-	/** Where reading stood when the page was asked for. */
-	place: PlaceForWriter;
-}
+const openSaved = (
+	{ db, link, peerLogId }: PassRun,
+	stream: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
+) =>
+	openExchangeStream(db, stream, {
+		writerLogId: peerLogId,
+		acceptFilterHash: exchangeFilterHash(db, link.peer.deviceId),
+	});
 
 const readPlaceOf = ({ run, space }: Read): PlaceForWriter =>
 	placeForWriter(run.db, run.link.peer.deviceId, run.link.pairingInstanceId, space.space);
 
-/** The peer's answer, or null when the next change is larger than any connection carries. */
-async function askForPage(link: PassLink, request: Record<string, unknown>) {
-	try {
-		return await ask(link, "read", request);
-	} catch (error) {
-		if (error instanceof ExchangeRequestError && error.status === 409) return null;
-		throw error;
+type PageResult =
+	| { outcome: StreamOutcome }
+	| { outcome: null; ahead: boolean; tooLarge?: boolean };
+
+/** What follows a request that brought no page. */
+function noPage(read: Read, outcome: StreamOutcome, { ahead }: Page): PageResult {
+	// The next step is a start over.
+	if (outcome === "start_over") {
+		startOver(read);
+		return { outcome: null, ahead };
 	}
-}
-
-async function requestPage(read: Read, { ahead, place }: Page) {
-	const { run, space, reading } = read;
-	const reply = await askForPage(run.link, {
-		space: space.space,
-		attempt: reading.attempt,
-		pairing_instance_id: run.link.pairingInstanceId,
-		removals_only: ahead,
-		...fromFields(place, ahead),
-	});
-	if (!reply) return { outcome: "too_large" as const };
-	if (reply.answer !== "page") return { outcome: withoutPage(reply.answer) };
-	const page = readWrittenPage(reply);
-	if (!page || reply.space !== space.space || reply.attempt !== reading.attempt)
-		throw new PassEndedError("protocol");
-	return { page, heldBack: reply.held_back === true };
-}
-
-/** How the Space ends when the page wasn't applied to its end. */
-function stopReading({ run, space, reading }: Read, stop: PageStop): StreamOutcome {
-	if (stop === "list_full") goBackIfDue(run.db, reading);
-	if (stop === "refused") run.refusedHere.add(space.space);
-	return STOPPED[stop];
+	// The removals behind a change that can't be carried are still read.
+	if (outcome === "too_large" && !ahead) return { outcome: null, ahead: true, tooLarge: true };
+	return { outcome };
 }
 
 /** Takes one page. Returns how the Space ended, or null with whether to read ahead from now on. */
-async function readPage(
-	read: Read,
-	asked: Page,
-): Promise<{ outcome: StreamOutcome } | { outcome: null; ahead: boolean; tooLarge?: boolean }> {
+async function readPage(read: Read, asked: Page): Promise<PageResult> {
 	const { run, space, reading } = read;
 	const { db, localDeviceId, scanner } = run;
 	const answer = await requestPage(read, asked);
-	if (!answer.page) {
-		// The removals behind a change that can't be carried are still read.
-		if (answer.outcome === "too_large" && !asked.ahead)
-			return { outcome: null, ahead: true, tooLarge: true };
-		return { outcome: answer.outcome };
-	}
+	if (!answer.page) return noPage(read, answer.outcome, asked);
 	const { page, heldBack } = answer;
 	const applied = await applySpacePage(db, {
 		reading,
@@ -238,22 +190,38 @@ async function readPage(
 const leftBehind = (outcome: StreamOutcome): StreamOutcome =>
 	outcome === "done" || outcome === "waiting" ? "too_large" : outcome;
 
+/**
+ * Takes the next step of a start over, or the next page of the log. Returns how the Space ended, or
+ * null to go on.
+ */
+async function readNext(
+	read: Read,
+	progress: { ahead: boolean; tooLarge: boolean },
+): Promise<StreamOutcome | null> {
+	const { run } = read;
+	const saved = openSaved(run, read.reading);
+	// Forgotten, or gone back, since the Space was opened.
+	if (saved.attempt !== read.reading.attempt) return "more";
+	const now = new Date();
+	const step = nextStartOverStep(run.db, read.reading, saved, { direct: run.direct, now });
+	if (step) return takeStartStep(read, step);
+	const next = await readPage(read, { ahead: progress.ahead, place: readPlaceOf(read) });
+	if (next.outcome !== null) return progress.tooLarge ? leftBehind(next.outcome) : next.outcome;
+	progress.ahead = next.ahead;
+	progress.tooLarge ||= next.tooLarge === true;
+	return null;
+}
+
 /** Reads and applies the peer's changes of one Space. */
 export async function readSpace(run: PassRun, space: AuthorizedSpace): Promise<StreamOutcome> {
 	const read = openRead(run, space);
-	let ahead = false;
-	let tooLarge = false;
+	const progress = { ahead: false, tooLarge: false };
 	for (let pages = 0; pages < PAGES_PER_SPACE; pages++) {
 		const access = run.access(space.space);
 		if (access === "no") return "refused";
-		ahead ||= access !== "ready" || space.answer !== "ready";
-		const place = readPlaceOf(read);
-		// Forgotten, or gone back, since the Space was opened.
-		if (place.attempt !== read.reading.attempt) return "more";
-		const next = await readPage(read, { ahead, place });
-		if (next.outcome !== null) return tooLarge ? leftBehind(next.outcome) : next.outcome;
-		ahead = next.ahead;
-		tooLarge ||= next.tooLarge === true;
+		progress.ahead ||= access !== "ready" || space.answer !== "ready";
+		const outcome = await readNext(read, progress);
+		if (outcome !== null) return outcome;
 	}
 	return "more";
 }
@@ -443,6 +411,8 @@ export async function spaceStep(
 		if (error instanceof PassEndedError) throw error;
 		// The positions changed while the page was on its way. The next pass goes on from them.
 		if (error instanceof ExchangePositionRefusedError) return { outcome: "more" };
+		// This device's Project records don't allow the page yet, so its position stays.
+		if (error instanceof TransferPausedError) return { outcome: "waiting" };
 		const message = error instanceof Error ? error.message : String(error);
 		if (message === "exchange_space_page_invalid") throw new PassEndedError("protocol");
 		return { outcome: "failed", error: message };

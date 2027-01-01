@@ -58,7 +58,6 @@ it.each([
 	["everything was taken", pass()],
 	["more is left for the next pass", pass({ spaces: [space({ in: "more", out: "too_large" })] })],
 	["a change waits for a choice", pass({ spaces: [space({ in: "waiting" })] })],
-	["a stream has to start over", pass({ spaces: [space({ out: "start_over" })] })],
 	["it ran out of time after a Space", pass({ ended: "deadline" })],
 ])("records a pass as working when %s", (_when, result) => {
 	record(result);
@@ -75,6 +74,14 @@ it.each([
 	record(result);
 
 	expect(attempts()).toEqual([]);
+});
+
+it.each(["in", "out"] as const)("records no good attempt while %s has to start over", (stream) => {
+	record(pass({ spaces: [space({ [stream]: "start_over" })] }));
+
+	expect(attempts()).toEqual([
+		{ ok: 0, error: "exchange_space_start_over", failure_category: "other" },
+	]);
 });
 
 it.each([

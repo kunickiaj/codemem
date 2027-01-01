@@ -276,7 +276,9 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 	};
 	if ("start" in starting) {
 		const started = startSpaceOver(db, of, { now: today() });
-		return { ...ok({ ...started, ...echo }), recheck: stillRefused };
+		// `later` without a Space ends the caller's pass. This one is only about this Space.
+		const answer = started.answer === "later" ? { answer: "start_later" } : started;
+		return { ...ok({ ...answer, ...echo }), recheck: stillRefused };
 	}
 	const wait = () => ok({ answer: "wait", ...echo });
 	if (starting.others && !direct) return no();
