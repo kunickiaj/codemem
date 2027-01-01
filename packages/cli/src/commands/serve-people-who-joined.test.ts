@@ -148,7 +148,7 @@ const people = () =>
 		.prepare("SELECT actor_id, display_name, is_local, status FROM actors WHERE actor_id <> 'me'")
 		.raw()
 		.all();
-const ADA = [PERSON, "Ada’s phone", 0, "active"];
+const ADA = [PERSON, "Ada’s phone (5e5e5e5e)", 0, "active"];
 
 it("knows them after one turn, and has no error about their device after the next", async () => {
 	expect(await turn()).toBe("coordinator enrollment reconciliation found 1 issue");
@@ -298,7 +298,10 @@ it("can remove them from the Team in the Viewer", async () => {
 	await know();
 	const removals = `recipient-policy/v1/teams/${team}/member-removals`;
 	const preview = await viewer(`${removals}/preview`, { identityId: PERSON });
-	expect(preview).toMatchObject({ displayName: "Ada’s phone", devices: [{ deviceId: "phone" }] });
+	expect(preview).toMatchObject({
+		displayName: "Ada’s phone (5e5e5e5e)",
+		devices: [{ deviceId: "phone" }],
+	});
 
 	const { expectedDigest } = preview;
 	const ownEntryDecisions = [{ scopeId: "work", deviceId: "phone", decision: "take_out" }];
@@ -329,7 +332,7 @@ it("can remove them from the Team in the terminal", async () => {
 	);
 
 	for (const stream of [process.stdout, process.stderr]) Reflect.deleteProperty(stream, "isTTY");
-	expect(said.join("\n")).toMatch(/Ada’s phone is removed\./u);
+	expect(said.join("\n")).toMatch(/Ada’s phone \(5e5e5e5e\) is removed\./u);
 	await expectRemoved();
 });
 

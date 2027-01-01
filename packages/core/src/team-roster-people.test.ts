@@ -86,7 +86,7 @@ it("records the coordinator's ID for the person, the same on each admin device",
 		await read();
 		await read(other);
 
-		expect(people()).toEqual([[PERSON, "Ada’s phone"]]);
+		expect(people()).toEqual([[PERSON, "Ada’s phone (5e5e5e5e)"]]);
 		expect(people(other)).toEqual(people());
 		expect(members()).toEqual([PERSON]);
 	} finally {
@@ -95,20 +95,22 @@ it("records the coordinator's ID for the person, the same on each admin device",
 });
 
 it.each([
-	["a line break and hidden characters", "Ada\n\u202Ephone\u200B\u0000", "Ada phone"],
+	["a line break and hidden characters", "Ada\n\u200Bphone\u2060\u0000", "Ada phone"],
+	["characters that turn the text around", "\u202EAda\u2066 phone\u200F\u061C", "Ada phone"],
 	["hundreds of characters", "x".repeat(500), "x".repeat(80)],
 	["letters of two code units", "𝔸".repeat(200), "A".repeat(80)],
+	["an ID of somebody else behind it", "Ada (0123abcd)", "Ada (0123abcd)"],
 	["nothing", null, "Team member"],
-	["only hidden characters", "\u200B\u2060\n", "Team member"],
+	["only hidden characters", "\u200B\u2060\u202E\n", "Team member"],
 	["only invisible letters", "\u3164\u115F", "Team member"],
 	["only marks", "...", "Team member"],
 	["an ID", "identity-invited-5e5e5e5e", "Team member"],
-])("has a readable name when the device's name is %s", async (_, deviceName, name) => {
+])("ends in the person's own ID when the device's name is %s", async (_, deviceName, name) => {
 	callPhone(deviceName);
 
 	await read();
 
-	expect(nameOf(PERSON)).toBe(name);
+	expect(nameOf(PERSON)).toBe(`${name} (5e5e5e5e)`);
 });
 
 it("prefers the name of a device that is still on", async () => {
@@ -117,28 +119,28 @@ it("prefers the name of a device that is still on", async () => {
 
 	await read();
 
-	expect(nameOf(PERSON)).toBe("Ada’s tablet");
+	expect(nameOf(PERSON)).toBe("Ada’s tablet (5e5e5e5e)");
 });
 
-it.each([
-	["the same name", "Ada’s phone"],
-	["the name in other letters", "ADA’S\u200B  PHONE"],
-])("shows the start of their ID when somebody here has %s", async (_, taken) => {
-	addPerson("somebody", taken);
-
-	await read();
-
-	expect(nameOf(PERSON)).toBe("Ada’s phone (5e5e5e5e)");
-	expect(nameOf("somebody")).toBe(taken);
-});
-
-it("shows more of the ID when the short one is taken too", async () => {
+it("tells them apart from somebody here with the same name, whom it leaves alone", async () => {
 	addPerson("somebody", "Ada’s phone");
-	addPerson("somebody-else", "Ada’s phone (5e5e5e5e)");
 
 	await read();
 
-	expect(nameOf(PERSON)).toBe("Ada’s phone (5e5e5e5e5)");
+	expect(people()).toEqual([
+		["somebody", "Ada’s phone"],
+		[PERSON, "Ada’s phone (5e5e5e5e)"],
+	]);
+});
+
+it("doesn't put the ID back once an admin gave them a name", async () => {
+	await read();
+	db.prepare("UPDATE actors SET display_name = 'Ada' WHERE actor_id = ?").run(PERSON);
+	callPhone("Another name");
+
+	await read();
+
+	expect(people()).toEqual([[PERSON, "Ada"]]);
 });
 
 it.each(["active", "deactivated", "pending"])(
@@ -191,6 +193,20 @@ const recordRemoval = () =>
 		],
 		now: "then",
 	});
+
+it.each([
+	["doesn't have", "DELETE FROM policy_teams"],
+	["has archived", "UPDATE policy_teams SET status = 'archived'"],
+])("records nobody of a Team that this device %s, and asks for no names", async (_, change) => {
+	db.exec(change);
+	coordinator.fetch.mockClear();
+
+	const view = await read();
+
+	expect(view.contents?.memberIdentityIds).toEqual([PERSON]);
+	expect(people()).toEqual([]);
+	expect(coordinator.fetch).toHaveBeenCalledTimes(1);
+});
 
 it("doesn't bring somebody back whom this device has as removed", async () => {
 	recordRemoval();
@@ -270,7 +286,7 @@ it("waits for the next turn when the coordinator doesn't say the names", async (
 
 	if (send) coordinator.fetch.mockImplementation(send);
 	await read();
-	expect(people()).toEqual([[PERSON, "Ada’s phone"]]);
+	expect(people()).toEqual([[PERSON, "Ada’s phone (5e5e5e5e)"]]);
 });
 
 it("asks for the names only when there is somebody new", async () => {

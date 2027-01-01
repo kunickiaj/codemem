@@ -18,14 +18,21 @@ import { isOwned } from "./team-roster-devices.js";
 
 const FALLBACK_NAME = "Team member";
 
-/** Leaves room for the ID behind a name that is taken. Other names can have 120 characters. */
+/** Leaves room for the ID behind it. A person's name can have 120 characters. */
 const MAX_NAME_LENGTH = 80;
+const SHORT_ID_LENGTH = 8;
 
 const isKnown = (db: Database, identityId: string) =>
 	db.prepare("SELECT 1 FROM actors WHERE actor_id = ?").get(identityId) !== undefined;
 
-/** Members without a record here who have a device that the coordinator confirms as theirs. */
+const HAS_TEAM_SQL = "SELECT 1 FROM policy_teams WHERE team_id = ? AND status = 'active'";
+
+/**
+ * Members without a record here who have a device that the coordinator confirms as theirs. Nobody
+ * for a Team that this device doesn't have, which the Viewer can read too.
+ */
 function unknownMembers(db: Database, view: TeamRosterAccessView): string[] {
+	if (!db.prepare(HAS_TEAM_SQL).get(view.teamId)) return [];
 	const removed = new Set(view.removedIdentityIds);
 	const confirmed = new Set(view.devices.filter(isOwned).map(({ identityId }) => identityId));
 	return (view.contents?.memberIdentityIds ?? []).filter(
@@ -61,7 +68,7 @@ export async function namesForNewPeople(
 	}
 }
 
-/** Somebody else chose the device's name, so it can't hide characters or fill the page. */
+/** Somebody else chose the device's name, so it can't hide characters, turn the text or fill the page. */
 function readableName(deviceName: string | null | undefined): string {
 	const shown = (deviceName ?? "")
 		.normalize("NFKC")
@@ -73,22 +80,13 @@ function readableName(deviceName: string | null | undefined): string {
 	return /[\p{L}\p{N}]/u.test(name) && isHumanPresentationName(name) ? name : FALLBACK_NAME;
 }
 
-const comparable = (name: string) =>
-	name
-		.normalize("NFKC")
-		.replace(/[\p{C}\p{Default_Ignorable_Code_Point}\s]/gu, "")
-		.toLowerCase();
-
-/** The name, with the start of the person's ID behind it when somebody here has the same name. */
-function nameNobodyHas(db: Database, identityId: string, name: string): string {
-	const names = db.prepare("SELECT display_name FROM actors").pluck().all() as string[];
-	const taken = new Set(names.map(comparable));
-	if (!taken.has(comparable(name))) return name;
+/**
+ * What an admin sees until they rename the person. The start of the ID is always in it, because a
+ * device's name can look like the name of somebody else here.
+ */
+function standInName(identityId: string, deviceName: string | null | undefined): string {
 	const id = identityId.replace(/^(?:identity-invited-|identity-|local:)/u, "");
-	let length = 8;
-	const withId = () => `${name} (${id.slice(0, length)})`;
-	while (taken.has(comparable(withId())) && length < id.length) length += 1;
-	return withId();
+	return `${readableName(deviceName)} (${id.slice(0, SHORT_ID_LENGTH)})`;
 }
 
 /**
@@ -114,11 +112,6 @@ export function recordNewPeople(
 			`INSERT INTO actors(actor_id, display_name, is_local, status, merged_into_actor_id,
 			 created_at, updated_at) VALUES (?, ?, 0, 'active', NULL, ?, ?)
 			 ON CONFLICT(actor_id) DO NOTHING`,
-		).run(
-			identityId,
-			nameNobodyHas(db, identityId, readableName(names.get(device.deviceId))),
-			now,
-			now,
-		);
+		).run(identityId, standInName(identityId, names.get(device.deviceId)), now, now);
 	}
 }
