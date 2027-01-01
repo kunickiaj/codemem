@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordOpCopy } from "../../core/src/memory-copy-provenance.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";

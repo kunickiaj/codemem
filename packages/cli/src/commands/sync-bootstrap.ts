@@ -12,10 +12,13 @@ import {
 	peerTransportExecutor,
 	type RequestJsonExecutor,
 	readPairingInstanceId,
+	readPeerFromStart,
 	resolveDbPath,
+	runSyncPass,
 	schema,
 	syncProtocolMismatch,
 	syncStatusHeaders,
+	syncsOverExchange,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { eq } from "drizzle-orm";
@@ -216,9 +219,7 @@ async function copyFromPeer(
 	const name = peer.name || peerDeviceId;
 	if (!opts.json) {
 		p.intro("codemem sync bootstrap");
-		p.log.info(
-			`Merging ${name}'s memories into this device. Nothing is removed because ${name} lacks it. Newer changes and deletions from ${name} apply.`,
-		);
+		p.log.info(copyIntro(name));
 	}
 	const { spaces, refused } = await mergeSpacesFromPeer(store.db, {
 		peerDeviceId,
@@ -243,6 +244,71 @@ async function copyFromPeer(
 		return;
 	}
 	reportMerged(context, name, spaces);
+}
+
+/** As for a manual sync: a peer that still has more after this many passes waits for the next. */
+const PASSES_PER_RUN = 30;
+
+const copyIntro = (name: string) =>
+	`Merging ${name}'s memories into this device. Nothing is removed because ${name} lacks it. Newer changes and deletions from ${name} apply.`;
+
+/** Passes with the peer until one doesn't say that there is more. */
+async function passesWithPeer(store: MemoryStore, peerDeviceId: string, keysDir?: string) {
+	let applied = 0;
+	for (let passes = 1; ; passes++) {
+		const result = await runSyncPass(store.db, peerDeviceId, {
+			keysDir,
+			dbPath: store.dbPath,
+			scanner: store.scanner,
+		});
+		applied += result.opsIn;
+		if (!result.more || passes === PASSES_PER_RUN) return { ...result, applied };
+	}
+}
+
+/** What is still to come here after the last pass, as the command says it, or null for nothing. */
+function missingAfter({ ok, more, error, waiting }: Awaited<ReturnType<typeof passesWithPeer>>) {
+	if (!ok || more)
+		return `Not copied completely: ${error ?? "not everything has arrived"}. Run the command again.`;
+	if (!waiting?.incoming) return null;
+	const why = waiting.here
+		? "Run `codemem sync doctor` to see why."
+		: "The other device is still holding them back.";
+	return `Not copied completely: some changes are still being held back. ${why}`;
+}
+
+/**
+ * A device of one of this device's groups is synced over the exchange, so copying its memories
+ * again means that every Space starts over.
+ */
+async function startOverWithPeer(store: MemoryStore, peer: Peer, opts: SyncBootstrapOptions) {
+	const peerDeviceId = peer.peer_device_id;
+	const name = peer.name || peerDeviceId;
+	const grant = opts.bootstrapGrant?.trim();
+	// The pass sends it to pin this device, and clears it once the peer has answered.
+	if (grant) {
+		drizzle(store.db)
+			.update(schema.syncPeers)
+			.set({ pending_bootstrap_grant_id: grant })
+			.where(eq(schema.syncPeers.peer_device_id, peerDeviceId))
+			.run();
+	}
+	if (!opts.json) {
+		p.intro("codemem sync bootstrap");
+		p.log.info(copyIntro(name));
+	}
+	readPeerFromStart(store.db, peerDeviceId);
+	const result = await passesWithPeer(store, peerDeviceId, opts.keysDir);
+	const { applied } = result;
+	const missing = missingAfter(result);
+	const complete = missing === null;
+	const summary = missing ?? `Done. ${applied} added, updated or removed.`;
+	if (!complete) process.exitCode = 1;
+	if (opts.json) {
+		console.log(JSON.stringify({ ok: complete, applied, error: complete ? null : summary }));
+		return;
+	}
+	p.outro(summary);
 }
 
 /**
@@ -279,6 +345,7 @@ async function bootstrapStore(
 			] as const,
 	)();
 	if (!peer || !peerKeyReady(store, peer, opts)) return;
+	if (syncsOverExchange(store.db, peerDeviceId)) return startOverWithPeer(store, peer, opts);
 	const pairing = {
 		peerDeviceId,
 		pinnedFingerprint: String(peer.pinned_fingerprint),

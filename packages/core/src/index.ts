@@ -845,6 +845,12 @@ export {
 } from "./eval-scenarios.js";
 export { createDeviceExchangeServer } from "./exchange-device-server.js";
 export {
+	syncsOverExchange,
+	type TodaysSyncRefusal,
+	todaysSyncRefusal,
+} from "./exchange-peer-kind.js";
+export { readPeerFromStart } from "./exchange-positions.js";
+export {
 	isWaiting,
 	memoriesWaitingForAccess,
 	readUndeliveredRemovals,

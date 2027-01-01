@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { applyTeamMemberRemovals } from "../../core/src/team-member-removal-policy.js";
 import { linkTeamToCoordinatorGroup } from "../../core/src/team-member-removal-test-fixtures.js";

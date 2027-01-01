@@ -38,7 +38,9 @@ import { waitFor } from "../lib/wait.js";
 
 const POLICY_SELECTED_PROJECT = "https://example.invalid/acme/policy-selected.git";
 const POLICY_UNRELATED_PROJECT = "https://example.invalid/acme/policy-unrelated.git";
-const RECIPIENT_LOCAL_EXCLUDED_PROJECTS = ["project-sharing-source", "shared:default"];
+// The recipient's first copy of a Space arrives as a snapshot, so what is in it isn't counted as a
+// Project of the recipient. Only what arrived afterwards is listed here.
+const RECIPIENT_LOCAL_EXCLUDED_PROJECTS = ["shared:default"];
 
 interface FixtureSummary {
 	device_id: string;

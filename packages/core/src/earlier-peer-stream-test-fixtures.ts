@@ -25,27 +25,27 @@ const earlierWire = {
 
 type Wire = typeof import("./direct-noise-upgrade.js");
 
-const nextWire = ({ NEXT_PEER_STREAM: next }: Wire) => ({
-	PEER_STREAM_PROTOCOL: next.protocol,
-	DIRECT_NOISE_UPGRADE_PROTOCOL: next.protocol,
-	DIRECT_NOISE_PATH: next.noisePath,
-	BOOTSTRAP_PIN_PATH: next.bootstrapPinPath,
-	directNoiseUpgradeTarget: next.upgradeTarget,
-	parseDirectNoiseUpgradeTarget: next.parseUpgradeTarget,
-	isEarlierDirectNoiseUpgrade: next.isEarlierUpgrade,
+const previousWire = ({ PREVIOUS_PEER_STREAM: previous }: Wire) => ({
+	PEER_STREAM_PROTOCOL: previous.protocol,
+	DIRECT_NOISE_UPGRADE_PROTOCOL: previous.protocol,
+	DIRECT_NOISE_PATH: previous.noisePath,
+	BOOTSTRAP_PIN_PATH: previous.bootstrapPinPath,
+	directNoiseUpgradeTarget: previous.upgradeTarget,
+	parseDirectNoiseUpgradeTarget: previous.parseUpgradeTarget,
+	isEarlierDirectNoiseUpgrade: previous.isEarlierUpgrade,
 });
 
 /**
  * Loads modules a second time as a device on another version of the encrypted
  * protocol: the same production code, with that version's wire constants
- * underneath. Version 2 is what this build speaks, so it loads unchanged.
+ * underneath. Version 3 is what this build speaks, so it loads unchanged.
  */
 export async function loadPeerOn<T>(version: 1 | 2 | 3, load: () => Promise<T>): Promise<T> {
 	vi.resetModules();
-	if (version !== 2)
+	if (version !== 3)
 		vi.doMock("./direct-noise-upgrade.js", async (importOriginal) => {
 			const original = await importOriginal<Wire>();
-			return { ...original, ...(version === 1 ? earlierWire : nextWire(original)) };
+			return { ...original, ...(version === 1 ? earlierWire : previousWire(original)) };
 		});
 	try {
 		return await load();

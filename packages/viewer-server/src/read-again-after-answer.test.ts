@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { MemoryStore } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";

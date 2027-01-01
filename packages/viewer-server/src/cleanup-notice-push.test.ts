@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /*
  * Which cleanup notices remove a copy here: the same ones whether the notice is pushed directly,
  * pushed over relay or pulled. The pushes are signed requests to the real routes.

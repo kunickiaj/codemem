@@ -1,5 +1,11 @@
 # User Guide
 
+## Upgrading a device to 0.56
+
+Devices that share through a coordinator sync in a new way from 0.56. Update all of them. A device on 0.56 and a device on an earlier version don't sync with each other. Their pairings stay, and changes made in the meantime arrive after the update. `codemem sync doctor` and **Devices** on an updated device say when a device that it reaches directly still needs the update.
+
+The first sync after the update can read a Space again from its start, which takes longer for a large Space.
+
 ## Upgrading a device to 0.53
 
 The first upgrade needs exclusive access to the device database, and versions before 0.53 can't open the database afterwards.
@@ -1794,6 +1800,10 @@ status before you start again.
 - `codemem service status` and `codemem status` show the same local operational report.
 - `codemem sync peers` shows peer health, including per-scope received and pending work.
 
+Two devices that share through a coordinator sync each shared Space in both directions in one exchange, directly or through a [relay](relay.md). Devices that you paired without a coordinator sync directly, in the way described under [Manual pairing](#manual-pairing).
+
+If the devices in your groups have to go back to the way they synced before 0.56, set `sync_exchange` to `false` in the codemem config file on each of them. The running service reads the setting before each sync, so you don't need to restart it. Use the same value on both devices of a pair: while they differ, nothing moves between them, and changes wait until they match. The setting is removed in 0.57.
+
 ### Pruning sync history
 
 Codemem keeps the history of changes that other devices read when they sync. Scheduled pruning is off by default. Setting `sync_retention_enabled` turns it on, with a default age limit of 30 days and a size limit of 512 MB per Space.
@@ -1982,7 +1992,7 @@ Deletions still go out while content waits, with four exceptions. They arrive af
 - A device that is far behind gets a complete copy of the Space instead of single changes. That copy waits as a whole, with the deletions that only it carries.
 - A device that can't read its config file applies no complete copy of a Space. A device that doesn't know how a Space is managed applies nothing that arrives for it.
 - During a move from 0.51, deletions in the Space wait too.
-- A deletion with many waiting changes in front of it can take several background syncs. Restarting the service starts that search again. `codemem sync once` looks through the whole log in one run, for up to a minute per Space, when both devices run this version or later.
+- A deletion with many waiting changes in front of it can take more than one sync. The next sync goes on where the last one stopped, also after the service restarts.
 
 If `codemem sync once` says that a peer's sync is "not finished, some changes are still being held back", that peer or this device still has changes waiting. It is not an error. The message goes away with the first complete sync.
 
@@ -2047,15 +2057,11 @@ Sync between devices that you paired without a coordinator is not affected.
   device wrote it. To use only one of them, see
   [Choose between copies of a memory](#choose-between-copies-of-a-memory).
 - `codemem sync bootstrap <peer-device-id>` copies that device's memories again and merges them with
-  yours, one Space at a time. It covers the Spaces that the device offers and this device may
-  receive. A newer version or deletion from that device applies. Nothing is removed only because the
+  yours. For a device in one of your coordinator groups, this device reads every shared Space from its
+  start. A newer version or deletion from that device applies. Nothing is removed only because the
   device doesn't have it, and a memory you hid stays hidden. A memory with the same version on both
-  devices is not overwritten, so the command doesn't repair a damaged copy. It doesn't change what
-  sync has read, so later changes and notices still arrive. If a sync brings a removal notice while a
-  Space is being copied, the command fetches that Space again, up to three times, and doesn't store
-  what a notice removed, even when the other device still sends it. If notices keep
-  arriving, or the pairing changes, it stops and asks you to run it again. Memories that it already
-  merged stay.
+  devices is not overwritten, so the command doesn't repair a damaged copy. It says when some changes
+  are still being held back. If it says that not everything arrived, run it again.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
   coordinator advertises a different key, relay pauses for that group and sync stays direct until
   you check the new key with the coordinator operator and run

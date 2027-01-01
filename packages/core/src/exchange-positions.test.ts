@@ -569,14 +569,15 @@ it("is used by nothing but its schema step, unpairing, Project records, status a
 		);
 	// Besides the exchange's own schema, unpairing and status: the writers of the earlier positions
 	// say that a write is this codemem's own, and forget the exchange's positions with the ones they
-	// clear. The relay runtime and the dispatcher carry the exchange. Nothing outside tests gives
-	// them a handler.
+	// clear. The relay runtime and the dispatcher carry the exchange.
 	expect(users.sort()).toEqual([
 		// A person's choice between copies lets waiting changes be tried again.
 		"core/src/copy-choice.ts",
 		"core/src/db.ts",
 		"core/src/device-answers.ts",
-		// Carries the exchange over relay. Nothing outside tests gives it a handler.
+		// Exports the read from the start that `codemem sync bootstrap` asks for.
+		"core/src/index.ts",
+		// Carries the exchange over relay.
 		"core/src/internal/relay-runtime.ts",
 		"core/src/managed-incremental-transfer.ts",
 		"core/src/operational-status.ts",

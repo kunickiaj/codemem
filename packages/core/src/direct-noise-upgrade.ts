@@ -14,11 +14,16 @@ const protocolName = (version: number) => `codemem-peer-stream/${version}`;
 const noisePathOf = (version: number) => `/v${version}/noise`;
 const targetPattern = (version: number) =>
 	new RegExp(`^${noisePathOf(version)}\\?session=([0-9a-f]{32})&opening=([0-9a-f]{64})$`);
+const olderThan = (version: number) =>
+	Array.from({ length: version - 1 }, (_, index) => ({
+		protocol: protocolName(index + 1),
+		target: targetPattern(index + 1),
+	}));
 
 function peerStreamWire(version: number): PeerStreamWire {
 	const noisePath = noisePathOf(version);
 	const canonical = targetPattern(version);
-	const earlierCanonical = targetPattern(version - 1);
+	const earlier = olderThan(version);
 	return Object.freeze({
 		protocol: protocolName(version),
 		noisePath,
@@ -37,15 +42,15 @@ function peerStreamWire(version: number): PeerStreamWire {
 			};
 		},
 		isEarlierUpgrade: (protocol: string | undefined, target: string | undefined) =>
-			protocol === protocolName(version - 1) && earlierCanonical.test(target ?? ""),
+			earlier.some((older) => older.protocol === protocol && older.target.test(target ?? "")),
 	});
 }
 
-/** The version every device offers and accepts. There is no fallback to another one. */
-const CURRENT_PEER_STREAM = peerStreamWire(2);
+/** What codemem 0.52.1 to 0.55 speak. Only tests run it, against this build. */
+export const PREVIOUS_PEER_STREAM = peerStreamWire(2);
 
-/** The version that replaces the current one. No device offers or accepts it yet. */
-export const NEXT_PEER_STREAM = peerStreamWire(3);
+/** The version every device offers and accepts. There is no fallback to another one. */
+const CURRENT_PEER_STREAM = peerStreamWire(3);
 
 /**
  * The encrypted protocol every connection between devices requires: direct,
@@ -56,7 +61,7 @@ export const PEER_STREAM_PROTOCOL = CURRENT_PEER_STREAM.protocol;
 
 /**
  * Wire constants for direct sync over Noise. A client sends a signed
- * `GET /v2/noise?session=<32 hex>&opening=<64 hex>` with this Upgrade token.
+ * `GET /v3/noise?session=<32 hex>&opening=<64 hex>` with this Upgrade token.
  * The signature covers the exact target, so it binds the session ID and the
  * client's Noise Message A. The responder answers 101 only after verifying it.
  */

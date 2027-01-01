@@ -269,6 +269,26 @@ export function forgetExchangePositions(
 }
 
 /**
+ * A person asked to copy a peer's memories again, as with `codemem sync bootstrap`. Every Space is
+ * read from the start, also one that would otherwise go on at an earlier release's position, and
+ * this device's own wait between two starts begins again. The peer's limit still counts.
+ */
+export function readPeerFromStart(db: Database, peerDeviceId: string): void {
+	db.transaction(() => {
+		forgetExchangePositions(db, { peerDeviceId });
+		// Opening forgets a row without a pairing again, and with it the earlier position.
+		db.prepare(`INSERT INTO exchange_positions (peer_device_id, stream, pairing_instance_id,
+				writer_log_id, accept_filter_hash, continues_older)
+			SELECT peer_device_id, 'space:' || scope_id, '', '', '', 0 FROM replication_cursors_v2
+			WHERE peer_device_id = ?
+			ON CONFLICT DO NOTHING`).run(peerDeviceId);
+		db.prepare("DELETE FROM exchange_starts WHERE peer_device_id = ? AND role = 'reader'").run(
+			peerDeviceId,
+		);
+	}).immediate();
+}
+
+/**
  * For a Space where this device deleted copies that any peer can have delivered. Every peer is read
  * from the start there, also one that the exchange has never opened, which would otherwise go on at
  * its earlier position. That position stays as it is, for today's sync.

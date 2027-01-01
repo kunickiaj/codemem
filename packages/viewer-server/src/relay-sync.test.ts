@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -507,6 +508,6 @@ it("carries an authorized Space pull over the relay when the direct peer offers 
 	expect(result).toMatchObject({ ok: true, transport: "relay", opsIn: 1 });
 	expect(titles(f, "client")).toEqual(["older-peer-item"]);
 	expect(
-		direct.requests.filter((request) => new URL(request.url).pathname !== "/v2/noise"),
+		direct.requests.filter((request) => new URL(request.url).pathname !== "/v3/noise"),
 	).toEqual([]);
 }, 10000);

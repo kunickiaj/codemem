@@ -1,3 +1,4 @@
+import "./exchange-off-test-fixtures.js";
 /**
  * Sign-in on a device that Team setup already recorded (ADR 0005 Section 8). It runs the
  * Viewer's status read, account operation and local Identity switch, the coordinator's

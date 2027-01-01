@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import * as core from "@codemem/core";
 import { fingerprintPublicKey, LOCAL_SYNC_CAPABILITY, type MemoryStore } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";

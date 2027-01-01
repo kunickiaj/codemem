@@ -9,7 +9,10 @@ import type { Server as HttpServer } from "node:http";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
 import { serve } from "@hono/node-server";
 import { createBetterSqliteCoordinatorApp } from "../../../core/src/better-sqlite-coordinator-runtime.js";
-import type { RelayGroupClientConfig } from "../../../core/src/relay-client-config.js";
+import {
+	RELAY_ADMISSION_PATH,
+	type RelayGroupClientConfig,
+} from "../../../core/src/relay-client-config.js";
 import { serveChannel } from "./process-channel.js";
 import { installProcessClock } from "./process-clock.js";
 import {
@@ -111,7 +114,11 @@ async function openCoordinator(relay: RelayGroupClientConfig): Promise<number> {
 	});
 	const { dbPath } = spec;
 	return new Promise((resolve) => {
-		const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 }, ({ port }) => {
+		const fetch = (request: Request) => {
+			if (new URL(request.url).pathname === RELAY_ADMISSION_PATH) relayHost?.refillDevices();
+			return app.fetch(request);
+		};
+		const server = serve({ fetch, hostname: "127.0.0.1", port: 0 }, ({ port }) => {
 			relayHost = openRelay(server as HttpServer, { dbPath, port, config: relay });
 			resolve(port);
 		});

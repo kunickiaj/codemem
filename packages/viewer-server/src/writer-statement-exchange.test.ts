@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /**
  * A writer's statement through a real exchange over a channel, where each device's key is in its
  * own directory. A sending path that loses the directory signs nothing and fails here.

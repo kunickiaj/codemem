@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Database } from "@codemem/core";

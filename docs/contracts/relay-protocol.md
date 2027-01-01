@@ -418,6 +418,20 @@ key before `recordSyncAuthNonce`, and selecting the channel-device rate bucket.
 Status and snapshot handlers must skip bootstrap-grant fallback in relay mode.
 These are future implementation changes, not APIs already present today.
 
+`createSyncApp` is exported, so another transport can serve it. Access can change
+between preparing an answer and writing it. A transport that uses the relay or
+noise-direct mode must therefore set `recheckBeforeSending` in that mode, keep the
+function it gets for each request, and run it right before it writes the first
+byte of the answer. If the function returns null, write the prepared answer. If it
+returns a status and an error, write that status with the body `{"error": ...}` and
+nothing of the prepared answer. If it returns fields, replace those fields in the
+prepared JSON body and keep the others. Nothing may wait between the check and the
+write. Without the hook, only the check made when the request arrived applies. The
+built-in relay and direct Noise transports already do this.
+
+In those two modes `createSyncApp` refuses changes and snapshots to a device that
+is synced over the exchange, which the channel dispatcher serves.
+
 ## Required validation
 
 No runtime tests implement this protocol yet. Later tests cover:

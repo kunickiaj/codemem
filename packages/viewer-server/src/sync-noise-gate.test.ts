@@ -100,7 +100,7 @@ async function upgradeRequest(f: Fixture, options: UpgradeOptions = {}) {
 	const { digest } = await prepared.opening;
 	const targetFor = options.earlier?.target ? earlierUpgradeTarget : directNoiseUpgradeTarget;
 	const canonical = targetFor(sessionId, digest);
-	const protocol = options.earlier?.protocol ? EARLIER_PROTOCOL : "codemem-peer-stream/2";
+	const protocol = options.earlier?.protocol ? EARLIER_PROTOCOL : "codemem-peer-stream/3";
 	const target = options.target?.(canonical) ?? canonical;
 	const headers: Record<string, string> = buildDirectPeerAuthHeaders({
 		deviceId: f.peerDeviceId,
@@ -260,7 +260,7 @@ it.each([
 		(t: string) =>
 			t
 				.toUpperCase()
-				.replace("/V2/NOISE?SESSION=", "/v2/noise?session=")
+				.replace("/V3/NOISE?SESSION=", "/v3/noise?session=")
 				.replace("&OPENING=", "&opening="),
 	],
 	["a missing opening", (t: string) => t.replace(/&opening=\w+/, "")],
@@ -283,7 +283,7 @@ it("answers a device's signed earlier upgrade 426, and keeps no stream slot or p
 	const answer = await send(f.port, request.raw);
 
 	expect(answer.status).toBe(426);
-	expect(answer.head).toContain("\r\nUpgrade: codemem-peer-stream/2");
+	expect(answer.head).toContain("\r\nUpgrade: codemem-peer-stream/3");
 	expect(answer.rest.toString()).toBe('{"error":"peer_upgrade_required"}');
 	expect(warn).toHaveBeenCalledWith(expect.stringContaining(f.peerDeviceId));
 	expect(nonceCount(f)).toBe(1);

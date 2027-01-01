@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { mkdirSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, connect as connectSocket } from "node:net";
@@ -123,7 +124,7 @@ async function pair(options: {
 	return { ...f, client, address, sync, policy, plainPaths };
 }
 
-const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v2/noise");
+const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v3/noise");
 
 /** Records a memory the server authored in the shared Space. */
 function seedServerMemory(p: Awaited<ReturnType<typeof pair>>, title: string) {
@@ -206,7 +207,7 @@ it("keeps the grant and never fetches a snapshot when a forged pin-only status a
 	// An on-path attacker answers the pin request with a full, forged status and offers no Noise.
 	const forger = createHttpServer((request, response) => {
 		seen.push(request.url ?? "");
-		if (request.url === "/v2/bootstrap-pin") {
+		if (request.url === "/v3/bootstrap-pin") {
 			response.writeHead(200, { "content-type": "application/json" });
 			response.end(
 				JSON.stringify({
@@ -231,7 +232,7 @@ it("keeps the grant and never fetches a snapshot when a forged pin-only status a
 	);
 
 	expect(result.ok).toBe(false);
-	expect(seen).toEqual(["/v2/bootstrap-pin", expect.stringMatching(/^\/v2\/noise\?/)]);
+	expect(seen).toEqual(["/v3/bootstrap-pin", expect.stringMatching(/^\/v3\/noise\?/)]);
 	expect(
 		p.client.db
 			.prepare("SELECT pending_bootstrap_grant_id FROM sync_peers WHERE peer_device_id = ?")
@@ -253,7 +254,7 @@ it("pins with a grant in plaintext, then clears the grant only after a Noise sta
 	const result = await p.sync();
 
 	expect(result).toMatchObject({ ok: true });
-	expect(p.plainPaths).toEqual(["/v2/bootstrap-pin"]);
+	expect(p.plainPaths).toEqual(["/v3/bootstrap-pin"]);
 	expect(
 		p.client.db
 			.prepare("SELECT pending_bootstrap_grant_id FROM sync_peers WHERE peer_device_id = ?")
@@ -269,7 +270,7 @@ it("refuses plaintext when the peer is promoted while its upgrade is pending", a
 	const p = await pair({
 		gate: false,
 		onPlain: (path) => {
-			if (path === "/v2/noise" && client)
+			if (path === "/v3/noise" && client)
 				promotePeerToNoiseRequired(client.db, serverDeviceId, "transport_statement");
 		},
 	});
@@ -349,7 +350,7 @@ it("does not follow a redirect on the plaintext grant pin request", async () => 
 	const targetPort = (target.address() as AddressInfo).port;
 	const redirector = createHttpServer((_request, response) => {
 		response.writeHead(307, {
-			location: `http://127.0.0.1:${targetPort}/v2/bootstrap-pin`,
+			location: `http://127.0.0.1:${targetPort}/v3/bootstrap-pin`,
 		});
 		response.end();
 	});

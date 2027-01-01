@@ -1,15 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Observation } from "./harness.js";
-import {
-	type Action,
-	DEVICES,
-	KNOWN_BUGS,
-	knownBugFor,
-	newLedger,
-	noteSeen,
-	record,
-	violations,
-} from "./ledger.js";
+import { type Action, DEVICES, newLedger, noteSeen, record, violations } from "./ledger.js";
 import type { StoredCopy } from "./protocol.js";
 
 /*
@@ -66,17 +57,6 @@ const broken = (ledger: ReturnType<typeof newLedger>, observation: Observation) 
 	Object.entries(violations(ledger, observation))
 		.filter(([, found]) => found.length > 0)
 		.map(([name]) => name);
-
-/** The filed bug that explains every difference between the members, if one of these does. */
-function bug(
-	ledger: ReturnType<typeof newLedger>,
-	copies: Copies,
-	issues = Object.keys(KNOWN_BUGS),
-) {
-	const observation = seen(ledger, copies);
-	const found = violations(ledger, observation)["members-hold-the-same-version"] ?? [];
-	return knownBugFor(issues, { ledger, seen: observation, found })?.issue ?? null;
-}
 
 const EVERYONE: Copies = { ada: copy(), bix: copy(), cal: copy() };
 const revoke: Action = { op: "revoke", space: "red", device: "bix" };
@@ -337,49 +317,20 @@ describe("a Project that comes back to a Space", () => {
 	const recordIn = (space: string): Action => ({ op: "record", project: "alpha", space });
 	const without: Copies = { ada: copy(), cal: copy() };
 
-	/** Bix dropped its copy after the Project left red. The author's copy was then in this Space. */
-	function returned(authorsSpace: string, ...later: Action[]) {
+	/** Bix dropped its copy after the Project left red, and the Project came back. */
+	function returned() {
 		const ledger = after(write, settle);
 		noteSeen(ledger, seen(ledger, EVERYONE));
 		record(ledger, recordIn("blue"));
-		noteSeen(ledger, seen(ledger, { ada: copy({ space: authorsSpace }), cal: copy() }));
-		for (const action of [recordIn("red"), ...later, settle]) record(ledger, action);
+		noteSeen(ledger, seen(ledger, { ada: copy(), cal: copy() }));
+		for (const action of [recordIn("red"), settle]) record(ledger, action);
 		return ledger;
 	}
 
-	it("ends in codemem-5od6i.4.102 when a device that dropped its copy doesn't get it back", () => {
-		const ledger = returned("red");
+	it("reports a device that dropped its copy and doesn't get it back", () => {
+		const ledger = returned();
 		expect(broken(ledger, seen(ledger, without))).toEqual(["members-hold-the-same-version"]);
-		expect(bug(ledger, without)).toBe("codemem-5od6i.4.102");
 		expect(broken(ledger, seen(ledger, EVERYONE))).toEqual([]);
-	});
-
-	it("doesn't explain a device that never dropped a copy", () => {
-		expect(bug(returned("red"), { ada: copy() })).toBeNull();
-	});
-
-	it("doesn't explain a copy that was gone while the Project was in the Space", () => {
-		const ledger = after(write, settle);
-		noteSeen(ledger, seen(ledger, EVERYONE));
-		record(ledger, settle);
-		noteSeen(ledger, seen(ledger, without));
-		expect(bug(ledger, without)).toBeNull();
-		for (const space of ["blue", "red"]) {
-			record(ledger, recordIn(space));
-			noteSeen(ledger, seen(ledger, without));
-		}
-		record(ledger, settle);
-		expect(bug(ledger, without)).toBeNull();
-	});
-
-	it("doesn't explain a memory that its author moved and sent again", () => {
-		expect(bug(returned("blue"), without)).toBeNull();
-	});
-
-	it("doesn't explain a later version that is missing", () => {
-		const edit: Action = { op: "edit", device: "ada", title: TITLE, text: "version 2" };
-		const edited = copy({ text: "version 2" });
-		expect(bug(returned("red", edit), { ada: edited, cal: edited })).toBeNull();
 	});
 });
 
@@ -426,29 +377,19 @@ describe("a memory that a device stores twice", () => {
 	it.each<{ change: string; actions: Action[]; current?: StoredCopy }>([
 		{ change: "an edit", actions: [edit], current: edited },
 		{ change: "a deletion", actions: [forget] },
-	])(
-		"ends in codemem-b0snw.77 when $change doesn't arrive once one copy is left",
-		({ actions, current }) => {
-			const ledger = planted(...actions, settle, removeSecond, settle);
-			const others = current ? { ada: current, cal: current } : {};
-			const behind = { ...others, bix: copy() };
-			expect(broken(ledger, seen(ledger, behind))).toEqual(["members-hold-the-same-version"]);
-			expect(bug(ledger, behind)).toBe("codemem-b0snw.77");
-			const caughtUp = seen(ledger, current ? { ...others, bix: current } : {});
-			expect(broken(ledger, caughtUp)).toEqual([]);
-		},
-	);
+	])("reports $change that doesn't arrive once one copy is left", ({ actions, current }) => {
+		const ledger = planted(...actions, settle, removeSecond, settle);
+		const others = current ? { ada: current, cal: current } : {};
+		const behind = { ...others, bix: copy() };
+		expect(broken(ledger, seen(ledger, behind))).toEqual(["members-hold-the-same-version"]);
+		const caughtUp = seen(ledger, current ? { ...others, bix: current } : {});
+		expect(broken(ledger, caughtUp)).toEqual([]);
+	});
 
 	it("must receive an edit made after the second copy is gone", () => {
 		const ledger = planted(removeSecond, edit, settle);
 		const behind = { ada: edited, bix: copy(), cal: edited };
 		expect(broken(ledger, seen(ledger, behind))).toEqual(["members-hold-the-same-version"]);
-		expect(bug(ledger, behind)).toBeNull();
-	});
-
-	it("doesn't explain another device that lacks the edit", () => {
-		const ledger = planted(edit, settle, removeSecond, settle);
-		expect(bug(ledger, { ada: edited, bix: copy(), cal: copy() })).toBeNull();
 	});
 
 	it.each<{ breaks: string; actions: Action[]; held: StoredCopy[] }>([

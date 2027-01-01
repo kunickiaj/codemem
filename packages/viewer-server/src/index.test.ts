@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /**
  * Viewer-server integration tests.
  *

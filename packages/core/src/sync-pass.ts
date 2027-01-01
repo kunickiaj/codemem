@@ -196,6 +196,11 @@ export interface SyncResult {
 	firstContact?: true;
 	/** A pass of the single exchange stopped with more to send or read. */
 	more?: true;
+	/**
+	 * A pass of the single exchange left changes waiting, here or on the peer. `incoming` when some
+	 * are still to come here, and `here` when this device keeps them, so that its doctor names them.
+	 */
+	waiting?: { incoming: boolean; here: boolean };
 	error?: string;
 	failureCategory?: SyncFailureCategory;
 	receiveFailureCode?: SyncTransferErrorCode;
@@ -261,7 +266,8 @@ export interface SyncScopeResult {
 }
 
 /** Whether a pass left changes waiting, here or on the peer. That is no failure. */
-export function changesHeldBack(result: Pick<SyncResult, "perScopeResults">): boolean {
+export function changesHeldBack(result: Pick<SyncResult, "perScopeResults" | "waiting">): boolean {
+	if (result.waiting) return true;
 	return result.perScopeResults?.some((scope) => scope.paused || scope.heldBack) ?? false;
 }
 

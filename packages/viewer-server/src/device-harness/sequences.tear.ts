@@ -1,22 +1,27 @@
 /* Fixed sequences for the device model, each run once: ones that generated actions rarely reach, and
  * ones that must keep working. Run with `pnpm run test:model:sequences`. */
 import type { Action } from "./ledger.js";
-import { deviceModel, type ModelOptions } from "./model.js";
+import { deviceModel } from "./model.js";
 
-type Ending = Pick<ModelOptions, "reaches">;
-
-const sequence = (id: string, actions: readonly Action[], ending: Ending = {}) =>
+// While a filed bug has a sequence of its own, pass its Bead as `reaches` to deviceModel.
+const sequence = (id: string, actions: readonly Action[]) =>
 	deviceModel({
 		id,
 		steps: actions.length,
 		next: (step) => [[actions[step - 1] ?? { op: "settle" }, 1]],
-		...ending,
 	});
 
 const pass = (device: string): Action => ({ op: "pass", device });
 const stop = (device: string): Action => ({ op: "stop", device });
 const start = (device: string): Action => ({ op: "start", device });
 const settle: Action = { op: "settle" };
+const relay: Action = { op: "connect", by: "relay" };
+
+/** Runs the actions over direct connections, and again with every direct connection failing. */
+const overBoth = (id: string, actions: readonly Action[]) => [
+	sequence(id, actions),
+	sequence(`${id}, over relay`, [relay, ...actions]),
+];
 const write = (device: string, title = "memory 1"): Action => ({
 	op: "write",
 	device,
@@ -114,12 +119,11 @@ const edit = (version: number): Action => ({
 	title: "memory 1",
 	text: `memory 1, version ${version}`,
 });
-const secondCopy = { device: "bix", title: "memory 1", space: "green" };
-
 /**
- * Bix holds cal's memory in red and in green, and cal may write in both Spaces, so an edit could
- * mean either copy. It alters neither, also after a restart, and cal's other memory still arrives.
+ * Bix holds cal's memory in red and in green, where cal may write too. An edit from cal then waits,
+ * because it could mean either copy.
  */
+const secondCopy = { device: "bix", title: "memory 1", space: "green" };
 const editWhileStoredTwice: readonly Action[] = [
 	write("cal"),
 	settle,
@@ -132,21 +136,19 @@ const editWhileStoredTwice: readonly Action[] = [
 	{ op: "removeDuplicate", ...secondCopy },
 ];
 
-/** Once bix holds one copy, the edit it missed should arrive. */
-export const missedEdit = sequence(
-	"an edit to a memory stored twice",
-	[...editWhileStoredTwice, settle],
-	{ reaches: "codemem-b0snw.77" },
-);
+/** Once bix holds one copy, the edit it missed arrives. */
+export const [missedEdit, missedEditOverRelay] = overBoth("an edit to a memory stored twice", [
+	...editWhileStoredTwice,
+	settle,
+]);
 
-/** The next edit brings bix up to date. */
-export const nextEdit = sequence("the next edit after a second copy is gone", [
+/** A further edit arrives too. */
+export const [nextEdit, nextEditOverRelay] = overBoth("the next edit after a second copy is gone", [
 	...editWhileStoredTwice,
 	edit(3),
 	settle,
 ]);
 
-const relay: Action = { op: "connect", by: "relay" };
 const prune = (device: string): Action => ({ op: "prune", device });
 const coordinator = (reachable: boolean): Action => ({ op: "coordinator", reachable });
 const forget: Action = { op: "forget", device: "cal", title: "memory 1" };
@@ -154,9 +156,9 @@ const recordIn = (project: string, space: string): Action => ({ op: "record", pr
 
 /**
  * Bix drops its copy when alpha leaves red. Ada reads that alpha left and came back in one pass, so
- * its memory never moved and isn't sent again. Cal reads both together too, and keeps its copy.
+ * its memory never moved. Bix reads red again and gets it back. Cal keeps its copy.
  */
-export const projectReturns = sequence(
+export const [projectReturns, projectReturnsOverRelay] = overBoth(
 	"a Project that comes back while its author is away",
 	[
 		write("ada"),
@@ -167,14 +169,7 @@ export const projectReturns = sequence(
 		recordIn("alpha", "red"),
 		settle,
 	],
-	{ reaches: "codemem-5od6i.4.102" },
 );
-
-/** Runs the actions over direct connections, and again with every direct connection failing. */
-const overBoth = (id: string, actions: readonly Action[]) => [
-	sequence(id, actions),
-	sequence(`${id}, over relay`, [relay, ...actions]),
-];
 
 export const lifeOverRelay = sequence("a memory's life over relay", [
 	relay,
@@ -263,10 +258,3 @@ export const [lateRecord, lateRecordOverRelay] = overBoth(
 		settle,
 	],
 );
-
-export const nextEditOverRelay = sequence("the next edit after a second copy is gone, over relay", [
-	relay,
-	...editWhileStoredTwice,
-	edit(3),
-	settle,
-]);

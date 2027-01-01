@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 /* What a device sends between the upgrade that needs Project records and a Project's first record.
  * A change queued before the upgrade waits for that record. A deletion and other Projects' changes
  * go out meanwhile, over the relay channel and over direct sync, however many pages they fill. */

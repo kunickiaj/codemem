@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseRelayEd25519PublicKey } from "../../core/src/relay-ed25519.js";

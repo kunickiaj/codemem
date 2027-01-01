@@ -1,3 +1,4 @@
+import "../../core/src/exchange-off-test-fixtures.js";
 import { writeFileSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
@@ -198,7 +199,7 @@ async function relayFixture() {
 /** How a device on each version asks to be pinned, and what a listener one version ahead answers. */
 const EARLIER_GRANT = { 1: "GET /v1/status -> 401", 2: "GET /v2/bootstrap-pin -> 404" };
 
-/** Version 2 is current. No device uses version 3 yet. */
+/** Version 3 is current. Version 2 is what 0.55 speaks. */
 const VERSIONS = [
 	{ now: 2, before: 1 },
 	{ now: 3, before: 2 },
