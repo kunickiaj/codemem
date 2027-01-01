@@ -175,6 +175,27 @@ it("scheduled cleanup refuses a database that a request replaces while it prepar
 	expect(other.prepare).not.toHaveBeenCalled();
 });
 
+// Without a captured database the scheduled cleanup does in the current one what this request does.
+it.each([
+	["working", JSON.stringify(CONFIG)],
+	["disabled", OFF],
+	["broken", "{"],
+])(
+	"an admin's invitation list uses the current database with %s settings",
+	async (_name, config) => {
+		const worker = createConfiguredCloudflareCoordinatorWorker();
+		await worker.fetch(request("/unknown-path"), environment());
+		const { env, prepare } = replacement(config);
+		env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET = "fixture-admin-secret";
+		const headers = { "X-Codemem-Coordinator-Admin": "fixture-admin-secret" };
+		const path = "/v1/admin/person-invitations?group_id=group&version=1";
+		const listed = await worker.fetch(request(path, { headers }), env);
+		expect([listed.status, await listed.json()]).toEqual([200, { version: 1, items: [] }]);
+		const statements = prepare.mock.calls.map(([sql]) => sql);
+		expect(statements.filter((sql) => sql.includes("SET state = 'cancelled'"))).toHaveLength(1);
+	},
+);
+
 it("scheduled cleanup keeps the captured database when the settings break later", async () => {
 	const worker = createConfiguredCloudflareCoordinatorWorker();
 	const env = environment();
