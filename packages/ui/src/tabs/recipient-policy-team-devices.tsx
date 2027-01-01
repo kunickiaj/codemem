@@ -377,9 +377,10 @@ function useTeamDevicesDialog(props: TeamDevicesProps) {
 	const screen = useManagedScreen(props, review);
 	const { managed } = screen;
 	const trigger = useRef<HTMLButtonElement>(null);
-	// Only a save in progress holds the dialog open; a slow list load can be closed.
+	// Only a save or an approval in progress holds the dialog open; a slow list load can be closed.
 	const isSavingManaged = managed.saving && !managed.isWaiting;
-	const saving = (review.busy && Boolean(review.pending)) || isSavingManaged;
+	const isSavingHere = review.busy && Boolean(review.pending);
+	const saving = isSavingHere || isSavingManaged || managed.approving;
 	const close = () => {
 		if (saving) return;
 		// Stopped while it waited, so a part of it may be saved.

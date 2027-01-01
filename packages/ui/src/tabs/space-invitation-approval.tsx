@@ -213,9 +213,12 @@ interface Props {
 	onBack: () => void;
 	/** The person is, or may now be, on the Space. */
 	onAdded?: () => void;
+	/** True while an approval has no answer. */
+	onSaving?: (saving: boolean) => void;
 }
 
-export function SpaceInvitationApproval({ space, item, calls, onBack, onAdded }: Props) {
+export function SpaceInvitationApproval(props: Props) {
+	const { space, item, calls, onBack, onAdded, onSaving } = props;
 	const { invitationId } = item;
 	/** The lost devices that the admin picked. Undefined leaves that to the coordinator. */
 	const picked = useRef<string[] | undefined>(undefined);
@@ -243,6 +246,7 @@ export function SpaceInvitationApproval({ space, item, calls, onBack, onAdded }:
 			email={item.email}
 			onAdded={onAdded}
 			onBack={onBack}
+			onSaving={onSaving}
 			review={review}
 			then="add them to this Space by name"
 		>

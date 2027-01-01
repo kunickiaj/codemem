@@ -28,6 +28,8 @@ interface Props {
 	onBack: () => void;
 	/** The person is, or may now be, in the Team. */
 	onAdded?: () => void;
+	/** True while an approval has no answer, so that the dialog around this stays open. */
+	onSaving?: (saving: boolean) => void;
 }
 
 /** What a review of either destination says about the person and the approval. */
@@ -46,6 +48,7 @@ interface Approval<Review extends ReviewedPerson> {
 	/** Said once the person is added. */
 	added: string;
 	onAdded?: () => void;
+	onSaving?: (saving: boolean) => void;
 }
 
 const WAITING = "Ask them to open the invitation link and sign in again.";
@@ -72,6 +75,10 @@ function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) 
 	const [busy, setBusy] = useState(true);
 	/** An approval was sent and has no answer yet. Leaving then would miss what it changed. */
 	const [saving, setSaving] = useState(false);
+	const markSaving = (next: boolean) => {
+		setSaving(next);
+		approval.onSaving?.(next);
+	};
 	const open = useRef(true);
 	/** Reads the review, and says what it shows about an approval that wasn't confirmed. */
 	const load = async (unconfirmed?: string) => {
@@ -99,18 +106,18 @@ function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) 
 	const approve = async (adminDevicesUpgraded: boolean) => {
 		if (!review) return;
 		setBusy(true);
-		setSaving(true);
+		markSaving(true);
 		setNote("");
 		try {
 			const result = await approval.approve(review, adminDevicesUpgraded);
 			if (result === "added") onAdded?.();
+			markSaving(false);
 			if (!open.current) return;
-			setSaving(false);
 			setReview(null);
 			setNote(savedText(result, added));
 		} catch (cause) {
+			markSaving(false);
 			if (!open.current) return;
-			setSaving(false);
 			if (isUnconfirmed(cause)) {
 				onAdded?.();
 				return load("Couldn't confirm the approval.");
@@ -313,7 +320,8 @@ export function InvitationApproval<Review extends ReviewedPerson>(props: FramePr
 	);
 }
 
-export function TeamInvitationApproval({ teamId, item, calls, onBack, onAdded }: Props) {
+export function TeamInvitationApproval(props: Props) {
+	const { teamId, item, calls, onBack, onAdded, onSaving } = props;
 	const { invitationId } = item;
 	return (
 		<InvitationApproval<InvitedPersonReview>
@@ -324,6 +332,7 @@ export function TeamInvitationApproval({ teamId, item, calls, onBack, onAdded }:
 			email={item.email}
 			onAdded={onAdded}
 			onBack={onBack}
+			onSaving={onSaving}
 			review={() => calls.review(teamId, invitationId)}
 			then="cancel this invitation and add them by name"
 		>

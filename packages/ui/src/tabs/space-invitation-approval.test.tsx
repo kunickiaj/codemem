@@ -279,6 +279,40 @@ describe("who signed in from a Space's invitations", () => {
 		expect(button("Try again")).toBeUndefined();
 	});
 
+	it("keeps the Space's access open while an approval has no answer", async () => {
+		vi.stubGlobal("fetch", async () =>
+			Response.json({ revision: 1, inventory: "keys", devices: [], teams: [], people: [] }),
+		);
+		let answer: (result: "added") => void = () => {};
+		const approve = vi.fn(() => new Promise<"added">((resolve) => (answer = resolve)));
+		const onClose = vi.fn();
+		await act(async () =>
+			render(
+				<SpaceAccessDialog
+					emailInvitations={callsOf({ approve })}
+					onClose={onClose}
+					onSaved={vi.fn()}
+					target={SPACE}
+				/>,
+				mount,
+			),
+		);
+		await settle();
+		await settle();
+		const close = () => mount.querySelector<HTMLButtonElement>('[aria-label="Close"]');
+
+		await press("Review");
+		await press("Approve");
+		expect(close()?.disabled).toBe(true);
+		await act(async () => close()?.click());
+		expect(onClose).not.toHaveBeenCalled();
+
+		await act(async () => answer("added"));
+		await settle();
+		await act(async () => close()?.click());
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
 	it("is reached from the Space's access, which is read again after an approval", async () => {
 		const read = vi.fn(async () =>
 			Response.json({ revision: 1, inventory: "keys", devices: [], teams: [], people: [] }),

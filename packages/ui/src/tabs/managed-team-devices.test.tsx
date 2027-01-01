@@ -512,6 +512,38 @@ describe("Devices dialog of a Team", () => {
 		await flush();
 	}
 
+	it("stays open while the approval of an invited person has no answer", async () => {
+		const item = { invitationId: "one", email: "sam@example.test", status: "needs_approval" };
+		const review = {
+			...{ person: "first_time", name: null, shortId: "p-1234", digest: "d", approval: null },
+			device: { name: "Laptop", shortKey: "SHA256:aaaa" },
+			...{ spaces: [], currentSpaces: [], archivedSpaces: [], warnings: [] },
+		};
+		let answer: (result: "added") => void = () => {};
+		vi.spyOn(teamInvitationCalls, "load").mockResolvedValue({ items: [item] } as never);
+		vi.spyOn(teamInvitationCalls, "review").mockResolvedValue(review as never);
+		vi.spyOn(teamInvitationCalls, "approve").mockImplementation(
+			() => new Promise<"added">((resolve) => (answer = resolve)),
+		);
+		const load = vi.fn().mockResolvedValue(team);
+		await openDialog({ load, loadCopy: vi.fn().mockResolvedValue(null) });
+		const press = async (label: string) => {
+			act(() => button(label)?.click());
+			await flush();
+		};
+
+		await press("Review");
+		await press("Approve");
+		expect(button("Close")?.disabled).toBe(true);
+		await press("Close");
+		expect(document.body.textContent).toContain("Invitation for sam@example.test");
+
+		await act(async () => answer("added"));
+		await flush();
+		expect(button("Close")?.disabled).toBe(false);
+		vi.restoreAllMocks();
+	});
+
 	it("says why a managed Team can't be loaded, and doesn't show this device's own review", async () => {
 		const load = unreachable();
 		await openDialog({ load, loadCopy: vi.fn().mockResolvedValue(null) });

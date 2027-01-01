@@ -163,7 +163,10 @@ function useDialogPanel() {
 	const [adding, setAdding] = useState(false);
 	/** Set while the admin reviews an invited person. */
 	const [invitation, setInvitation] = useState<TeamInvitation | null>(null);
-	return { review, setReview, adding, setAdding, invitation, setInvitation };
+	/** Set while that approval has no answer. */
+	const [approving, setApproving] = useState(false);
+	const invited = { invitation, setInvitation, approving, setApproving };
+	return { review, setReview, adding, setAdding, ...invited };
 }
 
 /** Reads the Team after a change made outside the review, such as approving an invited person. */
@@ -188,7 +191,7 @@ export function useManagedTeam(
 	/** Why this device's copy is still shown, once the coordinator couldn't be asked. */
 	const [copyError, setCopyError] = useState("");
 	const panel = useDialogPanel();
-	const { review, setReview, setAdding, setInvitation } = panel;
+	const { review, setReview, setAdding, setInvitation, setApproving } = panel;
 	const [saving, setSaving] = useState(false);
 	const [status, setStatus] = useState("");
 	const { run, stop, ...request } = useLatestRequest(() => setSaving(false));
@@ -236,6 +239,7 @@ export function useManagedTeam(
 		setSaving(false);
 		setAdding(false);
 		setInvitation(null);
+		setApproving(false);
 		setStatus("");
 	};
 	const shown = { teamId, team, setTeam, copyError, setCopyError };
@@ -606,6 +610,7 @@ function BodyPanel({
 				item={state.invitation}
 				onAdded={state.reload}
 				onBack={() => state.setInvitation(null)}
+				onSaving={state.setApproving}
 				teamId={state.teamId}
 			/>
 		);
