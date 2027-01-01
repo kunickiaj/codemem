@@ -94,10 +94,6 @@ function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverSte
 	return { step: "later", until: new Date(until).toISOString() };
 }
 
-/** Whether a start would be asked for now, if the reading had nothing to go on from. */
-export const mayStartNow = (db: Database, reading: StreamOfPeer, now: Date): boolean =>
-	startStep(db, reading, now).step === "start";
-
 /** Decides and counts in one transaction, so that two passes can't both take the same start. */
 function takeStart(
 	db: Database,

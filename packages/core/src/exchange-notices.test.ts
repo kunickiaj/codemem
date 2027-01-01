@@ -24,7 +24,6 @@ import {
 	startOverWithEveryPeer,
 } from "./exchange-positions.js";
 import { checkNoticePosition } from "./exchange-sealed-position.js";
-import { recordUnsentMemory } from "./exchange-unsent.js";
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import { readUndeliveredRemovals } from "./exchange-waiting-status.js";
 import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
@@ -1243,16 +1242,6 @@ describe("a withheld notice and what its reader has", () => {
 
 		expect(asks(answer.position).keys).toEqual([]);
 		expect(listed()).toBe(0);
-	});
-
-	it("leaves a left-out memory's record as it is when the list is read from its start", () => {
-		const memory = { memoryKey: KEY, scopeId: SPACE, rev: 1, fitsAnswer: false };
-		recordUnsentMemory(owner, READER, memory);
-
-		asks(null);
-
-		const state = owner.prepare("SELECT sent_position FROM withheld_notices").pluck().all();
-		expect(state).toContain("never");
 	});
 
 	it("stays after a lost answer, although the list didn't move", () => {

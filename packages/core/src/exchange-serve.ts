@@ -26,7 +26,6 @@ import {
 } from "./exchange-serve-write.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { startForWriter } from "./exchange-start-reading.js";
-import { noteMemoriesServed, noteRowsRead, owesStartOver } from "./exchange-unsent.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { followsProjectRecords, loadProjectSpaceRules } from "./project-space-send.js";
 import type { SecretScanner } from "./secret-scanner.js";
@@ -310,15 +309,7 @@ function startingOver(server: Server, { asked, request, starting }: StartingAske
 				return ok({ answer: "wait", mark, page: asked, ...echo });
 			}
 			// The reader goes on after a page, so a page that may have changed is made again.
-			const again = changed() ? nextSnapshotPage(db, { ...of, ...starting }) : null;
-			const going = again ?? page;
-			if (going.answer === "snapshot_page") {
-				noteMemoriesServed(db, peer.deviceId, space, going.items);
-				const { others } = starting;
-				const owed = { peerDeviceId: peer.deviceId, scopeId: space, writerDeviceId: localDeviceId };
-				noteRowsRead(db, { ...owed, others });
-			}
-			return again && ok({ ...again, ...echo });
+			return changed() ? ok({ ...nextSnapshotPage(db, { ...of, ...starting }), ...echo }) : null;
 		},
 	};
 }
@@ -353,22 +344,13 @@ function read(server: Server, asked: Asked): ExchangeAnswer {
 	});
 	if (page.answer !== "page") return { ...ok({ ...page, ...echo }), recheck: stillRefused };
 	reply.carries({ ops: page.ops, options: {} });
-	// A start of the peer's own would bring memories that were left out of what was written to it.
-	const owed = owesStartOver(db, {
-		peerDeviceId: peer.deviceId,
-		scopeId: space,
-		writerDeviceId: localDeviceId,
-		direct: peer.direct === true,
-		now: server.today?.() ?? new Date(),
-	});
-	const about = owed ? { ...echo, start_again: true } : echo;
 	return {
-		...pageBody(about, page),
+		...pageBody(echo, page),
 		recheck: () => {
 			const refused = stillRefused();
 			if (refused) return refused;
 			const revision = reply.revision();
-			return revision && pageBody(about, cutPage(page, revision));
+			return revision && pageBody(echo, cutPage(page, revision));
 		},
 	};
 }
