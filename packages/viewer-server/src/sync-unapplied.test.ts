@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryStore } from "@codemem/core";
+import { fingerprintPublicKey, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "../../core/src/coordinator-ed25519-key-id-test-fixtures.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { createApp } from "./index.js";
 
 const STAMP = "2026-11-01T10:00:00.000Z";
@@ -171,6 +173,43 @@ describe("a change that waits", () => {
 		const { body, peer } = await read("/api/sync/status");
 		expect(peer?.waiting).toMatchObject({ label, needs_choice: choices === 1 });
 		expect(body.sync_health).toMatchObject({ attention_count: 0, choice_count: choices });
+	});
+
+	it("asks for no choice while access to the Space of a third copy isn't known", async () => {
+		store.db
+			.prepare("UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ?")
+			.run(CANONICAL_PUBLIC_KEY, fingerprintPublicKey(CANONICAL_PUBLIC_KEY));
+		store.db.exec(`INSERT INTO memory_items (session_id, kind, title, body_text, created_at, updated_at,
+				import_key, scope_id, visibility, active, rev, metadata_json)
+				SELECT session_id, kind, 'Hidden', body_text, created_at, updated_at, import_key, 'unknown',
+					visibility, active, rev, metadata_json FROM memory_items LIMIT 1;
+			INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+				group_id, membership_epoch, status, created_at, updated_at) VALUES ('unknown', 'Third Space',
+				'team', 'coordinator', 'coordinator', 'group', 1, 'active', '${STAMP}', '${STAMP}');`);
+		// The author is in that Space. Of this device's own access, only the proof is missing.
+		for (const device of ["peer", store.deviceId])
+			store.db
+				.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+					membership_epoch, updated_at) VALUES ('unknown', ?, 'member', 'active', 1, ?)`)
+				.run(device, STAMP);
+		await refreshTestScopeRows(store.db, {}, { keysDir: join(directory, "keys") });
+		store.db
+			.prepare("DELETE FROM scope_membership_authorization_evidence WHERE device_id = ?")
+			.run(store.deviceId);
+		const { body, peer, text } = await read("/api/sync/status");
+		expect(peer).not.toHaveProperty("waiting");
+		expect(text).not.toMatch(/two copies|Hidden|choice"/);
+		expect(body.sync_health).toMatchObject({ attention_count: 0, choice_count: 0 });
+		expect(body.unapplied_note).toBe(
+			"Sync is incomplete. 1 change is waiting in a Space not available on this device.",
+		);
+
+		store.db
+			.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE device_id = ?")
+			.run(store.deviceId);
+		const ended = await read("/api/sync/status");
+		expect(ended.body.sync_health).toMatchObject({ attention_count: 0, choice_count: 1 });
+		expect(ended.text).not.toContain("Hidden");
 	});
 
 	it.each(["/api/sync/status", "/api/sync/peers"])(

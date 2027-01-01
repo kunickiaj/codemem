@@ -36,6 +36,7 @@ import {
 	requireLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { keepImportMarker } from "./local-origin-claim.js";
+import { decideWithoutCopies, lostCopyIds } from "./lost-copies.js";
 import { authorDecisions } from "./memory-author-check.js";
 import type { AuthorDecision, AuthorEvidence } from "./memory-author-decision.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
@@ -154,7 +155,7 @@ import {
 	type UnappliedReason,
 	type WhenListIsFull,
 } from "./unapplied-changes.js";
-import { reasonForUnclearCopy } from "./unapplied-outcome.js";
+import { reasonForUnclearCopy, unappliedOutcome } from "./unapplied-outcome.js";
 import {
 	queueVectorBackfillForIncrementalSync,
 	queueVectorBackfillForSyncBootstrap,
@@ -1627,15 +1628,20 @@ function changeSource({ peerDeviceId, authorCheck }: SnapshotTarget) {
 	return { activityPeerDeviceId: peerDeviceId, inboundScopeValidation };
 }
 
+function placeText(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
+	const localDeviceId = target.authorCheck?.localDeviceId ?? "";
+	return placeArrivingText(target.db, asOp(target, item), changeSource(target), localDeviceId);
+}
+
 /** Merges a text into the copy that a change with the same text goes to. */
 function mergeText(target: SnapshotTarget, item: SyncMemorySnapshotItem): number {
-	const { db, authorCheck } = target;
-	const localDeviceId = authorCheck?.localDeviceId ?? "";
-	const placed = placeArrivingText(db, asOp(target, item), changeSource(target), localDeviceId);
+	const { db } = target;
+	const placed = placeText(target, item);
 	if (placed.kind === "refused") return 0;
 	if (placed.kind === "left_out") {
 		// The snapshot moves the read position past the text, so it never goes unlisted.
-		if (!listLeftOut(target, [item], placed.reason)) throw new TextNotListed(item.entity_id);
+		const reason = reasonBesideLostCopies(target, item, placed.reason);
+		if (!listLeftOut(target, [item], reason)) throw new TextNotListed(item.entity_id);
 		return 0;
 	}
 	if (placed.kind === "add") {
@@ -1837,19 +1843,16 @@ function snapshotMoveOrigin(
 	return { kind: "apply", origin: typeof origin === "string" ? origin : null };
 }
 
-/** Null leaves a snapshot item on the ordinary snapshot path. */
-function applyMoveSnapshotItem(
-	target: SnapshotTarget,
-	item: SyncMemorySnapshotItem,
-): number | "ordinary" | null {
+/** What the recorded Project moves say about an item. Null without any, "hold" when it stores nothing. */
+function planSnapshotMove(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
 	if (!target.scopeId) return null;
 	const receipt = readSnapshotReceipt(target, item);
 	if (!receipt && !hasSnapshotMoves(target)) return null;
 	const payload = parseSnapshotPayload(item);
-	if (!payload) return 0;
+	if (!payload) return "hold";
 	const shared = syncVisibilityAllowed(payload);
 	const attribution = snapshotMoveOrigin(target, item, payload.origin_device_id, shared);
-	if (attribution.kind === "hold") return 0;
+	if (attribution.kind === "hold") return "hold";
 	const { origin } = attribution;
 	const arrival = describeMoveSnapshot(target.db, item, target.scopeId, {
 		origin,
@@ -1857,13 +1860,25 @@ function applyMoveSnapshotItem(
 		payload,
 	});
 	const plan = decideProjectMoveArrival(target.db, arrival, receipt ? [receipt] : target.moves);
+	return { plan, receipt, sent: { payload, origin, shared } };
+}
+
+/** Null leaves a snapshot item on the ordinary snapshot path. */
+function applyMoveSnapshotItem(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+): number | "ordinary" | null {
+	const planned = planSnapshotMove(target, item);
+	if (!planned) return null;
+	if (planned === "hold") return 0;
+	const { plan, receipt, sent } = planned;
 	if (receipt && (!plan || plan.action === "ordinary"))
 		throw new TransferPausedError(receipt.source);
 	if (!plan) return null;
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
 	if (movePlanRefused(target, item, plan)) return 0;
 	requirePlannedSnapshotWrites(target, plan, receipt);
-	return applyPlannedSnapshotMove(target, item, plan, { payload, origin, shared });
+	return applyPlannedSnapshotMove(target, item, plan, sent);
 }
 
 /**
@@ -1887,13 +1902,49 @@ function movePlanRefused(
 
 /** The reason to list for an item whose stored copy is unclear, or undefined when it isn't. */
 function unclearReason(
-	{ db, peerDeviceId, scopeId }: SnapshotTarget,
+	{ db, peerDeviceId, scopeId, authorCheck }: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	{ unclear }: MoveArrivalPlan,
 ) {
 	if (!unclear) return undefined;
 	const devices = [peerDeviceId, item.clock_device_id];
-	return reasonForUnclearCopy(db, unclear, { ...item, scope_id: scopeId }, devices);
+	const localDeviceId = authorCheck?.localDeviceId ?? "";
+	return reasonForUnclearCopy(
+		db,
+		unclear,
+		{ ...item, scope_id: scopeId },
+		{ devices, localDeviceId },
+	);
+}
+
+/**
+ * The reason to list for a text that several copies could be meant by. After a choice, a device reads
+ * again for a text that needed one, which the sender can see. So that is decided as for a change,
+ * without the copies in Spaces that this device lost.
+ */
+function reasonBesideLostCopies(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	reason: UnappliedReason,
+): UnappliedReason {
+	const { db, authorCheck } = target;
+	const lost = lostCopyIds(db, item.entity_id, authorCheck?.localDeviceId ?? "");
+	if (lost.length === 0) return reason;
+	const alone = decideWithoutCopies(db, lost, () => reasonToListText(target, item));
+	return alone && unappliedOutcome(alone) === "waits" ? alone : "copies_not_settled";
+}
+
+/** Why a text would be listed as the copies are stored now, or undefined when one is clearly meant. */
+function reasonToListText(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+): UnappliedReason | undefined {
+	const planned = planSnapshotMove(target, item);
+	if (planned === "hold") return undefined;
+	if (planned?.plan && planned.plan.action !== "ordinary")
+		return unclearReason(target, item, planned.plan);
+	const placed = placeText(target, item);
+	return placed.kind === "left_out" ? placed.reason : undefined;
 }
 
 function snapshotCopy({ d }: SnapshotTarget, id: number): ExistingSnapshotRow | undefined {

@@ -74,7 +74,7 @@ function nameUpTo(
 function copiesByChange(store: MemoryStore): Array<{ peer: string; ids: readonly number[] }> {
 	const visibleScopeIds = () => store.visibleScopeIds();
 	return [
-		...readCopiesOfWaitingChoices(store.db, { visibleScopeIds }),
+		...readCopiesOfWaitingChoices(store.db, { visibleScopeIds, deviceId: store.deviceId }),
 		...readCopiesOfOpenChanges(store.db, { visibleScopeIds, reasons: SETTLED_BY_COPY_CHOICE }),
 	];
 }

@@ -522,6 +522,7 @@ async function readDoctorWaiting(
 	if (isIncomplete(unapplied)) issues.push("changes not applied");
 	const waitingChanges = readWaitingChanges(store.db, {
 		visibleScopeIds: () => store.visibleScopeIds(),
+		deviceId: store.deviceId,
 	});
 	if (isWaiting(waitingChanges)) issues.push("changes from paired devices waiting");
 	const undelivered = readUndeliveredRemovals(store.db, {
@@ -972,7 +973,8 @@ peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => 
 		const access = { visibleScopeIds: () => store.visibleScopeIds() };
 		const { devices } = readUnappliedChanges(store.db, access);
 		const canChoose = (copyIds: readonly number[]) => canChooseOneOf(store, copyIds);
-		const waiting = readWaitingChanges(store.db, { ...access, canChoose }).devices;
+		const options = { ...access, deviceId: store.deviceId, canChoose };
+		const waiting = readWaitingChanges(store.db, options).devices;
 		const peers = syncPeersWithScopes(store).map(({ peer, scopes }) => ({
 			peer_device_id: peer.peer_device_id,
 			name: peer.name,
