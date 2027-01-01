@@ -37,6 +37,9 @@ import {
 } from "./person-invitation-requests.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
+const fetchFrom = vi.hoisted(() => vi.fn());
+vi.mock("./person-invitation-transport.js", () => ({ fetchFrom }));
+
 const SERVED = { reviews: true, joins: true } as const;
 const TOKEN = "t".repeat(43);
 const dirs: string[] = [];
@@ -63,7 +66,7 @@ function installed({ id, publicKey, privateKey }: Device) {
 const PUBLIC = { usedCoordinator: null, lookup: async () => ["93.184.216.34"] };
 
 function requestsTo(
-	fetch: typeof globalThis.fetch,
+	fetch: typeof globalThis.fetch | undefined,
 	{ device = newDevice("device-new"), token = TOKEN } = {},
 	options: Partial<PersonInvitationRequestOptions> = {},
 ) {
@@ -174,6 +177,8 @@ describe("answers and addresses that can't be used", () => {
 		["no invitation", { ...WAITING, invitation_id: undefined }],
 		["no coordinator", { ...WAITING, coordinator_id: undefined }],
 		["a time that isn't one", { ...WAITING, expires_at: "soon" }],
+		["a date that isn't one", { ...WAITING, expires_at: "2026-99-99T99:99:99.000Z" }],
+		["a time in another form", { ...WAITING, expires_at: "2026-01-01T00:00:00Z" }],
 		["a join without a person", { version: 1, status: "joined", group_id: "adopted" }],
 		["a list", [WAITING]],
 	])("takes nothing from %s", async (_name, body) => {
@@ -217,6 +222,18 @@ describe("answers and addresses that can't be used", () => {
 		const ask = await requestsTo(fetch, {}, { lookup: async () => ["10.0.0.1"] });
 		expect(await ask.status()).toEqual({ kind: "failed", reason: "address_refused" });
 		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("connects to the address that was checked, even when the name leads elsewhere by then", async () => {
+		const lookup = vi.fn(async () => ["10.0.0.1"]).mockResolvedValueOnce(["93.184.216.34"]);
+		fetchFrom.mockReturnValue(answering(WAITING));
+		const ask = await requestsTo(undefined, {}, { lookup });
+		expect((await ask.status()).kind).toBe("waiting");
+		expect(fetchFrom.mock.calls).toEqual([[["93.184.216.34"]]]);
+		expect(lookup).toHaveBeenCalledOnce();
+		// The next request checks again.
+		expect(await ask.status()).toEqual({ kind: "failed", reason: "address_refused" });
+		expect(fetchFrom).toHaveBeenCalledOnce();
 	});
 
 	it("follows no redirect and sends no cookies", async () => {

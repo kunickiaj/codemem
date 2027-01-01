@@ -1,13 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { mayContactInvitationAddress } from "./person-invitation-address.js";
+import { invitationDestination } from "./person-invitation-address.js";
 import { parsePersonInvitationLink } from "./person-invitation-link.js";
 
 const PUBLIC = "93.184.216.34";
-const may = (
+const may = async (
 	origin: string,
 	addresses: string[] = [PUBLIC],
 	usedCoordinator: string | null = null,
-) => mayContactInvitationAddress(origin, { usedCoordinator, lookup: async () => addresses });
+) => {
+	const { kind } = await invitationDestination(origin, {
+		usedCoordinator,
+		lookup: async () => addresses,
+	});
+	return kind !== "refused";
+};
 
 describe("the address in an invitation link", () => {
 	it("may be a public https address", async () => {
@@ -42,7 +48,7 @@ describe("the address in an invitation link", () => {
 		expect(await may("http://coordinator.example.test")).toBe(false);
 		expect(await may("https://coordinator.example.test", [])).toBe(false);
 		await expect(
-			mayContactInvitationAddress("https://coordinator.example.test", {
+			invitationDestination("https://coordinator.example.test", {
 				usedCoordinator: null,
 				lookup: () => Promise.reject(new Error("not found")),
 			}),
@@ -52,11 +58,11 @@ describe("the address in an invitation link", () => {
 	it("may be private when it is the coordinator that this device uses", async () => {
 		const lookup = vi.fn(async () => ["10.0.0.1"]);
 		const used = (usedCoordinator: string) =>
-			mayContactInvitationAddress("https://team.internal.test", { usedCoordinator, lookup });
-		expect(await used("https://team.internal.test/")).toBe(true);
+			invitationDestination("https://team.internal.test", { usedCoordinator, lookup });
+		expect(await used("https://team.internal.test/")).toEqual({ kind: "used" });
 		expect(lookup).not.toHaveBeenCalled();
-		expect(await used("https://other.internal.test")).toBe(false);
-		expect(await used("not an address")).toBe(false);
+		expect(await used("https://other.internal.test")).toEqual({ kind: "refused" });
+		expect(await used("not an address")).toEqual({ kind: "refused" });
 		expect(await may("http://127.0.0.1:8787", [], "http://127.0.0.1:8787")).toBe(true);
 	});
 });

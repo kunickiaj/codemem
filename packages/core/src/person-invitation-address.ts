@@ -55,15 +55,23 @@ function originOf(value: string | null): string | null {
 	}
 }
 
+export type InvitationDestination =
+	| { readonly kind: "refused" }
+	/** The coordinator in this device's settings, wherever its name leads. */
+	| { readonly kind: "used" }
+	/** Only these addresses were checked, so a request must not look the name up again. */
+	| { readonly kind: "checked"; readonly addresses: readonly string[] };
+
 /** Throws when the host name can't be looked up. */
-export async function mayContactInvitationAddress(
+export async function invitationDestination(
 	origin: string,
 	{ usedCoordinator, lookup: addressesOf = systemLookup }: InvitationAddressOptions,
-): Promise<boolean> {
-	if (origin === originOf(usedCoordinator)) return true;
+): Promise<InvitationDestination> {
+	if (origin === originOf(usedCoordinator)) return { kind: "used" };
 	const { protocol, hostname } = new URL(origin);
-	if (protocol !== "https:") return false;
+	if (protocol !== "https:") return { kind: "refused" };
 	const host = hostname.replace(/^\[|\]$/gu, "");
 	const addresses = isIP(host) ? [host] : await addressesOf(host);
-	return addresses.length > 0 && addresses.every(isPublicAddress);
+	if (addresses.length === 0 || !addresses.every(isPublicAddress)) return { kind: "refused" };
+	return { kind: "checked", addresses };
 }

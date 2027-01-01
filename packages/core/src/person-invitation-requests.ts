@@ -27,9 +27,10 @@ import {
 import { personInvitationStatusMessage } from "./coordinator-person-invitation-status.js";
 import {
 	type InvitationAddressOptions,
-	mayContactInvitationAddress,
+	invitationDestination,
 } from "./person-invitation-address.js";
 import type { PersonInvitationLink } from "./person-invitation-link.js";
+import { fetchFrom } from "./person-invitation-transport.js";
 import { loadPrivateKey } from "./sync-identity.js";
 
 export interface PersonInvitationRequestOptions extends InvitationAddressOptions {
@@ -96,8 +97,12 @@ function refusal(status: number, body: Fields | null): PersonInvitationFailure {
 	return status === 404 ? failed("unsupported") : UNKNOWN;
 }
 
-const isTime = (value: unknown): value is string =>
-	typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]{8,12}Z$/u.test(value);
+/** Exactly as `toISOString` writes it. */
+function isTime(value: unknown): value is string {
+	if (typeof value !== "string") return false;
+	const time = Date.parse(value);
+	return !Number.isNaN(time) && new Date(time).toISOString() === value;
+}
 
 function statusAnswer(body: Fields): PersonInvitationStatusAnswer | null {
 	const { status, sign_in_tried: tried, coordinator_id: coordinatorId } = body;
@@ -129,6 +134,14 @@ function joinAnswer(body: Fields): PersonInvitationJoinAnswer | null {
 	return { kind: result, teamName, access: access as FirstTimeJoinAccess };
 }
 
+/** Null when this device must not contact the address. */
+async function senderTo(origin: string, options: PersonInvitationRequestOptions) {
+	const destination = await invitationDestination(origin, options);
+	if (destination.kind === "refused") return null;
+	if (options.fetch) return options.fetch;
+	return destination.kind === "checked" ? fetchFrom(destination.addresses) : globalThis.fetch;
+}
+
 async function connect(link: PersonInvitationLink, options: PersonInvitationRequestOptions) {
 	const { dbPath, keysDir, now = Date.now } = options;
 	const device = readAccountLinkDevice(dbPath);
@@ -142,15 +155,15 @@ async function connect(link: PersonInvitationLink, options: PersonInvitationRequ
 		read: (answer: Fields) => T | null,
 	): Promise<T | PersonInvitationFailure> {
 		try {
-			if (!(await mayContactInvitationAddress(link.origin, options)))
-				return failed("address_refused");
+			const send = await senderTo(link.origin, options);
+			if (!send) return failed("address_refused");
 			const privateKey = loadPrivateKey(keysDir, undefined, device.deviceId);
 			if (!privateKey) return UNKNOWN;
 			const signature = sign(null, Buffer.from(message), privateKey).toString("base64url");
 			const signal = AbortSignal.any([stop, AbortSignal.timeout(15_000)]);
 			signal.throwIfAborted();
 			const response = await abortable(
-				(options.fetch ?? globalThis.fetch)(`${link.origin}${path}`, {
+				send(`${link.origin}${path}`, {
 					method: "POST",
 					body: JSON.stringify({ version: PERSON_INVITATION_VERSION, ...body, signature }),
 					headers: { "Content-Type": "application/json" },
