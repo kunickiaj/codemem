@@ -90,6 +90,15 @@ function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void
 	);
 }
 
+/**
+ * Takes back the start that was just counted, for a request that got no answer: nothing was read,
+ * so the next pass asks again. The peer counts the requests that reach it.
+ */
+export function forgetUnansweredStart(db: Database, { peerDeviceId, stream }: StreamOfPeer): void {
+	db.prepare(`UPDATE exchange_starts SET started_at = json_remove(started_at, '$[#-1]')
+		WHERE peer_device_id = ? AND stream = ? AND role = 'reader'`).run(peerDeviceId, stream);
+}
+
 /** A start right away the first time, then after 1, 2, 4 and up to 24 hours. */
 function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverStep {
 	const times = startTimes(db, reading, now);
@@ -173,7 +182,8 @@ function readAgainStep(
 
 /**
  * The next step of a start over, or null when the log is read from the saved position. A `start` is
- * counted here, so that a request whose answer never arrives waits like any other.
+ * counted here, so that no second pass takes it. Without an answer, `forgetUnansweredStart` takes it
+ * back.
  */
 export function nextStartOverStep(
 	db: Database,

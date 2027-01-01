@@ -11,6 +11,7 @@ import {
 import {
 	attemptNow,
 	forgetForStartOver,
+	forgetUnansweredStart,
 	type StartedAnswer,
 	type StartOverStep,
 	saveRemovalsRead,
@@ -51,11 +52,22 @@ function startedAnswer(reply: Record<string, unknown>): StartedAnswer {
 	return { mark, removals_from, page, others_page };
 }
 
+/** Asks for a start. One that gets no answer doesn't count, so no later start waits for it. */
+async function requestStart(read: Read, { again }: { again: boolean }) {
+	try {
+		return await request(read, { start_over: true });
+	} catch (error) {
+		// A start for a change that was left out is counted apart, and stays at once a day.
+		if (!again) forgetUnansweredStart(read.run.db, read.reading);
+		throw error;
+	}
+}
+
 async function askForStart(
 	read: Read,
 	{ others = false, again = false }: { others?: boolean; again?: boolean },
 ): Promise<StreamOutcome | null> {
-	const reply = await request(read, { start_over: true });
+	const reply = await requestStart(read, { again });
 	// The log is still read while only the rows of other devices wait, or a change that was left out.
 	if (reply.answer === "start_later") return others || again ? null : "start_over";
 	if (reply.answer === "no") return "refused";

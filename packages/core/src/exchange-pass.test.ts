@@ -1258,6 +1258,41 @@ describe("what a start over that a caller writes is held to", () => {
 	});
 });
 
+describe("a start that gets no answer", () => {
+	const lost = async () => {
+		throw new Error("connection lost");
+	};
+
+	it.each<[string, (send: ExchangeSend) => ExchangeSend]>([
+		["the request is lost", () => lost],
+		[
+			"the reply is lost",
+			(send) => async (kind, body) => {
+				await send(kind, body);
+				return lost();
+			},
+		],
+		["the peer is busy", () => async () => ({ status: 200, body: { answer: "later" } })],
+	])("is asked for again in the next pass when %s", async (_why, fail) => {
+		forgetOlderPosition();
+		stored("only stored");
+		const send = sendTo(peer);
+		let failed = false;
+		const once: ExchangeSend = (kind, body) => {
+			if (failed || !new TextDecoder().decode(body).includes('"start_over":true'))
+				return send(kind, body);
+			failed = true;
+			return fail(send)(kind, body);
+		};
+		await pass({ send: once });
+		expect(failed).toBe(true);
+
+		await pass();
+
+		expect(titles(caller)).toContain("only stored");
+	});
+});
+
 describe("a Space that a person has read again", () => {
 	const stop = () =>
 		recordProjectScopeWithdrawal(caller, {
