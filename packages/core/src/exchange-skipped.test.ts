@@ -509,6 +509,15 @@ describe("the old side of a move, while skipped changes are read again", () => {
 		},
 	);
 
+	it("isn't taken from what the payload of a listed deletion says", () => {
+		const payload = JSON.parse(change(OLD_ID, "delete").payload_json);
+		listDeletion({ payload_json: JSON.stringify({ ...payload, inactive_kind: "retracted" }) });
+		markReadAgain(db, open());
+		sendRow(change(OLD_ID, "delete"));
+
+		expect(left(db)).toMatch(/^one \+ two, /);
+	});
+
 	it("is taken when what is listed came as a row for the old side of a move", () => {
 		for (const title of ["one", "two"]) hold(db, { title }, OLD_ID);
 		const moved = change(OLD_ID, "delete");

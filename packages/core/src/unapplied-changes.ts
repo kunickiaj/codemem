@@ -583,11 +583,15 @@ export const versionToken = (item: UnappliedItem): string =>
 /** Listed in place of the version when what was left out only says that the memory moved away. */
 export const MOVE_OLD_SIDE = "move_old_side";
 
-/** Whether a removal is the old side of a move: a row that says so, or an early release's change. */
+/**
+ * Whether a removal is the old side of a move. A change shows it by its ID, as early releases wrote
+ * it, and what its payload says doesn't count. A row has no ID and says it itself.
+ */
 const isMoveOldSide = ({ op_type, op_id, payload_json }: UnappliedItem): boolean =>
 	op_type === "delete" &&
-	(op_id?.startsWith("~scope-reassign:") === true ||
-		storedPayload(payload_json).inactive_kind === "retracted");
+	(op_id === undefined
+		? storedPayload(payload_json).inactive_kind === "retracted"
+		: op_id.startsWith("~scope-reassign:"));
 
 /** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
 function token(field: string, value: string): string {

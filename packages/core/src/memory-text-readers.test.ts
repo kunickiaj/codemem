@@ -106,6 +106,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 	"gives only counts, IDs or a refusal": [
 		"core/src/boundary-readiness-inventory.ts",
 		"core/src/coordinator-owner-review-local.ts",
+		"core/src/exchange-skipped.ts",
 		"core/src/local-project-inventory.ts",
 		"core/src/maintenance/reliability.ts",
 		"core/src/memory-duplicate-copies.ts",
