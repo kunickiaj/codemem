@@ -70,6 +70,8 @@ export interface TeamMemberRemovalPreview {
 	teamAccess?: TeamAccess;
 	/** Left out when the coordinator says nothing about them. */
 	emailInvitations?: EmailInvitations;
+	/** The coordinator offers email invitations. */
+	canInviteByEmail?: boolean;
 	/** Sent back with the decisions, so that the coordinator can remember what is kept. */
 	keepReview?: string;
 }
@@ -203,6 +205,7 @@ export async function previewTeamMemberRemoval(
 		...(ownEntries ? { ownEntries } : {}),
 		...(teamAccess ? { teamAccess } : {}),
 		...(emailInvitations ? { emailInvitations } : {}),
+		...(payload.canInviteByEmail === true ? { canInviteByEmail: true } : {}),
 		...(isText(payload.keepReview) ? { keepReview: payload.keepReview } : {}),
 		...(payload.alreadyRemoved === true ? { alreadyRemoved: true } : {}),
 		teamName: payload.teamName,

@@ -500,8 +500,9 @@ describe("a removed person's email invitations", () => {
 	const LINK = { inviteId: "invite-1", createdAt: "2026-11-01", expiresAt: "2026-12-01" };
 	const noSpaces = { ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: [] } };
 	const BY_HAND = "Revoke any that Casey could still use to rejoin.";
-	const removeWith = async (before: unknown, after: unknown) => {
-		const preview = { ...noSpaces, pendingInvitations: [LINK], emailInvitations: before };
+	const removeWith = async (before: unknown, after: unknown, more = {}) => {
+		const named = { emailInvitations: before, ...more };
+		const preview = { ...noSpaces, pendingInvitations: [LINK], ...named };
 		await reviewRemoval(preview);
 		const reviewed = mount.textContent;
 		answers.commit?.push(Response.json({ ...COMMIT, emailInvitations: after }));
@@ -523,14 +524,31 @@ describe("a removed person's email invitations", () => {
 		);
 	});
 
-	it("still says what an admin has to cancel when none was found", async () => {
-		const none = { checked: true, cancelled: 0, spacesOpen: 0 };
-		const [reviewed, done] = await removeWith(none, none);
-		expect(reviewed).toContain("The coordinator found no pending email invitations for Casey.");
-		expect(reviewed).toContain("isn't connected to Casey's account stays open.");
+	const NONE = { checked: true, cancelled: 0, spacesOpen: 0 };
+
+	it("says nothing about them when none was found", async () => {
+		const [reviewed, done] = await removeWith(NONE, NONE);
 		expect(reviewed).toContain(BY_HAND);
-		expect(done).toContain("No email invitations were cancelled.");
-		expect(`${reviewed}${done}`).not.toMatch(/email invitations? to /);
+		expect(`${reviewed}${done}`).not.toMatch(/email invitation|isn't connected to/iu);
+	});
+
+	it("says which ones stay open when the coordinator offers email invitations", async () => {
+		const [reviewed, done] = await removeWith(NONE, NONE, { canInviteByEmail: true });
+		expect(reviewed).toContain(
+			"An invitation to an address that isn't connected to Casey's account stays open.",
+		);
+		expect(`${reviewed}${done}`).not.toMatch(/email invitation/iu);
+	});
+
+	it("names those to Spaces that an older coordinator leaves open", async () => {
+		const open = { ...NONE, spacesOpen: 2 };
+		const [reviewed, done] = await removeWith(open, open);
+		expect(reviewed).toContain(
+			"No email invitations for Casey will be cancelled. 2 email invitations to Spaces stay open.",
+		);
+		expect(done).toContain(
+			"No email invitations were cancelled. 2 email invitations to Spaces are still open.",
+		);
 	});
 
 	it("says when they couldn't be checked", async () => {

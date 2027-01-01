@@ -448,12 +448,13 @@ invitation links, then asks before it changes anything. The removal is the same 
 **Remove member** in the Viewer.
 
 When the coordinator manages access, the removal also cancels the person's pending email
-invitations, including those to other Teams in the same coordinator group. The preview
-says how many it will cancel, and the result says how many it cancelled. An invitation to
-an address that isn't connected to the person's account stays open, and so does an email
-invitation to a Space. If the coordinator couldn't check them, the command says so. With
-`--json`, `email_invitations` holds the numbers, or `null` when the coordinator says nothing
-about them.
+invitations, including those to Spaces and to other Teams in the same coordinator group.
+The preview says how many it will cancel, and the result says how many it cancelled. When
+there are none, neither mentions them. An invitation to an address that isn't connected
+to the person's account stays open. The preview says so if the coordinator offers email
+invitations. If the coordinator couldn't check them, the command says so. With `--json`,
+`email_invitations` holds the numbers, or `null` when the coordinator says nothing about
+them.
 
 When the coordinator manages access, it also ends the direct access that
 the person's devices have. Spaces with the Team's Projects are included,

@@ -10,11 +10,12 @@ import {
 	claimedInvitation,
 	giveOwner,
 	limiterWithClock,
+	offerEmailInvitations,
 	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { teamWithAda } from "../../../core/src/team-with-ada-test-fixture.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
-import { incompleteText, removalPreviewText } from "./team-removal-text.js";
+import { emailInvitationsDone, incompleteText, removalPreviewText } from "./team-removal-text.js";
 
 const mocks = vi.hoisted(() => ({ readConfig: vi.fn(), confirm: vi.fn() }));
 vi.mock("@codemem/core", async (original) => ({
@@ -495,18 +496,42 @@ it("says how many email invitations the removal cancels, before and after", asyn
 	const text = await removePerson();
 
 	expect(text).toContain(
-		"2 email invitations for Ada will be cancelled, including any to Spaces and other Teams.\nAn invitation to an address that isn't connected to Ada's account stays open.",
+		"2 email invitations for Ada will be cancelled, including any to Spaces and other Teams.",
 	);
+	expect(text).not.toContain("isn't connected to");
 	expect(text).toContain("Email invitations cancelled: 3");
 	expect(text).toContain("Ada is removed.");
 });
 
-it("says when no email invitation was found, and that others can be open", async () => {
+it("says nothing about email invitations when none was found", async () => {
 	const text = await removePerson();
-	expect(text).toContain("The coordinator found no pending email invitations for Ada.");
-	expect(text).toContain("isn't connected to Ada's account stays open.");
-	expect(text).toContain("Email invitations cancelled: 0");
-	expect(text).not.toMatch(/email invitations? to /);
+	expect(text).toContain("Ada is removed.");
+	expect(text).not.toMatch(/email invitation|isn't connected to/iu);
+});
+
+it("says which invitations stay open when the coordinator offers email invitations", async () => {
+	offerEmailInvitations(coordinator);
+	const text = await removePerson();
+	expect(text).toContain(
+		"An invitation to an address that isn't connected to Ada's account stays open.",
+	);
+	expect(text).not.toMatch(/email invitation/iu);
+});
+
+it("names email invitations to Spaces that an older coordinator leaves open", () => {
+	const preview = {
+		teamName: "Core",
+		displayName: "Ada",
+		devices: [],
+		pendingInvitations: [],
+		emailInvitations: { checked: true, cancelled: 0, spacesOpen: 2 },
+	};
+	expect(removalPreviewText(preview as never)).toContain(
+		"No email invitations for Ada will be cancelled.\n2 email invitations to Spaces stay open.",
+	);
+	expect(emailInvitationsDone({ checked: true, cancelled: 0, spacesOpen: 2 })).toBe(
+		"Email invitations cancelled: 0\n2 email invitations to Spaces are still open.",
+	);
 });
 
 it("says when the coordinator couldn't check email invitations", async () => {

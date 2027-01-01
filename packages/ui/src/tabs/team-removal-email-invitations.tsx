@@ -6,23 +6,29 @@ const emailInvitations = (count: number) =>
 const toSpaces = (count: number) =>
 	`${emailInvitations(count)} to ${count === 1 ? "a Space" : "Spaces"}`;
 
-function reviewText(
-	{ cancelled, spacesOpen }: { cancelled: number; spacesOpen: number },
-	name: string,
-) {
+type Counts = Extract<EmailInvitations, { checked: true }>;
+
+/** Nothing when the coordinator found none. */
+function reviewTexts({ cancelled, spacesOpen }: Counts, name: string): string[] {
+	const open =
+		spacesOpen > 0 ? [`${toSpaces(spacesOpen)} ${spacesOpen === 1 ? "stays" : "stay"} open.`] : [];
 	if (cancelled > 0) {
 		// Only an older coordinator leaves Space invitations open.
 		const others = spacesOpen > 0 ? "other Teams" : "Spaces and other Teams";
-		return `${emailInvitations(cancelled)} for ${name} will be cancelled, including any to ${others}.`;
+		return [
+			`${emailInvitations(cancelled)} for ${name} will be cancelled, including any to ${others}.`,
+			...open,
+		];
 	}
-	if (spacesOpen > 0) return `No email invitations for ${name} will be cancelled.`;
-	return `The coordinator found no pending email invitations for ${name}.`;
+	return spacesOpen > 0 ? [`No email invitations for ${name} will be cancelled.`, ...open] : [];
 }
 
 export function EmailInvitationsReview({
+	canInviteByEmail,
 	invitations,
 	personName,
 }: {
+	canInviteByEmail: boolean;
 	invitations: EmailInvitations;
 	personName: string;
 }) {
@@ -33,16 +39,12 @@ export function EmailInvitationsReview({
 				open.
 			</p>
 		);
-	const { spacesOpen } = invitations;
-	return (
-		<p className="small">
-			{reviewText(invitations, personName)}
-			{spacesOpen > 0
-				? ` ${toSpaces(spacesOpen)} ${spacesOpen === 1 ? "stays" : "stay"} open.`
-				: null}{" "}
-			An invitation to an address that isn't connected to {personName}'s account stays open.
-		</p>
-	);
+	const texts = reviewTexts(invitations, personName);
+	if (canInviteByEmail)
+		texts.push(
+			`An invitation to an address that isn't connected to ${personName}'s account stays open.`,
+		);
+	return texts.length > 0 ? <p className="small">{texts.join(" ")}</p> : null;
 }
 
 /** The numbers after the removal, which can differ from the review. */
@@ -69,6 +71,7 @@ export function EmailInvitationsOutcome({
 			</p>
 		);
 	const { cancelled, spacesOpen } = invitations;
+	if (cancelled === 0 && spacesOpen === 0) return null;
 	return (
 		<p className="small">
 			{cancelled > 0 ? emailInvitations(cancelled) : "No email invitations"}{" "}

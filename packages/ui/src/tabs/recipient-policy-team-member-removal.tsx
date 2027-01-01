@@ -503,6 +503,7 @@ function ReviewStep({
 				) : null}
 				{preview.emailInvitations ? (
 					<EmailInvitationsReview
+						canInviteByEmail={preview.canInviteByEmail === true}
 						invitations={preview.emailInvitations}
 						personName={preview.displayName}
 					/>
