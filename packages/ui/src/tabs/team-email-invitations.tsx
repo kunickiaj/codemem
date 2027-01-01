@@ -127,7 +127,7 @@ function InviteForm({ state }: { state: State }) {
 		setUnsure(outcome === "unsure" ? address : "");
 	};
 	return (
-		<form onSubmit={(event) => void submit(event)}>
+		<form className="team-email-invite" onSubmit={(event) => void submit(event)}>
 			<label className="field">
 				<span>Email address</span>
 				<input
@@ -138,11 +138,9 @@ function InviteForm({ state }: { state: State }) {
 					value={email}
 				/>
 			</label>
-			<div className="peer-actions">
-				<button className="settings-button" disabled={blocked} type="submit">
-					Invite
-				</button>
-			</div>
+			<button className="settings-button" disabled={blocked} type="submit">
+				Invite
+			</button>
 		</form>
 	);
 }
