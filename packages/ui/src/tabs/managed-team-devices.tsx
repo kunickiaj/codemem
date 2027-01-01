@@ -21,6 +21,7 @@ import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
+import { TeamEmailInvitations } from "./team-email-invitations";
 import { problemText } from "./team-removal-own-entries";
 
 /*
@@ -218,7 +219,7 @@ export function useManagedTeam(
 		setAdding(false);
 		setStatus("");
 	};
-	const shown = { team, setTeam, copyError, setCopyError };
+	const shown = { teamId, team, setTeam, copyError, setCopyError };
 	return { ...panel, ...shown, ...request, saving, status, propose, save, reset };
 }
 
@@ -557,6 +558,7 @@ function DeviceList({
 				))}
 			</ul>
 			<Devices devices={team.withoutOwner} label="Sign-in required before a Team can include:" />
+			{team.readAt ? null : <TeamEmailInvitations key={state.teamId} teamId={state.teamId} />}
 		</>
 	);
 }
