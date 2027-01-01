@@ -5,12 +5,14 @@ import { ExchangePositionRefusedError, type ExchangeReading } from "./exchange-p
 import { saveRowsPage } from "./exchange-start-reading.js";
 import { hasExchangeWaiting } from "./exchange-waiting.js";
 import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
+import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import {
 	type BootstrapApplicationOptions,
 	type BootstrapResult,
 	isReadableItem,
 	mergeBootstrapSnapshot,
+	SnapshotRecordsOutdatedError,
 } from "./sync-bootstrap.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { noteUnappliedSnapshotItem, recordingUnappliedWithin } from "./unapplied-changes.js";
@@ -198,4 +200,39 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		recordingUnappliedWithin(db, merge, { isWaiting: () => false }),
 	);
 	return { reading: saved, applied, stopped };
+}
+
+const isRow = (value: unknown): value is SyncMemorySnapshotItem =>
+	!!value &&
+	typeof value === "object" &&
+	typeof (value as { entity_id?: unknown }).entity_id === "string" &&
+	(value as { entity_id: string }).entity_id !== "";
+
+/** The rows of a page as a peer sends them, or null when it isn't one. */
+export function readRowsPage(fields: Record<string, unknown>): RowsPageToApply["answer"] | null {
+	const { items, next, mark } = fields;
+	const isPlace = (value: unknown): value is string => typeof value === "string" && value !== "";
+	if (!Array.isArray(items) || !items.every(isRow)) return null;
+	if (!(next === null || isPlace(next)) || !(mark === undefined || isPlace(mark))) return null;
+	return { items, next, mark };
+}
+
+/**
+ * Stores the rows. When this device's Project records refuse one, they are read again and the rows
+ * are asked once more. `mayRead` is asked first, because a peer decides how often that happens.
+ */
+export async function applyRowsPageWithCurrentRecords(
+	db: Database,
+	input: RowsPageToApply,
+	{ keysDir, mayRead = () => true }: { keysDir?: string; mayRead?: () => boolean },
+): Promise<AppliedRowsPage> {
+	try {
+		return applyRowsPage(db, input);
+	} catch (error) {
+		if (!(error instanceof SnapshotRecordsOutdatedError) || !mayRead()) throw error;
+		const recordsReadSinceArrival = await rereadProjectSpaces(db, { keysDir });
+		if (!recordsReadSinceArrival) throw error;
+		const options = { ...input.options, recordsReadSinceArrival };
+		return applyRowsPage(db, { ...input, options });
+	}
 }

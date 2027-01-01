@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { clearExchangeFailures } from "./exchange-failures.js";
+import { EXCHANGE_POSITIONS_COUNT_SQL } from "./exchange-log.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeProgress,
@@ -56,7 +57,9 @@ function rowsStep(stored: string, others: boolean): StartOverStep {
 	return { step: "rows", others, mark, page };
 }
 
-function startTimes(db: Database, { peerDeviceId, stream }: ExchangeReading, now: Date): number[] {
+type StreamOfPeer = Pick<ExchangeReading, "peerDeviceId" | "stream">;
+
+function startTimes(db: Database, { peerDeviceId, stream }: StreamOfPeer, now: Date): number[] {
 	const stored = db
 		.prepare(`SELECT started_at FROM exchange_starts
 			WHERE peer_device_id = ? AND stream = ? AND role = 'reader'`)
@@ -82,7 +85,7 @@ function noteStartAsked(db: Database, reading: ExchangeReading, now: Date): void
 }
 
 /** A start right away the first time, then after 1, 2, 4 and up to 24 hours. */
-function startStep(db: Database, reading: ExchangeReading, now: Date): StartOverStep {
+function startStep(db: Database, reading: StreamOfPeer, now: Date): StartOverStep {
 	const times = startTimes(db, reading, now);
 	const last = times.at(-1);
 	if (last === undefined) return { step: "start" };
@@ -249,4 +252,74 @@ export function forgetForStartOver(
 		}
 		forgetExchangePositions(db, { peerDeviceId: reading.peerDeviceId, stream: reading.stream });
 	}).immediate();
+}
+
+/** What a peer that writes to this reader has to send for a start over. */
+export interface WritersStart {
+	/** The removals still in its log, its rows, or a new start for the rows of other devices. */
+	starting?: "removals" | "others" | { mark: string; page: string; others: boolean };
+	/** This device wouldn't take a new start now. */
+	start_later?: true;
+}
+
+interface SavedStart {
+	position: string | null;
+	snapshotPage: string | null;
+	snapshotOthersPage: string | null;
+	lookAhead: string | null;
+}
+
+function startingOf(saved: SavedStart | undefined, direct: boolean): WritersStart["starting"] {
+	if (!saved) return undefined;
+	const { position, snapshotPage, snapshotOthersPage, lookAhead } = saved;
+	if (snapshotPage !== null) {
+		if (lookAhead !== null) return "removals";
+		const [mark, page] = JSON.parse(snapshotPage) as [string, string];
+		return { mark, page, others: false };
+	}
+	if (!direct || position === null || snapshotOthersPage === null) return undefined;
+	const [mark, page] = JSON.parse(snapshotOthersPage) as [string, string];
+	return page === "" ? "others" : { mark, page, others: true };
+}
+
+/** It only reads, so that it can go into an answer that a peer may ask for as often as it likes. */
+export function startForWriter(
+	db: Database,
+	of: Pick<ExchangeReading, "peerDeviceId" | "stream" | "pairingInstanceId">,
+	{ direct, now }: { direct: boolean; now: Date },
+): WritersStart {
+	const saved = db
+		.prepare(`SELECT position, snapshot_page AS snapshotPage,
+				snapshot_others_page AS snapshotOthersPage, look_ahead AS lookAhead
+			FROM exchange_positions WHERE peer_device_id = @peerDeviceId AND stream = @stream
+				AND pairing_instance_id = @pairingInstanceId AND ${EXCHANGE_POSITIONS_COUNT_SQL}`)
+		.get(of) as SavedStart | undefined;
+	const starting = startingOf(saved, direct);
+	const later = startStep(db, of, now).step === "later";
+	return { ...(starting && { starting }), ...(later && { start_later: true }) };
+}
+
+/**
+ * Takes a start that the writing peer offers, under the same limit as a start that this reader asks
+ * for. A start that isn't taken forgets nothing.
+ */
+export function acceptStart(
+	db: Database,
+	reading: ExchangeReading,
+	started: StartedAnswer,
+	{ others, now }: { others: boolean; now: Date },
+): "later" | "started" {
+	return db
+		.transaction(() => {
+			if (startStep(db, reading, now).step === "later") return "later";
+			if (!others) forgetForStartOver(db, reading);
+			const current = db
+				.prepare(`SELECT attempt, saved_pages AS savedPages FROM exchange_positions
+					WHERE peer_device_id = ? AND stream = ?`)
+				.get(reading.peerDeviceId, reading.stream) as { attempt: number; savedPages: number };
+			noteStartAsked(db, reading, now);
+			saveStart(db, { ...reading, ...current }, started, { others });
+			return "started";
+		})
+		.immediate();
 }

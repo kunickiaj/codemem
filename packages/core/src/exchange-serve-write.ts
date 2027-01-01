@@ -5,11 +5,13 @@ import { carriesContent, exchangeFilterHash, type PagePosition } from "./exchang
 import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
+	type OpenedExchangeStream,
 	openExchangeStream,
 	readOlderPositionForPeer,
 	readPositionForPeer,
 	spaceStream,
 } from "./exchange-positions.js";
+import { saveRemovalsRead } from "./exchange-start-reading.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { extractReplicationOps } from "./sync-replication.js";
@@ -87,38 +89,45 @@ const nothingStored = (answer: WriteResult["answer"]): WriteResult => ({
 	deletedMemoryIds: [],
 });
 
-/** The stream that the page is applied to, or null when it wasn't built from where this one is. */
-function openForPage(
-	{ db }: WriteServer,
+/**
+ * The stream that a request of the writer is about, or null when something overtook the request.
+ * Another log of the writer's starts the stream over.
+ */
+export function openForWriter(
+	{ db }: Pick<WriteServer, "db">,
 	{ peer, pairingInstanceId }: WriteAsked,
-	request: WriteRequest,
-): ExchangeReading | null {
-	const stream = {
-		peerDeviceId: peer.deviceId,
-		pairingInstanceId,
-		stream: spaceStream(request.space),
-	};
+	{ space, attempt, logId }: Pick<WriteRequest, "space" | "attempt" | "logId">,
+): { reading: ExchangeReading; saved: OpenedExchangeStream } | null {
+	const stream = { peerDeviceId: peer.deviceId, pairingInstanceId, stream: spaceStream(space) };
 	const deviceAnswers = readDeviceAnswers(db);
-	// A late page changes nothing. Opening the stream for one with another log would start it over.
-	if (request.attempt !== readPositionForPeer(db, stream).attempt) return null;
-	const opened = openExchangeStream(db, stream, {
-		writerLogId: request.logId,
+	// A late request changes nothing. Opening the stream for one with another log would start it over.
+	if (attempt !== readPositionForPeer(db, stream).attempt) return null;
+	const saved = openExchangeStream(db, stream, {
+		writerLogId: logId,
 		acceptFilterHash: exchangeFilterHash(db, peer.deviceId),
 	});
-	const saved = {
-		position: opened.position,
-		look_ahead: opened.lookAhead,
-		older: opened.olderCursor,
-	};
+	if (saved.attempt !== attempt) return null;
+	const reading = { ...stream, deviceAnswers, attempt, savedPages: saved.savedPages };
+	return { reading, saved };
+}
+
+/** The stream that the page is applied to, or null when it wasn't built from where this one is. */
+function openForPage(server: WriteServer, asked: WriteAsked, request: WriteRequest) {
+	const opened = openForWriter(server, asked, request);
+	if (!opened) return null;
+	const { position, lookAhead, olderCursor, snapshotPage } = opened.saved;
+	const saved = { position, look_ahead: lookAhead, older: olderCursor };
 	// A page that was built from anywhere else could pass over a change.
-	if (opened.attempt !== request.attempt || saved[request.from.kind] !== request.from.value)
-		return null;
-	const { attempt, savedPages } = opened;
-	return { ...stream, deviceAnswers, attempt, savedPages };
+	if (saved[request.from.kind] !== request.from.value) return null;
+	// While a start over is on its way, the page is one of the removals that it reads first.
+	return { reading: opened.reading, startingOver: snapshotPage !== null };
 }
 
 /** As for a push: the sender is the peer that the channel admitted, under the key pinned here. */
-function applyOptions({ keysDir }: WriteServer, { peer, pairingInstanceId }: WriteAsked) {
+export function writerApplyOptions(
+	{ keysDir }: WriteServer,
+	{ peer, pairingInstanceId }: WriteAsked,
+) {
 	const fingerprint = fingerprintPublicKey(peer.publicKey.trim());
 	return {
 		keysDir,
@@ -145,11 +154,13 @@ async function applyWritten(
 	{
 		request,
 		reading,
+		startingOver,
 		admit,
 		vectorWork,
 	}: {
 		request: WriteRequest;
 		reading: ExchangeReading;
+		startingOver: boolean;
 		admit: () => boolean;
 		vectorWork: VectorWork;
 	},
@@ -160,14 +171,16 @@ async function applyWritten(
 		reading,
 		page: { ops, positions },
 		localDeviceId,
-		options: applyOptions(server, asked),
+		options: writerApplyOptions(server, asked),
 		scanner,
 		pace: newApplyPace(),
 		now,
+		startingOver,
 		admit,
 		vectorWork,
 	});
 	const { stopped, upsertMemoryIds, deletedMemoryIds } = applied;
+	if (startingOver) saveRemovalsRead(db, applied.reading, { more, stopped });
 	// Reading ahead has reached the end of what the caller has, or can't note another removal.
 	if (stopped === "list_full" || (!stopped && !more)) goBackIfDue(db, reading);
 	return { answer: ANSWERS[stopped ?? "stored"], upsertMemoryIds, deletedMemoryIds };
@@ -185,9 +198,9 @@ export async function writeSpacePage(
 ): Promise<WriteResult> {
 	const vectorWork: VectorWork = { upsertMemoryIds: [], deletedMemoryIds: [] };
 	try {
-		const reading = openForPage(server, asked, request);
-		if (!reading) return nothingStored("stale");
-		return await applyWritten(server, asked, { request, reading, admit, vectorWork });
+		const opened = openForPage(server, asked, request);
+		if (!opened) return nothingStored("stale");
+		return await applyWritten(server, asked, { request, ...opened, admit, vectorWork });
 	} catch (error) {
 		// Batches that were stored stay, so any failure behind one is answered, with their work.
 		const { upsertMemoryIds, deletedMemoryIds } = vectorWork;

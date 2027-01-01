@@ -1049,6 +1049,178 @@ describe("rows that are still to come in a start over", () => {
 	});
 });
 
+/** The peer has no position in the Space, also none of an earlier release. */
+const forgetPeerPosition = () =>
+	peer.prepare("DELETE FROM replication_cursors_v2 WHERE scope_id = ?").run(SPACE);
+/** A memory that the caller has and that no entry of its log brings. */
+const storedHere = (title: string) => addCopy(caller, CALLER, title);
+const changeCallerFilter = (excluded: string) =>
+	caller
+		.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+		.run(toJson([excluded]), PEER);
+const startsOf = (db: Store, role: "reader" | "writer") =>
+	JSON.parse(
+		(db
+			.prepare("SELECT started_at FROM exchange_starts WHERE role = ? AND stream = ?")
+			.pluck()
+			.get(role, spaceStream(SPACE)) as string | undefined) ?? "[]",
+	).length;
+const fourRecentStarts = () => JSON.stringify(Array(4).fill(new Date().toISOString()));
+const spendStarts = (db: Store, peerDeviceId: string, role: "reader" | "writer") =>
+	db
+		.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
+			VALUES (?, ?, ?, ?)`)
+		.run(peerDeviceId, spaceStream(SPACE), role, fourRecentStarts());
+
+describe("a peer that only answers and has to read a Space from its start", () => {
+	it("gets the stored memories and then the log from a caller, in one pass", async () => {
+		forgetPeerPosition();
+		storedHere("only stored");
+		written(caller, "also in the log");
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+
+		expect(titles(peer)).toContain("only stored");
+		expect(titles(peer)).toContain("also in the log");
+		expect([startsOf(caller, "writer"), startsOf(peer, "reader")]).toEqual([1, 1]);
+	});
+
+	it("is started over when the caller's filter for it changed", async () => {
+		storedHere("only stored");
+		await pass();
+		expect(titles(peer)).not.toContain("only stored");
+		changeCallerFilter("another");
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+
+		expect(titles(peer)).toContain("only stored");
+	});
+
+	it("takes a removal before any row, and tries one that failed again", async () => {
+		const doomed = written(caller, "doomed");
+		await pass();
+		remove(caller, doomed);
+		storedHere("only stored");
+		changeCallerFilter("another");
+		peer.exec(`CREATE TRIGGER no_removal BEFORE UPDATE OF active ON memory_items
+			WHEN NEW.active = 0 BEGIN SELECT RAISE(ABORT, 'not now'); END`);
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "waiting" });
+		expect(titles(peer)).not.toContain("only stored");
+		peer.exec("DROP TRIGGER no_removal");
+		// As if the pause after a failed try were over.
+		peer.prepare("UPDATE exchange_waiting SET tried_at = '2000-01-01T00:00:00.000Z'").run();
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "done" });
+		expect(titles(peer)).not.toContain("doomed");
+		expect(titles(peer)).toContain("only stored");
+	});
+
+	it("isn't offered a start while it wouldn't take one", async () => {
+		forgetPeerPosition();
+		spendStarts(peer, CALLER, "reader");
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "start_over" });
+
+		expect(startsOf(caller, "writer")).toBe(0);
+	});
+
+	it("holds to its limit, and forgets nothing, with a caller that offers a start anyway", async () => {
+		await pass();
+		const position = () =>
+			peer
+				.prepare("SELECT position FROM exchange_positions WHERE stream = ?")
+				.pluck()
+				.get(spaceStream(SPACE));
+		const before = position();
+		spendStarts(peer, CALLER, "reader");
+		changeCallerFilter("another");
+		const send = sendTo(peer);
+		/** A caller that never learns that a start wouldn't be taken. */
+		const deaf: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			return JSON.parse(JSON.stringify(reply, (key, v) => (key === "start_later" ? false : v)));
+		};
+
+		expect(spaceResult(await pass({ send: deaf }))).toMatchObject({ out: "start_over" });
+
+		expect(startsOf(peer, "reader")).toBe(4);
+		expect(position()).toBe(before);
+	});
+
+	it("isn't started by a caller that has used up its starts", async () => {
+		forgetPeerPosition();
+		spendStarts(caller, PEER, "writer");
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "start_over" });
+
+		expect(startsOf(peer, "reader")).toBe(0);
+	});
+
+	it("gets the rows of other devices over a direct connection only", async () => {
+		forgetPeerPosition();
+		caller.prepare("DELETE FROM memory_items").run();
+		addCopy(caller, "third-device", "from a third device");
+		// The author check can't confirm this author, so a row that arrives is listed.
+		const listed = () => peer.prepare("SELECT reason FROM unapplied_changes").pluck().all();
+
+		await pass();
+		expect(listed()).toEqual([]);
+
+		await pass({
+			peer: { deviceId: PEER, publicKey: CANONICAL_PUBLIC_KEY, direct: true },
+			send: sendTo(peer, { direct: true }),
+		});
+		expect(listed()).toEqual(["author_not_checked"]);
+	});
+
+	it("gets no row while it only takes removals", async () => {
+		forgetPeerPosition();
+		storedHere("only stored");
+		peer.prepare("DELETE FROM project_space_cache_state").run();
+
+		expect(spaceResult(await pass())).toMatchObject({ out: "waiting" });
+
+		expect(titles(peer)).not.toContain("only stored");
+	});
+
+	it("stores no row once it stops taking content, also with the rows already on their way", async () => {
+		forgetPeerPosition();
+		storedHere("only stored");
+		const send = sendTo(peer);
+		const answers: unknown[] = [];
+		const unconfirmed: ExchangeSend = async (kind, body) => {
+			const rows = new TextDecoder().decode(body).includes('"snapshot"');
+			if (rows) peer.prepare("DELETE FROM project_space_cache_state").run();
+			const reply = await send(kind, body);
+			if (rows) answers.push(reply.body.answer);
+			return reply;
+		};
+
+		expect(spaceResult(await pass({ send: unconfirmed }))).toMatchObject({ out: "waiting" });
+
+		// Refused before a row is looked at.
+		expect(answers).toEqual(["removals_only"]);
+		expect(titles(peer)).not.toContain("only stored");
+	});
+
+	it("stores no row that it didn't ask for", async () => {
+		forgetPeerPosition();
+		storedHere("only stored");
+		const send = sendTo(peer);
+		/** The rows go out under another page than the one that the peer waits for. */
+		const otherPage: ExchangeSend = (kind, body) => {
+			const asked = JSON.parse(new TextDecoder().decode(body));
+			if (asked.snapshot) asked.snapshot.page = asked.snapshot.mark;
+			return send(kind, new TextEncoder().encode(JSON.stringify(asked)));
+		};
+
+		await pass({ send: otherPage });
+
+		expect(titles(peer)).not.toContain("only stored");
+	});
+});
+
 describe("cleanup notices", () => {
 	it("go both ways in the same pass", async () => {
 		noticed(caller, "key:mine");
