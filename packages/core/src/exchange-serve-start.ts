@@ -18,12 +18,33 @@ import { TransferPausedError } from "./transfer-paused.js";
  * outside tests calls this yet.
  */
 
+const RECORD_READS_PER_PEER = 10;
+const RECORD_READS_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Says whether the Project records may be read again for a peer's rows. The peer decides how often
+ * a row of its is refused, so this device decides how often that reaches the coordinator.
+ */
+export function recordReadLimit(clock: () => number) {
+	const reads = new Map<string, number[]>();
+	return (peerDeviceId: string): boolean => {
+		const now = clock();
+		const recent = (reads.get(peerDeviceId) ?? []).filter(
+			(at) => now - at < RECORD_READS_WINDOW_MS,
+		);
+		if (recent.length >= RECORD_READS_PER_PEER) return false;
+		reads.set(peerDeviceId, [...recent, now]);
+		return true;
+	};
+}
+
 interface StartServer {
 	db: Database;
 	localDeviceId: string;
 	keysDir?: string;
 	scanner?: SecretScanner;
 	today?: () => Date;
+	mayReadRecords: (peerDeviceId: string) => boolean;
 }
 
 export interface StartWritten {
@@ -111,7 +132,8 @@ async function storeRows(
 		scanner,
 		admit,
 	};
-	const applied = await applyRowsPageWithCurrentRecords(db, input, { keysDir });
+	const mayRead = () => server.mayReadRecords(peer.deviceId);
+	const applied = await applyRowsPageWithCurrentRecords(db, input, { keysDir, mayRead });
 	return applied.stopped ? "wait" : "stored";
 }
 

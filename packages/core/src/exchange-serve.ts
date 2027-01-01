@@ -17,7 +17,7 @@ import {
 	recheckOwnList,
 	SERVED_NOTICE_LIMIT,
 } from "./exchange-serve-notices.js";
-import { applyWrittenStart, readWrittenStart } from "./exchange-serve-start.js";
+import { applyWrittenStart, readWrittenStart, recordReadLimit } from "./exchange-serve-start.js";
 import {
 	placeForWriter,
 	readWrittenPage,
@@ -98,6 +98,7 @@ export interface ExchangeServerOptions {
 interface Server extends ExchangeServerOptions {
 	/** Who may exchange a Space with this device, by the coordinator's records. */
 	access: (scopeId: string, peer: ExchangePeer) => SpaceAccess;
+	mayReadRecords: (peerDeviceId: string) => boolean;
 }
 
 interface Asked {
@@ -509,8 +510,13 @@ export type ExchangeServer = ReturnType<typeof createExchangeServer>;
  * Whoever calls it turns an unexpected error into a refusal.
  */
 export function createExchangeServer(options: ExchangeServerOptions) {
-	const server: Server = { ...options, access: coordinatorSpaceAccess(options) };
-	const take = createPeerLimits(options.now ?? (() => performance.now()));
+	const clock = options.now ?? (() => performance.now());
+	const server: Server = {
+		...options,
+		access: coordinatorSpaceAccess(options),
+		mayReadRecords: recordReadLimit(clock),
+	};
+	const take = createPeerLimits(clock);
 	// Both write once per store. No request has to write for them.
 	startExchange(server.db);
 	readExchangeLog(server.db);

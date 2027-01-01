@@ -1115,7 +1115,9 @@ describe("a peer that only answers and has to read a Space from its start", () =
 		expect(titles(peer)).not.toContain("doomed");
 		expect(titles(peer)).toContain("only stored");
 	});
+});
 
+describe("what a start over that a caller writes is held to", () => {
 	it("isn't offered a start while it wouldn't take one", async () => {
 		forgetPeerPosition();
 		spendStarts(peer, CALLER, "reader");
@@ -1202,6 +1204,28 @@ describe("a peer that only answers and has to read a Space from its start", () =
 		// Refused before a row is looked at.
 		expect(answers).toEqual(["removals_only"]);
 		expect(titles(peer)).not.toContain("only stored");
+	});
+
+	it("stops reading its Project records again for rows that a caller keeps sending", async () => {
+		forgetPeerPosition();
+		const id = storedHere("elsewhere");
+		// A Project that the peer's records place in the other Space.
+		caller.prepare("UPDATE memory_items SET project = 'shed' WHERE id = ?").run(id);
+		caller.prepare("UPDATE sessions SET project = 'shed'").run();
+		await confirmTestProjectSpaces(caller, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE, shed: SPACE },
+			revisions: { shed: 2 },
+		});
+		// The coordinator can't be reached, so the page stays and is sent again.
+		vi.mocked(rereadProjectSpaces).mockClear().mockResolvedValue(null);
+		const send = sendTo(peer);
+
+		for (let passes = 0; passes < 13; passes++) await pass({ send });
+
+		expect(rereadProjectSpaces).toHaveBeenCalledTimes(10);
+		vi.mocked(rereadProjectSpaces).mockReset();
 	});
 
 	it("stores no row that it didn't ask for", async () => {
