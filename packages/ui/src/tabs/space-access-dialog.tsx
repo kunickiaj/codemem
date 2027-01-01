@@ -891,14 +891,12 @@ function WithEmailInvitations({
 	calls,
 	flow,
 	onSaved,
-	onApproving,
 	children,
 }: {
 	target: ManagedSpace;
 	calls?: SpaceInvitationCalls;
 	flow: Flow;
 	onSaved: () => void;
-	onApproving: (approving: boolean) => void;
 	children: ComponentChildren;
 }) {
 	const [invitation, setInvitation] = useState<SpaceInvitation | null>(null);
@@ -920,7 +918,7 @@ function WithEmailInvitations({
 					if (isStale.current) flow.reload(step);
 					isStale.current = false;
 				}}
-				onSaving={onApproving}
+				onClosedAnswer={onSaved}
 				space={target}
 			/>
 		);
@@ -958,11 +956,10 @@ export function SpaceAccessDialog({
 		[target],
 	);
 	const flow = useSpaceAccess(calls, onSaved);
-	const [isApproving, setApproving] = useState(false);
-	const isLocked = isApproving || (flow.busy && !flow.progress?.isWaiting);
+	const isLocked = flow.busy && !flow.progress?.isWaiting;
 	const titleId = useId();
 	const close = () => {
-		// A save or an approval in progress is waited for, so that its result is seen.
+		// A save in progress is waited for, so that its result is seen.
 		if (isLocked) return;
 		if (leaveUnconfirmed(flow, target.name)) onSaved();
 		onClose();
@@ -989,7 +986,6 @@ export function SpaceAccessDialog({
 					<WithEmailInvitations
 						calls={emailInvitations}
 						flow={flow}
-						onApproving={setApproving}
 						onSaved={onSaved}
 						target={target}
 					>

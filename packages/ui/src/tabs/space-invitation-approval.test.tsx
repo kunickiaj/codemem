@@ -8,6 +8,9 @@ vi.mock("../components/primitives/radix-dialog", () => ({
 	RadixDialog: ({ children }: { children: preact.ComponentChildren }) => <div>{children}</div>,
 }));
 
+const notice = vi.hoisted(() => vi.fn());
+vi.mock("../lib/notice", () => ({ showGlobalNotice: notice }));
+
 import { SpaceAccessDialog } from "./space-access-dialog";
 import {
 	SpaceEmailInvitations,
@@ -279,40 +282,6 @@ describe("who signed in from a Space's invitations", () => {
 		expect(button("Try again")).toBeUndefined();
 	});
 
-	it("keeps the Space's access open while an approval has no answer", async () => {
-		vi.stubGlobal("fetch", async () =>
-			Response.json({ revision: 1, inventory: "keys", devices: [], teams: [], people: [] }),
-		);
-		let answer: (result: "added") => void = () => {};
-		const approve = vi.fn(() => new Promise<"added">((resolve) => (answer = resolve)));
-		const onClose = vi.fn();
-		await act(async () =>
-			render(
-				<SpaceAccessDialog
-					emailInvitations={callsOf({ approve })}
-					onClose={onClose}
-					onSaved={vi.fn()}
-					target={SPACE}
-				/>,
-				mount,
-			),
-		);
-		await settle();
-		await settle();
-		const close = () => mount.querySelector<HTMLButtonElement>('[aria-label="Close"]');
-
-		await press("Review");
-		await press("Approve");
-		expect(close()?.disabled).toBe(true);
-		await act(async () => close()?.click());
-		expect(onClose).not.toHaveBeenCalled();
-
-		await act(async () => answer("added"));
-		await settle();
-		await act(async () => close()?.click());
-		expect(onClose).toHaveBeenCalledOnce();
-	});
-
 	it("is reached from the Space's access, which is read again after an approval", async () => {
 		const read = vi.fn(async () =>
 			Response.json({ revision: 1, inventory: "keys", devices: [], teams: [], people: [] }),
@@ -343,4 +312,59 @@ describe("who signed in from a Space's invitations", () => {
 		expect(read).toHaveBeenCalledTimes(2);
 		expect(mount.textContent).toContain("Email invitations");
 	});
+});
+
+describe("a Space's access dialog that was closed during an approval", () => {
+	it.each([
+		["added", "success", "Added to the Space."],
+		["lost", "warning", "Couldn't confirm the approval. Review it again"],
+		["refused", "warning", "Somebody else approved it."],
+	])(
+		"can be closed before an approval is answered, and says what came of it (%s)",
+		async (outcome, type, said) => {
+			vi.stubGlobal("fetch", async () =>
+				Response.json({ revision: 1, inventory: "keys", devices: [], teams: [], people: [] }),
+			);
+			const answer = {} as { resolve: (result: "added") => void; reject: (cause: Error) => void };
+			const answered = new Promise<"added">((resolve, reject) =>
+				Object.assign(answer, { resolve, reject }),
+			);
+			const approve = vi.fn(() => answered);
+			const onClose = vi.fn(() => render(null, mount));
+			const onSaved = vi.fn();
+			await act(async () =>
+				render(
+					<SpaceAccessDialog
+						emailInvitations={callsOf({ approve })}
+						onClose={onClose}
+						onSaved={onSaved}
+						target={SPACE}
+					/>,
+					mount,
+				),
+			);
+			await settle();
+			await settle();
+
+			await press("Review");
+			await press("Approve");
+			await act(async () =>
+				mount.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.click(),
+			);
+			expect(onClose).toHaveBeenCalledOnce();
+			expect(onSaved).not.toHaveBeenCalled();
+
+			if (outcome === "added") answer.resolve("added");
+			else if (outcome === "lost") answer.reject(new SpaceAccessError("Lost."));
+			else answer.reject(new SpaceAccessError("Somebody else approved it.", undefined, "refused"));
+			await settle();
+
+			expect(notice).toHaveBeenCalledExactlyOnceWith(
+				expect.stringContaining(`Invitation for sam@example.test: ${said}`),
+				type,
+			);
+			expect(onSaved).toHaveBeenCalledOnce();
+			expect(approve).toHaveBeenCalledOnce();
+		},
+	);
 });

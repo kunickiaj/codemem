@@ -163,10 +163,7 @@ function useDialogPanel() {
 	const [adding, setAdding] = useState(false);
 	/** Set while the admin reviews an invited person. */
 	const [invitation, setInvitation] = useState<TeamInvitation | null>(null);
-	/** Set while that approval has no answer. */
-	const [approving, setApproving] = useState(false);
-	const invited = { invitation, setInvitation, approving, setApproving };
-	return { review, setReview, adding, setAdding, ...invited };
+	return { review, setReview, adding, setAdding, invitation, setInvitation };
 }
 
 /** Reads the Team after a change made outside the review, such as approving an invited person. */
@@ -191,7 +188,7 @@ export function useManagedTeam(
 	/** Why this device's copy is still shown, once the coordinator couldn't be asked. */
 	const [copyError, setCopyError] = useState("");
 	const panel = useDialogPanel();
-	const { review, setReview, setAdding, setInvitation, setApproving } = panel;
+	const { review, setReview, setAdding, setInvitation } = panel;
 	const [saving, setSaving] = useState(false);
 	const [status, setStatus] = useState("");
 	const { run, stop, ...request } = useLatestRequest(() => setSaving(false));
@@ -239,10 +236,11 @@ export function useManagedTeam(
 		setSaving(false);
 		setAdding(false);
 		setInvitation(null);
-		setApproving(false);
 		setStatus("");
 	};
-	const shown = { teamId, team, setTeam, copyError, setCopyError };
+	/** For a change that ends after the dialog was closed, which leaves nothing here to read. */
+	const changed = () => void onChanged?.();
+	const shown = { teamId, team, setTeam, copyError, setCopyError, changed };
 	return { ...panel, ...shown, ...request, saving, status, propose, save, reload, reset };
 }
 
@@ -610,7 +608,7 @@ function BodyPanel({
 				item={state.invitation}
 				onAdded={state.reload}
 				onBack={() => state.setInvitation(null)}
-				onSaving={state.setApproving}
+				onClosedAnswer={state.changed}
 				teamId={state.teamId}
 			/>
 		);
