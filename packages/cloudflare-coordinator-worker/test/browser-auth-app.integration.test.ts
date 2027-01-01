@@ -323,13 +323,13 @@ it("attaches scheduled retirement to waitUntil; defaults and missing/mismatched 
 	if (!("scheduled" in disabled)) throw new Error("Disabled maintenance handler missing");
 	const disabledCtx = createExecutionContext();
 	const disabledWait = vi.spyOn(disabledCtx, "waitUntil");
-	const unpinnedDb = { prepare: vi.fn(), batch: vi.fn() };
-	disabled.scheduled(createScheduledController(), { COORDINATOR_DB: unpinnedDb }, disabledCtx);
+	disabled.scheduled(createScheduledController(), env, disabledCtx);
 	await waitOnExecutionContext(disabledCtx);
 	expect(disabledWait).toHaveBeenCalledOnce();
-	await expect(disabledWait.mock.calls[0]?.[0]).resolves.toEqual({ kind: "disabled" });
-	expect(unpinnedDb.prepare).not.toHaveBeenCalled();
-	expect(unpinnedDb.batch).not.toHaveBeenCalled();
+	await expect(disabledWait.mock.calls[0]?.[0]).resolves.toEqual({
+		signIn: { outcome: "off" },
+		invitations: { outcome: "done", count: 0, more: false },
+	});
 	expect((await disabled.fetch(new Request(`${ORIGIN}/auth/sign-in`), env)).status).toBe(404);
 	expect(f.oidc.fetch).not.toHaveBeenCalled();
 });

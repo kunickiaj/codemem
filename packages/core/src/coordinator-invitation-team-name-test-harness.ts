@@ -35,7 +35,7 @@ const shownAs = (context: Context, teamName: string | null): Context => ({
 	request: { ...context.request, teamName },
 });
 
-async function inviteNeighbor(context: Context) {
+export async function inviteNeighbor(context: Context) {
 	const response = await context.t.app.request("/v1/admin/person-invitations", {
 		method: "POST",
 		headers: {
@@ -66,9 +66,11 @@ async function neighbor(context: Context) {
 export type Scheduled = (context: Context) => Promise<void>;
 
 const purge: Scheduled = (context) =>
-	withPrivateStorage(context, (_backend, invitations) => invitations.purgeEndedNames());
+	withPrivateStorage(context, async (_backend, invitations) => {
+		await invitations.endExpired();
+	});
 
-async function later(use: () => Promise<unknown>) {
+export async function later(use: () => Promise<unknown>) {
 	vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 8 * 24 * 3_600_000 });
 	try {
 		await use();

@@ -120,16 +120,20 @@ it.each([
 
 it.each([
 	undefined,
-	"{",
 	JSON.stringify({ enabled: false }),
 	JSON.stringify({ enabled: false, coordinatorId: " invalid id" }),
-])("skips disabled cleanup with no trusted coordinator pin: %s", async (raw) => {
+	"{",
+])("cleans only expired invitations with no trusted coordinator pin: %s", async (raw) => {
 	const env = environment();
 	env.CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG = raw;
 	if (!env.COORDINATOR_DB) throw new Error("Fixture DB missing");
 	const prepare = vi.spyOn(env.COORDINATOR_DB, "prepare");
-	await runScheduled(createConfiguredCloudflareCoordinatorWorker(), env);
-	expect(prepare).not.toHaveBeenCalled();
+	const run = runScheduled(createConfiguredCloudflareCoordinatorWorker(), env);
+	if (raw === "{") await expect(run).rejects.toThrow("coordinator_cleanup_failed");
+	else await run;
+	expect(prepare).toHaveBeenCalled();
+	for (const [sql] of prepare.mock.calls)
+		expect(sql).not.toMatch(/coordinator_(?:auth|account|browser|owner)_/u);
 	expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 

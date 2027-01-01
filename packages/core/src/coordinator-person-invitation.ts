@@ -89,13 +89,22 @@ const SELECT_SQL = `SELECT invitation_id, group_id, destination_kind, destinatio
  state, created_at, expires_at, cancelled_at FROM ${TABLE}
  WHERE ${KNOWN_STORAGE_VERSIONS} AND group_id = ?`;
 
-/** Ends pending invitations, keeping nothing about the person. Takes the current time, then the group. */
-export const END_PENDING_SQL = `UPDATE ${TABLE} SET state = 'cancelled', cancelled_at = ?,
- ${PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`).join(", ")}
+/** Ends an invitation and keeps nothing about the person. Takes the current time. */
+const END_SQL = `UPDATE ${TABLE} SET state = 'cancelled', cancelled_at = ?,
+ ${PERSON_INVITATION_ENDED_COLUMNS.map((column) => `${column} = NULL`).join(", ")}`;
+/** Ends pending invitations of a group. Takes the current time, then the group. */
+export const END_PENDING_SQL = `${END_SQL}
  WHERE ${KNOWN_STORAGE_VERSIONS} AND group_id = ? AND ${PENDING}`;
 const CANCEL_SQL = `${END_PENDING_SQL} AND invitation_id = ?`;
 /** Runs first in every admin list, create and cancel of a group. */
 const EXPIRE_SQL = `${END_PENDING_SQL} AND expires_at <= ?`;
+
+/** The pending invitations of every group whose time is up. */
+const EXPIRED = `FROM ${TABLE} WHERE ${KNOWN_STORAGE_VERSIONS} AND ${PENDING} AND expires_at <= ?`;
+const COUNT_EXPIRED_SQL = `SELECT count(*) AS expired ${EXPIRED}`;
+/** Takes the current time twice, then how many to end at most, the longest expired first. */
+const EXPIRE_ANY_GROUP_SQL = `${END_SQL} WHERE invitation_id IN (
+ SELECT invitation_id ${EXPIRED} ORDER BY expires_at, invitation_id LIMIT ?)`;
 
 const ADOPTED_GROUP = `main.groups g JOIN main.coordinator_group_access a
   ON a.group_id = g.group_id AND a.state = 'adopted' AND g.archived_at IS NULL`;
@@ -208,13 +217,32 @@ export class PersonInvitationOperations {
 	}
 
 	/**
-	 * For scheduled work. An expired invitation can wait a long time for the request that ends it,
-	 * and an older Worker ends one without deleting its name.
+	 * For scheduled work: ends the expired invitations of every group, as the next admin request in a
+	 * group would, and deletes every Team name that an ended invitation left. `more` says that some
+	 * are left for the next run. Null without the storage of 0068.
 	 */
-	async purgeEndedNames(): Promise<void> {
-		if (!(await this.ready())) return;
-		const statements = await this.endedNames(this.now());
-		if (statements.length > 0) await this.backend.batch(statements);
+	async endExpired({
+		limit = 256,
+		maxBatches = 4,
+	} = {}): Promise<{ ended: number; more: boolean } | null> {
+		if (!(await this.ready())) return null;
+		const now = this.now();
+		const names = await this.endedNames(now);
+		const count = { sql: COUNT_EXPIRED_SQL, values: [now], read: true as const };
+		let ended = 0;
+		for (let batch = 1; ; batch += 1) {
+			const results = await this.backend.batch([
+				count,
+				{ sql: EXPIRE_ANY_GROUP_SQL, values: [now, now, limit] },
+				count,
+				...names,
+			]);
+			const [before = 0, after = 0] = [results[0], results[2]].map(
+				(result) => rowsOf<{ expired: number }>(result)[0]?.expired,
+			);
+			ended += before - after;
+			if (after === 0 || batch >= maxBatches) return { ended, more: after > 0 };
+		}
 	}
 
 	private expire(groupId: string, now: string) {

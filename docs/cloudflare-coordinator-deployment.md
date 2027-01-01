@@ -615,8 +615,8 @@ on the device they signed in with, will be able to read it. No route uses it yet
 
 The write that ends an invitation also deletes its name, whether the person joined, an admin cancelled it, or a
 removal did. Nobody can read a name once its invitation has expired, but the row can stay longer. It is deleted when
-an admin next lists, creates or cancels an invitation, or when another invitation ends. The Worker's scheduled
-handler deletes it too, but the shipped `wrangler.jsonc` has no cron trigger that runs the handler.
+an admin next lists, creates or cancels an invitation, or when another invitation ends. The Worker's
+[scheduled cleanup](#scheduled-cleanup) deletes it too, where a cron trigger runs it.
 
 The migration only adds the table and one trigger, so apply it after `0072` and before the Worker that uses it.
 
@@ -1526,6 +1526,40 @@ Expected result:
 
 - Wrangler prints a `https://...workers.dev` URL
 - that URL becomes `sync_coordinator_url`
+
+### Scheduled cleanup
+
+The Worker has a scheduled handler that deletes private data whose time is up. The shipped
+`wrangler.jsonc` has no cron trigger, so the handler never runs unless you add one.
+
+Each run does two things, and a failure of one doesn't stop the other:
+
+1. **Browser sign-in:** it cleans up old sign-ins, sessions and account changes. With sign-in off it cleans up
+   only account changes, and only if the configuration still has its `coordinatorId`.
+2. **Invitations:** it ends the invitations to a person whose time is up, in every group, and deletes the email
+   address, names, account, device details and Team name stored with them. What stays is that an invitation
+   existed and ended. This part runs with sign-in on or off. Without it, an expired invitation keeps those
+   details until an admin next lists, creates or cancels an invitation in its group.
+
+A run ends at most 1,024 invitations, the longest expired first. The next run continues from there.
+
+Each run writes one log line with fixed words and counts. It never holds an address, a name, an ID or the text
+of an error:
+
+| Log line | Meaning |
+| --- | --- |
+| `coordinator_cleanup` | Both parts finished, or had nothing to clean. |
+| `coordinator_cleanup_failed` | At least one part failed. The run also counts as failed in Cloudflare. |
+
+`signIn` and `invitations` each have an `outcome`:
+
+- `done` has a `count`, and `more` is true when the next run has work left. For sign-in, `count` leaves out some
+  deleted rows.
+- `off` means that the part was skipped. For sign-in, it is off and the configuration has no `coordinatorId`, or
+  the account change storage is missing. For invitations, the storage from `0068` is missing or was altered.
+- `failed` names the `step`. `settings` means that the browser sign-in settings can't be used.
+
+A run makes about 40 D1 queries when there is little to clean, and fewer than 200 with a full backlog.
 
 ## 7. Enroll the first device
 

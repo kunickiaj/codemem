@@ -18,7 +18,6 @@ import {
 	importBrowserCsrfKey,
 	importOwnerEnrollmentAdmissionKey,
 	inviteTokenKeysFromEnv,
-	maintainCoordinatorBrowserAuth,
 	OWNER_BROWSER_ADMISSION_PATH,
 	OWNER_QUALIFICATION_PATH,
 } from "@codemem/core/internal/cloudflare-coordinator";
@@ -39,6 +38,7 @@ import {
 	routeRelayUpgrade,
 } from "./relay-route.js";
 import { verifyCloudflareCoordinatorRequest } from "./request-verifier.js";
+import { runScheduledCleanup } from "./scheduled-cleanup.js";
 
 export interface CloudflareCoordinatorEnv extends CloudflareBrowserAuthEnv, RelayWorkerEnv {
 	COORDINATOR_DB?: D1DatabaseLike;
@@ -220,17 +220,6 @@ function createBrowserAuthSetup(
 	};
 }
 
-/**
- * The scheduled work of every Worker. With browser sign-in off it needs a trusted coordinator ID, and
- * without one it leaves the database alone.
- */
-async function runMaintenance(snapshot: CoordinatorBrowserAuthSnapshot, db: D1DatabaseLike) {
-	const store = new D1CoordinatorStore(db);
-	const maintained = await maintainCoordinatorBrowserAuth(snapshot, store);
-	if (maintained.kind !== "disabled") await store.personInvitations.purgeEndedNames();
-	return maintained;
-}
-
 function createBrowserAuthWorker(
 	opts: CreateCloudflareCoordinatorWorkerOptions,
 	snapshot: CoordinatorBrowserAuthSnapshot,
@@ -291,7 +280,7 @@ function createBrowserAuthWorker(
 		): void {
 			const db = pinBinding(env);
 			if (!db) return;
-			ctx.waitUntil(runMaintenance(snapshot, db));
+			ctx.waitUntil(runScheduledCleanup(db, snapshot));
 		},
 	};
 }
@@ -341,7 +330,7 @@ function createCloudflareCoordinatorWorkerRuntime(
 				ctx: ExecutionContext,
 			): void {
 				if (!env.COORDINATOR_DB) return;
-				ctx.waitUntil(runMaintenance(snapshot, env.COORDINATOR_DB));
+				ctx.waitUntil(runScheduledCleanup(env.COORDINATOR_DB, snapshot));
 			},
 		};
 	}
@@ -558,10 +547,15 @@ export function createConfiguredCloudflareCoordinatorWorker() {
 				runWorkerScheduled(disabledWorker(settings, deviceLimiter), controller, env, ctx);
 				return;
 			}
+			const db = env.COORDINATOR_DB;
 			ctx.waitUntil(
 				configured(env)
-					.then((worker) => runWorkerScheduled(worker, controller, env, ctx))
-					.catch(() => undefined),
+					.catch(() => null)
+					.then((worker) => {
+						if (worker) return runWorkerScheduled(worker, controller, env, ctx);
+						// Expired invitations don't wait for working sign-in settings.
+						return db && runScheduledCleanup(db, null).then(() => undefined);
+					}),
 			);
 		},
 	};
@@ -610,12 +604,12 @@ function ownerAdmissionUnavailable(status: number): Response {
 }
 
 function runWorkerScheduled(
-	worker: ReturnType<typeof createCloudflareCoordinatorWorker> | null,
+	worker: ReturnType<typeof createCloudflareCoordinatorWorker>,
 	controller: ScheduledController,
 	env: CloudflareCoordinatorEnv,
 	ctx: ExecutionContext,
 ): void {
-	if (worker && "scheduled" in worker && typeof worker.scheduled === "function")
+	if ("scheduled" in worker && typeof worker.scheduled === "function")
 		worker.scheduled(controller, env, ctx);
 }
 
