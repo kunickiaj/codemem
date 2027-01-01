@@ -211,7 +211,7 @@ function registerFlow(run: Run) {
 		}));
 }
 
-const block = (context: Context) =>
+export const block = (context: Context) =>
 	context.sql(`INSERT INTO coordinator_device_revocations (subject_kind, subject_value,
 	 revocation_id, evidence_group_id, evidence_device_id, evidence_public_key,
 	 evidence_fingerprint, created_at) VALUES ('device_id', '${context.claimant.id}', 'r',
@@ -289,7 +289,7 @@ const WRITES: [string, string, string, (s: Session, web: Web) => Promise<() => P
 	];
 
 /** An admin approves again, as shown now, over the session's hooked backend. */
-async function approveAgain({ context, backend, storage: [invitations, options] }: Session) {
+export async function approveAgain({ context, backend, storage: [invitations, options] }: Session) {
 	const reviews = firstTimeInvitationReviewOperations(backend, invitations, {
 		...options,
 		enabled: true,

@@ -119,6 +119,9 @@ it("lists every statement that can take a Team out of a Space", () => {
  *
  * A Team can also start to admit the device. So whoever writes an ownership record calls
  * `grantAccessAfterEvent` once it is stored. A person on the enrollment alone admits nothing.
+ *
+ * The completion of a first-time Team invitation doesn't call it. Its person is new, so only the
+ * invited Team can admit the device, and it writes what the admin reviewed for that Team.
  */
 it("lists every statement that gives an enrolled device a person", () => {
 	const owns = /\b(INSERT\s+INTO)\s+(?:main\.)?coordinator_device_ownership_bindings\b/gi;
@@ -128,6 +131,7 @@ it("lists every statement that gives an enrolled device a person", () => {
 		"core/src/coordinator-device-claim-binding-reuse.ts": ["INSERT INTO"],
 		"core/src/coordinator-device-claim-binding-sql.ts": ["INSERT INTO", "INSERT INTO"],
 		"core/src/coordinator-device-rebind-commit.ts": ["INSERT INTO"],
+		"core/src/coordinator-first-time-invitation-completion-writes.ts": ["INSERT INTO"],
 		"core/src/coordinator-owner-enrollment-commit.ts": ["INSERT INTO"],
 	});
 	expect(matches(labels)).toEqual({
@@ -135,6 +139,7 @@ it("lists every statement that gives an enrolled device a person", () => {
 		"core/src/coordinator-device-claim-binding-reuse.ts": ["UPDATE"],
 		"core/src/coordinator-device-claim-binding-sql.ts": ["UPDATE"],
 		"core/src/coordinator-device-rebind-commit.ts": ["UPDATE"],
+		"core/src/coordinator-first-time-invitation-completion-writes.ts": ["UPDATE"],
 		"core/src/coordinator-legacy-device-ownership.ts": ["UPDATE", "UPDATE"],
 		"core/src/d1-coordinator-store.ts": ["UPDATE", "UPDATE", "UPDATE", "UPDATE"],
 	});

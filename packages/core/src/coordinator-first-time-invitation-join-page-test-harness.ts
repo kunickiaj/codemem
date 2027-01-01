@@ -66,7 +66,7 @@ async function oneSpaceRefuses(context: Context) {
 	 VALUES ('space-refusing', 'device-claimant', 'review', 'admin', 'then')`);
 }
 
-const PLANS: [string, string, (context: Context) => Promise<unknown>][] = [
+export const PLANS: [string, string, (context: Context) => Promise<unknown>][] = [
 	["sync", "Memories shared with the Team will sync to this device.", async () => {}],
 	[
 		"waiting",
@@ -90,7 +90,7 @@ const PLANS: [string, string, (context: Context) => Promise<unknown>][] = [
 ];
 
 /** A session whose plan is approved after `change`. */
-const approvedAfter = (
+export const approvedAfter = (
 	run: Run,
 	change: (context: Context) => Promise<unknown>,
 	use: (s: Session, web: Web) => Promise<void>,

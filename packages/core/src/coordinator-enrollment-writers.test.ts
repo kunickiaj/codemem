@@ -110,12 +110,17 @@ it("lists every file that holds the table name as a value", () => {
  * ownership record, and a Team admits no device without one:
  * - direct enrollment, also when it changes the text of the key
  * - every kind of invitation, and the approval of a join request
+ *
+ * The completion of a first-time Team invitation follows these rules through the guards of its
+ * plan, in the same batch. They refuse a device or key that is turned off in the group, and any
+ * membership that enrolling would bring back. It adds exactly the reviewed memberships itself.
  */
 it("lists every statement that can write an enabled enrollment", () => {
 	expect(enablingWrites()).toEqual({
 		// The recipient invitation, and setDeviceEnabled when it turns a device off.
 		"core/src/better-sqlite-coordinator-store.ts": ["INSERT INTO", "UPDATE", "UPDATE"],
 		"core/src/coordinator-device-rejoin-finalize.ts": ["INSERT INTO"],
+		"core/src/coordinator-first-time-invitation-completion-writes.ts": ["INSERT INTO"],
 		// Direct enrollment, with its key text change, and the admin enable action.
 		"core/src/coordinator-legacy-device-ownership.ts": [
 			"INSERT INTO",
