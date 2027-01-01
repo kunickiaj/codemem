@@ -8,6 +8,7 @@ import type { CoordinatorAuthBrowserConfig } from "./coordinator-auth-browser-tr
 import { readBrowserCookie } from "./coordinator-browser-credential.js";
 import type { BrowserCsrfKey } from "./coordinator-browser-csrf.js";
 import { readBrowserFormBody } from "./coordinator-browser-form-body.js";
+import { admitBrowserFormSetup } from "./coordinator-browser-form-guard.js";
 import { browserAttemptId } from "./coordinator-first-time-invitation-browser.js";
 import { createFirstTimeInvitationPages } from "./coordinator-first-time-invitation-pages.js";
 import type { FirstTimeInvitationStorage } from "./coordinator-first-time-invitation-start.js";
@@ -27,6 +28,7 @@ export interface FirstTimeInvitationRoutesInput {
 	/** The browser sign-in settings, as the ordinary handlers take them. */
 	readonly config: unknown;
 	readonly store: CoordinatorAuthBrowserConfig;
+	readonly publicOrigin: string;
 	readonly csrfKey: BrowserCsrfKey;
 	readonly oidcOptions: CoordinatorOidcOptions;
 	readonly limiter: InMemoryRequestRateLimiter;
@@ -41,9 +43,6 @@ async function formAttemptId(request: Request): Promise<string | null> {
 		? new URLSearchParams(new TextDecoder().decode(read.bytes)).get("attempt_id")
 		: null;
 }
-
-const queryAttemptId = async (request: Request): Promise<string | null> =>
-	new URL(request.url).searchParams.get("attempt_id");
 
 export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput) {
 	const { enabled, store } = input;
@@ -66,18 +65,32 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 		ready ??= pages;
 		return ready;
 	};
-	const route =
-		(attemptId: typeof queryAttemptId) =>
-		(step: "linkStartPage" | "linkStart" | "confirm" | "cancel", ordinary: Handler): Handler => {
-			if (!enabled) return ordinary;
-			return async (request, clientKey, address) =>
-				isInvitationAttemptId(await attemptId(request))
-					? (await resolve())[step](request, clientKey)
-					: ordinary(request, clientKey, address);
-		};
+	type Step = "linkStartPage" | "linkStart" | "confirm" | "cancel";
+	const serve = async (step: Step, request: Request, clientKey: string) =>
+		(await resolve())[step](request, clientKey);
 	return {
-		page: route(queryAttemptId),
-		form: route(formAttemptId),
+		page: (step: "linkStartPage", ordinary: Handler): Handler => {
+			if (!enabled) return ordinary;
+			return (request, clientKey, address) => {
+				const attemptId = new URL(request.url).searchParams.get("attempt_id");
+				if (!isInvitationAttemptId(attemptId)) return ordinary(request, clientKey, address);
+				return serve(step, request, clientKey);
+			};
+		},
+		form: (step: Exclude<Step, "linkStartPage">, ordinary: Handler): Handler => {
+			if (!enabled) return ordinary;
+			const action = step === "linkStart" ? "link_start" : "transaction_attempt";
+			return async (request, clientKey, address) => {
+				// The origin and the rate come before any of the body. The handler doesn't spend the
+				// rate again, and the ordinary one answers what isn't admitted.
+				const { csrfKey, limiter, publicOrigin } = input;
+				const scope = { store, publicOrigin };
+				const form = { request, scope, csrfKey, action, limiter, clientKey } as const;
+				if (admitBrowserFormSetup(form) || !isInvitationAttemptId(await formAttemptId(request)))
+					return ordinary(request, clientKey, address);
+				return serve(step, request, clientKey);
+			};
+		},
 		/** Null when the browser's transaction isn't an invitation's. */
 		callback: async (request: Request): Promise<Response | null> => {
 			const storage = enabled ? input.storage() : undefined;

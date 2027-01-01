@@ -62,7 +62,11 @@ export type PersonInvitationStatus =
 			readonly invitationId: string;
 			readonly expiresAt: string;
 	  }
-	/** This device belongs to the person that an admin approved. */
+	/**
+	 * This device belongs to the person that an admin approved. The approval deletes which device
+	 * claimed, so any of that person's devices on the Team gets this answer, also after the link ran
+	 * out: a device that was offline still has to learn that it joined.
+	 */
 	| { readonly kind: "joined" }
 	| { readonly kind: "unavailable" };
 

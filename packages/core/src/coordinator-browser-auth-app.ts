@@ -679,6 +679,7 @@ function createDeviceBrowserAdapters(
 		...payload,
 		enabled: payload.personInvitationJoins,
 		store: payload.settings.store,
+		publicOrigin: payload.settings.publicOrigin,
 		limiter,
 		storage: () => store.firstTimeInvitationStorage?.(),
 	});

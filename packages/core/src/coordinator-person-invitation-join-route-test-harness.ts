@@ -257,6 +257,26 @@ function registerBrowser(run: Run) {
 			expect([again.status, again.text]).toEqual([200, expect.stringContaining(TEAM_NAME)]);
 		}));
 
+	it("reads no form from another origin or over the limit, and counts each form once", () =>
+		run(async (setup) => {
+			const { t } = await serving(setup);
+			const reads = vi.fn();
+			const post = (origin: string) => {
+				const body = new ReadableStream({ pull: reads }, { highWaterMark: 0 });
+				const headers = { origin, "content-type": "application/x-www-form-urlencoded" };
+				const init = { method: "POST", headers, body, duplex: "half" } as RequestInit;
+				return t.app.request(`${ORIGIN}/auth/link/confirm`, init);
+			};
+			expect((await post("https://attacker.example.test")).status).toBe(403);
+			const fields = { attempt_id: "attempt-other", csrf: "x" };
+			const small = () => submit(t, cookieJar(), `${ORIGIN}/auth/link/confirm`, fields);
+			const statuses: number[] = [];
+			for (let form = 0; form < 20; form += 1) statuses.push((await small()).response.status);
+			expect(statuses).not.toContain(429);
+			expect((await post(ORIGIN)).status).toBe(429);
+			expect(reads).not.toHaveBeenCalled();
+		}));
+
 	it("leaves the ordinary sign-in on the same routes alone", () =>
 		run(async (setup) => {
 			const { t, context } = await serving(setup);
@@ -353,6 +373,8 @@ function registerEnds(run: Run) {
 			expect(await status()).toEqual({ status: 200, body: { version: 1, status: "joined" } });
 			const other = { ...newDevice("x"), id: context.claimant.id };
 			expect(await statusOf(t, context.token, other)).toEqual(UNAVAILABLE);
+			vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 7_200_000 });
+			expect(await status().finally(() => vi.useRealTimers())).toMatchObject({ status: 200 });
 			await context.sql("DELETE FROM coordinator_team_members");
 			expect(await status()).toEqual(UNAVAILABLE);
 		}));
