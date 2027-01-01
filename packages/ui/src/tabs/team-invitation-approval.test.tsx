@@ -52,7 +52,7 @@ afterEach(() => {
 
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
-async function open(calls: Partial<ApprovalCalls> = {}) {
+async function open(calls: Partial<ApprovalCalls> = {}, onAdded = vi.fn()) {
 	const all: ApprovalCalls = {
 		review: vi.fn().mockResolvedValue(view()),
 		approve: vi.fn().mockResolvedValue("waiting_for_sign_in"),
@@ -60,7 +60,13 @@ async function open(calls: Partial<ApprovalCalls> = {}) {
 	};
 	await act(async () =>
 		render(
-			<TeamInvitationApproval calls={all} item={item} onBack={vi.fn()} teamId="team-a" />,
+			<TeamInvitationApproval
+				calls={all}
+				item={item}
+				onAdded={onAdded}
+				onBack={vi.fn()}
+				teamId="team-a"
+			/>,
 			mount,
 		),
 	);
@@ -146,6 +152,15 @@ describe("approving an invited person", () => {
 		expect(mount.textContent).toContain(text);
 		expect(review).toHaveBeenCalledTimes(2);
 		expect(approve).toHaveBeenCalledTimes(1);
+	});
+
+	it("has the Team read again when an unconfirmed approval may have added them", async () => {
+		const onAdded = vi.fn();
+		const lost = new SpaceAccessError("Lost.", undefined, "space_access_unconfirmed");
+		await open({ approve: vi.fn().mockRejectedValue(lost) }, onAdded);
+		await press("Approve");
+
+		expect(onAdded).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows why the coordinator refused and offers to review again", async () => {
