@@ -35,6 +35,7 @@ import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { addOlderVersionSchema } from "./older-version-schema.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
+import { addAcceptedInvitationSchema } from "./person-invitation-store-schema.js";
 import { repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
 import { addSyncTransferScopeSchema } from "./sync-transfer-scope-schema.js";
@@ -1404,6 +1405,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "exchange_read_again",
 		// Earlier releases ignore the columns.
 		up: (db) => addReadAgainSchema(db),
+	},
+	{
+		id: 60,
+		name: "accepted_person_invitations",
+		// Earlier releases ignore the table.
+		up: (db) => addAcceptedInvitationSchema(db),
 	},
 ];
 

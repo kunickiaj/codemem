@@ -1095,6 +1095,7 @@ export {
 	LEGACY_TEAM_SETUP_ERROR_REASONS,
 	legacyTeamSetupApiErrorCode,
 } from "./legacy-team-setup-errors.js";
+export { ensureLocalActorRecord, isPendingCaptureActorConflict } from "./local-actor-record.js";
 export type {
 	LocalCopyRemovalPreparation,
 	LocalCopyRemovalRefusal,
@@ -1381,6 +1382,13 @@ export {
 	type PeerRemovalResult,
 	removePeerFromThisDevice,
 } from "./peer-removal.js";
+export {
+	type AcceptedInvitation,
+	forgetAcceptedInvitation,
+	InvitationReplacementRequiredError,
+	listAcceptedInvitations,
+} from "./person-invitation-store.js";
+export type { AcceptedInvitationState } from "./person-invitation-store-schema.js";
 export type { PiFlushSignal, PiHookAdapterEvent, PiHookRawEventEnvelope } from "./pi-hooks.js";
 export {
 	buildIngestPayloadFromPiEvent,
