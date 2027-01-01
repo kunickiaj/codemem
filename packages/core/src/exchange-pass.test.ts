@@ -126,12 +126,12 @@ async function store(local: string, remote: string, spaces = SPACES): Promise<St
 				NOW,
 			);
 	}
-	await confirmRecords(db, join(dir, local));
+	await confirmRecords(db, join(dir, local), spaces);
 	return db;
 }
 
 /** As if the device had just read its memberships and Project records. */
-async function confirmRecords(db: Store, keysDir: string): Promise<void> {
+async function confirmRecords(db: Store, keysDir: string, spaces = SPACES): Promise<void> {
 	await refreshTestScopeRows(db, {}, { keysDir });
 	await confirmTestProjectSpaces(db, {
 		coordinatorUrl: COORDINATOR,
