@@ -285,7 +285,11 @@ export function decideInTeam(
 export function claimedInvitation(
 	{ db }: Pick<Seeded, "db">,
 	{ groupId, identityId }: { readonly groupId: string; readonly identityId: string },
-	{ id = "invitation", kind = "team" }: { id?: string; kind?: "team" | "space" } = {},
+	{
+		id = "invitation",
+		kind = "team",
+		destinationId = "destination",
+	}: { id?: string; kind?: "team" | "space"; destinationId?: string } = {},
 ) {
 	const table = "coordinator_person_invitations";
 	const digest = Buffer.from(id).toString("hex").padEnd(64, "0");
@@ -294,9 +298,9 @@ export function claimedInvitation(
 		  coordinator_id, intended_email, token_digest, token_ciphertext, token_key_id, state,
 		  issued_after_removal_seq, issued_after_membership_event_id, issued_destination_revision,
 		  created_at, expires_at)
-		 VALUES (?, ${PERSON_INVITATION_STORAGE_VERSION}, ?, ?, 'destination', ?, 'person@example.test', ?, 'text', 'key', 'invited',
+		 VALUES (?, ${PERSON_INVITATION_STORAGE_VERSION}, ?, ?, ?, ?, 'person@example.test', ?, 'text', 'key', 'invited',
 		  0, 0, 1, '2026-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')`,
-	).run(id, groupId, kind, COORDINATOR, digest);
+	).run(id, groupId, kind, destinationId, COORDINATOR, digest);
 	db.prepare(
 		`UPDATE ${table} SET state = 'claimed', claimed_at = created_at, claim_issuer = 'issuer',
 		  claim_subject = 'subject', claim_email = intended_email, claim_auth_config_revision = 'r',

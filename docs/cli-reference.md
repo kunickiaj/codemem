@@ -369,6 +369,12 @@ Run it on an enrolled device that has the admin secret.
 - It saves nothing while a device would lose access only because nobody has reviewed it
   in its Team. That happens when a device that is listed on its own gets its ownership
   record later. Include the device in the Team, or remove it with `--remove-device`.
+- A change that takes somebody out cancels the pending email invitations to the
+  Space that are recorded for them. The command says how many, before it asks and
+  after it saves. When the person has no device with access, some of the cancelled
+  ones may be for other people, so send those again. When the coordinator can't
+  check invitations, it saves no change that takes out a person without a device.
+  `--json` has `invitations` (`null` when there is nothing to say).
 - The command shows who gets and who loses access, and the Projects in the
   Space, then asks before it saves. It saves only while the same Projects are
   filed there.

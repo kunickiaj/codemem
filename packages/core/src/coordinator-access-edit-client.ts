@@ -108,7 +108,18 @@ interface AccessChanges {
 	readonly accountChanged: readonly ChangedAccount[];
 }
 
+/**
+ * The pending email invitations to the Space that a save cancels. `mayBeOthers`: a person it takes
+ * out has no device with access, so some may have been meant for somebody else. The coordinator
+ * doesn't save such a change while it can't check them.
+ */
+export type SpaceSaveEmailInvitations =
+	| { readonly checked: true; readonly cancelled: number; readonly mayBeOthers: boolean }
+	| { readonly checked: false; readonly mayBeOthers: boolean };
+
 export interface SpaceAudienceChange extends SpaceAccessTarget, AccessChanges {
+	/** Left out when the save takes nobody out, and by an older coordinator. */
+	readonly invitations?: SpaceSaveEmailInvitations;
 	readonly revision: number;
 	readonly entries: readonly CoordinatorAudienceEntry[];
 	readonly withoutAccess: readonly string[];
@@ -405,6 +416,13 @@ function audienceView(fields: Fields, target: SpaceAccessTarget): SpaceAudienceV
 	};
 }
 
+function emailInvitations(value: unknown): SpaceSaveEmailInvitations {
+	const fields = object(value);
+	const mayBeOthers = flag(fields.may_be_others);
+	if (!flag(fields.checked)) return { checked: false, mayBeOthers };
+	return { checked: true, cancelled: count(fields.cancelled), mayBeOthers };
+}
+
 function audienceChange(fields: Fields, target: SpaceAudienceEditInput): SpaceAudienceChange {
 	return {
 		...accessChanges(fields),
@@ -416,6 +434,9 @@ function audienceChange(fields: Fields, target: SpaceAudienceEditInput): SpaceAu
 		deniedForGood: texts(fields.denied_for_good),
 		...returnLists(fields, target.returningDeviceIds),
 		digest: text(fields.digest),
+		...(fields.invitations !== undefined && {
+			invitations: emailInvitations(fields.invitations),
+		}),
 	};
 }
 
@@ -475,6 +496,7 @@ const SPACE_ERRORS = [
 	"codemem_update_required",
 	"device_not_returnable",
 	"coordinator_clock_wrong",
+	"audience_invitations_unchecked",
 ];
 const TEAM_ERRORS = [
 	"roster_invalid",

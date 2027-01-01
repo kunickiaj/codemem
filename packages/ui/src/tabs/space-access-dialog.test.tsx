@@ -336,6 +336,69 @@ describe("changing who has access to a Space", () => {
 	});
 });
 
+const saveDisabled = () =>
+	[...mount.querySelectorAll("button")].find((b) => b.textContent === "Save access")?.disabled;
+const previewing = (invitations: unknown) => {
+	answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, invitations });
+};
+const checked = (cancelled: number, mayBeOthers = false) => ({
+	checked: true,
+	cancelled,
+	mayBeOthers,
+});
+
+describe("the email invitations that saving Space access cancels", () => {
+	it("says how many before the save and after it", async () => {
+		previewing(checked(2));
+		answers[`${PATH}/commit`] = () => Response.json({ revision: 4, invitations: checked(2) });
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain("Saving cancels 2 pending email invitations");
+		expect(mount.textContent).not.toContain("Send those again");
+		await click("Save access");
+		expect(mount.textContent).toContain(
+			"Access saved. Cancelled 2 pending email invitations to this Space.",
+		);
+	});
+
+	it("says when some may have been meant for other people", async () => {
+		previewing(checked(1, true));
+		answers[`${PATH}/commit`] = () => Response.json({ revision: 4, invitations: checked(1, true) });
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain("Saving cancels 1 pending email invitation to");
+		expect(mount.textContent).toContain("may be for other people. Send those again.");
+		await click("Save access");
+		expect(mount.textContent).toContain("may have been for other people. Send those again.");
+	});
+
+	it.each([
+		["a change that takes nobody out", null],
+		["no invitation to cancel", checked(0, true)],
+	])("says nothing for %s", async (_name, invitations) => {
+		previewing(invitations);
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).not.toContain("invitation");
+		expect(saveDisabled()).toBe(false);
+	});
+
+	it("warns that unchecked invitations may stay open, and still offers the save", async () => {
+		previewing({ checked: false, mayBeOthers: false });
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain("Pending ones to this Space may stay open.");
+		expect(saveDisabled()).toBe(false);
+	});
+
+	it("offers no save when the coordinator would refuse it unchecked", async () => {
+		previewing({ checked: false, mayBeOthers: true });
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
+			"This change can't be saved.",
+		);
+		expect(saveDisabled()).toBe(true);
+		await click("Back");
+		expect(checkbox("Phone").checked).toBe(true);
+	});
+});
+
 const projectLines = () =>
 	[...mount.querySelectorAll(".space-access-project")].map((item) => item.textContent);
 const UNCHECKED = "the Projects in this Space weren't checked.";

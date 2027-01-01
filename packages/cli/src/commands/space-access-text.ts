@@ -170,6 +170,35 @@ export function accessLines(
 	];
 }
 
+const invitationCount = (count: number) =>
+	count === 1 ? "1 pending email invitation" : `${count} pending email invitations`;
+
+const MAY_BE_OTHERS =
+	"Someone being removed has no device with access, so some of these may be for other people. Send those again.";
+const MAY_HAVE_BEEN_OTHERS =
+	"Someone removed had no device with access, so some of these may have been for other people. Send those again.";
+
+const UNCHECKED_INVITATIONS =
+	"The coordinator couldn't check email invitations. Pending ones to this Space may stay open.";
+
+export const INVITATIONS_UNCHECKED =
+	"Nothing was saved. The coordinator couldn't check email invitations, and it has to before it removes a person who has no device with access. Run the command again. If this keeps happening, update the coordinator.";
+
+/** What a save did, or would do, to the pending email invitations to the Space. */
+export function invitationLines(
+	invitations: SpaceAccessReview["preview"]["invitations"],
+	saved = false,
+): string[] {
+	if (!invitations) return [];
+	// The coordinator refuses this save, which is said instead of asking whether to save.
+	if (!invitations.checked) return invitations.mayBeOthers ? [] : [UNCHECKED_INVITATIONS];
+	if (invitations.cancelled === 0) return [];
+	const count = invitationCount(invitations.cancelled);
+	const cancels = saved ? `Cancelled ${count}` : `Saving cancels ${count}`;
+	const others = saved ? MAY_HAVE_BEEN_OTHERS : MAY_BE_OTHERS;
+	return [`${cancels} to this Space.`, ...(invitations.mayBeOthers ? [others] : [])];
+}
+
 /** What a change to one Space does. */
 export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): string {
 	const needsReview = section(
@@ -179,6 +208,7 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 	const changes = [...accessLines(review, names), ...needsReview];
 	return [
 		...(changes.length > 0 ? changes : ["No access changes."]),
+		...invitationLines(review.preview.invitations),
 		...ownEntryLines(review, names),
 		...teamLines(review, names),
 		...projectLines(review),

@@ -15,6 +15,7 @@ import {
 	type SpaceAccessEdit,
 	SpaceAccessError,
 	type SpaceAccessPreview,
+	type SpaceSaveInvitations,
 } from "../lib/api/space-access";
 import { showGlobalNotice } from "../lib/notice";
 import { AddPeoplePicker } from "./add-people-picker";
@@ -27,6 +28,7 @@ import {
 } from "./include-in-team";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
+import { ReviewedInvitations, savedInvitationsText, savesNothing } from "./space-save-invitations";
 
 interface Choices {
 	space: SpaceAccess;
@@ -52,7 +54,7 @@ type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
-	| ({ name: "saved" } & Pick<Choices, "teamOutcomes">)
+	| ({ name: "saved"; invitations?: SpaceSaveInvitations | null } & Pick<Choices, "teamOutcomes">)
 	| ({ name: "failed"; message: string; projects?: readonly string[]; code?: string } & Pick<
 			Choices,
 			"teamOutcomes"
@@ -72,7 +74,10 @@ const messageFor = (error: unknown) =>
 export interface AccessCalls {
 	load(follow: Follow): Promise<SpaceAccess>;
 	preview(edit: SpaceAccessEdit, follow: Follow): Promise<SpaceAccessPreview>;
-	commit(change: SpaceAccessCommit, follow: Follow): Promise<void>;
+	commit(
+		change: SpaceAccessCommit,
+		follow: Follow,
+	): Promise<SpaceSaveInvitations | null | undefined>;
 }
 
 /** What the Team saves came to, before anything that is said about the Space's change. */
@@ -210,9 +215,9 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 			run("saving", review, async (follow) => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
-				await calls.commit({ ...editOf(review), ...reviewed }, follow);
+				const invitations = await calls.commit({ ...editOf(review), ...reviewed }, follow);
 				onSaved();
-				return { name: "saved", teamOutcomes: review.teamOutcomes };
+				return { name: "saved", teamOutcomes: review.teamOutcomes, invitations };
 			}),
 	};
 }
@@ -737,7 +742,7 @@ function ReviewChanges({
 	const unchanged = gains.length + returning.length + preview.loses.length === 0;
 	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
 	const refused = preview.refusedHere.length > 0;
-	const blocked = refused || needsReview.length > 0;
+	const blocked = refused || needsReview.length > 0 || savesNothing(preview.invitations);
 	return (
 		<>
 			{addedPerson ? (
@@ -757,6 +762,7 @@ function ReviewChanges({
 			<Names devices={preview.gains} title="Gets access" />
 			<ReturningDevices devices={returning} />
 			<Names devices={loses} title="Loses access" />
+			<ReviewedInvitations invitations={preview.invitations} />
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
 			<Names
@@ -826,7 +832,7 @@ export function AccessSteps({
 				<p ref={saved} role="status" tabIndex={-1}>
 					{withOutcomes(
 						step.teamOutcomes.filter(({ isKnown }) => !isKnown),
-						"Access saved.",
+						["Access saved.", savedInvitationsText(step.invitations)].filter(Boolean).join(" "),
 					)}
 				</p>
 			);

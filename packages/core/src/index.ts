@@ -111,6 +111,7 @@ export {
 	type SpaceAudiencePreview,
 	type SpaceAudienceView,
 	type SpaceDeviceReturn,
+	type SpaceSaveEmailInvitations,
 	type TeamAccessTarget,
 	type TeamRosterAccessView,
 	type TeamRosterChange,

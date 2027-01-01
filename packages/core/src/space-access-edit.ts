@@ -10,6 +10,7 @@ import {
 	type SpaceAudienceEditInput,
 	type SpaceAudiencePreview,
 	type SpaceAudienceView,
+	type SpaceSaveEmailInvitations,
 } from "./coordinator-access-edit-client.js";
 import type { MissingReview } from "./coordinator-audience-derivation.js";
 import type { FiledProject } from "./coordinator-filed-projects.js";
@@ -100,8 +101,12 @@ export interface AccessReview {
 
 export type SpaceSaveOutcome = {
 	readonly scopeId: string;
-} /** `withoutAnswer`: the Space is as reviewed, but another admin can have saved that. */ & (
-	| { readonly state: "saved"; readonly withoutAnswer?: true }
+} /** `withoutAnswer`: the Space is as reviewed, but another admin can have saved that. */ /** `invitations`: what the coordinator answered that the save cancelled. */ & (
+	| {
+			readonly state: "saved";
+			readonly withoutAnswer?: true;
+			readonly invitations?: SpaceSaveEmailInvitations;
+	  }
 	| { readonly state: "not_saved"; readonly error: Error }
 	/** The coordinator didn't answer and couldn't be asked again, or it answered something else. */
 	| { readonly state: "unknown"; readonly error: Error }
@@ -441,13 +446,15 @@ async function saveSpace(
 ): Promise<SpaceSaveOutcome> {
 	const { scopeId } = review.edit;
 	try {
-		await sendWithin(target.work, async () => {
+		const { invitations } = await sendWithin(target.work, async () => {
 			await checkAgain?.();
 			await requireSameTeams(target, review);
 			requireAdmitted(db, review);
-			await commitReviewed(target, review, confirmation);
+			return commitReviewed(target, review, confirmation);
 		});
-		return { scopeId, state: "saved" };
+		// Left out when the save cancelled nothing and had nothing left unchecked.
+		const said = invitations && (!invitations.checked || invitations.cancelled > 0);
+		return { scopeId, state: "saved", ...(said && { invitations }) };
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");
 		if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied) {
