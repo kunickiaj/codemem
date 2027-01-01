@@ -158,7 +158,9 @@ describe("Add people, by name or email address", () => {
 
 		expect(button("Confirm cancellation")).toBeUndefined();
 	});
+});
 
+describe("an address that Add people has already sent", () => {
 	it("doesn't offer a created invitation again when the list can't be read", async () => {
 		vi.spyOn(teamInvitationCalls, "load")
 			.mockResolvedValueOnce({ canInvite: true, items: [] })
@@ -171,7 +173,7 @@ describe("Add people, by name or email address", () => {
 		expect(button("Invite alex@example.test")?.disabled).toBe(true);
 	});
 
-	it("offers an address again once its invitation is cancelled here", async () => {
+	it("offers an address again once the list showed its invitation and it was cancelled", async () => {
 		const created = { ...invited, email: "alex@example.test" };
 		vi.spyOn(teamInvitationCalls, "load")
 			.mockResolvedValueOnce({ canInvite: true, items: [] })
@@ -184,6 +186,18 @@ describe("Add people, by name or email address", () => {
 		await press("Invite alex@example.test");
 		await press("Cancel invitation");
 		await press("Confirm cancellation");
+
+		expect(button("Invite alex@example.test")?.disabled).toBe(false);
+	});
+
+	it("offers a refused address again", async () => {
+		vi.spyOn(teamInvitationCalls, "create").mockRejectedValue(
+			new SpaceAccessError("Not now.", undefined, "space_access_refused"),
+		);
+		await open();
+
+		await type("alex@example.test");
+		await press("Invite alex@example.test");
 
 		expect(button("Invite alex@example.test")?.disabled).toBe(false);
 	});

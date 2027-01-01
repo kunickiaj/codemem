@@ -67,18 +67,8 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 	const [error, setError] = useState("");
 	const [link, setLink] = useState<Link | null>(null);
 	const [busy, setBusy] = useState(false);
-	/**
-	 * Created, or sent without an answer. The list may not show them, so they can't be sent again
-	 * while this stays open, unless their invitation is cancelled here.
-	 */
+	/** Created, or sent without an answer, and not in the list yet. These can't be sent again. */
 	const [held, setHeld] = useState<ReadonlySet<string>>(new Set());
-	const hold = (email: string, on: boolean) =>
-		setHeld((before) => {
-			const next = new Set(before);
-			if (on) next.add(addressKey(email));
-			else next.delete(addressKey(email));
-			return next;
-		});
 	const open = useRef(true);
 	const load = async () => {
 		try {
@@ -86,6 +76,8 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 			if (!open.current) return;
 			setList(next);
 			setLoadError("");
+			const listed = new Set(next?.items.map((item) => addressKey(item.email)));
+			setHeld((before) => new Set([...before].filter((key) => !listed.has(key))));
 		} catch (cause) {
 			if (open.current) setLoadError(textOf(cause));
 		}
@@ -118,15 +110,17 @@ export function useInvitations(teamId: string, calls: TeamInvitationCalls) {
 		if (open.current) setLink(next);
 	};
 	const invite = async (email: string) => {
+		const key = addressKey(email);
+		// Held before the request, so that reading the list afterwards can let it go.
+		setHeld((before) => new Set(before).add(key));
 		const outcome = await change(async () => show(email, await calls.create(teamId, email)));
-		if (outcome !== "refused" && open.current) hold(email, true);
+		if (outcome === "refused" && open.current)
+			setHeld((before) => new Set([...before].filter((other) => other !== key)));
 	};
 	const copy = ({ invitationId, email }: TeamInvitation) =>
 		change(async () => show(email, await calls.copy(teamId, invitationId)));
-	const cancel = async ({ invitationId, email }: TeamInvitation) => {
-		const outcome = await change(() => calls.cancel(teamId, invitationId));
-		if (outcome === "done" && open.current) hold(email, false);
-	};
+	const cancel = ({ invitationId }: TeamInvitation) =>
+		change(() => calls.cancel(teamId, invitationId));
 	return { list, loadError, error, link, busy, held, load, invite, copy, cancel };
 }
 
