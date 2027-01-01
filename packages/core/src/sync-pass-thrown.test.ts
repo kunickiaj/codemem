@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
 import * as exchangePass from "./exchange-sync-pass.js";
-import { runTickOnce, type SyncDaemonReachability } from "./sync-daemon.js";
+import { runSyncDaemon, runTickOnce, type SyncDaemonReachability } from "./sync-daemon.js";
 import { DeviceIdentityError } from "./sync-identity.js";
 import type { SyncResult } from "./sync-pass.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
@@ -42,11 +42,8 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-/** One tick in which the first peer's pass throws and the second one works. */
-async function tick(
-	error: Error,
-	{ before, reachability }: { before?: () => void; reachability?: SyncDaemonReachability } = {},
-) {
+/** The first peer's pass throws, and the second one's works. */
+function passes(error: Error, before?: () => void) {
 	vi.spyOn(exchangePass, "runExchangeSyncPass").mockImplementation(async (db, peer) => {
 		begun.push(peer);
 		if (peer !== "peer-1") return worked;
@@ -54,6 +51,13 @@ async function tick(
 		before?.();
 		throw error;
 	});
+}
+
+async function tick(
+	error: Error,
+	{ before, reachability }: { before?: () => void; reachability?: SyncDaemonReachability } = {},
+) {
+	passes(error, before);
 	await runTickOnce(path, join(dir, "keys"), undefined, undefined, reachability);
 }
 
@@ -138,13 +142,48 @@ describe("a tick ends with the error", () => {
 		expect(daemon()?.last_error).toBe(error.message);
 	});
 
-	it("of a pass that was cancelled", async () => {
+	it("of a pass whose route was cancelled", async () => {
 		const stop = new AbortController();
 
 		await tick(new Error("stopped"), {
 			before: () => stop.abort(),
-			reachability: { logicalOrigin: "https://peer.invalid", signal: stop.signal } as never,
+			// Only this device's route carries the signal.
+			reachability: {
+				forPeer: () => ({ logicalOrigin: "https://peer.invalid", signal: stop.signal }) as never,
+				clients: () => [],
+			},
 		});
+
+		expect(begun).toEqual(["peer-1"]);
+		expect(attempts()).toEqual([]);
+	});
+
+	const noRoute = { forPeer: () => undefined, clients: () => [] };
+	it.each([
+		["has only direct addresses", undefined, false],
+		["has no relay route for the device", noRoute, false],
+		["is stopped by the relay's signal alone", noRoute, true],
+	])("of a pass during which a daemon stops that %s", async (_what, resolver, byRelay) => {
+		const stop = new AbortController();
+		const testEnd = new AbortController();
+		passes(new Error("stopped"), () => stop.abort());
+		const ended = new Promise<void>((resolve) => {
+			const close = Database.prototype.close;
+			vi.spyOn(Database.prototype, "close").mockImplementation(function (this: typeof other) {
+				// The tick closes its store last.
+				if (begun.length > 0) resolve();
+				return close.call(this);
+			});
+		});
+
+		void runSyncDaemon({
+			dbPath: path,
+			keysDir: join(dir, "keys"),
+			signal: byRelay ? testEnd.signal : stop.signal,
+			reachability: resolver && { ...resolver, signal: byRelay ? stop.signal : undefined },
+		});
+		await ended;
+		testEnd.abort();
 
 		expect(begun).toEqual(["peer-1"]);
 		expect(attempts()).toEqual([]);

@@ -417,6 +417,7 @@ async function runManualSyncPass(store: MemoryStore, peerId: string, options: Ma
 		dbPath: store.dbPath,
 		scanner: store.scanner,
 		reachability: await manualSyncReachability(store, peerId, options),
+		stopSignal: options.resolver?.signal,
 	});
 }
 

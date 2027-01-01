@@ -426,6 +426,7 @@ export async function syncDaemonTick(
 	dbPath?: string,
 	reachability?: SyncDaemonReachability,
 	heldPulls?: HeldPullWaits,
+	signal?: AbortSignal,
 ): Promise<SyncTickResult[]> {
 	const hasPinnedFingerprint = tableColumnExists(db, "sync_peers", "pinned_fingerprint");
 	const rows = db
@@ -450,6 +451,7 @@ export async function syncDaemonTick(
 	syncPassPreflight(db);
 	const refreshScopes = staleScopeRefresh({ config, keysDir, dbPath });
 	const tickRoutes = tickReachability(reachability, refreshScopes);
+	const stopSignal = combinedSignal(signal, reachability?.signal);
 
 	const results: SyncTickResult[] = [];
 	for (const row of rows) {
@@ -472,6 +474,7 @@ export async function syncDaemonTick(
 			limit: opsLimit,
 			scanner,
 			reachability: route,
+			stopSignal,
 			heldPulls,
 		});
 		results.push({
@@ -585,6 +588,7 @@ function daemonTick(
 			daemonReachability(options),
 			options?.runCoordinatorRefresh,
 			heldPulls,
+			options?.signal,
 		);
 }
 
@@ -775,6 +779,7 @@ export async function runTickOnce(
 	reachability?: SyncDaemonReachability,
 	runCoordinatorRefresh?: SyncDaemonOptions["runCoordinatorRefresh"],
 	heldPulls?: HeldPullWaits,
+	signal?: AbortSignal,
 ): Promise<void> {
 	const resolvedKeysDir = resolveSyncDaemonKeysDir(keysDir);
 	const db = connectUpgraded(dbPath);
@@ -803,6 +808,7 @@ export async function runTickOnce(
 			dbPath,
 			reachability,
 			heldPulls,
+			signal,
 		);
 		recordTickOutcome(db, results, { callbackFailed });
 		unstoredErrors.succeeded(subjectIn(db.name));

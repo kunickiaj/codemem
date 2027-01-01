@@ -519,3 +519,26 @@ it("shows the device whose pass an error ended as failed, and syncs the next one
 		{ peer_device_id: "peer-b", has_error: false },
 	]);
 });
+
+it("starts no other device's sync when the Viewer stops during a pass that throws", async () => {
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, created_at) VALUES ('peer-b', 'pin', '2026-01-02')",
+	).run();
+	const { runSyncPass: realPass } = await vi.importActual<typeof core>("@codemem/core");
+	const stop = new AbortController();
+	runSyncPass.mockImplementation(async (store, peerId, options) =>
+		realPass(store, peerId, {
+			...options,
+			get keysDir(): never {
+				stop.abort();
+				throw new Error("unexpected");
+			},
+		}),
+	);
+
+	// No relay route, so only the resolver carries the signal.
+	const response = await fixture(resolver(undefined, stop.signal)).run();
+
+	expect(response.status).toBe(500);
+	expect(runSyncPass).toHaveBeenCalledOnce();
+});

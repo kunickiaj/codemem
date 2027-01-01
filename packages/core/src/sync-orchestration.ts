@@ -63,7 +63,8 @@ export async function runSyncPass(
 	try {
 		return await passWithPeer(db, peerDeviceId, options);
 	} catch (error) {
-		if (options?.reachability?.signal?.aborted || concernsEveryPeer(error)) throw error;
+		const stopped = options?.stopSignal?.aborted || options?.reachability?.signal?.aborted;
+		if (stopped || concernsEveryPeer(error)) throw error;
 		return recordThrownPass(db, peerDeviceId, pairingInstanceId, error);
 	}
 }

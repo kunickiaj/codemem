@@ -286,6 +286,11 @@ export interface SyncPassOptions {
 	/** @internal A selected pass defers address-level diagnostics to its final result. */
 	attemptRecorder?: typeof recordSyncAttempt;
 	reachability?: import("./sync-reachability-pass.js").SyncReachabilityOptions;
+	/**
+	 * Says that the caller stops, also where no route carries its signal. It doesn't cancel the
+	 * pass: an error that ends the pass is then thrown, so that no other peer's pass begins.
+	 */
+	stopSignal?: AbortSignal;
 	limit?: number;
 	keysDir?: string;
 	dbPath?: string;
