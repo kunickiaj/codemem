@@ -1621,8 +1621,17 @@ Before you turn it on:
 
 Then set the value under `vars` in your Wrangler configuration and deploy.
 
-To turn invitations off again, cancel the open ones first. An open invitation can't be approved or joined while the
-setting is off. It can still be listed and cancelled, and it works again if you turn the setting on before it expires.
+To turn invitations off again, change the value and deploy. People who joined keep their access. What happens to open
+invitations:
+
+- Nobody can be approved or join from them. The invited person reads that the coordinator doesn't support the
+  invitation and that they should ask the admin. They can still do the first sign-in, which gives no access.
+- An admin can still list and cancel them. Removing a person from a Team still cancels that person's invitations, and
+  the [scheduled cleanup](#scheduled-cleanup) still ends those whose time is up and deletes their details.
+- They work again if you turn the setting on before they expire.
+
+Older Team links, which don't ask for Google sign-in, and sharing through Spaces work the same with the setting on or
+off.
 
 ## 7. Enroll the first device
 
