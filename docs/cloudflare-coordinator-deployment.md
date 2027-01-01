@@ -1633,6 +1633,17 @@ invitations:
 Older Team links, which don't ask for Google sign-in, and sharing through Spaces work the same with the setting on or
 off.
 
+#### Space invitations by email
+
+Inviting someone to one Space by email has a second setting, `CODEMEM_SPACE_INVITATIONS_ENABLED`. The Worker serves
+it only when that value and `CODEMEM_TEAM_INVITATIONS_ENABLED` are both exactly `"true"`. Turning Team invitations on
+doesn't turn Space invitations on.
+
+Leave it off for now. The coordinator has no way yet for an admin to approve a Space invitation.
+
+While it is off, no Space invitation is created, and nobody can sign in or join from one. An admin can still list and
+cancel them, removals still cancel them, and the scheduled cleanup still ends those whose time is up.
+
 ## 7. Enroll the first device
 
 The Worker path assumes explicit operator-managed enrollment in D1. The old Python bootstrap helper has been archived with

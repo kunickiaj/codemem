@@ -21,7 +21,7 @@ import {
 	firstTimeInvitationStart,
 	firstTimeSignInStorage,
 } from "./coordinator-first-time-invitation-start.js";
-import { PERSON_INVITATION_VERSION } from "./coordinator-person-invitation.js";
+import { PERSON_INVITATION_VERSION, personTokenDigest } from "./coordinator-person-invitation.js";
 import { registerPersonInvitationLinkPage } from "./coordinator-person-invitation-link-page.js";
 import { PERSON_INVITATION_SIGN_IN_PATH } from "./coordinator-person-invitation-sign-in.js";
 import {
@@ -29,6 +29,7 @@ import {
 	personInvitationStatus,
 	signedStatusRequest,
 } from "./coordinator-person-invitation-status.js";
+import { invitationKind } from "./coordinator-space-invitation-gate.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
@@ -57,6 +58,8 @@ export interface PersonInvitationJoinRouteDeps
 	/** Verified connection address from the platform. Never a client-selected header. */
 	readonly clientAddress: CoordinatorBrowserAuthClientKey;
 	readonly limiter: InMemoryRequestRateLimiter;
+	/** Only `true` answers for a Space invitation. */
+	readonly spaceInvitations?: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -66,6 +69,8 @@ type Storage = ReturnType<NonNullable<CoordinatorStore["firstTimeInvitationStora
 const UNAVAILABLE: Answer = [404, { error: "invitation_unavailable" }];
 const APPROVAL_NEEDED: Answer = [409, { error: "approval_needed" }];
 const TRY_AGAIN_LATER: Answer = [429, { error: "try_again_later" }];
+/** For a Space invitation while those are off: as a coordinator that doesn't serve the request. */
+const NOT_SERVED: Answer = [404, { error: "not_found" }];
 
 function statusAnswer(status: PersonInvitationStatus, coordinatorId: string): Answer {
 	if (status.kind === "unavailable") return UNAVAILABLE;
@@ -88,6 +93,7 @@ function statusAnswer(status: PersonInvitationStatus, coordinatorId: string): An
 function startAnswer(result: FirstTimeSignInResult): Answer {
 	if (result.kind === "started" || result.kind === "existing")
 		return [200, { attempt_id: result.attemptId, expires_at_ms: result.expiresAtMs }];
+	if (result.kind === "not_served") return NOT_SERVED;
 	if (result.kind === "stale") return APPROVAL_NEEDED;
 	if (result.kind === "try_again_later") return TRY_AGAIN_LATER;
 	if (result.kind === "conflict") return [409, { error: "sign_in_again" }];
@@ -95,9 +101,13 @@ function startAnswer(result: FirstTimeSignInResult): Answer {
 }
 
 function joinAnswer(result: FirstTimeCompletionResult): Answer {
-	if (result.kind === "joined")
-		return [200, { result: result.kind, team_name: result.teamName, access: result.access }];
+	if (result.kind === "joined") {
+		const { kind, teamName, spaceName, access } = result;
+		const space = spaceName === undefined ? {} : { space_name: spaceName };
+		return [200, { result: kind, team_name: teamName, ...space, access }];
+	}
 	if (result.kind === "joined_but_ended") return [200, { result: result.kind }];
+	if (result.kind === "not_served") return NOT_SERVED;
 	if (result.kind === "approval_needed") return APPROVAL_NEEDED;
 	if (result.kind === "sign_in_again") return [409, { error: "sign_in_again" }];
 	return result.kind === "try_again_later" ? TRY_AGAIN_LATER : UNAVAILABLE;
@@ -113,17 +123,30 @@ type Timed<Name extends string> = Readonly<Record<Name | "signature", string>> &
 	readonly timestamp_ms: number;
 };
 
-const on = ({ config, limiter }: PersonInvitationJoinRouteDeps, { options }: Storage) => ({
-	...options,
+/** False for a Space invitation while those are off. Ask only once the request's proof holds. */
+async function served(
+	{ spaceInvitations }: PersonInvitationJoinRouteDeps,
+	{ invitations }: Storage,
+	by: "invitation" | "tokenDigest",
+	value: string,
+) {
+	return spaceInvitations || (await invitationKind(invitations, by, value)) !== "space";
+}
+
+const on = (deps: PersonInvitationJoinRouteDeps, storage: Storage) => ({
+	...storage.options,
 	enabled: true,
-	config,
-	limiter,
+	config: deps.config,
+	limiter: deps.limiter,
+	serves: (invitationId: string) => served(deps, storage, "invitation", invitationId),
 });
 
 const STATUS: Step<Timed<"token" | "device_id" | "public_key">> = {
 	path: PERSON_INVITATION_STATUS_PATH,
 	texts: ["token", "device_id", "public_key", "signature"],
-	async answer({ config, limiter }, { backend, invitations, options }, body) {
+	async answer(deps, found, body) {
+		const { config, limiter } = deps;
+		const { backend, invitations, options } = found;
 		const request = {
 			token: body.token,
 			deviceId: body.device_id,
@@ -136,6 +159,8 @@ const STATUS: Step<Timed<"token" | "device_id" | "public_key">> = {
 		const key = JSON.stringify(["person-invitation-status", config.coordinatorId, keyId]);
 		if (!limiter.check(key, PERSON_INVITATION_STATUS_READS_PER_MINUTE).allowed)
 			return TRY_AGAIN_LATER;
+		const digest = await personTokenDigest(request.token);
+		if (!(await served(deps, found, "tokenDigest", digest))) return NOT_SERVED;
 		const storage = firstTimeSignInStorage(backend, invitations, options);
 		const status = await personInvitationStatus(invitations, storage, config, request);
 		return statusAnswer(status, config.coordinatorId);

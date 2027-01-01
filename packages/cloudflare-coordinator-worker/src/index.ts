@@ -51,11 +51,20 @@ export interface CloudflareCoordinatorEnv extends CloudflareBrowserAuthEnv, Rela
 	CODEMEM_PROJECT_MOVES_ENABLED?: string;
 	/** Exactly "true" serves creating, approving and joining from Team invitations by email. */
 	CODEMEM_TEAM_INVITATIONS_ENABLED?: string;
+	/** Exactly "true" serves Space invitations too, and only while Team invitations are on. */
+	CODEMEM_SPACE_INVITATIONS_ENABLED?: string;
 }
 
 /** One setting for all of it, so that nobody gets an invitation that can't be finished. */
 const servesTeamInvitations = (env: CloudflareCoordinatorEnv): boolean =>
 	env.CODEMEM_TEAM_INVITATIONS_ENABLED === "true";
+
+/**
+ * Of its own, so that turning Team invitations on doesn't offer Space invitations. Core serves them
+ * only while Team invitations are on too.
+ */
+const servesSpaceInvitations = (env: CloudflareCoordinatorEnv): boolean =>
+	env.CODEMEM_SPACE_INVITATIONS_ENABLED === "true";
 
 export interface CreateCloudflareCoordinatorWorkerOptions {
 	now?: () => string;
@@ -365,7 +374,7 @@ async function createWorkerFromSettings(
 	settings: Extract<ReturnType<typeof captureCloudflareBrowserAuthEnv>, { kind: "enabled" }>,
 	db: D1DatabaseLike,
 	ownerLimiter: ReturnType<typeof createInMemoryRequestRateLimiter>,
-	personInvitationJoins: boolean,
+	served: Pick<CoordinatorBrowserAuthOptions, "personInvitationJoins" | "spaceInvitations">,
 ) {
 	const csrfKey = await importBrowserCsrfKey(settings.csrfKeyBytes);
 	const admissionKey = settings.ownerEnrollmentEnabled
@@ -384,7 +393,7 @@ async function createWorkerFromSettings(
 		config: settings.config,
 		csrfKey,
 		ownerEnrollment: owner?.ownerEnrollment,
-		personInvitationJoins,
+		...served,
 	};
 	const snapshot = captureCoordinatorBrowserAuthOptions(browserAuth);
 	if (snapshot.kind !== "enabled") throw new Error("browser_auth_config_invalid");
@@ -515,8 +524,8 @@ function relayAdminRoute(
 /** Capture configured authentication once; only settled setup crosses requests. */
 export function createConfiguredCloudflareCoordinatorWorker() {
 	const pin: ConfiguredBindingPin = {};
-	// By whether Team invitations are on. Cloudflare can change a setting under a running Worker.
-	const completed = new Map<boolean, ReturnType<typeof createCloudflareCoordinatorWorker>>();
+	// By which invitations are on. Cloudflare can change a setting under a running Worker.
+	const completed = new Map<string, ReturnType<typeof createCloudflareCoordinatorWorker>>();
 	const ownerLimiter = createInMemoryRequestRateLimiter();
 	const deviceLimiter = createInMemoryRequestRateLimiter();
 	const qualificationLimiter = createInMemoryRequestRateLimiter();
@@ -528,16 +537,20 @@ export function createConfiguredCloudflareCoordinatorWorker() {
 		const settings = captureCloudflareBrowserAuthEnv(env);
 		if (settings.kind === "disabled") return disabledWorker(settings, deviceLimiter);
 		if (settings.kind === "invalid") return null;
-		const invitations = servesTeamInvitations(env);
-		const ready = completed.get(invitations);
+		const served = {
+			personInvitationJoins: servesTeamInvitations(env),
+			spaceInvitations: servesSpaceInvitations(env),
+		};
+		const key = `${served.personInvitationJoins}:${served.spaceInvitations}`;
+		const ready = completed.get(key);
 		if (ready) return ready;
 		const db = env.COORDINATOR_DB;
 		if (!db) return null;
-		const worker = await createWorkerFromSettings(settings, db, ownerLimiter, invitations);
+		const worker = await createWorkerFromSettings(settings, db, ownerLimiter, served);
 		if (pin.bindings && !sameBindings(pin.bindings, bindings)) return null;
 		pin.bindings ??= bindings;
-		const settled = completed.get(invitations) ?? worker;
-		completed.set(invitations, settled);
+		const settled = completed.get(key) ?? worker;
+		completed.set(key, settled);
 		return settled;
 	}
 	return {

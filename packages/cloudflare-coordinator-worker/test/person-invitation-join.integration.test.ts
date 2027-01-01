@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe } from "vitest";
 import { registerPersonInvitationJoinRouteTests } from "../../core/src/coordinator-person-invitation-join-route-test-harness.js";
+import { registerPersonInvitationSpaceJoinTests } from "../../core/src/coordinator-person-invitation-space-join-test-harness.js";
 import type { Setup } from "../../core/src/coordinator-person-invitation-sign-in-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { coordinatorDatabaseReset } from "./empty-coordinator-database.js";
@@ -24,4 +25,5 @@ describe("an invited person's own requests on native D1", () => {
 	};
 
 	registerPersonInvitationJoinRouteTests(run);
+	registerPersonInvitationSpaceJoinTests(run);
 });

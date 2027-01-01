@@ -24,7 +24,7 @@ import {
 } from "./coordinator-first-time-invitation-browser.js";
 import {
 	firstTimeInvitationLinkPages,
-	renderFirstTimeInvitationStartPage,
+	firstTimeInvitationStartPage,
 } from "./coordinator-first-time-invitation-join-pages.js";
 import {
 	type FirstTimeSignInResult,
@@ -33,6 +33,7 @@ import {
 } from "./coordinator-first-time-invitation-start.js";
 import type { CoordinatorOidcOptions } from "./coordinator-oidc.js";
 import type { PersonInvitationOperations } from "./coordinator-person-invitation.js";
+import type { InvitationKind } from "./coordinator-space-invitation-gate.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
@@ -120,6 +121,11 @@ async function refusedForm(
 }
 
 export interface FirstTimeInvitationPagesOptions extends StorageLayoutOptions {
+	/**
+	 * What the pages without a plan call the destination: before the sign-in and after a
+	 * cancellation. Null when the attempt doesn't tell. The others take it from the plan.
+	 */
+	readonly destinationKind?: InvitationKind | null;
 	/** Only the exact value `true` turns the sign-in on. */
 	readonly enabled?: boolean;
 	/** The current browser sign-in configuration, as the ordinary handlers take it. */
@@ -136,14 +142,15 @@ const neverSignsIn = async (): Promise<never> => {
 async function ordinaryHandlers(
 	store: FirstTimeInvitationBrowser,
 	storeConfig: Refusals["config"] & { redirectUri: string },
-	{ config, csrfKey, limiter, oidcOptions }: FirstTimeInvitationPagesOptions,
+	options: FirstTimeInvitationPagesOptions,
 ) {
+	const { config, csrfKey, limiter, oidcOptions, destinationKind = "team" } = options;
 	const links = createCoordinatorBrowserLinkHandlers({
 		config: storeConfig,
 		csrfKey,
 		store,
 		limiter,
-		pages: firstTimeInvitationLinkPages(store, storeConfig),
+		pages: firstTimeInvitationLinkPages(store, storeConfig, destinationKind),
 	});
 	const starts = await createCoordinatorBrowserLinkStart({
 		config,
@@ -151,7 +158,7 @@ async function ordinaryHandlers(
 		store,
 		limiter,
 		oidcOptions,
-		renderStartPage: renderFirstTimeInvitationStartPage,
+		renderStartPage: firstTimeInvitationStartPage(destinationKind),
 	});
 	if (!links.ok || !starts.ok) return null;
 	const callbacks = await createCoordinatorBrowserAuthCallback({

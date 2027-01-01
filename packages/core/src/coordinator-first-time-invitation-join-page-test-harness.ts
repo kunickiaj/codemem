@@ -250,7 +250,8 @@ function registerRefusals(run: Run) {
 			expect(await read()).toBeNull();
 			await returned(web, pending);
 			expect(await read()).toEqual({
-				teamName: TEAM_NAME,
+				destinationKind: "team",
+				name: TEAM_NAME,
 				device: expect.objectContaining({ deviceName: "Laptop" }),
 				access: "all",
 			});

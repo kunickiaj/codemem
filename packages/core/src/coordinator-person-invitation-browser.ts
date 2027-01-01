@@ -39,6 +39,7 @@ import {
 	type PersonInvitationDevice,
 } from "./coordinator-person-invitation-device.js";
 import type { PersonSignInConfig } from "./coordinator-person-invitation-sign-in.js";
+import { invitationKind } from "./coordinator-space-invitation-gate.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
@@ -47,6 +48,8 @@ export const PERSON_INVITATION_BROWSER_PATH = "/auth/person-invitations/start";
 interface BrowserContext {
 	/** False while the coordinator serves no Team invitations. Then these pages only say so. */
 	enabled: boolean;
+	/** Only `true` lets a Space invitation's sign-in go on. */
+	spaces: boolean;
 	store: Pick<CoordinatorStore, "personInvitations">;
 	client: CoordinatorOidcClient;
 	scope: { store: CoordinatorAuthBrowserConfig; publicOrigin: string };
@@ -104,6 +107,10 @@ async function notice(kind: keyof typeof NOTICES, status?: number) {
 	return page(await buildPage(title, `<h1>${title}</h1><p>${text}</p>`), status ?? usual);
 }
 
+/** False for a Space invitation's sign-in while those are off. */
+const served = async (ctx: BrowserContext, signInId: string) =>
+	ctx.spaces || (await invitationKind(operations(ctx), "signIn", signInId)) !== "space";
+
 /** The sign-in this start code can still use, with what its recipient has to confirm. */
 async function startedSignIn(ctx: BrowserContext, signInId: string, startCode: Uint8Array) {
 	const startCodeHash = await hashCoordinatorAuthProofBytes32(startCode);
@@ -156,6 +163,8 @@ async function startPage(ctx: BrowserContext, request: Request, clientKey: strin
 	if (existing.kind === "invalid") return notice("unavailable", 400);
 	const shown = await startedSignIn(ctx, attemptId, code);
 	if (!shown) return notice("unavailable");
+	// Only after the start code holds, so that a sign-in's ID alone tells nothing.
+	if (!(await served(ctx, attemptId))) return notice("turned_off");
 	const issued = existing.kind === "absent" ? await issueBrowserCookie("invitation_start") : null;
 	const secret = existing.kind === "present" ? existing.secret : issued?.secret;
 	if (!secret) return notice("unknown");
@@ -182,6 +191,7 @@ async function start(ctx: BrowserContext, request: Request, clientKey: string) {
 		return notice("unavailable");
 	const shown = await startedSignIn(ctx, checked.attemptId, code);
 	if (!shown || shown.confirmation !== checked.confirmation) return notice("unavailable");
+	if (!(await served(ctx, checked.attemptId))) return notice("turned_off");
 	const { authorizationUrl, material } = await ctx.client.createAuthorizationRequest();
 	const url = new URL(authorizationUrl);
 	url.searchParams.set("prompt", "select_account");
@@ -249,6 +259,17 @@ async function claim(ctx: BrowserContext, request: Request, state: string, signI
 	return notice(outcome);
 }
 
+/** What the person reads once this sign-in's state is spent. */
+async function finishCallback(
+	ctx: BrowserContext,
+	request: Request,
+	state: string,
+	signIn: Consumed,
+) {
+	if (!ctx.enabled || !(await served(ctx, signIn.sign_in_id))) return notice("turned_off");
+	return claim(ctx, request, state, signIn);
+}
+
 /** Null unless this callback's state and cookie belong to a person invitation sign-in. */
 async function callback(ctx: BrowserContext, request: Request): Promise<Response | null> {
 	const state = callbackState(ctx, request);
@@ -264,9 +285,9 @@ async function callback(ctx: BrowserContext, request: Request): Promise<Response
 	}
 	if (!consumed) return null;
 	// The state is spent either way, so this sign-in can't finish after invitations are on again.
-	const response = await (ctx.enabled
-		? claim(ctx, request, state, consumed).catch(() => notice("unknown"))
-		: notice("turned_off"));
+	const response = await finishCallback(ctx, request, state, consumed).catch(() =>
+		notice("unknown"),
+	);
 	response.headers.append("Set-Cookie", clearBrowserCookie("invitation_transaction"));
 	return response;
 }

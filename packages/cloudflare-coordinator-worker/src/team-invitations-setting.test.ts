@@ -89,14 +89,14 @@ const answerClients = () =>
 	);
 
 const admin = { "X-Codemem-Coordinator-Admin": SECRET };
-const invite = () =>
+const invite = (destination_kind = "team", destination_id = "team-adopted") =>
 	call(
 		INVITATIONS,
 		{
 			version: 1,
 			group_id: "adopted",
-			destination_kind: "team",
-			destination_id: "team-adopted",
+			destination_kind,
+			destination_id,
 			intended_email: "person@example.test",
 			expires_at: new Date(Date.now() + 60_000).toISOString(),
 		},
@@ -237,6 +237,85 @@ describe("open Team invitations after CODEMEM_TEAM_INVITATIONS_ENABLED is turned
 		for (let index = 0; index < pending.length; index += 1) await pending[index];
 
 		expect(row()).toEqual(ENDED);
+	});
+});
+
+const inviteToSpace = () => invite("space", "space-active");
+const SPACE_OFF = { status: 409, error: "person_invitations_off" };
+
+/** What the Worker answers an invited person's device about the one Space invitation. */
+async function deviceSteps() {
+	const row = db.prepare("SELECT invitation_id AS id FROM coordinator_person_invitations").get();
+	const signed = { version: 1, timestamp_ms: Date.now(), signature: "x" };
+	const named = { ...signed, invitation_id: (row as { id: string }).id };
+	const signIn = {
+		...named,
+		runtime_verifier_hash: "a",
+		browser_start_hash: "a",
+		loopback_redirect: "a",
+	};
+	const join = { ...named, attempt_id: "a", runtime_verifier: "a", completion_secret: "a" };
+	return {
+		signInAgain: await call("/v1/person-invitations/join-sign-ins", signIn),
+		join: await call("/v1/person-invitations/joins", join),
+	};
+}
+
+const REFUSED = { status: 404, error: "invitation_unavailable" };
+
+describe("CODEMEM_SPACE_INVITATIONS_ENABLED", () => {
+	it.each([undefined, "", "false", "1", "TRUE", " true"])(
+		"creates no Space invitation when it is %j, with Team invitations on",
+		async (value) => {
+			env.CODEMEM_TEAM_INVITATIONS_ENABLED = "true";
+			env.CODEMEM_SPACE_INVITATIONS_ENABLED = value;
+
+			expect(await inviteToSpace()).toEqual(SPACE_OFF);
+			expect(invitations()).toEqual({ n: 0 });
+			expect((await invite()).status).toBe(200);
+		},
+	);
+
+	it.each([undefined, "false"])(
+		"creates none while Team invitations are %j, whatever it says",
+		async (team) => {
+			env.CODEMEM_TEAM_INVITATIONS_ENABLED = team;
+			env.CODEMEM_SPACE_INVITATIONS_ENABLED = "true";
+
+			expect(await inviteToSpace()).toEqual(SPACE_OFF);
+			expect(invitations()).toEqual({ n: 0 });
+		},
+	);
+
+	it("applies to every step when it changes under a running Worker", async () => {
+		env.CODEMEM_TEAM_INVITATIONS_ENABLED = "true";
+		expect(await inviteToSpace()).toEqual(SPACE_OFF);
+		env.CODEMEM_SPACE_INVITATIONS_ENABLED = "true";
+		expect((await inviteToSpace()).status).toBe(200);
+		expect(await deviceSteps()).toEqual({ signInAgain: REFUSED, join: REFUSED });
+		env.CODEMEM_SPACE_INVITATIONS_ENABLED = "yes";
+
+		expect(await inviteToSpace()).toEqual(SPACE_OFF);
+		// Neither request proves anything, so neither tells that the invitation is a Space one.
+		expect(await deviceSteps()).toEqual({ signInAgain: REFUSED, join: REFUSED });
+	});
+
+	it("leaves open Space invitations to end in the scheduled cleanup once it is off", async () => {
+		env.CODEMEM_TEAM_INVITATIONS_ENABLED = "true";
+		env.CODEMEM_SPACE_INVITATIONS_ENABLED = "true";
+		expect((await inviteToSpace()).status).toBe(200);
+		delete env.CODEMEM_SPACE_INVITATIONS_ENABLED;
+		vi.spyOn(console, "info").mockImplementation(() => undefined);
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 120_000 });
+		const pending: Promise<unknown>[] = [];
+		worker.scheduled({} as ScheduledController, env, {
+			waitUntil: (work: Promise<unknown>) => pending.push(work),
+		} as ExecutionContext);
+		for (let index = 0; index < pending.length; index += 1) await pending[index];
+
+		expect(db.prepare("SELECT state FROM coordinator_person_invitations").get()).toEqual({
+			state: "cancelled",
+		});
 	});
 });
 

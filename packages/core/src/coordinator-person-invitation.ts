@@ -381,6 +381,8 @@ interface PersonInvitationRouteDeps
 	signIn: { origin: string; coordinatorId: string } | null;
 	/** Nobody could finish an invitation here, so none is created. Listing and cancelling still work. */
 	refusesNew: boolean;
+	/** True unless Space invitations are on too. Then no new one is created. */
+	refusesSpaces: boolean;
 	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
 }
 
@@ -471,6 +473,9 @@ async function serveAdmin(c: Context, deps: PersonInvitationRouteDeps, answer: A
 	return limited ?? withOperations(c, deps, answer);
 }
 
+const isOff = (deps: PersonInvitationRouteDeps, { destinationKind }: PersonInvitationInput) =>
+	deps.refusesNew || (deps.refusesSpaces && destinationKind === "space");
+
 function registerCreateAndList(app: Hono, deps: PersonInvitationRouteDeps): void {
 	const names = ["group_id", "destination_kind", "destination_id", "intended_email", "expires_at"];
 	app.post(PERSON_INVITATIONS_PATH, (c) =>
@@ -480,7 +485,7 @@ function registerCreateAndList(app: Hono, deps: PersonInvitationRouteDeps): void
 			const input = inputFrom(data);
 			if (!input) return c.json({ error: "invalid_input" }, 400);
 			if (!deps.signIn) return signInUnavailable(c);
-			if (deps.refusesNew) return refused(c, refuse("person_invitations_off"));
+			if (isOff(deps, input)) return refused(c, refuse("person_invitations_off"));
 			const { origin, coordinatorId } = deps.signIn;
 			const result = await operations.create(input, coordinatorId);
 			if (result.kind === "refused") return refused(c, result);

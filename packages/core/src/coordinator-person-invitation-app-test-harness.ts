@@ -27,6 +27,8 @@ export async function personSignInApp(
 		reviews?: true;
 		/** False as on a coordinator whose Team invitations are turned off. */
 		joins?: boolean;
+		/** False as with Space invitations off. Null leaves the option out. */
+		spaces?: boolean | null;
 		/** Another app's Google, so that a sign-in can go on here. */
 		oidc?: ReturnType<typeof oidcFixture>;
 		/** Unauthenticated requests that one address can send to one path in a minute. */
@@ -52,6 +54,7 @@ export async function personSignInApp(
 		csrfKey: await importBrowserCsrfKey(new Uint8Array(32).fill(7)),
 		oidcOptions: { fetch: oidc.fetch },
 		personInvitationJoins: options.joins ?? true,
+		spaceInvitations: options.spaces === null ? undefined : (options.spaces ?? true),
 	});
 	const browser = await createCoordinatorBrowserAuth(
 		snapshot,

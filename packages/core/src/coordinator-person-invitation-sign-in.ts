@@ -19,6 +19,7 @@ import {
 	personTokenDigest,
 	randomText,
 } from "./coordinator-person-invitation.js";
+import { invitationKind } from "./coordinator-space-invitation-gate.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 
 export const PERSON_INVITATION_SIGN_IN_PATH = "/v1/person-invitations/sign-ins";
@@ -168,6 +169,8 @@ type StartDeps = Pick<
 	storeFactory(): CoordinatorStore;
 	/** Verified connection address from the platform. Never a client-selected header. */
 	clientAddress: CoordinatorBrowserAuthClientKey;
+	/** Only `true` lets a Space invitation's link sign in. */
+	spaceInvitations?: boolean;
 };
 
 const TEXT_FIELDS = [
@@ -227,10 +230,27 @@ async function deviceStart(c: HonoContext, deps: StartDeps, origin: string): Pro
 		authenticated: true,
 	});
 	if (device) return device;
+	return recordStart(c, deps, start);
+}
+
+/** Records the sign-in of a device that has proven its key, when the link is served here. */
+async function recordStart(
+	c: HonoContext,
+	deps: StartDeps,
+	start: NonNullable<ReturnType<typeof parseStart>>,
+): Promise<Response> {
+	const unavailable = () => c.json({ error: "invitation_unavailable" }, 404);
 	const store = deps.storeFactory();
 	try {
-		if (!store.personInvitations) return unavailable();
-		const started = await startPersonSignIn(store.personInvitations, deps.config, {
+		const invitations = store.personInvitations;
+		if (!invitations) return unavailable();
+		if (!deps.spaceInvitations) {
+			const digest = await personTokenDigest(start.token);
+			const kind = await invitationKind(invitations, "tokenDigest", digest);
+			// As for a coordinator that doesn't serve the request.
+			if (kind === "space") return c.json({ error: "not_found" }, 404);
+		}
+		const started = await startPersonSignIn(invitations, deps.config, {
 			token: start.token,
 			deviceId: start.device_id,
 			publicKey: start.public_key,
