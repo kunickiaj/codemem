@@ -97,6 +97,59 @@ describe("Team email invitations", () => {
 		expect(calls.load).toHaveBeenCalledTimes(2);
 	});
 
+	const address = () => mount.querySelector<HTMLInputElement>('input[type="email"]')?.value;
+	const refusing = (code: string) =>
+		callsWith({
+			create: vi.fn().mockRejectedValue(new SpaceAccessError("Not now.", undefined, code)),
+		});
+
+	it("keeps the address after a refusal, ready to send again", async () => {
+		await open(refusing("space_access_refused"));
+
+		await invite("alex@example.test");
+
+		expect(address()).toBe("alex@example.test");
+		expect(button("Invite")?.disabled).toBe(false);
+	});
+
+	it("keeps the address of an unconfirmed invitation, but won't send it twice", async () => {
+		await open(refusing("space_access_unconfirmed"));
+
+		await invite("alex@example.test");
+
+		expect(address()).toBe("alex@example.test");
+		expect(button("Invite")?.disabled).toBe(true);
+	});
+
+	it("empties the address once the invitation is created", async () => {
+		await open();
+
+		await invite("alex@example.test");
+
+		expect(address()).toBe("");
+	});
+
+	it("offers the link only before sign-in and after approval", async () => {
+		const statuses = ["invited", "needs_approval", "waiting_for_sign_in", "signed_in"] as const;
+		const items = statuses.map((status) => ({ ...item, invitationId: status, status }));
+		const load = vi.fn().mockResolvedValue({ canInvite: true, items });
+		await open(callsWith({ load }));
+
+		const copying = [...mount.querySelectorAll("li")].map((row) =>
+			row.textContent?.includes("Copy link"),
+		);
+		expect(copying).toEqual([true, false, true, false]);
+	});
+
+	it("asks away from the cancel button, with the focus on keeping", async () => {
+		await open();
+
+		await press("Cancel invitation");
+
+		expect(button("Cancel invitation")?.disabled).toBe(true);
+		expect(document.activeElement?.textContent).toBe("Keep invitation");
+	});
+
 	it("cancels only after a confirmation", async () => {
 		const calls = await open();
 
