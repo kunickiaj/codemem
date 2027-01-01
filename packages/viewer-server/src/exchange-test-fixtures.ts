@@ -3,7 +3,10 @@ import { dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
 import { type Mock, vi } from "vitest";
 import { createExchangeServer, type ExchangeServer } from "../../core/src/exchange-serve.js";
-import { simulatedRelayPairPacing } from "../../core/src/relay-pair-pacing-test-fixtures.js";
+import {
+	type SimulatedRelayPairPacing,
+	simulatedRelayPairPacing,
+} from "../../core/src/relay-pair-pacing-test-fixtures.js";
 import {
 	relayClientFixture,
 	relayDeadline,
@@ -97,17 +100,23 @@ export async function listen(f: Devices, exchange?: ExchangeServer): Promise<num
 
 /**
  * B answers through the Viewer's own relay clients, on a real local relay. Returns A's relay
- * client. With `connected` off, B never reaches the relay.
+ * client. With `connected` off, B never reaches the relay. `clock` paces the connections.
  */
-export async function answerOverRelay(f: Devices, { connected = true } = {}) {
-	const clock = simulatedRelayPairPacing();
+export async function answerOverRelay(
+	f: Devices,
+	{
+		connected = true,
+		clock = simulatedRelayPairPacing(),
+	}: { connected?: boolean; clock?: SimulatedRelayPairPacing } = {},
+) {
 	const relay = await relayClientFixture(
 		{
 			source: identity(f.remote.peerKeysDir, f.remote.peerPublicKey),
 			target: identity(f.serverKeys, f.remote.localPublicKey),
 		},
 		{ source: f.remote.peerDeviceId, target: f.remote.localDeviceId },
-		{ simulatedPairPacing: clock },
+		// A current coordinator admits far more than the connections that the pacing leaves.
+		{ simulatedPairPacing: clock, admissionRatePerMinute: 60 },
 	);
 	cleanups.push(() => relay.dispose());
 	const groupId = relay.namespace.groupId;

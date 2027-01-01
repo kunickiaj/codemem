@@ -857,6 +857,61 @@ describe("whose turn it is", () => {
 	});
 });
 
+describe("the turn of a Space that the pass ended in", () => {
+	/** The time is up once the peer has read `space` to this device, before the Space is written. */
+	function cutOffIn(space: string) {
+		const send = sendTo(peer);
+		let time = 0;
+		return pass({
+			now: () => time,
+			deadline: 60_000,
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				if (kind === "read" && reply.body.space === space) time = 60_000;
+				return reply;
+			},
+		});
+	}
+
+	it("starts with the Space that the deadline cut off behind others", async () => {
+		written(caller, "late", { space: SECOND });
+		const first = await cutOffIn(SECOND);
+		const firstTitles = titles(peer, SECOND);
+
+		const next = await pass();
+
+		expect(first).toMatchObject({ ended: "deadline", spaces: [{ space: SPACE }] });
+		expect(firstTitles).not.toContain("late");
+		expect(next.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
+		expect(titles(peer, SECOND)).toContain("late");
+	});
+
+	it("lets the others go first when the deadline cut off the first Space", async () => {
+		const first = await cutOffIn(SPACE);
+
+		const next = await pass();
+
+		expect(first).toMatchObject({ ended: "deadline", spaces: [] });
+		expect(next.spaces.map((entry) => entry.space)).toEqual([SECOND, SPACE]);
+	});
+
+	it("counts the turn of a Space whose answer ended the pass", async () => {
+		const send = sendTo(peer);
+		const first = await pass({
+			send: async (kind, body) => {
+				const reply = await send(kind, body);
+				const wrong = kind === "read" && reply.body.space === SECOND;
+				return wrong ? { status: 200, body: { answer: "page", space: "another" } } : reply;
+			},
+		});
+
+		const next = await pass();
+
+		expect(first).toMatchObject({ ended: "protocol", spaces: [{ space: SPACE }] });
+		expect(next.spaces.map((entry) => entry.space)).toEqual([SPACE, SECOND]);
+	});
+});
+
 describe("a pass that outlasts its Project records", () => {
 	const FOUR = Object.keys(PROJECTS);
 	let config: string;

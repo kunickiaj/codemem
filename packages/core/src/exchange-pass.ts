@@ -183,6 +183,8 @@ async function exchangeSpace(
 	return { space: space.space, in: read.outcome, out: written.outcome, ...(error && { error }) };
 }
 
+const isDeadline = (error: unknown) => error instanceof PassEndedError && error.end === "deadline";
+
 interface Pass {
 	options: ExchangePassOptions & { now: () => number };
 	link: PassLink;
@@ -229,6 +231,9 @@ function passRun(
  * Takes the Spaces in turn. Content can start to wait on the way, because this device's records got
  * too old and couldn't be read again. Those Spaces keep their place for the next pass. When nothing
  * else had a turn, all turns count, so that removals still reach every Space.
+ *
+ * A Space that the deadline cut off keeps its place too, so it is among the first next time. When it
+ * was the first of this pass, its turn counts, so that it can't keep the others from theirs.
  */
 async function exchangeSpaces(
 	{ options, access, result }: Pass,
@@ -246,6 +251,13 @@ async function exchangeSpaces(
 			if (access(space.space) === "removals_only" && outdated())
 				waited.push(keyOf(peer, space.space));
 		}
+	} catch (error) {
+		const cutOff = authorized[result.spaces.length];
+		if (cutOff && result.spaces.length > 0 && isDeadline(error)) {
+			const key = keyOf(peer, cutOff.space);
+			memory.turns.set(key, turnsBefore.get(key) ?? 0);
+		}
+		throw error;
 	} finally {
 		if (!outdatedBefore && waited.length < result.spaces.length)
 			for (const key of waited) memory.turns.set(key, turnsBefore.get(key) ?? 0);

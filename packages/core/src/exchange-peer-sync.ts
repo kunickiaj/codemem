@@ -179,6 +179,8 @@ async function runOver(
 	const untilDeadline = signalOf(stop, AbortSignal.timeout(left));
 	let answered = false;
 	let thrown: unknown;
+	/** What a request threw after the pass had stopped waiting for it. */
+	let cutOff: unknown;
 	const pass = await runExchangePass({
 		db,
 		localDeviceId,
@@ -205,7 +207,9 @@ async function runOver(
 				return reply;
 			} catch (error) {
 				// A request that was held back says nothing about the connection.
-				if (!stopped) thrown = error;
+				if (stopped) throw error;
+				if (signal?.aborted) cutOff = error;
+				else thrown = error;
 				throw error;
 			}
 		},
@@ -217,7 +221,10 @@ async function runOver(
 		deadline,
 	});
 	const searchError = await updateExchangeSearch(db, pass);
-	const error = searchError ?? (thrown === undefined ? undefined : messageOf(thrown));
+	// Running out of time once a Space had its turn is no failure. What an earlier request met is.
+	const outOfTime = pass.ended === "deadline" && pass.spaces.length > 0;
+	const failure = thrown ?? (outOfTime ? undefined : cutOff);
+	const error = searchError ?? (failure === undefined ? undefined : messageOf(failure));
 	return { pass, ok: done(pass) && !searchError, answered, ...(error && { error }) };
 }
 
