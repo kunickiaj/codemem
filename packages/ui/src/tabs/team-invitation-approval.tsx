@@ -125,18 +125,18 @@ function SpaceAccess({ space }: { space: InvitedPersonReview["spaces"][number] }
 }
 
 function WhoTheyAre({ review }: { review: InvitedPersonReview }) {
-	const { person, name, identityId } = review;
+	const { person, name, shortId } = review;
 	if (person !== "known") return <p>They are new. Approving adds them as a person.</p>;
 	if (!name)
 		return (
 			<p>
-				You already share with this person, but this device has no name for them:{" "}
-				<code>{identityId}</code>.
+				You already share with this person, but this device has no name for them. Their ID starts
+				with <code>{shortId}</code>.
 			</p>
 		);
 	return (
 		<p>
-			This device's records call them <strong>{name}</strong> <code>{identityId}</code>.
+			This device's records call them <strong>{name}</strong> (<code>{shortId}</code>).
 		</p>
 	);
 }

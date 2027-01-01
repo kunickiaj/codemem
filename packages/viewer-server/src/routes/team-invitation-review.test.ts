@@ -112,7 +112,7 @@ describe("reviewing an invited person", () => {
 		});
 	});
 
-	it("gives the ID that the approval is for beside this device's name for it", async () => {
+	it("gives a short ID beside this device's name for a known person", async () => {
 		store.db
 			.prepare(
 				`INSERT INTO actors (actor_id, display_name, is_local, status, created_at, updated_at)
@@ -128,9 +128,12 @@ describe("reviewing an invited person", () => {
 			}),
 		);
 
-		await expect(post("review")).resolves.toMatchObject({
+		const response = await post("review");
+
+		expect(response.body).not.toHaveProperty("identityId");
+		expect(response).toMatchObject({
 			body: {
-				identityId: "identity-known",
+				shortId: "identity",
 				name: "Old name",
 				currentSpaces: [{ name: "space-a", archived: true }],
 				archivedSpaces: ["space-a"],

@@ -33,7 +33,7 @@ export function InviteAddress({ query, state, onReview }: Props) {
 		<p className="small">Enter the whole email address to invite them.</p>
 	);
 	return (
-		<div>
+		<div className="team-email-offer">
 			{state.error ? <p role="alert">{state.error}</p> : null}
 			{open && !sent ? <p>Already invited.</p> : null}
 			{open ? (

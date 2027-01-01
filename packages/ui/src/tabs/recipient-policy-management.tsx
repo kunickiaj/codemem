@@ -1188,7 +1188,7 @@ function RecipientPolicyManagementHost({ intent, options, projects }: Management
 					/>
 				) : (
 					<p className="small" role="status">
-						No active Teams or Identities are available.
+						No active Teams or people are available.
 					</p>
 				)}
 			</fieldset>

@@ -1746,6 +1746,7 @@
       .sync-dialog-card .modal-body { overflow-wrap: anywhere; }
       .sync-dialog-card .team-email-invite { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
       .sync-dialog-card .team-email-invite > .field { align-self: stretch; }
+      .sync-dialog-card .team-email-offer > [role="alert"] { margin: 0 0 var(--sp-3); }
       .sync-dialog-card .team-email-link { margin-top: var(--sp-3); }
       .sync-dialog-card .team-email-link > p { margin: 0 0 var(--sp-3); }
       .sync-dialog-card .modal-body fieldset:not(.sync-dialog-stack) { min-width: 0; margin: 0 0 var(--sp-2); padding: 0; border: 0; }
@@ -2109,6 +2110,8 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      /* Two addresses can begin alike, so each one is shown whole. */
+      .recipient-policy-team-device-name strong.team-email-address { white-space: normal; overflow-wrap: anywhere; }
       .recipient-policy-team-device .settings-button { margin-top: 0; }
       .recipient-policy-team-device-confirm {
         display: flex;
@@ -2124,6 +2127,8 @@
         .recipient-policy-team-device-summary:has(.team-access-actions) { grid-template-columns: auto minmax(0, 1fr); }
         .recipient-policy-team-device-summary:has(.team-access-actions) .recipient-policy-team-device-name { grid-column: 1 / -1; }
         .team-access-actions { justify-content: flex-end; }
+        /* A question under a row starts on the same side as the row's own buttons. */
+        .recipient-policy-team-device:has(.team-access-actions) > .recipient-policy-team-device-confirm { justify-content: flex-start; }
       }
       .team-access-review { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); overflow-wrap: anywhere; }
       .team-access-review :is(h3, h4, p, fieldset) { margin: 0; }
