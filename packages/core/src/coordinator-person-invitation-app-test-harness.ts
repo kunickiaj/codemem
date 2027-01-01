@@ -33,6 +33,9 @@ export async function personSignInApp(
 		oidc?: ReturnType<typeof oidcFixture>;
 		/** Unauthenticated requests that one address can send to one path in a minute. */
 		perAddress?: number;
+		/** Requests that a device, or all admins together, can send in a minute. */
+		readLimit?: number;
+		mutationLimit?: number;
 	} = {},
 ) {
 	const redirectUri = options.redirectUri ?? PROVIDER.redirectUri;
@@ -70,7 +73,8 @@ export async function personSignInApp(
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
 		personInvitationReviews: options.reviews,
 		requestRateLimit: {
-			mutationLimit: 1000,
+			readLimit: options.readLimit,
+			mutationLimit: options.mutationLimit ?? 1000,
 			unauthenticatedMutationLimit: options.perAddress ?? 1000,
 		},
 		browserAuth: {

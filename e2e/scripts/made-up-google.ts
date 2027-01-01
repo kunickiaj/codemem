@@ -8,6 +8,13 @@ import type { oidcFixture } from "../../packages/core/src/coordinator-oidc-test-
 
 export const PUBLIC_HOST = "coordinator:7443";
 
+/**
+ * How many requests these coordinators take in a minute from a device, or from all admins together:
+ * 4 times what the product takes. The devices here sync every 5 seconds instead of every 2 minutes,
+ * and the scenario clicks without a pause. A flood of requests still fails.
+ */
+export const REQUEST_LIMITS = { read: 4 * 120, mutation: 4 * 30 };
+
 const ENROLLED = "SELECT COUNT(*) AS n FROM enrolled_devices WHERE device_id = ?";
 /** Memberships that ended keep their row. */
 const MEMBERSHIPS = "SELECT COUNT(*) AS n FROM coordinator_scope_memberships WHERE device_id = ?";

@@ -439,8 +439,8 @@ preview has changed since, nothing is saved. Nobody gets access that they didn't
 have. The check and the save are two steps, so it checks removed people's devices
 once more after the save. It names each device of a removed person that you weren't
 asked about, with the Space and the command that ends the access. If it can't check,
-it says so. In both cases it exits with status 1. Outside a terminal and with
-`--json` it only shows the preview.
+it says why, and `codemem sync doctor` can check later. In both cases it exits with
+status 1. Outside a terminal and with `--json` it only shows the preview.
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
 remove a person from a Team permanently. It shows their devices and the Team's unused

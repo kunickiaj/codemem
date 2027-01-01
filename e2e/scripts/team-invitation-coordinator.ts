@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { serve } from "../../packages/cli/node_modules/@hono/node-server/dist/index.mjs";
 import { BetterSqliteCoordinatorStore } from "../../packages/core/src/better-sqlite-coordinator-store.ts";
 import { personSignInApp } from "../../packages/core/src/coordinator-person-invitation-app-test-harness.ts";
-import { answerOrLose, PUBLIC_HOST, publicUrl, serveTestPort } from "./made-up-google.ts";
+import { answerOrLose, PUBLIC_HOST, publicUrl, REQUEST_LIMITS, serveTestPort } from "./made-up-google.ts";
 
 const DB_PATH = "/data/coordinator.sqlite";
 
@@ -21,6 +21,8 @@ const { app, oidc } = await personSignInApp(() => new BetterSqliteCoordinatorSto
 	redirectUri: `https://${PUBLIC_HOST}/auth/callback`,
 	reviews: true,
 	joins: true,
+	readLimit: REQUEST_LIMITS.read,
+	mutationLimit: REQUEST_LIMITS.mutation,
 });
 
 serve({

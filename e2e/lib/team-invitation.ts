@@ -32,29 +32,21 @@ export interface Account {
 /** The coordinator counts requests by the minute. */
 const LIMIT_RESETS_MS = 61_000;
 
-/**
- * A `codemem coordinator` command on the admin's device, with yes as the answer to its questions.
- * The setup sends many requests at once, so a command that meets the request limit runs again.
- */
-async function coordinatorCommand(ctx: ScenarioContext, args: readonly string[], artifact: string) {
+/** A `codemem coordinator` command on the admin's device, with yes as the answer to its questions. */
+function coordinatorCommand(ctx: ScenarioContext, args: readonly string[], artifact: string) {
 	const command = [
 		...["env", ...TLS_ENV, ...TSX, "e2e/scripts/answer-yes.ts", ...CLI_PREFIX],
 		...["coordinator", ...args, "--db-path", "/data/mem.sqlite"],
 	];
-	const first = ctx.compose.exec(OWNER, command, artifact, 120_000, { allowFailure: true });
-	if (first.status === 0) return first;
-	assert(
-		/too many requests|limits how many requests|couldn't say which devices belong/u.test(`${first.stdout}${first.stderr}`),
-		`codemem coordinator ${args.join(" ")} failed: ${first.stdout}${first.stderr}`,
-	);
-	await new Promise((resolve) => setTimeout(resolve, LIMIT_RESETS_MS));
-	return ctx.compose.exec(OWNER, command, `${artifact}-again`, 120_000);
+	const result = ctx.compose.exec(OWNER, command, artifact, 120_000, { allowFailure: true });
+	assert(result.status === 0, `codemem coordinator ${args.join(" ")} failed: ${result.stdout}${result.stderr}`);
+	return result;
 }
 
 /** The coordinator knows whose device the admin's is, as it does for everyone who signs in. */
 export async function confirmOwner(ctx: ScenarioContext, account: Account, artifact: string): Promise<void> {
 	const review = ["owner", "review", GROUP_ID, "--coordinator", COORDINATOR_HTTPS_URL];
-	const reviewed = await coordinatorCommand(ctx, review, `${artifact}-review`);
+	const reviewed = coordinatorCommand(ctx, review, `${artifact}-review`);
 	assert(reviewed.stdout.includes("Device owner reviewed."), `the owner's review: ${reviewed.stdout}`);
 	for (const intent of ["connect", "sign_in"] as const)
 		await useAccount(ctx, { service: OWNER, intent, account, artifact: `${artifact}-${intent}` });
@@ -67,8 +59,8 @@ export async function adoptGroup(
 	artifact: string,
 ): Promise<void> {
 	for (const teamId of teamIds)
-		await coordinatorCommand(ctx, ["team", "connect", teamId, GROUP_ID], `${artifact}-connect-team`);
-	const result = await coordinatorCommand(ctx, ["group", "adopt", GROUP_ID], artifact);
+		coordinatorCommand(ctx, ["team", "connect", teamId, GROUP_ID], `${artifact}-connect-team`);
+	const result = coordinatorCommand(ctx, ["group", "adopt", GROUP_ID], artifact);
 	assert(
 		result.stdout.includes("The coordinator now manages access."),
 		`the group wasn't adopted: ${result.stdout}`,
@@ -609,7 +601,7 @@ export async function removeOnCommandLine(
 	options: { teamId: string; identityId: string; artifact: string },
 ): Promise<string> {
 	const { teamId, identityId, artifact } = options;
-	const { stdout } = await coordinatorCommand(ctx, ["team", "remove-person", teamId, identityId], artifact);
+	const { stdout } = coordinatorCommand(ctx, ["team", "remove-person", teamId, identityId], artifact);
 	return stripVTControlCharacters(stdout);
 }
 

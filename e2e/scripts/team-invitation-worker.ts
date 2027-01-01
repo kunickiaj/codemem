@@ -1,7 +1,8 @@
 /**
  * The coordinator of the team-invitation scenario on Cloudflare's runtime: the Worker that
  * `wrangler deploy` would upload, with its own sign-in settings, on a D1 database with every
- * migration. Google is made up. It signs real tokens, and the Worker verifies them.
+ * migration. Only its request limits are higher. Google is made up. It signs real tokens, and the
+ * Worker verifies them.
  */
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -14,7 +15,7 @@ import { rootCertificates } from "node:tls";
 // Only the CLI has this package. Resolving it from here would need a dependency of the repo root.
 import { serve } from "../../packages/cli/node_modules/@hono/node-server/dist/index.mjs";
 import { oidcFixture, PROVIDER } from "../../packages/core/src/coordinator-oidc-test-fixtures.ts";
-import { answerOrLose, PUBLIC_HOST, publicUrl, serveTestPort } from "./made-up-google.ts";
+import { answerOrLose, PUBLIC_HOST, publicUrl, REQUEST_LIMITS, serveTestPort } from "./made-up-google.ts";
 
 const ORIGIN = `https://${PUBLIC_HOST}`;
 const DB_PATH = "/data/coordinator.sqlite";
@@ -23,6 +24,17 @@ const WORKER = resolve("packages/cloudflare-coordinator-worker");
 const requireFromWorker = createRequire(join(WORKER, "package.json"));
 const { Miniflare, convertV4MiniflareOptions } = createRequire(requireFromWorker.resolve("wrangler/package.json"))("miniflare");
 const { unstable_splitSqlQuery: statementsOf } = requireFromWorker("wrangler");
+
+/** The Worker has no setting for its request limits, so this changes them in the finished bundle. */
+function raiseRequestLimits(scriptPath: string): void {
+	let script = readFileSync(scriptPath, "utf8");
+	for (const [kind, limit] of Object.entries(REQUEST_LIMITS)) {
+		const line = new RegExp(`^(var DEFAULT_COORDINATOR_${kind.toUpperCase()}_LIMIT = )\\d+;$`, "gmu");
+		if (script.match(line)?.length !== 1) throw new Error(`The Worker's ${kind} limit is missing`);
+		script = script.replace(line, `$1${limit};`);
+	}
+	writeFileSync(scriptPath, script);
+}
 
 /** The Worker bundles the built core package. */
 function bundle() {
@@ -37,7 +49,9 @@ function bundle() {
 	run(["exec", "wrangler", "deploy", "--dry-run", "--config", "wrangler.jsonc", "--outdir", outdir]);
 	const entry = readdirSync(outdir).find((name) => name.endsWith(".js"));
 	if (!entry) throw new Error("Worker bundle missing");
-	return { scriptPath: join(outdir, entry), modulesRoot: outdir };
+	const scriptPath = join(outdir, entry);
+	raiseRequestLimits(scriptPath);
+	return { scriptPath, modulesRoot: outdir };
 }
 
 const redirectUri = `${ORIGIN}/auth/callback`;

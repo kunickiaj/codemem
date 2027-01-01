@@ -181,24 +181,42 @@ export function teamChanges(project: InventoryProject, teamId: string) {
 	return [{ canonicalProjectIdentity: project.workspace_identity, recipient: { recipientKind: "team", teamId }, action: "add" }];
 }
 
+interface TeamProjectPreview {
+	reviewedPolicyDigest: string;
+	normalizedChanges: unknown[];
+	effectiveDevices: unknown[];
+}
+
 /** Sharing → Teams → Create Team, then Projects → Update sharing to give the Team one Project. */
 export async function createTeamWithProject(
 	ctx: ScenarioContext,
 	project: InventoryProject,
 	displayName = "Research",
+	/**
+	 * For a device whose owner the coordinator knows. The first Team also creates the person, and the
+	 * next background pass links the device to them. A review from before that is refused.
+	 */
+	{ waitForOwnDevice }: { waitForOwnDevice: boolean } = { waitForOwnDevice: false },
 ): Promise<string> {
 	const team = await post<{ teamId?: string }>(ctx, OWNER, "/api/sync/recipient-policy/v1/teams", "20-create-team", {
 		displayName,
 	});
 	assert(team.teamId, `Team creation returned no Team: ${JSON.stringify(team)}`);
 	const changes = teamChanges(project, team.teamId);
-	const preview = await post<{ reviewedPolicyDigest: string; normalizedChanges: unknown[] }>(
-		ctx,
-		OWNER,
-		"/api/sync/recipient-policy/v1/edges/preview",
-		"21-preview-team-project",
-		{ version: 1, changes },
-	);
+	const review = () =>
+		post<TeamProjectPreview>(ctx, OWNER, "/api/sync/recipient-policy/v1/edges/preview", "21-preview-team-project", {
+			version: 1,
+			changes,
+		});
+	let preview = await review();
+	if (waitForOwnDevice)
+		await waitFor(
+			async () => {
+				preview = await review();
+				assert(preview.effectiveDevices.length > 0, "the admin's device isn't linked to its person");
+			},
+			{ description: "the admin's device in the review", timeoutMs: 60_000, intervalMs: 1_000 },
+		);
 	const committed = await post<{ status: string }>(ctx, OWNER, "/api/sync/recipient-policy/v1/edges/commit", "22-commit-team-project", {
 		version: 1,
 		changes: preview.normalizedChanges,
