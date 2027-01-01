@@ -1,6 +1,7 @@
 /* Viewer calls for a Team's email invitations. A refusal carries the server's own sentence. */
 
 import {
+	type DeviceLabel,
 	post,
 	REVIEW_DEADLINE_MS,
 	request,
@@ -63,4 +64,59 @@ export async function cancelTeamInvitation(teamId: string, id: string): Promise<
 		deadlineMs: SAVE_DEADLINE_MS,
 	});
 	if (typeof body.status !== "string") throw new SpaceAccessError(failure);
+}
+
+export interface InvitedPersonReview {
+	person: "known" | "first_time";
+	identityId: string;
+	/** This device's name for a known person. */
+	name: string | null;
+	/** What the admin compares with the person before approving. */
+	device: { name: string; shortKey: string };
+	digest: string;
+	approval: { approvedAt: string; needsApprovalAgain: boolean } | null;
+	replaces: string | null;
+	reviewedDevicesOnly: boolean;
+	spaces: {
+		spaceId: string;
+		name: string;
+		gains: DeviceLabel[];
+		loses: DeviceLabel[];
+		projects: string[] | null;
+	}[];
+	currentSpaces: { name: string; archived: boolean }[];
+	archivedSpaces: string[];
+	warnings: string[];
+	needsUpgradeConfirmation: boolean;
+}
+
+export async function reviewTeamInvitation(teamId: string, id: string) {
+	const failure = "Couldn't review the invitation. Nothing was saved.";
+	const body = await request<Partial<InvitedPersonReview>>(
+		`${one(teamId, id)}/review`,
+		failure,
+		post({}),
+		{ deadlineMs: REVIEW_DEADLINE_MS },
+	);
+	if (typeof body.digest !== "string" || !Array.isArray(body.spaces) || !body.device)
+		throw new SpaceAccessError(failure);
+	return body as InvitedPersonReview;
+}
+
+export async function approveTeamInvitation(
+	teamId: string,
+	id: string,
+	approval: { digest: string; replaces: string | null; adminDevicesUpgraded: boolean },
+) {
+	const failure = "Couldn't confirm the approval.";
+	const body = await request<{ result?: unknown }>(
+		`${one(teamId, id)}/approve`,
+		failure,
+		post(approval),
+		{ deadlineMs: SAVE_DEADLINE_MS },
+	);
+	// Anything else, such as a proxy's page or a lost answer, says nothing about the save.
+	if (body.result !== "added" && body.result !== "waiting_for_sign_in")
+		throw new SpaceAccessError(failure, undefined, "space_access_unconfirmed");
+	return body.result;
 }

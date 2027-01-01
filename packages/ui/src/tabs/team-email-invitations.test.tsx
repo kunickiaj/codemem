@@ -35,6 +35,8 @@ const callsWith = (overrides: Partial<TeamInvitationCalls> = {}): TeamInvitation
 	create: vi.fn().mockResolvedValue(LINK),
 	copy: vi.fn().mockResolvedValue(LINK),
 	cancel: vi.fn().mockResolvedValue(undefined),
+	review: vi.fn(),
+	approve: vi.fn(),
 	...overrides,
 });
 

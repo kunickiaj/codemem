@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { SpaceAccessError } from "../lib/api/space-access";
 import {
+	approveTeamInvitation,
 	cancelTeamInvitation,
 	copyTeamInvitationLink,
 	createTeamInvitation,
 	loadTeamInvitations,
+	reviewTeamInvitation,
 	type TeamInvitation,
 	type TeamInvitations,
 } from "../lib/api/team-invitations";
 import { formatTimestamp } from "../lib/format";
+import { TeamInvitationApproval } from "./team-invitation-approval";
 
 /* Inviting someone to a Team by email, in a group whose Spaces the coordinator manages. */
 
@@ -17,6 +20,8 @@ export const teamInvitationCalls = {
 	create: createTeamInvitation,
 	copy: copyTeamInvitationLink,
 	cancel: cancelTeamInvitation,
+	review: reviewTeamInvitation,
+	approve: approveTeamInvitation,
 };
 
 export type TeamInvitationCalls = typeof teamInvitationCalls;
@@ -147,8 +152,14 @@ function SentLink({ link }: { link: Link }) {
 	);
 }
 
+interface RowProps {
+	item: TeamInvitation;
+	state: State;
+	onReview: () => void;
+}
+
 /** Cancelling asks once more, in place of the row's other buttons. */
-function RowActions({ item, state }: { item: TeamInvitation; state: State }) {
+function RowActions({ item, state, onReview }: RowProps) {
 	const [confirming, setConfirming] = useState(false);
 	const action = (label: string, run: () => void) => (
 		<button
@@ -170,13 +181,16 @@ function RowActions({ item, state }: { item: TeamInvitation; state: State }) {
 		);
 	return (
 		<div className="team-access-actions">
+			{item.status === "needs_approval" || item.status === "waiting_for_sign_in"
+				? action("Review", onReview)
+				: null}
 			{action("Copy link", () => void state.copy(item))}
 			{action("Cancel invitation", () => setConfirming(true))}
 		</div>
 	);
 }
 
-function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) {
+function InvitationRow({ item, state, onReview }: RowProps) {
 	const { email, status, expiresAt } = item;
 	return (
 		<li className="recipient-policy-team-device">
@@ -187,7 +201,7 @@ function InvitationRow({ item, state }: { item: TeamInvitation; state: State }) 
 						{STATUS[status]} · Expires {formatTimestamp(expiresAt)}
 					</span>
 				</div>
-				<RowActions item={item} state={state} />
+				<RowActions item={item} onReview={onReview} state={state} />
 			</div>
 		</li>
 	);
@@ -202,6 +216,7 @@ export function TeamEmailInvitations({
 }) {
 	const state = useInvitations(teamId, calls);
 	const { list, loadError, error, link } = state;
+	const [reviewing, setReviewing] = useState<TeamInvitation | null>(null);
 	if (loadError && !list)
 		return (
 			<div>
@@ -212,6 +227,12 @@ export function TeamEmailInvitations({
 			</div>
 		);
 	if (!list || (!list.canInvite && list.items.length === 0)) return null;
+	const back = () => {
+		setReviewing(null);
+		void state.load();
+	};
+	if (reviewing)
+		return <TeamInvitationApproval calls={calls} item={reviewing} onBack={back} teamId={teamId} />;
 	return (
 		<section>
 			<h4>Email invitations</h4>
@@ -221,7 +242,12 @@ export function TeamEmailInvitations({
 			{link ? <SentLink link={link} /> : null}
 			<ul className="recipient-policy-team-devices">
 				{list.items.map((item) => (
-					<InvitationRow item={item} key={item.invitationId} state={state} />
+					<InvitationRow
+						item={item}
+						key={item.invitationId}
+						onReview={() => setReviewing(item)}
+						state={state}
+					/>
 				))}
 			</ul>
 		</section>
