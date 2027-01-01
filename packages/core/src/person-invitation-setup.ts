@@ -52,9 +52,10 @@ type Joined = { readonly groupId: string; readonly identityId: string };
 const attemptOf = ({ key }: AcceptedInvitation) => `person-invitation:${key}`;
 
 /**
- * False when this device already has the right person. Once this is recorded, the setup finishes even
- * if the link is removed in between: the coordinator has put the person on the Team, so removing the
- * link from then on is the same as removing it after joining.
+ * False when this device already has the right person. Names the coordinator in the config and
+ * records the switch together, so a config that changed meanwhile leaves this device as it was. Once
+ * both are saved, the setup finishes even if the link is removed in between: the coordinator has put
+ * the person on the Team, so removing the link is then the same as removing it after joining.
  */
 function startSwitch(
 	{ store, configPath }: InvitedInstallation,
@@ -70,7 +71,12 @@ function startSwitch(
 		.transaction(() => {
 			// Another process may have removed or replaced the link since the coordinator was asked.
 			if (!readAcceptedInvitation(db, key)?.token) throw new Error("person_invitation_removed");
-			if (store.actorId === identityId) return false;
+			const nameCoordinator = () =>
+				updateInviteConfig({ configPath, coordinatorUrl: origin, groupId, enableSync: true });
+			if (store.actorId === identityId) {
+				nameCoordinator();
+				return false;
+			}
 			// The coordinator has already saved this, so the switch never waits for an answer.
 			recordLocalIdentitySwitch(
 				db,
@@ -92,6 +98,8 @@ function startSwitch(
 				enrollmentCount: 1,
 				finalizedAtMs: Date.now(),
 			});
+			// Comes last, because a rollback doesn't undo the file.
+			nameCoordinator();
 			return true;
 		})
 		.immediate();
@@ -128,10 +136,4 @@ export function setUpJoinedDevice(
 	// Checks the config too, before anything here changes.
 	prepareToJoin(installation, invitation);
 	switchPerson(installation, invitation, joined);
-	updateInviteConfig({
-		configPath: installation.configPath,
-		coordinatorUrl: invitation.origin,
-		groupId: joined.groupId,
-		enableSync: true,
-	});
 }

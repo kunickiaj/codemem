@@ -33,6 +33,7 @@ import {
 import { withSqliteCoordinator } from "./coordinator-person-invitation-sqlite-test-harness.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { exportMemories } from "./export-import.js";
+import { readOpenLocalIdentitySwitch } from "./local-identity-switch.js";
 import {
 	type InvitedDevice,
 	invitedDevice,
@@ -51,6 +52,21 @@ import {
 } from "./person-invitation-store.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+/** Runs while the switch to the new person is recorded, and before the database has that person. */
+const switchStep = vi.hoisted(() => vi.fn<(step: "recorded" | "applying") => void>());
+vi.mock("./local-identity-switch.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./local-identity-switch.js")>();
+	const recordLocalIdentitySwitch: typeof actual.recordLocalIdentitySwitch = (...args) => {
+		actual.recordLocalIdentitySwitch(...args);
+		switchStep("recorded");
+	};
+	const applyLocalIdentitySwitch: typeof actual.applyLocalIdentitySwitch = (...args) => {
+		switchStep("applying");
+		actual.applyLocalIdentitySwitch(...args);
+	};
+	return { ...actual, recordLocalIdentitySwitch, applyLocalIdentitySwitch };
+});
 
 // Keep the marks of this device's key out of OS key stores.
 vi.mock("node:child_process", async (importOriginal) => {
@@ -84,6 +100,7 @@ beforeEach(() => {
 	setConfig({ actor_id: PERSON, actor_display_name: "Robin", sync_device_name: "Laptop" });
 });
 afterEach(() => {
+	switchStep.mockReset();
 	store?.close();
 	store = undefined;
 	process.env = { ...saved };
@@ -454,6 +471,59 @@ describe("joining when something goes wrong", () => {
 		}));
 });
 
+describe("another coordinator during the setup", () => {
+	const ANOTHER = { origin: "https://another.example.test", token: "u".repeat(43) };
+
+	/** The config changes after the last look at it, and the coordinator has already added the person. */
+	async function failedSetup(setup: Setup) {
+		const all = await waiting(setup);
+		const approved = await all.approve();
+		const before = config();
+		const changed = { ...before, sync_coordinator_url: ANOTHER.origin };
+		switchStep.mockImplementationOnce(() => setConfig(changed));
+		const result = await joinApprovedInvitation(approved, all.device, confirming(all.t));
+		expect(result).toMatchObject({ kind: "joined", progress: { problem: "setup_failed" } });
+		const { store } = all.device;
+		expect([config(), store.actorId]).toEqual([changed, PERSON]);
+		expect(readOpenLocalIdentitySwitch(store.db)).toBeNull();
+		return { ...all, before, changed };
+	}
+
+	it("changes nothing, and the next try with the first coordinator brings its person", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { device, refresh, before } = await failedSetup(setup);
+			expect((await refresh()).problem).toBe("setup_failed");
+			setConfig(before);
+			expect(await refresh()).toMatchObject({ invitation: { state: "joined" }, problem: null });
+			expect(device.store.actorId).not.toBe(PERSON);
+			const { actor_id: person, sync_coordinator_url: coordinator } = config();
+			expect([person, coordinator]).toEqual([device.store.actorId, SIGN_IN_ORIGIN]);
+		}));
+
+	it("changes nothing, and the other coordinator gets the person from before", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { device, changed } = await failedSetup(setup);
+			const other = openPersonInvitation(ANOTHER, device, { ...CONFIRMED, replaceOpen: true });
+			expect(other.state).toBe("sign_in_needed");
+			expect([config(), device.store.actorId]).toEqual([changed, PERSON]);
+		}));
+
+	it("names the coordinator before the person changes", () =>
+		withSqliteCoordinator(async (setup) => {
+			const { t, device, approve } = await waiting(setup);
+			const approved = await approve();
+			const named: unknown[] = [];
+			switchStep.mockImplementation(
+				(step) => void named.push([step, config().sync_coordinator_url]),
+			);
+			await joinApprovedInvitation(approved, device, confirming(t));
+			expect(named).toEqual([
+				["recorded", undefined],
+				["applying", SIGN_IN_ORIGIN],
+			]);
+		}));
+});
+
 describe("an invitation that ended", () => {
 	const DAY = 86_400_000;
 	const start = Date.now();
@@ -591,6 +661,21 @@ describe("opening an invitation link", () => {
 		expect(open(device)).toThrow("already enrolled with coordinator");
 		setConfig({ ...config(), sync_coordinator_url: LINK.origin });
 		expect(open(device)().state).toBe("sign_in_needed");
+	});
+
+	it("refuses a link when another process chose a coordinator since the first check", () => {
+		const device = installed(newDevice("device-new"), fetch);
+		let reads = 0;
+		const racing: InvitedDevice = {
+			...device,
+			get configPath() {
+				reads += 1;
+				if (reads === 2) setConfig({ sync_coordinator_url: "https://another.example.test" });
+				return device.configPath;
+			},
+		};
+		expect(open(racing)).toThrow("already enrolled with coordinator");
+		expect(listAcceptedInvitations(device.store.db)).toEqual([]);
 	});
 
 	it("refuses while the environment fixes this device's person", () => {

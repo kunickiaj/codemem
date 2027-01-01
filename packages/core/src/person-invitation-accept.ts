@@ -119,7 +119,15 @@ export function openPersonInvitation(
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
 	store.adoptEnsuredDeviceIdentity(deviceId);
 	if (!ensureLocalActorRecord(store)) throw new Error("device_adoption_actor_conflict");
-	return saveAcceptedInvitation(db, link, { replaceOpen });
+	// Another process may have set this device up for another coordinator since the first check. That
+	// happens in a transaction too.
+	return db
+		.transaction(() => {
+			const current = readInviteConfig(installation.configPath);
+			assertInviteConfigCompatibility(current, { coordinatorUrl: link.origin });
+			return saveAcceptedInvitation(db, link, { replaceOpen });
+		})
+		.immediate();
 }
 
 /** What the browser and the admin show too, so that people can compare it. */
