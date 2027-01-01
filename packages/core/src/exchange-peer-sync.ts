@@ -30,7 +30,7 @@ import { syncProtocolMismatch } from "./sync-capability.js";
 import { recordPeerSuccess } from "./sync-discovery.js";
 import { buildBaseUrl, type RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
-import { writeWithoutWaiting } from "./sync-locked-store.js";
+import { writeUnlessLocked, writeWithoutWaiting } from "./sync-locked-store.js";
 import { isOutdatedPeerError } from "./sync-outdated-peers.js";
 import {
 	consumeBootstrapGrant,
@@ -258,9 +258,10 @@ function updatePeer(call: Call, write: () => void): void {
 	const { db, peerDeviceId, pairingInstanceId, pinnedFingerprint } = call;
 	if (!pairingInstanceId) return;
 	const pairing = { pairingInstanceId, pinnedFingerprint };
-	db.transaction(() => {
+	const update = db.transaction(() => {
 		if (pairingStillExists(db, peerDeviceId, pairing)) write();
-	}).immediate();
+	});
+	writeUnlessLocked(() => update.immediate());
 }
 
 /** Asks again once the connection is open, right before the status request is written. */
@@ -398,7 +399,7 @@ function record(db: Database, peerDeviceId: string, attempt: ExchangeAttempt, pi
 			pairingInstanceId,
 			pinnedFingerprint: pin,
 		});
-	if (ok) store();
+	if (ok) writeUnlessLocked(store);
 	// A failed pass must return its own result, so this doesn't wait for a locked store.
 	else writeWithoutWaiting(db, store);
 }

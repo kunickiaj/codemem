@@ -21,6 +21,18 @@ export function writeWithoutWaiting(db: Database, write: () => void): boolean {
 	return written;
 }
 
+/**
+ * For a status record that a later pass writes again. A store that stays locked past the busy
+ * timeout is left as it was, so that a pass that worked isn't reported as failed.
+ */
+export function writeUnlessLocked(write: () => void): void {
+	try {
+		write();
+	} catch (error) {
+		if (!isTransientSqliteBusy(error)) throw error;
+	}
+}
+
 interface KeptAttempt {
 	row: SyncAttemptRow;
 	pairing: string | null;
