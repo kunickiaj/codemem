@@ -31,14 +31,13 @@ services:
       - coordinator-config:/config
       - coordinator-keys:/keys
     healthcheck:
-      # Without the admin secret, because all requests with it share one limit per minute.
       test:
         [
           "CMD",
           "node",
           "--input-type=module",
           "-e",
-          "const res = await fetch('http://127.0.0.1:7347/v1/admin/devices?group_id=healthcheck'); process.exit(res.status === 401 ? 0 : 1);"
+          "const res = await fetch('http://127.0.0.1:7347/v1/admin/devices?group_id=healthcheck', { headers: { 'X-Codemem-Coordinator-Admin': 'e2e-admin-secret' } }); process.exit(res.status === 200 || res.status === 400 ? 0 : 1);"
         ]
       interval: 5s
       timeout: 5s
