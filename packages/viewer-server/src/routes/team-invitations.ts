@@ -141,6 +141,22 @@ async function create({ coordinator, groupId, teamId }: Opened, email: unknown) 
 	return { invitationId: invitation.invitation_id, link };
 }
 
+/** The coordinator checks only the group, so another Team's invitation has to stop here. */
+async function ofTeam({ coordinator, groupId, teamId }: Opened, invitationId: string) {
+	if (!isStrictRecipientPolicyId(invitationId)) throw new Refused("invalid_input");
+	const { remoteUrl, adminSecret, work } = coordinator;
+	const target = { remoteUrl, adminSecret, work };
+	const all = await coordinatorListPersonInvitationsAction(target, { groupId });
+	const found = all.some(
+		(item) =>
+			item.invitation_id === invitationId &&
+			item.destination_kind === "team" &&
+			item.destination_id === teamId,
+	);
+	if (!found) throw new Refused("refused", { detail: REFUSED.invitation_not_found });
+	return { target, ids: { groupId, invitationId } };
+}
+
 export function teamInvitationRoutes(
 	getStore: StoreFactory,
 	options: SpaceAccessRouteOptions = {},
@@ -160,13 +176,8 @@ export function teamInvitationRoutes(
 		if (!opened) throw new Refused("group_not_adopted");
 		return opened;
 	};
-	const named = async (c: Context, work: AdminWork) => {
-		const invitationId = c.req.param("invitation_id") ?? "";
-		if (!isStrictRecipientPolicyId(invitationId)) throw new Refused("invalid_input");
-		const { coordinator, groupId } = await requireOpen(c, work);
-		const { remoteUrl, adminSecret } = coordinator;
-		return { target: { remoteUrl, adminSecret, work }, ids: { groupId, invitationId } };
-	};
+	const named = async (c: Context, work: AdminWork) =>
+		ofTeam(await requireOpen(c, work), c.req.param("invitation_id") ?? "");
 	app.get(ONE, (c) =>
 		answer(c, async (work) => {
 			const opened = await open(c, work);

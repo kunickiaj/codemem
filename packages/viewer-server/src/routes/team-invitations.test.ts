@@ -204,6 +204,7 @@ describe("a Team's invitations", () => {
 	});
 
 	it("copies a link and cancels", async () => {
+		listOf([invitation("one")]);
 		replies.set("POST person-invitations/copy", json(200, { version: 1, link: LINK }));
 		replies.set("POST person-invitations/cancel", json(409, { error: "invitation_approved" }));
 
@@ -213,6 +214,21 @@ describe("a Team's invitations", () => {
 		await expect(call("POST", `${TEAM}/one/cancel`)).resolves.toMatchObject({
 			body: { status: "approved" },
 		});
+	});
+
+	it.each([
+		["another Team", { destination_id: "team-b" }],
+		["a Space", { destination_kind: "space" }],
+	])("neither copies nor cancels an invitation to %s", async (_name, elsewhere) => {
+		listOf([invitation("one", elsewhere)]);
+
+		for (const action of ["link", "cancel"]) {
+			await expect(call("POST", `${TEAM}/one/${action}`)).resolves.toMatchObject({
+				status: 409,
+				body: { detail: "This invitation no longer exists. Reload the page." },
+			});
+		}
+		expect(asked).toEqual([LIST, LIST]);
 	});
 
 	it("offers nothing on a device without the admin secret", async () => {
