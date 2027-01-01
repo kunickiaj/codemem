@@ -111,6 +111,10 @@ const REFUSALS = {
 		"The change wasn't saved. Update codemem on this device, then review the change again.",
 	],
 	not_saved: [409, "The change wasn't saved. Review it again."],
+	invitations_unchecked: [
+		409,
+		"Nothing was saved. The coordinator couldn't check email invitations, and it has to before it removes a person who has no device with access. Review the change again. If this keeps happening, update the coordinator.",
+	],
 	unconfirmed: [
 		502,
 		"The coordinator didn't confirm the change. Reload the page to see who has access now.",
@@ -180,6 +184,7 @@ const COORDINATOR_REFUSALS: Record<string, Refusal> = {
 	coordinator_clock_wrong: "clock_wrong",
 	codemem_update_required: "update_required",
 	upgrade_confirmation_required: "upgrade_unconfirmed",
+	audience_invitations_unchecked: "invitations_unchecked",
 };
 
 /** What the shared check before a save refuses. */
@@ -575,6 +580,8 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 			.filter((warning) => !SAID_BY_HEADINGS.has(warning.code))
 			.map((warning) => warning.message),
 		needsUpgradeConfirmation: change.needsUpgradeConfirmation,
+		/** Null when the change takes nobody out, and from an older coordinator. */
+		invitations: change.invitations ?? null,
 	};
 }
 
@@ -601,7 +608,7 @@ export async function commit(
 		const keys = new Map(opened.view.devices.map((d) => [d.deviceId, d.keyFingerprint]));
 		/** The devices that now get access, with the keys that the review showed. */
 		const gained = new Map(space.preview.gains.map((id) => [id, keys.get(id) ?? ""]));
-		return { revision: edit.revision + 1, gained };
+		return { revision: edit.revision + 1, gained, invitations: outcome.invitations };
 	}
 	if (outcome?.state !== "not_saved") throw new Refused("unconfirmed");
 	// The Space was read again and doesn't have the change, whatever the first answer left open.
@@ -638,8 +645,8 @@ export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRo
 			const body = await parseViewerJsonBody(c);
 			const edit = editFrom(body);
 			const opened = await openSpace(coordinator(work), spaceOf(c));
-			const { revision } = await commit(opened, edit, body ?? {});
-			return { revision };
+			const { revision, invitations } = await commit(opened, edit, body ?? {});
+			return { revision, invitations };
 		}),
 	);
 	return app;

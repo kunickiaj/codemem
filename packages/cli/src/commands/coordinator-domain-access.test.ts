@@ -8,6 +8,7 @@ import {
 	type AdoptedCoordinator,
 	addTeam,
 	adoptedCoordinator,
+	claimedInvitation,
 	giveOwner,
 	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
@@ -115,6 +116,51 @@ it("shows what a change does, asks, and saves it", async () => {
 		"Save this change?",
 	]);
 	expect(members()).toEqual(["phone"]);
+});
+
+/** The laptop's person, with a pending email invitation to the Space. */
+function inviteLaptopPerson() {
+	giveOwner(coordinator, "laptop", "ada");
+	return claimedInvitation(
+		coordinator,
+		{ groupId: "group-a", identityId: "ada" },
+		{ kind: "space", destinationId: "space-a" },
+	);
+}
+
+const takeLaptopOut = ["--add-device", "phone", "--remove-device", "laptop"];
+
+it("says which email invitations a save cancels, before and after it", async () => {
+	const invitation = inviteLaptopPerson();
+	const text = await access(...takeLaptopOut);
+	expect(text).toContain("Saving cancels 1 pending email invitation to this Space.");
+	expect(text).toContain("Cancelled 1 pending email invitation to this Space.");
+	expect(invitation()).toBe("cancelled");
+});
+
+it("says in JSON what a save would cancel", async () => {
+	inviteLaptopPerson();
+	expect(JSON.parse(await access(...takeLaptopOut, "--json"))).toMatchObject({
+		invitations: { checked: true, cancelled: 1, may_be_others: false },
+	});
+});
+
+it.each([
+	{ mayBeOthers: false, said: "Pending ones to this Space may stay open." },
+	{
+		mayBeOthers: true,
+		said: "Nothing was saved. The coordinator couldn't check email invitations",
+	},
+])("handles unchecked invitations (may be others: $mayBeOthers)", async ({ mayBeOthers, said }) => {
+	answerWith("/audience/preview", async (real) =>
+		Response.json({
+			...((await real.json()) as object),
+			invitations: { checked: false, may_be_others: mayBeOthers },
+		}),
+	);
+	expect(await access(...takeLaptopOut)).toContain(said);
+	expect(mocks.confirm.mock.calls.length > 0).toBe(!mayBeOthers);
+	expect(members()).toEqual(mayBeOthers ? ["laptop"] : ["phone"]);
 });
 
 it("shows the Projects filed in the Space, without control characters", async () => {

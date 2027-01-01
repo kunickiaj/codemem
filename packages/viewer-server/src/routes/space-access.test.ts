@@ -293,6 +293,54 @@ describe("what the person saw of a change to Space access", () => {
 	});
 });
 
+const isSave = (url: string, init?: RequestInit) =>
+	init?.method === "POST" && /\/audience(\/reviewed-projects)?$/.test(url);
+
+/** Answers as the coordinator, with `invitations` added to the preview. */
+function previewsWith(app: Parameters<typeof intercept>[0], invitations: Record<string, unknown>) {
+	intercept(app, async (url, init) => {
+		if (!url.endsWith("/audience/preview")) return null;
+		const real = await app.request(url, init);
+		return Response.json({ ...((await real.json()) as object), invitations });
+	});
+}
+
+describe("the email invitations that saving Space access cancels", () => {
+	it("passes on what the coordinator answers, before and after the save", async () => {
+		const { phone, app } = await coordinator();
+		const answered = { checked: true, cancelled: 2, may_be_others: true };
+		const passedOn = { checked: true, cancelled: 2, mayBeOthers: true };
+		previewsWith(app, answered);
+		const { edit, preview } = await review([phone.deviceId]);
+		expect(preview).toMatchObject({ invitations: passedOn });
+		intercept(app, async (url, init) => {
+			if (!isSave(url, init)) return null;
+			const real = await app.request(url, init);
+			return Response.json({ ...((await real.json()) as object), invitations: answered });
+		});
+		const { body } = await call(`${ONE}/commit`, confirmed({ edit, preview }));
+		expect(body).toMatchObject({ revision: 2, invitations: passedOn });
+	});
+
+	it("says what to do when the save is refused because they can't be checked", async () => {
+		const { phone, app } = await coordinator();
+		previewsWith(app, { checked: false, may_be_others: true });
+		const { edit, preview } = await review([phone.deviceId]);
+		expect(preview).toMatchObject({ invitations: { checked: false, mayBeOthers: true } });
+		intercept(app, async (url, init) =>
+			isSave(url, init)
+				? Response.json({ error: "audience_invitations_unchecked" }, { status: 409 })
+				: null,
+		);
+		const answer = await call(`${ONE}/commit`, confirmed({ edit, preview }));
+		expect(answer.status).toBe(409);
+		expect(answer.body).toMatchObject({
+			error: "space_access_invitations_unchecked",
+			detail: expect.stringContaining("Nothing was saved."),
+		});
+	});
+});
+
 describe("how Space access shows devices and their keys", () => {
 	it("shows enough of two IDs that start alike", async () => {
 		const { remote } = await coordinator();

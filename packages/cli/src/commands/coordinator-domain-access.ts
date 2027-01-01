@@ -34,6 +34,8 @@ import {
 } from "./coordinator-export-refusals.js";
 import { returningJson } from "./returning-device-text.js";
 import {
+	INVITATIONS_UNCHECKED,
+	invitationLines,
 	KEEP_WITH_ADD_DEVICE,
 	keptAccessLines,
 	LOCAL_CHECK,
@@ -80,6 +82,7 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	codemem_update_required:
 		"Nothing was saved. Update codemem on this device, then run the command again.",
 	upgrade_confirmation_required: `The coordinator needs a confirmation that every admin device is updated. ${PREVIEW_AGAIN}`,
+	audience_invitations_unchecked: INVITATIONS_UNCHECKED,
 	unknown_device: "This device isn't enrolled in the group, so it can't sign the request.",
 	device_disabled: "This device is turned off in the group, so it can't sign the request.",
 	invalid_admin_secret: "The coordinator refused the admin secret.",
@@ -231,6 +234,13 @@ export function reviewJson(
 		local_check: localCheck,
 		needs_upgrade_confirmation: preview.needsUpgradeConfirmation,
 		warnings: preview.warnings,
+		invitations: preview.invitations
+			? {
+					checked: preview.invitations.checked,
+					...(preview.invitations.checked && { cancelled: preview.invitations.cancelled }),
+					may_be_others: preview.invitations.mayBeOthers,
+				}
+			: null,
 	};
 }
 
@@ -261,10 +271,13 @@ async function save(context: SpaceAccessContext, reviewed: AccessReview): Promis
 	const [outcome] = await saveSpaceAccess(context, reviewed, {
 		adminDevicesUpgraded: needsUpgrade,
 	});
-	if (outcome?.state === "saved")
-		return p.log.success("Saved. Devices get the change the next time they sync.", {
-			output: process.stderr,
-		});
+	if (outcome?.state === "saved") {
+		const lines = invitationLines(outcome.invitations, { saved: true });
+		return p.log.success(
+			["Saved. Devices get the change the next time they sync.", ...lines].join("\n"),
+			{ output: process.stderr },
+		);
+	}
 	if (outcome?.state === "not_saved") {
 		if (isNoAnswer(outcome.error))
 			throw new ExportError(
@@ -328,13 +341,17 @@ function adviceFor({ options }: SpaceRequest<Options>, { preview }: SpaceAccessR
 }
 
 /** Throws while something keeps the change from being saved. */
-function requireSavable({ edit, refusedHere, needsReview }: SpaceAccessReview): void {
+function requireSavable({ edit, preview, refusedHere, needsReview }: SpaceAccessReview): void {
 	const [refused] = refusedHere;
 	if (refused)
 		throw new SpaceAccessChangeError("device_refused_here", edit.scopeId, refused.deviceId);
 	const [unreviewed] = needsReview;
 	if (unreviewed)
 		throw new SpaceAccessChangeError("device_needs_review", edit.scopeId, unreviewed.deviceId);
+	// Nothing else would record that a person was taken out, so the coordinator refuses the save.
+	const { invitations } = preview;
+	if (invitations?.checked === false && invitations.mayBeOthers)
+		throw new ExportError("audience_invitations_unchecked", INVITATIONS_UNCHECKED, 1);
 }
 
 export async function changeAccess(
