@@ -1,0 +1,665 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { type ExchangeServer, RELAY_LOGICAL_ORIGIN } from "@codemem/core/internal/relay-runtime";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { connect } from "../../core/src/db.js";
+import { newExchangeMemory } from "../../core/src/exchange-pass.js";
+import {
+	type ExchangeAttempt,
+	type ExchangePeerSyncOptions,
+	syncPeerOverExchange,
+	withExchangeRecordRereads,
+} from "../../core/src/exchange-peer-sync.js";
+import { spaceStream } from "../../core/src/exchange-positions.js";
+import { ensureDeviceIdentity } from "../../core/src/sync-identity.js";
+import { isOutdatedPeerError } from "../../core/src/sync-outdated-peers.js";
+import { readPeerSyncActivity } from "../../core/src/sync-transfer-activity.js";
+import {
+	answerOverRelay,
+	cleanups,
+	type Devices,
+	listen,
+	runCleanups,
+	twoDevices,
+} from "./exchange-test-fixtures.js";
+import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
+
+/** What each pass was told about its connection. */
+const passes = vi.hoisted(() => ({ direct: [] as (boolean | undefined)[] }));
+const removed = vi.hoisted(() => ({ peers: new Set<string>() }));
+const refresh = vi.hoisted(() => ({ requested: vi.fn(async () => {}) }));
+const asked = vi.hoisted(() => ({ status: vi.fn(), answer: null as string | null }));
+const protocol = vi.hoisted(() => ({ mismatch: null as string | null }));
+/** Runs after a pass, as the search index is updated. */
+const searching = vi.hoisted(() => ({ hook: null as (() => void) | null }));
+/** Runs as a connection to the peer is opened. */
+const opening = vi.hoisted(() => ({ hook: null as (() => void) | null }));
+const records = vi.hoisted(() => ({
+	read: null as ((options: { signal?: AbortSignal }) => Promise<void>) | null,
+	writeAgain: null as (() => void) | null,
+}));
+
+vi.mock("../../core/src/exchange-pass.js", async (original) => {
+	const real = await original<typeof import("../../core/src/exchange-pass.js")>();
+	const runExchangePass: typeof real.runExchangePass = (options) => {
+		passes.direct.push(options.peer.direct);
+		return real.runExchangePass(options);
+	};
+	return { ...real, runExchangePass };
+});
+vi.mock("../../core/src/vector-migration.js", async (original) => {
+	const real = await original<typeof import("../../core/src/vector-migration.js")>();
+	const queueVectorBackfillForIncrementalSync: typeof real.queueVectorBackfillForIncrementalSync = (
+		...args
+	) => {
+		searching.hook?.();
+		return real.queueVectorBackfillForIncrementalSync(...args);
+	};
+	return { ...real, queueVectorBackfillForIncrementalSync };
+});
+vi.mock("../../core/src/direct-noise-client.js", async (original) => {
+	const real = await original<typeof import("../../core/src/direct-noise-client.js")>();
+	const directNoiseConnectionFactory: typeof real.directNoiseConnectionFactory = (endpoint) => {
+		const factory = real.directNoiseConnectionFactory(endpoint);
+		const open: typeof factory.open = (options) => {
+			opening.hook?.();
+			return factory.open(options);
+		};
+		return { ...factory, open };
+	};
+	return { ...real, directNoiseConnectionFactory };
+});
+vi.mock("../../core/src/exchange-passed.js", async (original) => ({
+	...(await original<object>()),
+	writeAllPassedProjectsAgain: async () => {
+		records.writeAgain?.();
+		return 0;
+	},
+}));
+
+vi.mock("../../core/src/coordinator-settings.js", () => ({ coordinatorGap: () => null }));
+vi.mock("../../core/src/removed-device-peers.js", async (original) => ({
+	...(await original<object>()),
+	coordinatorPeersWhileRemoved: () => removed.peers,
+}));
+vi.mock("../../core/src/sync-pass.js", async (original) => {
+	const real = await original<typeof import("../../core/src/sync-pass.js")>();
+	const readPeerStatus: typeof real.readPeerStatus = (request, baseUrl, limits) => {
+		asked.status(request.refreshAuthorization);
+		if (asked.answer) return Promise.reject(new Error(asked.answer));
+		return real.readPeerStatus(request, baseUrl, limits);
+	};
+	return { ...real, readPeerStatus };
+});
+vi.mock("../../core/src/sync-capability.js", async (original) => {
+	const real = await original<typeof import("../../core/src/sync-capability.js")>();
+	return {
+		...real,
+		syncProtocolMismatch: (status: Record<string, unknown>) =>
+			protocol.mismatch ?? real.syncProtocolMismatch(status),
+	};
+});
+vi.mock("../../core/src/project-space-sync-refresh.js", async (original) => ({
+	...(await original<object>()),
+	refreshProjectSpacesForSync: async (_db: unknown, options: { signal?: AbortSignal }) =>
+		records.read?.(options),
+	refreshRequestedProjectSpaces: refresh.requested,
+}));
+
+afterEach(async () => {
+	await runCleanups();
+	removed.peers.clear();
+	protocol.mismatch = null;
+	asked.answer = null;
+	opening.hook = null;
+	searching.hook = null;
+	records.read = null;
+	records.writeAgain = null;
+	passes.direct.length = 0;
+	refresh.requested.mockClear();
+	vi.unstubAllEnvs();
+});
+
+/** An address on which nothing listens. */
+const CLOSED = "127.0.0.1:1";
+
+function saveAddresses(f: Devices, ...addresses: (number | string)[]): void {
+	const saved = addresses.map((at) => (typeof at === "number" ? `127.0.0.1:${at}` : at));
+	f.client.db
+		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
+		.run(JSON.stringify(saved), f.remote.localDeviceId);
+}
+
+/** Device A, ready to call B at B's listener. */
+async function caller(
+	exchange?: (f: Devices) => ExchangeServer,
+	devices?: Parameters<typeof twoDevices>[0],
+) {
+	const f = await twoDevices(devices);
+	f.client.db.prepare("DELETE FROM sync_device").run();
+	ensureDeviceIdentity(f.client.db, {
+		keysDir: f.remote.peerKeysDir,
+		deviceId: f.remote.peerDeviceId,
+	});
+	const port = await listen(f, exchange ? exchange(f) : f.exchange);
+	saveAddresses(f, port);
+	const sync = (extra: Partial<ExchangePeerSyncOptions> = {}) =>
+		syncPeerOverExchange({
+			db: f.client.db,
+			peerDeviceId: f.remote.localDeviceId,
+			memory: newExchangeMemory(),
+			keysDir: f.remote.peerKeysDir,
+			scanner: f.client.scanner,
+			...extra,
+		});
+	return { f, port, sync };
+}
+
+/** What status and Devices find about the attempts with B. */
+const attempts = (f: Devices) =>
+	f.client.db
+		.prepare(
+			`SELECT ok, ops_in, ops_out, transport FROM sync_attempts
+			WHERE peer_device_id = ? ORDER BY id`,
+		)
+		.all(f.remote.localDeviceId) as Record<string, unknown>[];
+
+/** A call that never comes back fails the test here and not at its time limit. */
+const soon = (call: Promise<ExchangeAttempt>) =>
+	Promise.race([call, delay(5_000, "late" as const)]);
+
+/** B removes this device as soon as B has said which Spaces the two share. */
+const removedAfterAuthorize =
+	(f: Devices): ExchangeServer =>
+	async (peer, kind, body) => {
+		const answer = await f.exchange(peer, kind, body);
+		if (kind === "authorize") opening.hook = () => removed.peers.add(f.remote.localDeviceId);
+		return answer;
+	};
+
+const peerRow = (f: Devices) =>
+	f.client.db
+		.prepare("SELECT * FROM sync_peers WHERE peer_device_id = ?")
+		.get(f.remote.localDeviceId) as Record<string, unknown>;
+
+/** Memory IDs that wait for their search vectors. */
+function queuedForSearch(db: Devices["client"]["db"]): number[] {
+	const stored = db.prepare("SELECT metadata_json FROM maintenance_jobs").pluck().all() as string[];
+	return stored.flatMap((json) => JSON.parse(json).pending_upsert_memory_ids ?? []);
+}
+
+const idOf = (db: Devices["client"]["db"], title: string) =>
+	db.prepare("SELECT id FROM memory_items WHERE title = ?").pluck().get(title) as number;
+
+/** A listener that closes on the upgrade, after `seen` ran. */
+async function silentListener(seen: () => void): Promise<number> {
+	const server = createServer();
+	server.on("upgrade", (_request, socket) => {
+		seen();
+		socket.destroy();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	cleanups.push(() => new Promise((resolve) => server.close(resolve)));
+	return (server.address() as AddressInfo).port;
+}
+
+/** A listener of an earlier release, which answers the encrypted upgrade with 400. */
+async function earlierListener(): Promise<number> {
+	const server = createServer((_request, response) => response.writeHead(404).end());
+	server.on("upgrade", (_request, socket) => {
+		socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	cleanups.push(() => new Promise((resolve) => server.close(resolve)));
+	return (server.address() as AddressInfo).port;
+}
+
+describe("one call with a peer over the exchange", () => {
+	it("syncs both ways at the saved address, and keeps what it learned about the peer", async () => {
+		const { f, port, sync } = await caller();
+		f.seed("client", "from A");
+		f.seed("remote", "from B");
+		f.client.db.prepare("UPDATE sync_peers SET pending_bootstrap_grant_id = 'grant-1'").run();
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: true, transport: "direct", pass: { ended: null } });
+		expect(attempt.error).toBeUndefined();
+		expect(attempts(f)).toEqual([{ ok: 1, ops_in: 1, ops_out: 1, transport: "direct" }]);
+		const id = f.remote.localDeviceId;
+		expect(readPeerSyncActivity(f.client.db, [id]).get(id)).toMatchObject({
+			send: { operations24h: 1 },
+			receive: { operations24h: 1 },
+		});
+		expect(attempt.pairingInstanceId).toEqual(expect.any(String));
+		expect(peerRow(f)).toMatchObject({
+			last_success_address: `http://127.0.0.1:${port}`,
+			pending_bootstrap_grant_id: null,
+			runtime_version_observed_at: expect.any(String),
+		});
+		expect(queuedForSearch(f.client.db)).toContain(idOf(f.client.db, "from B"));
+	}, 60_000);
+
+	it("passes on that the peer should read its memberships again", async () => {
+		const { sync } = await caller();
+
+		await sync({ refreshAuthorization: true });
+
+		expect(asked.status).toHaveBeenLastCalledWith(true);
+	}, 60_000);
+
+	it("goes to the next address when one doesn't answer", async () => {
+		const { f, port, sync } = await caller();
+		saveAddresses(f, CLOSED, port);
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: true, transport: "direct" });
+	}, 60_000);
+
+	it("says why no address could be used", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, CLOSED);
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, transport: "wait", pass: null });
+		expect(attempt.error).toContain("all addresses failed | http://127.0.0.1:1: ");
+		expect(attempts(f)).toMatchObject([{ ok: 0 }]);
+		expect(f.exchange).not.toHaveBeenCalled();
+	}, 60_000);
+
+	it("names an earlier release by the text that status and doctor look for", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, await earlierListener());
+
+		const attempt = await sync();
+
+		expect(isOutdatedPeerError(attempt.error ?? null)).toBe(true);
+	}, 60_000);
+
+	it("says what the connection threw when a request can't be sent", async () => {
+		const { f, sync } = await caller(() => () => Promise.reject(new Error("boom")));
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, transport: "direct" });
+		expect(peerRow(f).last_success_address).toBeNull();
+	}, 60_000);
+
+	it("doesn't contact a peer while this device is removed from sharing", async () => {
+		const { f, sync } = await caller();
+		removed.peers.add(f.remote.localDeviceId);
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, error: "this device was removed from sharing" });
+		expect(attempts(f)).toEqual([]);
+		expect(f.exchange).not.toHaveBeenCalled();
+	}, 60_000);
+
+	it("stops at a removal that arrives while an address is tried", async () => {
+		const { f, port, sync } = await caller();
+		// The first address answers nothing, and the removal is stored meanwhile.
+		const silent = await silentListener(() => removed.peers.add(f.remote.localDeviceId));
+		saveAddresses(f, silent, port);
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ error: "this device was removed from sharing" });
+		expect(f.exchange).not.toHaveBeenCalled();
+	}, 60_000);
+
+	it("runs once at a time for a peer", async () => {
+		const { f, sync } = await caller();
+
+		const [first, second] = await Promise.all([sync(), sync()]);
+
+		expect(first).toMatchObject({ ok: true });
+		expect(second).toMatchObject({ ok: false, busy: true });
+		expect(attempts(f)).toHaveLength(1);
+		expect(await sync()).toMatchObject({ ok: true });
+	}, 60_000);
+
+	it("records nothing when the caller cancels", async () => {
+		const gone = new AbortController();
+		const { f, sync } = await caller((f) => async (peer, kind, body) => {
+			gone.abort();
+			return f.exchange(peer, kind, body);
+		});
+
+		const attempt = await sync({
+			reachability: { scopeId: SCOPE, logicalOrigin: "", signal: gone.signal },
+		});
+
+		expect(attempt.ok).toBe(false);
+		expect(attempts(f)).toEqual([]);
+	}, 60_000);
+
+	it("runs once at a time for a peer also through a second handle on the store", async () => {
+		const { f, sync } = await caller();
+		const other = connect(f.client.db.name);
+		cleanups.push(() => other.close());
+		const read = vi.fn(async () => {});
+		records.read = read;
+
+		const [first, second] = await Promise.all([sync(), sync({ db: other })]);
+
+		expect(first).toMatchObject({ ok: true });
+		expect(second).toMatchObject({ ok: false, busy: true });
+		expect(read).toHaveBeenCalledTimes(1);
+	}, 60_000);
+});
+
+describe("a call that may not go on", () => {
+	it("sends nothing after a removal that arrives while a request's connection opens", async () => {
+		const { f, sync } = await caller(removedAfterAuthorize);
+		f.seed("client", "from A");
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, pass: { ended: "unpaired" } });
+		expect(f.exchange.mock.calls.map(([, kind]) => kind)).toEqual(["authorize"]);
+	}, 60_000);
+
+	it("doesn't report success for a Space that has to be read from its start and can't be yet", async () => {
+		const { f, sync } = await caller(undefined, { positions: false });
+		f.seed("remote", "from B");
+		// This device has used up its starts for the Space.
+		f.client.db
+			.prepare(`INSERT INTO exchange_starts (peer_device_id, stream, role, started_at)
+				VALUES (?, ?, 'reader', ?)`)
+			.run(
+				f.remote.localDeviceId,
+				spaceStream(SCOPE),
+				JSON.stringify(Array(4).fill(new Date().toISOString())),
+			);
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, pass: { spaces: [{ in: "start_over" }] } });
+		expect(peerRow(f).last_success_address).toBeNull();
+	}, 60_000);
+
+	it("reads a Space from its start for a new pairing", async () => {
+		const { f, sync } = await caller(undefined, { positions: false });
+		f.seed("remote", "from B");
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: true, transport: "direct" });
+		expect(idOf(f.client.db, "from B")).toEqual(expect.any(Number));
+	}, 60_000);
+
+	it("writes passed Projects again before the pass reads what to send", async () => {
+		const { f, sync } = await caller();
+		records.writeAgain = () => {
+			records.writeAgain = null;
+			f.seed("client", "written again");
+		};
+
+		await sync();
+
+		expect(idOf(f.remote.store.db, "written again")).toEqual(expect.any(Number));
+	}, 60_000);
+
+	it.each(["the caller cancels", "its time is up"])(
+		"stops the record read when %s, and holds the peer until it has stopped",
+		async (why) => {
+			const { f, sync } = await caller();
+			const gone = new AbortController();
+			const stopped = Promise.withResolvers<void>();
+			const finished = Promise.withResolvers<void>();
+			cleanups.push(() => finished.resolve());
+			records.read = async ({ signal }) => {
+				signal?.addEventListener("abort", () => stopped.resolve(), { once: true });
+				if (why === "the caller cancels") gone.abort();
+				await finished.promise;
+			};
+			const deadlineMs = why === "its time is up" ? performance.now() + 200 : undefined;
+			const call = sync({
+				reachability: { scopeId: SCOPE, logicalOrigin: "", signal: gone.signal, deadlineMs },
+			});
+
+			expect(await Promise.race([stopped.promise, delay(5_000, "late")])).toBeUndefined();
+			expect(await sync()).toMatchObject({ busy: true });
+			finished.resolve();
+
+			expect(await soon(call)).toMatchObject({
+				ok: false,
+				error: "sync stopped before contacting the peer",
+			});
+			expect(f.exchange).not.toHaveBeenCalled();
+		},
+		60_000,
+	);
+});
+
+describe("a peer that was paired again during a call", () => {
+	/** As after a new pairing, or a changed pinned key, once the pass has run. */
+	const change = (f: Devices, column: string) => () => {
+		searching.hook = null;
+		f.client.db.prepare(`UPDATE sync_peers SET ${column} = 'new', last_error = 'new'`).run();
+	};
+
+	it.each(["pairing_instance_id", "pinned_fingerprint"])(
+		"keeps its row after a direct pass when its %s changed",
+		async (column) => {
+			const { f, sync } = await caller();
+			searching.hook = change(f, column);
+
+			expect(await sync()).toMatchObject({ ok: true });
+
+			expect(peerRow(f)).toMatchObject({
+				last_success_address: null,
+				last_sync_at: null,
+				last_error: "new",
+			});
+			expect(attempts(f)).toEqual([]);
+		},
+		60_000,
+	);
+
+	it("keeps its row after a relay pass", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, CLOSED);
+		const relay = await answerOverRelay(f);
+		searching.hook = change(f, "pairing_instance_id");
+
+		const attempt = await sync({
+			reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay },
+		});
+
+		expect(attempt).toMatchObject({ ok: true, transport: "relay" });
+		expect(peerRow(f)).toMatchObject({ last_sync_at: null, last_error: "new" });
+		expect(attempts(f)).toEqual([]);
+	}, 60_000);
+});
+
+describe("one call with a peer that no address reaches", () => {
+	/** A has only an address that answers nothing, and B waits at the relay. */
+	async function behindRelay(options?: { connected: boolean }) {
+		const devices = await caller();
+		saveAddresses(devices.f, CLOSED);
+		const relay = await answerOverRelay(devices.f, options);
+		const gone = new AbortController();
+		const reachability = {
+			scopeId: SCOPE,
+			logicalOrigin: RELAY_LOGICAL_ORIGIN,
+			relay,
+			signal: gone.signal,
+		};
+		return { ...devices, relay, gone, sync: () => devices.sync({ reachability }) };
+	}
+
+	it("syncs over the relay", async () => {
+		const { f, sync } = await behindRelay();
+		f.seed("remote", "from B");
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: true, transport: "relay", pass: { ended: null } });
+		expect(attempt.error).toBeUndefined();
+		expect(attempts(f)).toEqual([{ ok: 1, ops_in: 1, ops_out: 0, transport: "relay" }]);
+		expect(peerRow(f)).toMatchObject({ last_error: null, relay_rejections: 0 });
+		expect(peerRow(f).last_sync_at).toEqual(expect.any(String));
+		expect(idOf(f.client.db, "from B")).toEqual(expect.any(Number));
+	}, 60_000);
+
+	it("sends nothing over the relay after a removal that arrives as a connection opens", async () => {
+		const { f, relay, sync } = await behindRelay();
+		const factoryFor = relay.factory.bind(relay);
+		vi.spyOn(relay, "factory").mockImplementation((...args) => {
+			const factory = factoryFor(...args);
+			const open: typeof factory.open = (options) => {
+				opening.hook?.();
+				return factory.open(options);
+			};
+			return { ...factory, open };
+		});
+		const answer = f.exchange.getMockImplementation() as ExchangeServer;
+		f.exchange.mockImplementationOnce(async (peer, kind, body) => {
+			const first = await answer(peer, kind, body);
+			opening.hook = () => removed.peers.add(f.remote.localDeviceId);
+			return first;
+		});
+		f.seed("client", "from A");
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, pass: { ended: "unpaired" } });
+		expect(f.exchange.mock.calls.map(([, kind]) => kind)).toEqual(["authorize"]);
+	}, 60_000);
+
+	it("stops a request that waits at the relay when the caller cancels", async () => {
+		const { f, gone, sync } = await behindRelay();
+		const answer = Promise.withResolvers<never>();
+		f.exchange.mockImplementationOnce(() => {
+			gone.abort();
+			return answer.promise;
+		});
+
+		const attempt = await soon(sync());
+
+		answer.reject(new Error("test over"));
+		expect(attempt).toMatchObject({ ok: false, transport: "relay" });
+		expect(f.exchange).toHaveBeenCalledTimes(1);
+	}, 60_000);
+
+	it("isn't tried over the relay after a removal that arrived meanwhile", async () => {
+		const { f, sync } = await behindRelay();
+		saveAddresses(f, await silentListener(() => removed.peers.add(f.remote.localDeviceId)));
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ error: "this device was removed from sharing" });
+		expect(f.exchange).not.toHaveBeenCalled();
+	}, 60_000);
+
+	it("backs off from a relay that rejects the peer, and then leaves it alone", async () => {
+		const { f, sync } = await behindRelay({ connected: false });
+
+		const first = await sync();
+		const second = await sync();
+
+		expect(first).toMatchObject({ ok: false, transport: "relay" });
+		expect(first.error).toContain("relay_rejected");
+		expect(peerRow(f)).toMatchObject({ relay_rejections: 1 });
+		expect(second).toMatchObject({ ok: false, transport: "wait", pass: null });
+		expect(second.error).toContain("all addresses failed");
+	}, 60_000);
+
+	it("keeps the direct answer of an earlier release when the relay gets none", async () => {
+		const { f, sync } = await behindRelay({ connected: false });
+		saveAddresses(f, await earlierListener());
+
+		const attempt = await sync();
+
+		expect(attempt.transport).toBe("relay");
+		expect(isOutdatedPeerError(attempt.error ?? null)).toBe(true);
+	}, 60_000);
+});
+
+describe("the rows of other devices", () => {
+	it("move over a direct connection", async () => {
+		const { f, sync } = await caller(undefined, { positions: false });
+
+		await sync();
+
+		const asked = f.exchange.mock.calls.some(([, , body]) =>
+			new TextDecoder().decode(body).includes('"others":true'),
+		);
+		expect(asked).toBe(true);
+	}, 60_000);
+
+	it("are left out of a pass over the relay", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, CLOSED);
+		const relay = await answerOverRelay(f);
+
+		const attempt = await sync({
+			reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay },
+		});
+
+		expect(attempt).toMatchObject({ ok: true, transport: "relay" });
+		expect(passes.direct).toEqual([false]);
+	}, 60_000);
+});
+
+describe("a peer that answered at an address", () => {
+	/** A reaches B's listener, and also has a relay that must not be used. */
+	async function withRelay() {
+		const devices = await caller();
+		const factory = vi.fn();
+		const relay = await answerOverRelay(devices.f);
+		vi.spyOn(relay, "factory").mockImplementation(factory);
+		const reachability = { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay };
+		return { ...devices, factory, sync: () => devices.sync({ reachability }) };
+	}
+
+	it("isn't tried another way when its status isn't the pinned peer's", async () => {
+		const { factory, sync } = await withRelay();
+		asked.answer = "peer fingerprint mismatch";
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: false, transport: "direct", pass: null });
+		expect(factory).not.toHaveBeenCalled();
+	}, 60_000);
+
+	it("gets no exchange request when it speaks another sync protocol", async () => {
+		const { f, factory, sync } = await withRelay();
+		protocol.mismatch = "peer speaks another protocol";
+
+		const attempt = await sync();
+
+		expect(attempt).toMatchObject({
+			ok: false,
+			transport: "direct",
+			incompatible: true,
+			error: "peer speaks another protocol",
+		});
+		expect(f.exchange).not.toHaveBeenCalled();
+		expect(factory).not.toHaveBeenCalled();
+	}, 60_000);
+});
+
+describe("after an answer", () => {
+	it("updates the search index, and reads the records again when a request asked", async () => {
+		const { f, sync } = await caller((devices) =>
+			withExchangeRecordRereads(devices.exchange, { db: devices.remote.store.db }),
+		);
+		f.seed("client", "from A");
+
+		const attempt: ExchangeAttempt = await sync();
+
+		expect(attempt).toMatchObject({ ok: true });
+		await vi.waitFor(() =>
+			expect(queuedForSearch(f.remote.store.db)).toContain(idOf(f.remote.store.db, "from A")),
+		);
+		await vi.waitFor(() => expect(refresh.requested).toHaveBeenCalled());
+		// The answer's own release still frees its slot.
+		await vi.waitFor(() => expect(f.release).toHaveBeenCalledTimes(f.exchange.mock.calls.length));
+	}, 60_000);
+});
