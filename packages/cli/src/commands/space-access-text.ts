@@ -187,7 +187,7 @@ export const INVITATIONS_UNCHECKED =
 /** What a save did, or would do, to the pending email invitations to the Space. */
 export function invitationLines(
 	invitations: SpaceAccessReview["preview"]["invitations"],
-	saved = false,
+	{ saved = false }: { readonly saved?: boolean } = {},
 ): string[] {
 	if (!invitations) return [];
 	// The coordinator refuses this save, which is said instead of asking whether to save.

@@ -272,7 +272,7 @@ async function save(context: SpaceAccessContext, reviewed: AccessReview): Promis
 		adminDevicesUpgraded: needsUpgrade,
 	});
 	if (outcome?.state === "saved") {
-		const lines = invitationLines(outcome.invitations, true);
+		const lines = invitationLines(outcome.invitations, { saved: true });
 		return p.log.success(
 			["Saved. Devices get the change the next time they sync.", ...lines].join("\n"),
 			{ output: process.stderr },
