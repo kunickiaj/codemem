@@ -39,11 +39,12 @@ import {
 	STORE_CONFIG,
 	withStart,
 } from "./coordinator-first-time-invitation-start-test-harness.js";
-import type { Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
+import { newDevice, type Setup } from "./coordinator-person-invitation-sign-in-test-harness.js";
 import { personInvitationStatus } from "./coordinator-person-invitation-status.js";
 import { lostEarlier } from "./coordinator-person-invitation-team-approval-test-harness.js";
 import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import { planSpaceAudience, readSpaceAudience } from "./coordinator-space-audience-plan.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 const SPACE = "space-active";
 const CLAIMANT = "device-claimant";
@@ -234,6 +235,18 @@ const sql =
 		context.sql(statement);
 
 type Change = (s: Session) => Promise<unknown>;
+
+/** The approving device is enrolled again under the same ID, with another key. */
+async function newAdminKey({ context }: Session) {
+	const { publicKey } = newDevice("device-admin");
+	const fingerprint = fingerprintPublicKey(publicKey);
+	const store = context.setup.storeFactory();
+	await store.enrollDevice("adopted", { deviceId: "device-admin", publicKey, fingerprint });
+	await store.close();
+	expect(
+		await context.sql("SELECT public_key FROM enrolled_devices WHERE device_id = 'device-admin'"),
+	).toEqual([{ public_key: publicKey }]);
+}
 const CHANGES: [string, Change, string][] = [
 	["the invitation is cancelled", ({ context }) => cancel(context), "unavailable"],
 	["the person is removed", ({ context }) => removePerson(context), "unavailable"],
@@ -268,6 +281,7 @@ const CHANGES: [string, Change, string][] = [
 		"approval_needed",
 	],
 	["an admin approves again", (s) => approveSpace(s), "sign_in_again"],
+	["the approving device's signing key changes", newAdminKey, "approval_needed"],
 ];
 
 function registerRaces(run: Run) {
@@ -347,17 +361,19 @@ const ENDED: [string, Change, "joined" | "unavailable"][] = [
 	["the person was taken out of the Space", takeOut, "unavailable"],
 	["the Space was archived", ARCHIVED, "unavailable"],
 	[
-		"someone else has their place on the Space",
-		async (s) => {
-			await takeOut(s);
-			await s.context.sql(`INSERT INTO coordinator_space_audience_entries
-			 VALUES ('${SPACE}', 'identity', 'identity-other', NULL, NULL)`);
-		},
+		"someone else has their place on the Space, though the membership is still there",
+		sql(`UPDATE coordinator_space_audience_entries SET subject_id = 'identity-other'
+		 WHERE scope_id = '${SPACE}' AND kind = 'identity'`),
 		"unavailable",
 	],
 	[
-		"the Space moved to another group",
-		sql(`UPDATE coordinator_scopes SET group_id = 'elsewhere' WHERE scope_id = '${SPACE}'`),
+		"the Space and the membership moved to another group",
+		async (s) => {
+			await sql(`UPDATE coordinator_scopes SET group_id = 'elsewhere' WHERE scope_id = '${SPACE}'`)(
+				s,
+			);
+			await membership("group_id = 'elsewhere'")(s);
+		},
 		"unavailable",
 	],
 	["the device was blocked", ({ context }) => block(context), "joined"],
