@@ -72,7 +72,7 @@ export async function send(t: App, path: string, body: object | string, origin =
 	return { status: response.status, body: (await response.json()) as Json };
 }
 
-function statusBody(token: string, device: Device, changes: { signed?: object } = {}) {
+export function statusBody(token: string, device: Device, changes: { signed?: object } = {}) {
 	const proof = {
 		token,
 		deviceId: device.id,

@@ -101,6 +101,8 @@ export type FirstTimeCompletionResult =
 	| { readonly kind: "approval_needed" }
 	/** This sign-in ran out of time or was replaced. The approval still stands. */
 	| { readonly kind: "sign_in_again" }
+	/** For the claimed device only: this coordinator doesn't serve its invitation. */
+	| { readonly kind: "not_served" }
 	/** Nothing was written. The same request can be sent again. */
 	| { readonly kind: "try_again_later" }
 	/** One answer for everything else, so that it doesn't tell what was wrong. */
@@ -110,6 +112,7 @@ interface Context extends FirstTimeSignInStorage {
 	readonly config: CoordinatorAuthBrowserConfig;
 	readonly limiter: InMemoryRequestRateLimiter;
 	readonly layout: StorageLayoutOptions;
+	readonly serves: FirstTimeInvitationStartOptions["serves"];
 }
 
 interface Request extends FirstTimeCompletion, Proofs {}
@@ -142,11 +145,11 @@ interface Signer {
 }
 
 /**
- * Null when this device signed the request and has some left for now. Only its key is read before
- * this, and a wrong signature spends nothing.
+ * Null when this device signed the request, its invitation is served and it has some left for now.
+ * Only its key is read before the signature holds, and a wrong signature spends nothing.
  */
 async function refusedSender(
-	{ config, limiter }: Context,
+	{ config, limiter, serves }: Context,
 	{ deviceId, publicKey }: Signer,
 	request: Request,
 ): Promise<FirstTimeCompletionResult | null> {
@@ -161,6 +164,7 @@ async function refusedSender(
 	// A cancelled claim has no key left, so nothing verifies.
 	if (!(await verifyOwnerEnrollmentSignature(publicKey, message, request.signature)))
 		return { kind: "unavailable" };
+	if (serves && !(await serves(request.invitationId))) return { kind: "not_served" };
 	const keyId = await ed25519KeyId(publicKey);
 	const key = JSON.stringify(["first-time-invitation-completion", coordinatorId, keyId]);
 	const { allowed } = limiter.check(key, FIRST_TIME_COMPLETIONS_PER_MINUTE);
@@ -357,6 +361,7 @@ export function firstTimeInvitationCompletion(
 		config: options.config,
 		limiter: options.limiter,
 		layout: { checkTemp: options.checkTemp },
+		serves: options.serves,
 	};
 	return { complete: (request) => complete(context, request) };
 }

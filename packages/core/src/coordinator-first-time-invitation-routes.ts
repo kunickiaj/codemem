@@ -5,6 +5,10 @@
  * to the ordinary handlers and nothing extra is read.
  */
 import type { CoordinatorAuthBrowserConfig } from "./coordinator-auth-browser-transaction-contract.js";
+import {
+	decodeCoordinatorAuthProof32,
+	hashCoordinatorAuthProofBytes32,
+} from "./coordinator-auth-proof.js";
 import { readBrowserCookie } from "./coordinator-browser-credential.js";
 import type { BrowserCsrfKey } from "./coordinator-browser-csrf.js";
 import { readBrowserFormBody } from "./coordinator-browser-form-body.js";
@@ -38,28 +42,60 @@ export interface FirstTimeInvitationRoutesInput {
 	storage(): FirstTimeInvitationStorage | undefined;
 }
 
-/** The form's attempt, from a copy, so that the handler still reads and checks the whole form. */
-async function formAttemptId(request: Request): Promise<string | null> {
+/** The form's fields, from a copy, so that the handler still reads and checks the whole form. */
+async function formFields(request: Request): Promise<URLSearchParams> {
 	const { body, headers } = request.clone();
 	const read = await readBrowserFormBody({ body, contentLength: headers.get("content-length") });
-	return read.ok
-		? new URLSearchParams(new TextDecoder().decode(read.bytes)).get("attempt_id")
-		: null;
+	return new URLSearchParams(read.ok ? new TextDecoder().decode(read.bytes) : "");
 }
 
-/** What the attempt's pages call its destination. Null when no review selects the attempt. */
+/**
+ * What the attempt's pages call its destination. Null until the request proves that it holds the
+ * attempt, and when no review selects it.
+ */
 type Wording = InvitationKind | null;
 
-/** The wording for an invitation's attempt, or `off` for a Space one while those are off. */
+/** Whether this is the start code of the attempt. */
+async function hasStartCode(
+	{ store, storage }: FirstTimeInvitationRoutesInput,
+	attemptId: string,
+	startCode: string | null,
+) {
+	const code = startCode ? decodeCoordinatorAuthProof32(startCode) : null;
+	const backend = storage()?.backend;
+	if (!code || !backend) return false;
+	const hash = await hashCoordinatorAuthProofBytes32(code);
+	return !!(await backend.first({
+		sql: `SELECT 1 AS held FROM coordinator_auth_link_attempts
+		 WHERE coordinator_id = ? AND attempt_id = ? AND browser_start_hash = ?`,
+		values: [store.coordinatorId, attemptId, hash],
+	}));
+}
+
+/** Whether this browser's transaction is the attempt's, which its start code opened. */
+async function hasTransaction(
+	{ store, storage }: FirstTimeInvitationRoutesInput,
+	attemptId: string,
+	request: Request,
+) {
+	const cookie = await readBrowserCookie(request.headers.get("cookie"), "transaction");
+	const backend = storage()?.backend;
+	if (cookie.kind !== "present" || !backend) return false;
+	return (await browserAttemptId(backend, store.coordinatorId, cookie.cookieHash)) === attemptId;
+}
+
+/**
+ * The wording for a proven request's attempt, or `off` for a Space one while those are off. An
+ * unproven request gets the same answer whatever its attempt is for.
+ */
 async function wordingOf(
 	{ spaces, storage }: FirstTimeInvitationRoutesInput,
 	attemptId: string,
+	proven: boolean,
 ): Promise<Wording | "off"> {
-	const invitations = storage()?.invitations;
+	const invitations = proven ? storage()?.invitations : undefined;
 	const kind = invitations ? await invitationKind(invitations, "attempt", attemptId) : null;
-	if (kind === "space" && !spaces) return "off";
-	// Without Space invitations, every attempt is a Team's.
-	return kind ?? (spaces ? null : "team");
+	return kind === "space" && !spaces ? "off" : kind;
 }
 
 /** One set of pages for each wording. */
@@ -94,11 +130,11 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 	type Step = "linkStartPage" | "linkStart" | "confirm" | "cancel";
 	const serve = async (
 		step: Step,
-		attemptId: string,
+		{ attemptId, proven }: { attemptId: string; proven: boolean },
 		ordinary: Handler,
 		...args: Parameters<Handler>
 	) => {
-		const wording = await wordingOf(input, attemptId);
+		const wording = await wordingOf(input, attemptId, proven);
 		if (wording === "off") return ordinary(...args);
 		const [request, clientKey] = args;
 		return (await resolve(wording))[step](request, clientKey);
@@ -106,10 +142,12 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 	return {
 		page: (step: "linkStartPage", ordinary: Handler): Handler => {
 			if (!enabled) return ordinary;
-			return (request, clientKey, address) => {
-				const attemptId = new URL(request.url).searchParams.get("attempt_id");
+			return async (request, clientKey, address) => {
+				const query = new URL(request.url).searchParams;
+				const attemptId = query.get("attempt_id");
 				if (!isInvitationAttemptId(attemptId)) return ordinary(request, clientKey, address);
-				return serve(step, attemptId, ordinary, request, clientKey, address);
+				const proven = await hasStartCode(input, attemptId, query.get("start_code"));
+				return serve(step, { attemptId, proven }, ordinary, request, clientKey, address);
 			};
 		},
 		form: (step: Exclude<Step, "linkStartPage">, ordinary: Handler): Handler => {
@@ -122,9 +160,14 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 				const scope = { store, publicOrigin };
 				const form = { request, scope, csrfKey, action, limiter, clientKey } as const;
 				if (admitBrowserFormSetup(form)) return ordinary(request, clientKey, address);
-				const attemptId = await formAttemptId(request);
+				const fields = await formFields(request);
+				const attemptId = fields.get("attempt_id");
 				if (!isInvitationAttemptId(attemptId)) return ordinary(request, clientKey, address);
-				return serve(step, attemptId, ordinary, request, clientKey, address);
+				const proven =
+					step === "linkStart"
+						? await hasStartCode(input, attemptId, fields.get("start_code"))
+						: await hasTransaction(input, attemptId, request);
+				return serve(step, { attemptId, proven }, ordinary, request, clientKey, address);
 			};
 		},
 		/** Null when the browser's transaction isn't an invitation's. */
@@ -136,7 +179,8 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 			const { coordinatorId } = store;
 			const attemptId = await browserAttemptId(storage.backend, coordinatorId, cookie.cookieHash);
 			if (!isInvitationAttemptId(attemptId)) return null;
-			const wording = await wordingOf(input, attemptId);
+			// The cookie named the attempt, so this browser holds it.
+			const wording = await wordingOf(input, attemptId, true);
 			if (wording === "off") return null;
 			return (await (await resolve(wording)).callback(request)).response;
 		},

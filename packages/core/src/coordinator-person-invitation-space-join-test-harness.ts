@@ -3,13 +3,22 @@
  * Space invitations on, and turned off while Team invitations stay on. No route approves a Space
  * invitation yet, so a case saves the approval itself.
  */
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { importBrowserCsrfKey } from "./coordinator-browser-csrf.js";
+import { form } from "./coordinator-first-time-invitation-browser-test-harness.js";
+import { prepare } from "./coordinator-first-time-invitation-plan-test-harness.js";
 import { firstTimeInvitationReviewOperations } from "./coordinator-first-time-invitation-review.js";
+import { firstTimeInvitationRoutes } from "./coordinator-first-time-invitation-routes.js";
 import {
 	claimedSpace,
 	spaceRequest,
 } from "./coordinator-first-time-invitation-space-plan-test-harness.js";
-import { ORIGIN, proofs } from "./coordinator-first-time-invitation-start-test-harness.js";
+import {
+	ORIGIN,
+	proofs,
+	STORE_CONFIG,
+} from "./coordinator-first-time-invitation-start-test-harness.js";
+import { oidcFixture, PROVIDER } from "./coordinator-oidc-test-fixtures.js";
 import { personSignInApp } from "./coordinator-person-invitation-app-test-harness.js";
 import {
 	cookieJar,
@@ -22,6 +31,7 @@ import {
 import {
 	PERSON_INVITATION_JOIN_PATH,
 	PERSON_INVITATION_JOIN_SIGN_IN_PATH,
+	PERSON_INVITATION_STATUS_PATH,
 } from "./coordinator-person-invitation-join-route.js";
 import {
 	consenting,
@@ -29,6 +39,7 @@ import {
 	joinBody,
 	send,
 	startBody,
+	statusBody,
 	statusOf,
 } from "./coordinator-person-invitation-join-route-test-harness.js";
 import { adminOf } from "./coordinator-person-invitation-review-test-harness.js";
@@ -39,6 +50,7 @@ import {
 	newDevice,
 	type Setup,
 } from "./coordinator-person-invitation-sign-in-test-harness.js";
+import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 type Run = (test: (setup: Setup) => Promise<void>) => Promise<void>;
 
@@ -355,8 +367,204 @@ function registerOffAfterApproval(run: Run) {
 	);
 }
 
+/** What one destination's invitation, sign-in and attempt are named, or names that lead nowhere. */
+interface Names {
+	readonly invitationId: string;
+	readonly token: string;
+	readonly signInId: string;
+	readonly attemptId: string;
+}
+
+const UNKNOWN: Names = {
+	invitationId: "invitation-unknown",
+	token: "token-unknown",
+	signInId: "sign-in-unknown",
+	attemptId: `invite-link:${"0".repeat(64)}`,
+};
+const WRONG_CODE = "A".repeat(43);
+const BAD_SIGNATURE = "x".repeat(86);
+
+/** An approved claim with a sign-in of each kind, on a coordinator that serves its destination. */
+async function named(setup: Setup, kind: "team" | "space") {
+	const context = kind === "team" ? await prepare(setup) : await claimedSpace(setup);
+	const on = await personSignInApp(setup.storeFactory, { reviews: true });
+	if (kind === "space") await approveSpace(context);
+	else {
+		const { shown, approve } = await adminOf(context, on);
+		expect((await approve(await shown())).status).toBe(200);
+	}
+	// A browser that holds an earlier sign-in, and one for the link: neither proves the ones named.
+	const earlier = await proofs();
+	const replaced = await send(on, PERSON_INVITATION_JOIN_SIGN_IN_PATH, startBody(context, earlier));
+	const title = `Sign in to join the ${kind === "team" ? "Team" : "Space"}`;
+	const held = { client: earlier, attemptId: String(replaced.body.attempt_id) };
+	const consent = await consenting({ t: on }, held, { title });
+	const own = await deviceStart(on, context.token, newDevice("device-own"));
+	const query = { attempt_id: String(own.answer.sign_in_id), start_code: own.code };
+	const body = startBody(context, await proofs());
+	const attempt = await send(on, PERSON_INVITATION_JOIN_SIGN_IN_PATH, body);
+	const first = await deviceStart(on, context.token, newDevice("device-first"));
+	const names: Names = {
+		invitationId: context.id,
+		token: context.token,
+		signInId: String(first.answer.sign_in_id),
+		attemptId: String(attempt.body.attempt_id),
+	};
+	const foreign = {
+		transaction: { jar: consent.jar, csrf: hiddenField(consent.text, "csrf") },
+		ownSignIn: `${SIGN_IN_PAGE}?${new URLSearchParams(query)}`,
+	};
+	return { context, on, names, foreign };
+}
+type Named = Awaited<ReturnType<typeof named>>;
+
+/** The device's requests, each with everything right but the signature. */
+async function unsigned({ context }: Named, off: App, names: Names) {
+	const client = await proofs();
+	const { claimant } = context;
+	const start = startBody(context, client);
+	const join = await joinBody(context, {
+		invitationId: names.invitationId,
+		attemptId: names.attemptId,
+		runtimeVerifier: client.runtimeVerifier,
+		completionSecret: client.runtimeVerifier,
+		timestampMs: Date.now(),
+	});
+	const device = newDevice("device-unproven");
+	const requests = [
+		[PERSON_INVITATION_STATUS_PATH, statusBody(names.token, claimant)],
+		[PERSON_INVITATION_JOIN_SIGN_IN_PATH, { ...start, invitation_id: names.invitationId }],
+		[PERSON_INVITATION_JOIN_PATH, join],
+	] as const;
+	const answers: unknown[] = [];
+	for (const [path, body] of requests)
+		answers.push(await send(off, path, { ...body, signature: BAD_SIGNATURE }));
+	const signIn = await deviceStart(off, names.token, device, {
+		body: { signature: BAD_SIGNATURE },
+	});
+	return [...answers, [signIn.status, signIn.answer]];
+}
+
+/** A page as its reader gets it, without what differs between any two requests. */
+async function seen(response: Response, names: Names) {
+	const text = (await response.text())
+		.replaceAll(names.attemptId, "ATTEMPT")
+		.replaceAll(names.signInId, "SIGN-IN")
+		.replace(/name="csrf" value="[^"]*"/gu, "csrf");
+	return [response.status, text];
+}
+
+/** A form's answer, sent from a copy of the jar so that no answer changes the next one. */
+async function posted(off: App, jar: ReturnType<typeof cookieJar>, form: Form, names: Names) {
+	const copy = cookieJar();
+	for (const [name, value] of jar.cookies) copy.cookies.set(name, value);
+	return seen((await submit(off, copy, form[0], form[1])).response, names);
+}
+type Form = readonly [url: string, fields: Record<string, string>];
+
+/** The first sign-in's form, filled in from the page of another sign-in. */
+async function ownSignInForm({ on, foreign }: Named, signInId: string) {
+	const jar = cookieJar();
+	const page = await on.app.request(foreign.ownSignIn);
+	jar.apply(page);
+	const html = await page.text();
+	const fields = {
+		attempt_id: signInId,
+		start_code: WRONG_CODE,
+		confirmation: hiddenField(html, "confirmation"),
+		csrf: hiddenField(html, "csrf"),
+	};
+	return { jar, form: [SIGN_IN_PAGE, fields] as const };
+}
+
+/** The browser's pages and forms, with a start code or a cookie that is not the sign-in's. */
+async function unheld(found: Named, off: App, names: Names) {
+	const { on, names: real, foreign } = found;
+	const jar = cookieJar();
+	const firstUrl = (signInId: string) =>
+		`${SIGN_IN_PAGE}?${new URLSearchParams({ attempt_id: signInId, start_code: WRONG_CODE })}`;
+	const secondUrl = (attemptId: string) =>
+		`${LINK}/start?${new URLSearchParams({ attempt_id: attemptId, start_code: WRONG_CODE })}`;
+	const page = await on.app.request(secondUrl(real.attemptId));
+	jar.apply(page);
+	const second = { csrf: hiddenField(await page.text(), "csrf"), start_code: WRONG_CODE };
+	const answers = [
+		await seen(await off.app.request(firstUrl(names.signInId)), names),
+		await seen(await off.app.request(secondUrl(names.attemptId)), names),
+	];
+	const start = { ...second, attempt_id: names.attemptId };
+	answers.push(await posted(off, jar, [`${LINK}/start`, start], names));
+	const { transaction } = foreign;
+	const fields = { csrf: transaction.csrf, attempt_id: names.attemptId };
+	for (const path of ["confirm", "cancel"])
+		answers.push(await posted(off, transaction.jar, [`${LINK}/${path}`, fields], names));
+	const own = await ownSignInForm(found, names.signInId);
+	answers.push(await posted(off, own.jar, own.form, names));
+	return answers;
+}
+
+async function answersWithoutProof(setup: Setup, kind: "team" | "space", spaces: Spaces) {
+	const found = await named(setup, kind);
+	const off = await personSignInApp(setup.storeFactory, { spaces, oidc: found.on.oidc });
+	const probe = async (names: Names) => [
+		...(await unsigned(found, off, names)),
+		...(await unheld(found, off, names)),
+	];
+	return { real: await probe(found.names), unknown: await probe(UNKNOWN) };
+}
+
+/**
+ * Confirm and cancel refuse alike on the invitation's handlers and the ordinary ones, so which of
+ * them a form reaches is only seen here.
+ */
+async function routedUnproven(setup: Setup) {
+	const { names, foreign } = await named(setup, "space");
+	const { coordinatorId, issuer, revision } = STORE_CONFIG;
+	const routes = firstTimeInvitationRoutes({
+		enabled: true,
+		spaces: false,
+		config: { ...PROVIDER, enabled: true, coordinatorId, issuer, revision },
+		store: { ...STORE_CONFIG, redirectUri: PROVIDER.redirectUri },
+		publicOrigin: ORIGIN,
+		csrfKey: await importBrowserCsrfKey(new Uint8Array(32).fill(7)),
+		oidcOptions: { fetch: oidcFixture({ issuer }).fetch },
+		limiter: createInMemoryRequestRateLimiter(),
+		storage: () => setup.storeFactory().firstTimeInvitationStorage?.(),
+	});
+	const ordinary = vi.fn(async () => ({ response: new Response() }));
+	const { jar, csrf } = foreign.transaction;
+	for (const step of ["confirm", "cancel"] as const) {
+		const fields = { attempt_id: names.attemptId, csrf };
+		const request = form(`/auth/link/${step}`, jar, fields);
+		await routes.form(step, ordinary)(request, "client", null);
+	}
+	expect(ordinary).not.toHaveBeenCalled();
+}
+
+function registerUnproven(run: Run) {
+	it("routes an unproven confirm or cancel without asking the attempt's kind", () =>
+		run(routedUnproven));
+
+	it.each(OFF)(
+		"tells no kind apart without a signature or code, with the switch at %j",
+		async (spaces) => {
+			const answers: Awaited<ReturnType<typeof answersWithoutProof>>[] = [];
+			for (const kind of ["space", "team"] as const)
+				await run(async (setup) => {
+					answers.push(await answersWithoutProof(setup, kind, spaces));
+				});
+			const [space, team] = answers;
+			expect(space?.real).toEqual(space?.unknown);
+			expect(team?.real).toEqual(team?.unknown);
+			expect(space?.real).toEqual(team?.real);
+		},
+		20_000,
+	);
+}
+
 export function registerPersonInvitationSpaceJoinTests(run: Run) {
 	registerOn(run);
 	registerOffBeforeClaim(run);
 	registerOffAfterApproval(run);
+	registerUnproven(run);
 }

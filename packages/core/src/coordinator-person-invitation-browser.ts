@@ -159,11 +159,12 @@ async function startPage(ctx: BrowserContext, request: Request, clientKey: strin
 		!code
 	)
 		return notice("unavailable", 400);
-	if (!(await served(ctx, attemptId))) return notice("turned_off");
 	const existing = await readBrowserCookie(request.headers.get("cookie"), "invitation_start");
 	if (existing.kind === "invalid") return notice("unavailable", 400);
 	const shown = await startedSignIn(ctx, attemptId, code);
 	if (!shown) return notice("unavailable");
+	// Only after the start code holds, so that a sign-in's ID alone tells nothing.
+	if (!(await served(ctx, attemptId))) return notice("turned_off");
 	const issued = existing.kind === "absent" ? await issueBrowserCookie("invitation_start") : null;
 	const secret = existing.kind === "present" ? existing.secret : issued?.secret;
 	if (!secret) return notice("unknown");
@@ -188,9 +189,9 @@ async function start(ctx: BrowserContext, request: Request, clientKey: string) {
 	const code = decodeCoordinatorAuthProof32(checked.startCode);
 	if (cookie.kind !== "present" || cookie.cookieHash !== checked.cookieHash || !code)
 		return notice("unavailable");
-	if (!(await served(ctx, checked.attemptId))) return notice("turned_off");
 	const shown = await startedSignIn(ctx, checked.attemptId, code);
 	if (!shown || shown.confirmation !== checked.confirmation) return notice("unavailable");
+	if (!(await served(ctx, checked.attemptId))) return notice("turned_off");
 	const { authorizationUrl, material } = await ctx.client.createAuthorizationRequest();
 	const url = new URL(authorizationUrl);
 	url.searchParams.set("prompt", "select_account");

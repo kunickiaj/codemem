@@ -261,7 +261,6 @@ async function deviceSteps() {
 	};
 }
 
-const NOT_SERVED = { status: 404, error: "not_found" };
 const REFUSED = { status: 404, error: "invitation_unavailable" };
 
 describe("CODEMEM_SPACE_INVITATIONS_ENABLED", () => {
@@ -297,7 +296,8 @@ describe("CODEMEM_SPACE_INVITATIONS_ENABLED", () => {
 		env.CODEMEM_SPACE_INVITATIONS_ENABLED = "yes";
 
 		expect(await inviteToSpace()).toEqual(SPACE_OFF);
-		expect(await deviceSteps()).toEqual({ signInAgain: NOT_SERVED, join: NOT_SERVED });
+		// Neither request proves anything, so neither tells that the invitation is a Space one.
+		expect(await deviceSteps()).toEqual({ signInAgain: REFUSED, join: REFUSED });
 	});
 
 	it("leaves open Space invitations to end in the scheduled cleanup once it is off", async () => {

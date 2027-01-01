@@ -84,6 +84,8 @@ export type FirstTimeSignInResult =
 			readonly attemptId: string;
 			readonly expiresAtMs: number;
 	  }
+	/** For the claimed device only: this coordinator doesn't serve its invitation. */
+	| { readonly kind: "not_served" }
 	/** `stale`, for the claimed device only: an admin has to approve again. It never says why. */
 	| { readonly kind: "stale" | "try_again_later" | "conflict" | "unavailable" };
 
@@ -93,6 +95,11 @@ export interface FirstTimeInvitationStartOptions extends StorageLayoutOptions {
 	/** The current browser sign-in settings. */
 	readonly config: CoordinatorAuthBrowserConfig;
 	readonly limiter: InMemoryRequestRateLimiter;
+	/**
+	 * Whether this coordinator serves the invitation. Asked only once the request's signature holds,
+	 * so that no other sender learns anything from the answer. Every one is served without it.
+	 */
+	readonly serves?: (invitationId: string) => Promise<boolean>;
 }
 
 type Config = Pick<CoordinatorAuthBrowserConfig, "coordinatorId" | "issuer" | "revision">;
@@ -106,6 +113,7 @@ export interface FirstTimeSignInStorage {
 interface Context extends FirstTimeSignInStorage {
 	readonly config: CoordinatorAuthBrowserConfig;
 	readonly limiter: InMemoryRequestRateLimiter;
+	readonly serves: FirstTimeInvitationStartOptions["serves"];
 }
 
 export const FIRST_TIME_REVIEWS = "main.coordinator_invitation_link_reviews";
@@ -337,6 +345,7 @@ async function startSignIn(
 ): Promise<FirstTimeSignInResult> {
 	const claim = await signedClaim(context, start);
 	if (!claim) return { kind: "unavailable" };
+	if (context.serves && !(await context.serves(claim.invitationId))) return { kind: "not_served" };
 	// Nothing is written or counted without a current approval of this claim.
 	const review = await currentFirstTimeReview(context, claim, context.config);
 	if (review.kind !== "current") return { kind: review.kind };
@@ -403,6 +412,7 @@ export function firstTimeInvitationStart(
 		...firstTimeSignInStorage(backend, invitations, options),
 		config: options.config,
 		limiter: options.limiter,
+		serves: options.serves,
 	};
 	return { start: (start) => startSignIn(context, start) };
 }
