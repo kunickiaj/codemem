@@ -40,10 +40,11 @@ export function SharingTeamActions({
 				renameTeam={actions.renameTeam}
 				teamId={team.teamId}
 			/>
-			{allowRemoval && removable.length > 0 ? (
+			{allowRemoval ? (
 				<RecipientPolicyTeamMemberRemoval
 					actions={actions.teamMemberRemovalActions}
 					disabled={disabled}
+					isOwn={account.isLocal}
 					members={removable}
 					onRemoved={actions.onTeamMemberRemoved}
 					teamId={team.teamId}

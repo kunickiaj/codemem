@@ -1,4 +1,5 @@
 import { sendWithin, withoutWaiting } from "./admin-work.js";
+import type { TeamAccessTarget } from "./coordinator-access-edit-client.js";
 import {
 	isRequestLimit,
 	RemoteCoordinatorRequestError,
@@ -38,9 +39,12 @@ import {
 	teamMemberRemovalCoordinatorKey,
 } from "./team-member-removal-lookup.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
+import { type RosterMember, readRosterMembers } from "./team-member-removal-roster.js";
 import {
+	devicesOfPerson,
 	type LostThroughTeam,
 	lostThroughTeam,
+	type NamedDevice,
 	type TeamAccess,
 	teamAccessOf,
 } from "./team-removal-access.js";
@@ -72,7 +76,10 @@ export type TeamMemberRemovalRejection =
 	| "team_not_linked"
 	| "team_link_conflict"
 	| "team_coordinator_not_configured"
+	/** The coordinator's roster doesn't have the person. */
 	| "member_not_found"
+	/** This device has no record of them in the Team, and there is no roster to ask. */
+	| "member_unknown_here"
 	| "member_already_removed"
 	| "cannot_remove_yourself"
 	| "invitations_unavailable"
@@ -86,7 +93,7 @@ export interface TeamMemberRemovalPreview {
 	teamName: string;
 	identityId: string;
 	displayName: string;
-	devices: Array<{ deviceId: string; displayName: string }>;
+	devices: readonly NamedDevice[];
 	pendingInvitations: PendingTeamInvitation[];
 	/** The person is removed already, but their devices still have entries of their own. */
 	alreadyRemoved?: true;
@@ -180,7 +187,8 @@ interface Subject {
 	teamName: string;
 	link: { coordinatorId: string; groupId: string };
 	displayName: string;
-	devices: Array<{ deviceId: string; displayName: string }>;
+	/** As this device's records have them. A person without a record has none here. */
+	devices: readonly NamedDevice[];
 	alreadyRemoved: boolean;
 }
 
@@ -211,18 +219,23 @@ function readTeamTarget(
 	return { displayName: team.display_name, link };
 }
 
-/** The Team, its coordinator group and the member, or the reason removal cannot start. */
+/**
+ * The Team, its coordinator group and the member, or the reason removal cannot start. `member` is
+ * the person as the coordinator has them, for one whom this device has no record of.
+ */
 function readSubject(
 	db: Database,
 	input: { teamId: string; identityId: string },
 	context: TeamMemberRemovalContext,
+	member: RosterMember | null = null,
 ): Subject | TeamMemberRemovalRejection {
 	const target = readTeamTarget(db, input.teamId, context);
 	if (typeof target === "string") return target;
 	const { link } = target;
 	if (input.identityId === context.localIdentityId) return "cannot_remove_yourself";
 	const alreadyRemoved = isTeamMemberRemoved(db, input.teamId, input.identityId);
-	const member = db
+	const { displayName: teamName } = target;
+	const record = db
 		.prepare(
 			`SELECT actor.display_name FROM policy_team_memberships AS membership
 			 JOIN actors AS actor ON actor.actor_id = membership.identity_id
@@ -232,16 +245,28 @@ function readSubject(
 		.get({ ...input, alreadyRemoved: alreadyRemoved ? 1 : 0 }) as
 		| { display_name: string }
 		| undefined;
-	if (!member && alreadyRemoved) return "member_already_removed";
-	if (!member) return "member_not_found";
+	if (!record && member) {
+		const { displayName, isRemoved } = member;
+		return {
+			...{ teamName, link, displayName, devices: [] },
+			alreadyRemoved: alreadyRemoved || isRemoved,
+		};
+	}
+	if (!record) return alreadyRemoved ? "member_already_removed" : "member_not_found";
 	const devices = db
 		.prepare(
 			`SELECT device_id AS deviceId, display_name AS displayName FROM identity_devices
 			 WHERE identity_id = ? AND status = 'active' ORDER BY device_id`,
 		)
 		.all(input.identityId) as Subject["devices"];
-	const { displayName: teamName } = target;
-	return { teamName, link, displayName: member.display_name, devices, alreadyRemoved };
+	return { teamName, link, displayName: record.display_name, devices, alreadyRemoved };
+}
+
+/** The person's devices here, and the others that the coordinator has as theirs. */
+function devicesOf(subject: Subject, access: FoundAccess | null): readonly NamedDevice[] {
+	const here = new Set(subject.devices.map(({ deviceId }) => deviceId));
+	const others = access?.devices.filter(({ deviceId }) => !here.has(deviceId)) ?? [];
+	return [...subject.devices, ...others].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
 }
 
 function previewDigest(
@@ -254,7 +279,7 @@ function previewDigest(
 		groupId: subject.link.groupId,
 		teamId: input.teamId,
 		identityId: input.identityId,
-		devices: subject.devices.map((device) => device.deviceId),
+		devices: devicesOf(subject, access).map((device) => device.deviceId),
 		invitations: pending.map((invitation) => invitation.inviteId),
 		...access?.shown,
 		...(access?.digest ? { coordinatorDigest: access.digest } : {}),
@@ -266,6 +291,8 @@ type SpacesAccess = Required<Pick<TeamMemberRemovalPreview, "ownEntries" | "team
 
 interface FoundAccess {
 	readonly shown: SpacesAccess;
+	/** The devices that the coordinator has as the person's. */
+	readonly devices: readonly NamedDevice[];
 	/** The coordinator's name for everything that the removal ends, when it gives one. */
 	readonly digest: string | null;
 	readonly keepReview: string | null;
@@ -338,6 +365,7 @@ async function findSpacesAccess(
 			(await offersEmailInvitations(access.target, groupId));
 		return {
 			shown: { ownEntries, teamAccess },
+			devices: devicesOfPerson(enrolled, input.identityId),
 			digest: ending.digest,
 			keepReview,
 			emailInvitations: invitations,
@@ -348,14 +376,93 @@ async function findSpacesAccess(
 	}
 }
 
+/** What the coordinator has to say about a Team's people. Null without a roster to read. */
+async function askRoster(
+	db: Database,
+	{ groupId, teamId }: TeamAccessTarget,
+	context: TeamMemberRemovalContext,
+): Promise<RosterMember[] | null> {
+	const { remoteUrl: coordinatorUrl, adminSecret, work } = context.coordinator;
+	const read = context.actions?.readGroupAccess ?? readCoordinatorGroupAccess;
+	const state = await read(db, { coordinatorUrl, adminSecret, groupId, work });
+	if (state === null) throw new Error("coordinator_unavailable");
+	if (state !== "adopted") return null;
+	const access = spaceAccess(db, context);
+	if (!access) throw new Error("coordinator_unavailable");
+	return readRosterMembers(access.target, { groupId, teamId });
+}
+
+/**
+ * The person as the coordinator has them when this device has no usable record of them in the
+ * Team, and null when it has one. Only the coordinator's roster can say that somebody is gone.
+ */
+async function findOnRoster(
+	db: Database,
+	input: { teamId: string; identityId: string },
+	context: TeamMemberRemovalContext,
+): Promise<RosterMember | null | TeamMemberRemovalRejection> {
+	const here = readSubject(db, input, context);
+	if (here !== "member_not_found" && here !== "member_already_removed") return null;
+	const target = readTeamTarget(db, input.teamId, context);
+	if (typeof target === "string") return target;
+	const wasRemoved = here === "member_already_removed";
+	try {
+		const team = { groupId: target.link.groupId, teamId: input.teamId };
+		const members = await askRoster(db, team, context);
+		const member = members?.find(({ identityId }) => identityId === input.identityId);
+		if (member?.isLocal) return "cannot_remove_yourself";
+		if (member) return member;
+		if (wasRemoved) return here;
+		return members ? "member_not_found" : "member_unknown_here";
+	} catch (error) {
+		return unlessLimited(error, "coordinator_unavailable");
+	}
+}
+
+/** The people whom the coordinator has in a Team. Null when it keeps no roster for the Team. */
+export type TeamRosterPeople = ReadonlyArray<{ identityId: string; displayName: string }> | null;
+
+/**
+ * Who can be removed from the Team, also without a record on this device. Somebody who is removed
+ * already, and the person who asks, aren't listed.
+ */
+export async function listRemovableRosterMembers(
+	db: Database,
+	{ teamId }: { teamId: string },
+	context: TeamMemberRemovalContext,
+): Promise<{ state: "listed"; people: TeamRosterPeople } | TeamMemberRemovalRefusal> {
+	const target = readTeamTarget(db, teamId, context);
+	if (target === "team_not_linked") return { state: "listed", people: null };
+	if (typeof target === "string") return reject(target);
+	try {
+		const members = await askRoster(db, { groupId: target.link.groupId, teamId }, context);
+		const people = members
+			?.filter(({ isLocal, isRemoved }) => !isLocal && !isRemoved)
+			.filter(({ identityId }) => identityId !== context.localIdentityId)
+			.map(({ identityId, displayName }) => ({ identityId, displayName }))
+			.toSorted((a, b) => a.displayName.localeCompare(b.displayName));
+		return { state: "listed", people: people ?? null };
+	} catch (error) {
+		return reject(unlessLimited(error, "coordinator_unavailable"));
+	}
+}
+
+/** The person's record here, and the person as the coordinator had them when there was none. */
+interface Found {
+	readonly subject: Subject;
+	readonly member: RosterMember | null;
+}
+
 /** Reads the Team, its group and the person again after the coordinator's answers. */
 function readSubjectAgain(
 	db: Database,
 	input: { teamId: string; identityId: string },
-	before: Subject,
+	{ subject: before, member }: Found,
 	context: TeamMemberRemovalContext,
 ): Subject | TeamMemberRemovalRejection {
-	const now = readSubject(db, input, context);
+	const now = readSubject(db, input, context, member);
+	// The record went away meanwhile. The next review asks the coordinator.
+	if (now === "member_not_found") return "removal_preview_stale";
 	if (typeof now === "string") return now;
 	return now.link.groupId === before.link.groupId ? now : "removal_preview_stale";
 }
@@ -373,11 +480,14 @@ async function buildPreview(
 	input: { teamId: string; identityId: string },
 	context: PreviewContext,
 ): Promise<BuiltPreview | NoPreview> {
-	const before = readSubject(db, input, context);
+	const member = await findOnRoster(db, input, context);
+	if (typeof member === "string") return member;
+	const before = readSubject(db, input, context, member);
 	if (typeof before === "string") return before;
+	const found = { subject: before, member };
 	const access = await findSpacesAccess(db, input, before, context);
 	if (access === NOTHING_LEFT) {
-		const now = readSubjectAgain(db, input, before, context);
+		const now = readSubjectAgain(db, input, found, context);
 		return typeof now === "string" ? now : NOTHING_LEFT;
 	}
 	if (typeof access === "string") return access;
@@ -397,14 +507,14 @@ async function buildPreview(
 	}
 	// Read again after the coordinator call: a device, membership or Team link
 	// that changed meanwhile must change the digest or refuse the removal.
-	const subject = readSubjectAgain(db, input, before, context);
+	const subject = readSubjectAgain(db, input, found, context);
 	if (typeof subject === "string") return subject;
 	const expectedDigest = previewDigest(input, subject, pending, access);
 	return {
 		subject,
 		coordinatorDigest: access?.digest ?? null,
 		isSameHere: () => {
-			const now = readSubjectAgain(db, input, before, context);
+			const now = readSubjectAgain(db, input, found, context);
 			return (
 				typeof now !== "string" && previewDigest(input, now, pending, access) === expectedDigest
 			);
@@ -415,7 +525,7 @@ async function buildPreview(
 			teamName: subject.teamName,
 			identityId: input.identityId,
 			displayName: subject.displayName,
-			devices: subject.devices,
+			devices: devicesOf(subject, access),
 			pendingInvitations: pending,
 			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
 			...access?.shown,

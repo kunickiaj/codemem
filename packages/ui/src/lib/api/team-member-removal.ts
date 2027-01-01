@@ -30,6 +30,7 @@ export const TEAM_MEMBER_REMOVAL_ERROR_CODES = [
 	"team_link_conflict",
 	"team_coordinator_not_configured",
 	"member_not_found",
+	"member_unknown_here",
 	"member_already_removed",
 	"cannot_remove_yourself",
 	"invitations_unavailable",
@@ -162,6 +163,30 @@ function parseInvitationResults(value: unknown): TeamMemberRemovalCommit["invita
 			isObject(row) && isText(row.inviteId) && REVOKE_RESULTS.has(String(row.result)),
 	);
 	return rows.length === value.length ? rows : null;
+}
+
+export interface RemovableMember {
+	identityId: string;
+	displayName: string;
+}
+
+/**
+ * Who can be removed from the Team as the coordinator has it, also without a record on this
+ * device. Null when it keeps no member list for the Team.
+ */
+export async function loadRemovableMembers(
+	{ teamId }: { teamId: string },
+	follow?: Follow,
+): Promise<RemovableMember[] | null> {
+	const payload = await post(`${teamPath(teamId)}/member-removals/people`, {}, follow);
+	if (!isObject(payload) || payload.state !== "listed") failed(200);
+	const { people } = payload;
+	if (people === null) return null;
+	if (!Array.isArray(people)) failed(200);
+	return people.map((person) => {
+		if (!isObject(person) || !isText(person.identityId) || !isText(person.displayName)) failed(200);
+		return { identityId: person.identityId, displayName: person.displayName };
+	});
 }
 
 /** Reviews removing the person: their devices, the Team's pending invitations and a digest. */

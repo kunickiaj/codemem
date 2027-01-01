@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
 	adoptedCoordinator,
+	giveOwner,
+	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { teamWithAda } from "../../../core/src/team-with-ada-test-fixture.js";
 import { teamMemberRemovalRoutes } from "./team-member-removal.js";
@@ -63,7 +65,7 @@ interface Preview {
 	ownEntries: { spaces: { scopeId: string; devices: { deviceId: string }[] }[] };
 }
 
-async function post(path: "preview" | "commit", body: Record<string, unknown>) {
+async function post(path: "people" | "preview" | "commit", body: Record<string, unknown>) {
 	const response = await routes.request(
 		`/api/sync/recipient-policy/v1/teams/${team}/member-removals/${path}`,
 		{
@@ -80,6 +82,61 @@ const entries = () =>
 		.prepare("SELECT scope_id, subject_id FROM coordinator_space_audience_entries ORDER BY 1, 2")
 		.raw()
 		.all();
+
+/** Zoe joined with `other`. Only the coordinator has her in the Team. */
+async function zoeJoins() {
+	giveOwner(coordinator, "laptop", "ada");
+	giveOwner(coordinator, "other", "zoe");
+	coordinator.db
+		.prepare("UPDATE enrolled_devices SET display_name = 'Zoe phone' WHERE device_id = 'other'")
+		.run();
+	coordinator.db
+		.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')")
+		.run(team, GROUP);
+	await storeRoster(coordinator, { groupId: GROUP, teamId: team }, { people: ["ada", "zoe"] });
+}
+
+it("lists and removes somebody whom this device has no record of", async () => {
+	expect(await post("people", {})).toEqual({
+		status: 200,
+		body: { state: "listed", people: null },
+	});
+	await zoeJoins();
+	expect(await post("people", {})).toMatchObject({
+		status: 200,
+		body: {
+			people: [{ identityId: "ada" }, { identityId: "zoe", displayName: "Zoe phone (zoe)" }],
+		},
+	});
+	const zoe = { identityId: "zoe" };
+	const preview = await post("preview", zoe);
+	expect(preview).toMatchObject({ status: 200, body: { displayName: "Zoe phone (zoe)" } });
+
+	const { expectedDigest } = preview.body;
+	const ownEntryDecisions = [{ scopeId: "work", deviceId: "other", decision: "take_out" }];
+	const commit = { ...zoe, expectedDigest, revokeInvitationIds: [], ownEntryDecisions };
+	expect(await post("commit", commit)).toMatchObject({ status: 200, body: { state: "removed" } });
+	expect(coordinator.membersOf("work")).toEqual(["laptop"]);
+});
+
+it("answers that a person is gone only when the coordinator says so", async () => {
+	const nobody = { identityId: "nobody" };
+	expect(await post("preview", nobody)).toEqual({
+		status: 404,
+		body: { error: "member_unknown_here" },
+	});
+	await zoeJoins();
+	expect(await post("preview", nobody)).toEqual({
+		status: 404,
+		body: { error: "member_not_found" },
+	});
+	coordinator.fetch.mockRejectedValue(new TypeError("fetch failed"));
+	for (const path of ["people", "preview"] as const)
+		expect(await post(path, { identityId: "zoe" })).toEqual({
+			status: 503,
+			body: { error: "coordinator_unavailable" },
+		});
+});
 
 /** The preview, and a commit of it that keeps the entries in the Spaces to keep. */
 async function reviewed(keepIn: readonly string[] = []) {

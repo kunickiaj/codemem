@@ -2,6 +2,7 @@ import * as p from "@clack/prompts";
 import {
 	commitTeamMemberRemoval,
 	expandUserPath,
+	listRemovableRosterMembers,
 	MemoryStore,
 	type OwnEntryDecision,
 	previewTeamMemberRemoval,
@@ -67,6 +68,8 @@ const REFUSED: Record<TeamMemberRemovalRejection, string> = {
 	team_coordinator_not_configured:
 		"This device's configuration doesn't name the Team's coordinator and group.",
 	member_not_found: "This person isn't in the Team.",
+	member_unknown_here:
+		"This device has no record of this person in the Team, and the coordinator has no member list for it. Use the admin device that added them.",
 	member_already_removed: "This person is already removed from the Team.",
 	cannot_remove_yourself: "You can't remove yourself.",
 	invitations_unavailable: "The coordinator couldn't list the Team's invitations.",
@@ -294,6 +297,20 @@ function previewJson(preview: TeamMemberRemovalPreview) {
 	};
 }
 
+/** Names who is in the Team, because this device may have no record of somebody's ID. */
+async function notInTeam({ store, person, context }: Request): Promise<ExportError> {
+	const error = refused("member_not_found");
+	const listed = await listRemovableRosterMembers(store.db, person, context);
+	if (listed.state !== "listed" || !listed.people?.length) return error;
+	const people = listed.people.map(
+		({ identityId, displayName }) => `  ${plain(identityId)}: ${plain(displayName)}`,
+	);
+	return new ExportError(
+		error.code,
+		[`${error.message} The coordinator's member list has:`, ...people].join("\n"),
+	);
+}
+
 async function reviewAndRemove(request: Request): Promise<void> {
 	const { store, person, context, options } = request;
 	const preview = await previewTeamMemberRemoval(store.db, person, context);
@@ -302,7 +319,8 @@ async function reviewAndRemove(request: Request): Promise<void> {
 			"This person is already removed, and no Space names them or one of their known devices.";
 		return p.log.success(done, say);
 	}
-	if (preview.state === "rejected") throw refused(preview.error);
+	if (preview.state === "rejected")
+		throw preview.error === "member_not_found" ? await notInTeam(request) : refused(preview.error);
 	requireKnownSpaces(preview, options.keepSpace ?? []);
 	if (options.json) return console.log(JSON.stringify(previewJson(preview), null, 2));
 	console.log(removalPreviewText(preview));

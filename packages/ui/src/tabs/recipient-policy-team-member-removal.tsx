@@ -3,10 +3,15 @@ import { DialogCloseButton } from "../components/primitives/dialog-close-button"
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import * as api from "../lib/api";
 import type { Follow, WorkProgress } from "../lib/api/admin-work";
-import type { TeamInvitationRevokeResult } from "../lib/api/team-member-removal";
+import type { RemovableMember, TeamInvitationRevokeResult } from "../lib/api/team-member-removal";
 import type { OwnEntryDecision, SpaceDevice } from "../lib/api/team-member-removal-own-entries";
 import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { EmailInvitationsOutcome, EmailInvitationsReview } from "./team-removal-email-invitations";
+import {
+	MemberListStatus,
+	type RemovableMembers,
+	useRemovableMembers,
+} from "./team-removal-members";
 import {
 	type Choices,
 	carriedChoices,
@@ -19,6 +24,7 @@ import {
 import { TeamAccessOutcome, TeamAccessReview } from "./team-removal-team-access";
 
 export interface TeamMemberRemovalActions {
+	people: typeof api.loadRemovableMembers;
 	preview: typeof api.previewTeamMemberRemoval;
 	commit: typeof api.commitTeamMemberRemoval;
 	retryRevokes: typeof api.retryTeamInvitationRevokes;
@@ -26,6 +32,7 @@ export interface TeamMemberRemovalActions {
 
 // Read at call time, so a module that mocks the API only in part can still load this one.
 const defaultActions: TeamMemberRemovalActions = {
+	people: (input, follow) => api.loadRemovableMembers(input, follow),
 	preview: (input, follow) => api.previewTeamMemberRemoval(input, follow),
 	commit: (input, follow) => api.commitTeamMemberRemoval(input, follow),
 	retryRevokes: (input, follow) => api.retryTeamInvitationRevokes(input, follow),
@@ -42,6 +49,8 @@ const ERRORS: Partial<Record<string, string>> = {
 	team_coordinator_not_configured:
 		"This Team belongs to a coordinator or group this device isn't set up for. Use a device configured for it.",
 	member_not_found: "This person is no longer a member. Refresh Sharing.",
+	member_unknown_here:
+		"This device has no record of this person in the Team, and the coordinator has no member list for it. Use the admin device that added them.",
 	member_already_removed: "This person was already removed from the Team. Refresh Sharing.",
 	cannot_remove_yourself: "You can't remove yourself from a Team.",
 	invitations_unavailable:
@@ -99,11 +108,6 @@ type Step =
 			reviewed: api.TeamMemberRemovalPreview;
 			choices: Choices;
 	  };
-
-export interface RemovableMember {
-	identityId: string;
-	displayName: string;
-}
 
 /** One request at a time. One that was stopped because the dialog closed changes nothing here. */
 function useRequests(onStep: (step: Step) => void) {
@@ -267,6 +271,7 @@ function toggled(current: ReviewState, inviteId: string): ReviewState {
 export function RecipientPolicyTeamMemberRemoval({
 	actions = defaultActions,
 	disabled,
+	isOwn = () => false,
 	members,
 	onRemoved,
 	teamId,
@@ -274,12 +279,22 @@ export function RecipientPolicyTeamMemberRemoval({
 }: {
 	actions?: TeamMemberRemovalActions;
 	disabled: boolean;
+	/** Whether the person is the one who uses this device. */
+	isOwn?: (identityId: string) => boolean;
+	/** The members whom this device knows, without its own person. */
 	members: RemovableMember[];
 	onRemoved?: () => Promise<unknown> | unknown;
 	teamId: string;
 	teamName: string;
 }) {
 	const removal = useTeamMemberRemoval({ actions, onRemoved, teamId });
+	const list = useRemovableMembers({
+		isOpen: removal.open,
+		known: members,
+		load: actions.people,
+		isOwn,
+		teamId,
+	});
 	const trigger = useRef<HTMLButtonElement>(null);
 	return (
 		<>
@@ -295,18 +310,18 @@ export function RecipientPolicyTeamMemberRemoval({
 			>
 				Remove member
 			</button>
-			<RemovalDialog removal={removal} members={members} teamName={teamName} trigger={trigger} />
+			<RemovalDialog removal={removal} list={list} teamName={teamName} trigger={trigger} />
 		</>
 	);
 }
 
 function RemovalDialog({
-	members,
+	list,
 	removal,
 	teamName,
 	trigger,
 }: {
-	members: RemovableMember[];
+	list: RemovableMembers;
 	removal: ReturnType<typeof useTeamMemberRemoval>;
 	teamName: string;
 	trigger: { current: HTMLButtonElement | null };
@@ -345,7 +360,7 @@ function RemovalDialog({
 					busy={busy}
 					chosen={removal.chosen}
 					error={removal.error}
-					members={members}
+					list={list}
 					progress={removal.progress}
 					step={removal.step}
 					teamName={teamName}
@@ -359,7 +374,7 @@ interface StepProps {
 	busy: boolean;
 	chosen: string;
 	error: string;
-	members: RemovableMember[];
+	list: RemovableMembers;
 	onBack: () => void;
 	onCheckAgain: (step: DoneState) => void;
 	onDecide: (step: ReviewState, entry: SpaceDevice, decision: OwnEntryDecision["decision"]) => void;
@@ -410,7 +425,7 @@ function ChooseStep({
 	busy,
 	chosen,
 	error,
-	members,
+	list,
 	onChoose,
 	onClose,
 	onReview,
@@ -424,7 +439,7 @@ function ChooseStep({
 				</p>
 				<fieldset className="recipient-policy-team-member-removal-members">
 					<legend>Members</legend>
-					{members.map((member) => (
+					{list.members.map((member) => (
 						<label className="form-field form-field--inline" key={member.identityId}>
 							<input
 								checked={chosen === member.identityId}
@@ -438,6 +453,7 @@ function ChooseStep({
 						</label>
 					))}
 				</fieldset>
+				<MemberListStatus {...list} />
 				<Status busy={busy} busyText="Checking what changes…" error={error} progress={progress} />
 			</div>
 			<div className="modal-footer">

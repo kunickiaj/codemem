@@ -188,6 +188,7 @@ export {
 } from "./api/team-device-review";
 export {
 	commitTeamMemberRemoval,
+	loadRemovableMembers,
 	loadTeamGroupConflicts,
 	previewTeamMemberRemoval,
 	retryTeamInvitationRevokes,

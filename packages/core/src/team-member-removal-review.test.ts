@@ -152,9 +152,9 @@ describe("previewing a Team member removal", () => {
 			{ groupIds: ["group-b"] },
 		],
 		[
-			"a person who is not a member",
+			"a person without a record here, in a group without rosters",
 			() => db.prepare("UPDATE policy_team_memberships SET status = 'revoked'").run(),
-			"member_not_found",
+			"member_unknown_here",
 		],
 	] as const)("refuses %s", async (_label, arrange, error, coordinator = {}) => {
 		arrange();
@@ -437,7 +437,7 @@ describe("committing a removal when the member changes during the invitation rea
 			ctx,
 		);
 
-		expect(result).toEqual({ state: "rejected", error: "member_not_found" });
+		expect(result).toEqual({ state: "rejected", error: "removal_preview_stale" });
 		expect(actions.recordRemoval).not.toHaveBeenCalled();
 	});
 });

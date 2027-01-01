@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	commitTeamMemberRemoval,
+	loadRemovableMembers,
 	loadTeamGroupConflicts,
 	previewTeamMemberRemoval,
 	retryTeamInvitationRevokes,
@@ -27,6 +28,30 @@ const PREVIEW = {
 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("reading who can be removed", () => {
+	const read = () => loadRemovableMembers({ teamId: "team/a" });
+
+	it("asks for the Team, and says when the coordinator has no member list", async () => {
+		const people = [{ identityId: "identity-zoe", displayName: "Zoe's phone (zoe)" }];
+		const fetchMock = respond(200, { state: "listed", people });
+		expect(await read()).toEqual(people);
+		expect(fetchMock.mock.calls[0]?.[0]).toBe(
+			"/api/sync/recipient-policy/v1/teams/team%2Fa/member-removals/people",
+		);
+		respond(200, { state: "listed", people: null });
+		expect(await read()).toBeNull();
+	});
+
+	it.each([
+		["no list", { state: "listed" }],
+		["another answer", { state: "ready", people: [] }],
+		["a person without a name", { state: "listed", people: [{ identityId: "zoe" }] }],
+	])("refuses an answer with %s", async (_what, body) => {
+		respond(200, body);
+		await expect(read()).rejects.toMatchObject({ errorCode: "team_member_removal_failed" });
+	});
+});
 
 describe("Team member removal API", () => {
 	it("previews with the Team ID encoded in the path", async () => {

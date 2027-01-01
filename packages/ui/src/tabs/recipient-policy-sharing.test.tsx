@@ -2140,7 +2140,7 @@ describe("Sharing Team member removal", () => {
 			(button) => button.textContent === "Remove member",
 		);
 
-	it("is offered only on an admin device, for members other than this device's person", () => {
+	it("is offered only on an admin device, also when this device knows no other member", () => {
 		mount(intent(), { accessChangesAllowed: false });
 		expect(removeButton()).toBeUndefined();
 
@@ -2158,7 +2158,7 @@ describe("Sharing Team member removal", () => {
 			accessChangesAllowed: true,
 			deviceInventory: localDeviceInventory("identity-adam"),
 		});
-		expect(removeButton()).toBeUndefined();
+		expect(removeButton()).toBeDefined();
 	});
 
 	it("warns on a Team whose coordinator group is a conflict", () => {

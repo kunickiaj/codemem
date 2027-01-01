@@ -4,6 +4,7 @@ import {
 	commitTeamMemberRemoval,
 	isCoordinatorAdminDevice,
 	isStrictRecipientPolicyId,
+	listRemovableRosterMembers,
 	type OwnEntryDecision,
 	previewTeamMemberRemoval,
 	readCoordinatorSyncConfig,
@@ -18,7 +19,7 @@ import { doAdminWork } from "./admin-work.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 
 /*
- * Viewer routes for removing a person from one Team: a preview that lists the
+ * Viewer routes for removing a person from one Team: the people to choose from, a preview that lists the
  * devices losing the Team's Projects and the Team's pending invitations, and a
  * commit bound to that preview's digest. Only an admin device can remove,
  * because the removal is recorded on the coordinator for every admin device.
@@ -30,6 +31,7 @@ const STATUS: Record<TeamMemberRemovalRejection, 400 | 404 | 409 | 429 | 503> = 
 	invalid_input: 400,
 	team_not_found: 404,
 	member_not_found: 404,
+	member_unknown_here: 404,
 	team_not_linked: 409,
 	team_link_conflict: 409,
 	team_coordinator_not_configured: 409,
@@ -168,6 +170,11 @@ export function teamMemberRemovalRoutes(
 	// Teams whose coordinator group is a conflict: their removals do not apply, and the Viewer warns.
 	app.get("/api/sync/recipient-policy/v1/team-coordinator-link-conflicts", (c) =>
 		c.json({ teamIds: teamCoordinatorLinkConflicts(getStore().db) }),
+	);
+
+	// The people whom the coordinator has in the Team, also without a record on this device.
+	app.post(`${BASE}/people`, (c) =>
+		handle(c, (teamId, _body, ctx) => listRemovableRosterMembers(getStore().db, { teamId }, ctx)),
 	);
 
 	app.post(`${BASE}/preview`, (c) =>

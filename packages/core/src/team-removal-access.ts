@@ -8,7 +8,7 @@ import type { TeamRemovalAccess } from "./coordinator-team-member-removal-admin-
  * This names the others, from the audiences.
  */
 
-interface NamedDevice {
+export interface NamedDevice {
 	readonly deviceId: string;
 	readonly displayName: string;
 }
@@ -85,6 +85,18 @@ function teamSpace(
 	};
 }
 
+/** The devices that an enrollment or an ownership record ties to the person. */
+export const devicesOfPerson = (
+	enrolled: readonly CoordinatorEnrollment[],
+	identityId: string,
+): NamedDevice[] =>
+	enrolled
+		.filter((row) => row.identity_id === identityId || row.ownership_identity_id === identityId)
+		.map((row) => ({
+			deviceId: row.device_id,
+			displayName: row.display_name || row.device_id,
+		}));
+
 /** Names what the coordinator's answer counts. The coordinator decides, so this saves nothing. */
 export function teamAccessOf(
 	access: TeamRemovalAccess,
@@ -103,12 +115,7 @@ export function teamAccessOf(
 	);
 	const labels = new Map(audiences.map(({ space }) => [space.scope_id, space.label]));
 	const theirs = new Map(
-		enrolled
-			.filter((row) => row.identity_id === identityId || row.ownership_identity_id === identityId)
-			.flatMap(({ device_id: id }) => {
-				const device = devices.get(id);
-				return device ? [[id, device] as const] : [];
-			}),
+		devicesOfPerson(enrolled, identityId).map((device) => [device.deviceId, device]),
 	);
 	const namesPerson = ({ view }: AudienceOfSpace) =>
 		view.entries.some((entry) => entry.kind === "identity" && entry.identityId === identityId);

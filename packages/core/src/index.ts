@@ -2403,6 +2403,7 @@ export { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 export {
 	commitTeamMemberRemoval,
 	type EndedTeamAccess,
+	listRemovableRosterMembers,
 	previewTeamMemberRemoval,
 	revokePendingTeamInvitations,
 	type TeamMemberRemovalCommitResult,
@@ -2410,6 +2411,7 @@ export {
 	type TeamMemberRemovalPreview,
 	type TeamMemberRemovalRefusal,
 	type TeamMemberRemovalRejection,
+	type TeamRosterPeople,
 } from "./team-member-removal-review.js";
 export {
 	commitTeamRecovery,
