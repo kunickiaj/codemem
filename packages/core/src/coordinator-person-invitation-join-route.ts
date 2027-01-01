@@ -22,6 +22,7 @@ import {
 	firstTimeSignInStorage,
 } from "./coordinator-first-time-invitation-start.js";
 import { PERSON_INVITATION_VERSION } from "./coordinator-person-invitation.js";
+import { registerPersonInvitationLinkPage } from "./coordinator-person-invitation-link-page.js";
 import { PERSON_INVITATION_SIGN_IN_PATH } from "./coordinator-person-invitation-sign-in.js";
 import {
 	type PersonInvitationStatus,
@@ -248,4 +249,5 @@ export function registerPersonInvitationJoinRoutes(
 	register(STATUS);
 	register(SIGN_IN);
 	register(JOIN);
+	registerPersonInvitationLinkPage(app);
 }
