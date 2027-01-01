@@ -183,9 +183,13 @@ const legacyPeerBranch = `(json_extract(d.value, '$.identity_id') = p.identity_i
  AND json_extract(d.value, '$.decision') = 'included' AND json_extract(d.value, '$.enabled') = 1
  AND EXISTS (SELECT 1 FROM ${AUTH_CURRENT_LEGACY_ASSIGNMENT_ROWS_SQL} ca WHERE ca.group_id = c.group_id
  AND ca.candidate_ref = c.candidate_ref AND ca.manifest_json = c.manifest_json)))`;
-export const AUTH_DEVICE_CLAIM_LEGACY_COMPATIBLE_SQL = legacyCompletionSql(`(${legacyThisDevice}
- AND (json_extract(d.value, '$.decision') = 'excluded' OR json_extract(d.value, '$.identity_id') IS NOT p.identity_id))
+const legacyDeviceRefused = `(${legacyThisDevice}
+ AND (json_extract(d.value, '$.decision') = 'excluded' OR json_extract(d.value, '$.identity_id') IS NOT p.identity_id))`;
+export const AUTH_DEVICE_CLAIM_LEGACY_COMPATIBLE_SQL = legacyCompletionSql(`${legacyDeviceRefused}
  OR ${legacyPeerBranch}`);
+/** For an Identity that is new, so a decision about any other device must not name it at all. */
+export const AUTH_DEVICE_CLAIM_LEGACY_NEW_IDENTITY_SQL = legacyCompletionSql(`${legacyDeviceRefused}
+ OR json_extract(d.value, '$.identity_id') = p.identity_id`);
 /**
  * The legacy checks an ownership binding cannot waive: an exclusion of this
  * device, and other devices' history under the claimed Identity. A binding

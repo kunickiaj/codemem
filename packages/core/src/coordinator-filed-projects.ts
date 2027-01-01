@@ -45,18 +45,35 @@ export function filedProjectsProblem(
 	return names.size === projects.length && projects.every(validProject) ? null : "invalid";
 }
 
+type ProjectReader = Required<Pick<AuthLinkBackend, "readBatch">>;
+
 /** The records that name the Space, by Project name. */
 export async function readFiledProjects(
-	backend: Required<Pick<AuthLinkBackend, "readBatch">>,
+	backend: ProjectReader,
 	{ groupId, scopeId }: FiledSpace,
 ): Promise<FiledProject[]> {
-	const [rows = []] = await backend.readBatch<FiledProject>([
-		{
+	const [found] = await readFiledProjectsOf(backend, groupId, [scopeId]);
+	return found ? [...found.projects] : [];
+}
+
+/** The same for several Spaces, in one read batch. */
+export async function readFiledProjectsOf(
+	backend: ProjectReader,
+	groupId: string,
+	scopeIds: readonly string[],
+): Promise<SpaceFiledProjects[]> {
+	// D1 refuses an empty batch.
+	if (scopeIds.length === 0) return [];
+	const found = await backend.readBatch<FiledProject>(
+		scopeIds.map((scopeId) => ({
 			sql: `SELECT project_name AS projectName, revision FROM ${OF_SPACE} ORDER BY project_name`,
 			values: [groupId, scopeId],
-		},
-	]);
-	return rows.map(({ projectName, revision }) => ({ projectName, revision }));
+		})),
+	);
+	return scopeIds.map((scopeId, index) => ({
+		scopeId,
+		projects: (found[index] ?? []).map(({ projectName, revision }) => ({ projectName, revision })),
+	}));
 }
 
 /**
