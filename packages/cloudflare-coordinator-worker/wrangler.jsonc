@@ -25,9 +25,12 @@
 	// CODEMEM_RELAY_HEALTH_SCOPES JSON object, and the CODEMEM_RELAY_HEALTH_PROBE_KEY
 	// secret. Without them the RelayHealth object never arms an alarm.
 	// Space-to-Project moves stay off unless CODEMEM_PROJECT_MOVES_ENABLED is exactly "true".
+	// Team invitations by email stay off unless CODEMEM_TEAM_INVITATIONS_ENABLED is exactly "true".
+	// They also need Google sign-in to be set up.
 	"vars": {
 		"CODEMEM_RELAY_ENABLED": "false",
-		"CODEMEM_PROJECT_MOVES_ENABLED": "false"
+		"CODEMEM_PROJECT_MOVES_ENABLED": "false",
+		"CODEMEM_TEAM_INVITATIONS_ENABLED": "false"
 	},
 	"durable_objects": {
 		"bindings": [

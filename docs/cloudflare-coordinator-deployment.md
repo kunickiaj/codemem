@@ -1600,6 +1600,39 @@ of an error:
 
 A run makes about 40 D1 queries when there is little to clean, and fewer than 200 with a full backlog.
 
+### Team invitations by email (off by default)
+
+An admin can invite someone to a Team by email, in a group whose Spaces the coordinator manages. The person opens
+the link and signs in with Google, the admin approves them, and they sign in again to join. The Worker serves this
+only when `CODEMEM_TEAM_INVITATIONS_ENABLED` is exactly `"true"`. With any other value, or without the setting, it
+creates no invitation and refuses every later step. An admin who tries reads that email invitations are turned off.
+
+Leave it off for now, because no released codemem version accepts these links yet.
+
+The one setting covers creating, signing in, approving and joining, so the coordinator creates no invitation that it can't finish.
+Before you turn it on:
+
+1. Apply the migrations `0068` to `0074`, and deploy a Worker that includes them.
+2. Set up [Google sign-in](#4-optional-google-owner-authentication). Without it, creating an invitation answers
+   `503 person_invitation_sign_in_unavailable`.
+3. Set the [invitation token key](#invitation-token-key-0055).
+4. Count the removals with unreadable keys, as described for the
+   [readmission version gate](#readmission-version-gate-0070).
+
+Then set the value under `vars` in your Wrangler configuration and deploy.
+
+To turn invitations off again, change the value and deploy. People who joined keep their access. What happens to open
+invitations:
+
+- Nobody can sign in, be approved or join from them. The invited person reads that the coordinator doesn't support
+  the invitation and that they should ask the admin.
+- An admin can still list and cancel them. Removing a person from a Team still cancels that person's invitations, and
+  the [scheduled cleanup](#scheduled-cleanup) still ends those whose time is up and deletes their details.
+- They work again if you turn the setting on before they expire.
+
+Older Team links, which don't ask for Google sign-in, and sharing through Spaces work the same with the setting on or
+off.
+
 ## 7. Enroll the first device
 
 The Worker path assumes explicit operator-managed enrollment in D1. The old Python bootstrap helper has been archived with

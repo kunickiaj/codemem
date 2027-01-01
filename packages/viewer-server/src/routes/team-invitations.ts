@@ -34,6 +34,7 @@ const REFUSED: Record<string, string> = {
 	destination_unavailable: "The coordinator can't share this Team now. Reload the page.",
 	person_invitation_sign_in_unavailable:
 		"The coordinator has no sign-in set up, so it can't create invitation links.",
+	person_invitations_off: "Email invitations are turned off on the coordinator.",
 	person_invitations_unavailable:
 		"The coordinator can't handle email invitations. Update the coordinator.",
 	invalid_expires_at:

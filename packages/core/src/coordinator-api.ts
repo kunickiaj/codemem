@@ -214,6 +214,11 @@ export interface CreateCoordinatorAppOptions {
 	sourceAttachmentAdmin?: boolean;
 	/** Explicit opt-in for an admin's review and approval of invited people. No default enables it. */
 	personInvitationReviews?: boolean;
+	/**
+	 * For a coordinator where invited people can't be approved or join: creates no invitation, and
+	 * lets nobody sign in from an open one.
+	 */
+	personInvitationsOff?: boolean;
 	/** Explicit test construction for attachment admin routes. No deployed constructor sets this. */
 	testSourceAttachmentRecovery?: boolean;
 	/** Explicit opt-in for disposable coordinators. No deployed constructor supplies it. */
@@ -373,7 +378,7 @@ function registerOptionalCoordinatorAuth(
 			adminSecret: () => opts.runtime.adminSecret(),
 		});
 	}
-	if (ready?.kind === "ready") registerBrowserHalfRoutes(app, ready, deps);
+	if (ready?.kind === "ready") registerBrowserHalfRoutes(app, ready, deps, opts);
 }
 
 /** Device routes that only work with the browser pages, then the pages themselves. */
@@ -381,6 +386,7 @@ function registerBrowserHalfRoutes(
 	app: Hono,
 	ready: Extract<CoordinatorAppBrowserAuthOptions, { kind: "ready" }>,
 	deps: Parameters<typeof registerOptionalCoordinatorAuth>[2],
+	opts: Pick<CreateCoordinatorAppOptions, "personInvitationsOff">,
 ): void {
 	const browserDeps = { ...deps, config: ready.auth.storeConfig, storeFactory: ready.storeFactory };
 	registerDeviceRejoinEvents(app, browserDeps);
@@ -397,7 +403,7 @@ function registerBrowserHalfRoutes(
 			DEVICE_REJOIN_START_PATH,
 			createDeviceRejoinStartHandler({ ...browserDeps, clientAddress: ready.clientAddress }),
 		);
-	if (ready.clientAddress)
+	if (ready.clientAddress && opts.personInvitationsOff !== true)
 		app.post(
 			PERSON_INVITATION_SIGN_IN_PATH,
 			createPersonInvitationSignInHandler({ ...browserDeps, clientAddress: ready.clientAddress }),
@@ -475,6 +481,7 @@ function registerCoordinatorAdminAccessRoutes(
 		...existingStoreAdmin,
 		storeFactory: () => createStore(),
 		signIn: personInvitationSignIn(opts),
+		refusesNew: opts.personInvitationsOff === true,
 	});
 	if (opts.personInvitationReviews === true)
 		registerCoordinatorPersonInvitationReviewRoutes(app, {
