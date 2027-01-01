@@ -155,13 +155,14 @@ async function connect(link: PersonInvitationLink, options: PersonInvitationRequ
 		read: (answer: Fields) => T | null,
 	): Promise<T | PersonInvitationFailure> {
 		try {
-			const send = await senderTo(link.origin, options);
+			// Looking the name up counts too, because a lookup can hang.
+			const signal = AbortSignal.any([stop, AbortSignal.timeout(15_000)]);
+			signal.throwIfAborted();
+			const send = await abortable(senderTo(link.origin, options), signal);
 			if (!send) return failed("address_refused");
 			const privateKey = loadPrivateKey(keysDir, undefined, device.deviceId);
 			if (!privateKey) return UNKNOWN;
 			const signature = sign(null, Buffer.from(message), privateKey).toString("base64url");
-			const signal = AbortSignal.any([stop, AbortSignal.timeout(15_000)]);
-			signal.throwIfAborted();
 			const response = await abortable(
 				send(`${link.origin}${path}`, {
 					method: "POST",

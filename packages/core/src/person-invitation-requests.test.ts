@@ -44,6 +44,7 @@ const SERVED = { reviews: true, joins: true } as const;
 const TOKEN = "t".repeat(43);
 const dirs: string[] = [];
 afterEach(() => {
+	vi.restoreAllMocks();
 	for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
@@ -223,6 +224,22 @@ describe("answers and addresses that can't be used", () => {
 		expect(await ask.status()).toEqual({ kind: "failed", reason: "address_refused" });
 		expect(fetch).not.toHaveBeenCalled();
 	});
+
+	it.each(["the person stops", "the time is up"])(
+		"ends a name lookup that hangs when %s",
+		async (reason) => {
+			const [person, time] = [new AbortController(), new AbortController()];
+			vi.spyOn(AbortSignal, "timeout").mockReturnValue(time.signal);
+			const fetch = vi.fn();
+			const lookup = () => {
+				setTimeout(() => (reason === "the time is up" ? time : person).abort());
+				return new Promise<never>(() => {});
+			};
+			const ask = await requestsTo(fetch, {}, { lookup, signal: person.signal });
+			expect(await ask.status()).toEqual({ kind: "failed", reason: "unknown" });
+			expect(fetch).not.toHaveBeenCalled();
+		},
+	);
 
 	it("connects to the address that was checked, even when the name leads elsewhere by then", async () => {
 		const lookup = vi.fn(async () => ["10.0.0.1"]).mockResolvedValueOnce(["93.184.216.34"]);
