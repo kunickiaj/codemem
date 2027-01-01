@@ -109,29 +109,44 @@ describe("migration 0074", () => {
 		}
 	});
 
-	it("upgrades a coordinator file that SQLite startup installed earlier", async () => {
+	const REVIEW_TRIGGER = "coordinator_invitation_link_reviews_from_claim";
+	const NAME_TRIGGER = "coordinator_invitation_team_names_pending_only";
+
+	/** Installs a file, puts `triggers` back as before 0074, and opens it again. */
+	async function reopened(triggers: readonly string[]) {
 		const directory = mkdtempSync(join(tmpdir(), "invitation-spaces-"));
 		const path = join(directory, "coordinator.sqlite");
 		try {
 			const before = new BetterSqliteCoordinatorStore(path);
 			const shipped = before.db.prepare(OWN).all();
-			for (const name of [
-				"coordinator_invitation_link_reviews_from_claim",
-				"coordinator_invitation_team_names_pending_only",
-			]) {
+			for (const name of triggers) {
 				const sql = before.db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").pluck();
 				const old = String(sql.get(name)).replace("IN ('team', 'space')", "= 'team'");
 				before.db.exec(`DROP TRIGGER ${name}; ${old}`);
 			}
+			const left = before.db.prepare(OWN).all();
 			await before.close();
 			const store = new BetterSqliteCoordinatorStore(path);
 			try {
-				expect(store.db.prepare(OWN).all()).toEqual(shipped);
+				return { shipped, left, opened: store.db.prepare(OWN).all() };
 			} finally {
 				await store.close();
 			}
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
+	}
+
+	it("upgrades a coordinator file that SQLite startup installed earlier", async () => {
+		const { opened, shipped } = await reopened([REVIEW_TRIGGER, NAME_TRIGGER]);
+		expect(opened).toEqual(shipped);
 	});
+
+	it.each([REVIEW_TRIGGER, NAME_TRIGGER])(
+		"leaves a mix alone where only %s is old",
+		async (old) => {
+			const { opened, left } = await reopened([old]);
+			expect(opened).toEqual(left);
+		},
+	);
 });
