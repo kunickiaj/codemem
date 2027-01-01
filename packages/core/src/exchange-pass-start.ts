@@ -2,6 +2,7 @@ import { applySpacePage } from "./exchange-apply.js";
 import { ask, PassEndedError } from "./exchange-pass-link.js";
 import { admits, type Read, requestPage, stopReading } from "./exchange-pass-read.js";
 import type { StreamOutcome } from "./exchange-pass-space.js";
+import { writesContent } from "./exchange-serve-write.js";
 import { applyRowsPage, type RowsPageToApply } from "./exchange-start-apply.js";
 import {
 	forgetForStartOver,
@@ -81,7 +82,8 @@ async function readRemovals(read: Read, lookAhead: string): Promise<StreamOutcom
 		options: run.inbound,
 		scanner,
 		pace: run.pace,
-		admit: () => admits(run, space.space, false),
+		// By what arrived: the peer decides what it puts into an answer.
+		admit: () => admits(run, space.space, writesContent(page.ops)),
 		vectorWork: run,
 	});
 	read.reading = applied.reading;

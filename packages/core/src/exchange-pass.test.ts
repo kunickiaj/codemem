@@ -963,6 +963,29 @@ describe("rows that are still to come in a start over", () => {
 		expect(titles(caller)).not.toContain("only stored");
 	});
 
+	it("stores no text from a removals page while the Space only takes removals", async () => {
+		forgetOlderPosition();
+		written(peer, "sneaked in");
+		caller.prepare("DELETE FROM project_space_cache_state").run();
+		const withText = peer
+			.prepare("SELECT * FROM replication_ops WHERE entity_id = 'key:sneaked in'")
+			.get();
+		const send = sendTo(peer);
+		/** A peer that puts a memory's text into its answer to the request for removals. */
+		const dishonest: ExchangeSend = async (kind, body) => {
+			const reply = await send(kind, body);
+			if (!new TextDecoder().decode(body).includes('"look_ahead"')) return reply;
+			return { ...reply, body: { ...reply.body, ops: [withText] } };
+		};
+
+		const result = await pass({ send: dishonest });
+
+		expect(spaceResult(result)).toMatchObject({ in: "refused" });
+		// Refused as a page, so no change of it is taken in at all.
+		expect(countExchangeWaiting(caller, streamOf(caller))).toBe(0);
+		expect(titles(caller)).not.toContain("sneaked in");
+	});
+
 	it("stores no row when the Space stops taking content while the rows are on their way", async () => {
 		forgetOlderPosition();
 		stored("only stored");
