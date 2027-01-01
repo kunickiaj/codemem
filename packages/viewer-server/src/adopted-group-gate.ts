@@ -233,6 +233,10 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	// A Team's devices in an adopted group. Their routes refuse any other group.
 	[route("/api/sync/team-access/:team_id/preview")]: unrelated,
 	[route("/api/sync/team-access/:team_id/commit")]: adoptedEdit,
+	// Email invitations give no access by themselves. Cancelling one only takes it back.
+	[route("/api/sync/team-invitations/:team_id")]: unrelated,
+	[route("/api/sync/team-invitations/:team_id/:invitation_id/link")]: unrelated,
+	[route("/api/sync/team-invitations/:team_id/:invitation_id/cancel")]: unrelated,
 	// Sharing a new Project: its Space, who has access to it, then its record.
 	[route("/api/sync/new-project")]: adoptedEdit,
 	[route("/api/sync/new-project/:setup/preview")]: unrelated,
