@@ -32,7 +32,7 @@ function response(body: unknown, status = 200): Response {
 	});
 }
 
-function fixtureState(issuer: string) {
+function fixtureState(issuer: string, redirectUri: string) {
 	const metadata: Record<string, unknown> = {
 		issuer,
 		authorization_endpoint: `${issuer}/authorize`,
@@ -49,7 +49,7 @@ function fixtureState(issuer: string) {
 	const settings = { failure: "", omitIdToken: false, signature: "valid", alg: "RS256" };
 	const codes = new Map<string, { nonce: string; challenge: string }>();
 	const requests: { url: string; options: CustomFetchOptions }[] = [];
-	return { issuer, metadata, claims, userInfo, settings, codes, requests };
+	return { issuer, redirectUri, metadata, claims, userInfo, settings, codes, requests };
 }
 
 type FixtureState = ReturnType<typeof fixtureState>;
@@ -89,7 +89,7 @@ async function token(state: FixtureState, options: CustomFetchOptions): Promise<
 		form.get("grant_type") === "authorization_code" &&
 		form.get("client_id") === PROVIDER.clientId &&
 		form.get("client_secret") === PROVIDER.clientSecret &&
-		form.get("redirect_uri") === PROVIDER.redirectUri &&
+		form.get("redirect_uri") === state.redirectUri &&
 		(await challenge(form.get("code_verifier") ?? "")) === authorization.challenge;
 	if (!valid) return response({ error: "invalid_grant", error_description: "fixture-secret" }, 400);
 	return response({
@@ -124,7 +124,7 @@ function fixtureTransport(state: FixtureState): CustomFetch {
 async function beginTransaction(state: FixtureState, fetch: CustomFetch) {
 	const { codes, requests } = state;
 	const result = await createCoordinatorOidcClient(
-		{ ...PROVIDER, issuer: state.issuer },
+		{ ...PROVIDER, issuer: state.issuer, redirectUri: state.redirectUri },
 		{ fetch },
 	);
 	if (!result.ok) throw new Error(result.error);
@@ -135,7 +135,7 @@ async function beginTransaction(state: FixtureState, fetch: CustomFetch) {
 		nonce: request.material.nonce,
 		challenge: url.searchParams.get("code_challenge") ?? "",
 	});
-	const callback = new URL(PROVIDER.redirectUri);
+	const callback = new URL(state.redirectUri);
 	callback.searchParams.set("code", code);
 	callback.searchParams.set("state", request.material.state);
 	return {
@@ -146,8 +146,8 @@ async function beginTransaction(state: FixtureState, fetch: CustomFetch) {
 	};
 }
 
-export function oidcFixture(options: { issuer?: string } = {}) {
-	const state = fixtureState(options.issuer ?? ISSUER);
+export function oidcFixture(options: { issuer?: string; redirectUri?: string } = {}) {
+	const state = fixtureState(options.issuer ?? ISSUER, options.redirectUri ?? PROVIDER.redirectUri);
 	const fetch = vi.fn(fixtureTransport(state));
 	let serial = 0;
 	function authorize(
@@ -164,7 +164,7 @@ export function oidcFixture(options: { issuer?: string } = {}) {
 			nonce: overrides.nonce ?? nonce,
 			challenge: overrides.challenge ?? challenge,
 		});
-		const callback = new URL(PROVIDER.redirectUri);
+		const callback = new URL(state.redirectUri);
 		callback.searchParams.set("code", code);
 		callback.searchParams.set("state", publicState);
 		return callback;

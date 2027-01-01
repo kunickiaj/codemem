@@ -1,0 +1,21 @@
+# Added to docker-compose.e2e.yml by the team-invitation scenario.
+services:
+  coordinator:
+    command:
+      [
+        "pnpm",
+        "exec",
+        "tsx",
+        "--conditions",
+        "source",
+        "e2e/scripts/team-invitation-coordinator.ts"
+      ]
+
+# codemem sends nothing to a private address that an invitation link names, and Docker's own
+# networks are private. This range is reserved for documentation, so the check counts it as
+# public and stays on.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 192.0.2.0/24

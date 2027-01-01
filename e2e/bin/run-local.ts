@@ -14,6 +14,7 @@ import { runProjectSharingScenario } from "../scenarios/project-sharing.js";
 import { runProjectWithdrawalScenario } from "../scenarios/project-withdrawal.js";
 import { runSharingDomainsScenario } from "../scenarios/sharing-domains.js";
 import { runSmokeScenario } from "../scenarios/smoke.js";
+import { runTeamInvitationScenario, TEAM_INVITATION_COMPOSE } from "../scenarios/team-invitation.js";
 import { runViewerOnboardingScenario } from "../scenarios/viewer-onboarding.js";
 
 const scenarios = {
@@ -31,8 +32,14 @@ const scenarios = {
 	projectWithdrawal: runProjectWithdrawalScenario,
 	sharingDomains: runSharingDomainsScenario,
 	smoke: runSmokeScenario,
+	teamInvitation: runTeamInvitationScenario,
 	viewerOnboarding: runViewerOnboardingScenario,
 } as const;
+
+/** Compose files that change the stack for one scenario. */
+const extraComposeFiles: Partial<Record<ScenarioName, readonly string[]>> = {
+	teamInvitation: [TEAM_INVITATION_COMPOSE],
+};
 
 const processRef = globalThis as typeof globalThis & {
 	process: { env: Record<string, string | undefined>; argv: string[]; exitCode?: number };
@@ -118,7 +125,7 @@ async function main(): Promise<void> {
 		throw new Error(`Unknown scenario: ${scenarioName}`);
 	}
 
-	const ctx = createScenarioContext(scenarioName);
+	const ctx = createScenarioContext(scenarioName, extraComposeFiles[scenarioName]);
 	if (json) {
 		console.log(
 			JSON.stringify({
