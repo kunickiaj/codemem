@@ -627,6 +627,19 @@ The migration only adds the table and one trigger, so apply it after `0072` and 
 The migration fails and changes nothing if another object already has one of its names. A built-in SQLite
 coordinator installs the table when it starts, unless a name is taken.
 
+### Space invitations in first-time approvals (0074)
+
+Migration `0074_allow_space_invitation_reviews.sql` lets the review and name storage of `0072` and `0073` hold
+Space invitations too. It drops and recreates one trigger on each table, with one condition changed. It changes
+no table and no row. Apply it after `0073`, in the same rollout, and deploy a Worker that includes it.
+
+- **Without `0074`,** Team invitations work as before, and no first-time approval can be saved for a Space.
+- **A Worker from before `0074`,** including after a rollback, doesn't recognize the new triggers. It refuses
+  first-time approvals and leaves the ended-invitation cleanup of these two tables to a newer Worker.
+
+The migration fails and changes nothing if either table ends up other than as shipped. A built-in SQLite
+coordinator updates its triggers when it starts.
+
 ### Team group bindings (0053)
 
 Each Team belongs to one coordinator group, and a Team member removal applies only in that group. Migration

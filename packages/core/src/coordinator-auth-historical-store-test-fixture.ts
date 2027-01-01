@@ -95,6 +95,7 @@ export function historicalCallerMigrationNames(available: readonly string[]): re
 		"0071_add_kept_access.sql",
 		"0072_add_invitation_link_reviews.sql",
 		"0073_add_invitation_team_names.sql",
+		"0074_allow_space_invitation_reviews.sql",
 		// Auth stage migrations move a database past the V2 history this fixture builds.
 		...Object.values(COORDINATOR_AUTH_STAGE_MIGRATIONS),
 	];

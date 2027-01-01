@@ -5,6 +5,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
+import { forSpacesToo } from "./coordinator-invitation-space-destinations.js";
 import {
 	INVITATION_TEAM_NAME_MIGRATION,
 	INVITATION_TEAM_NAME_MIGRATION_SQL,
@@ -27,6 +28,9 @@ const TRIGGER = `${TABLE}_pending_only`;
 const UNREADY = "CREATE INDEX extra ON coordinator_person_invitations (group_id)";
 const OWN = `SELECT type, name, sql FROM sqlite_schema
  WHERE tbl_name = '${TABLE}' AND sql IS NOT NULL ORDER BY name`;
+/** SQLite startup goes on to what 0074 installs. */
+const after0074 = (rows: unknown[]) =>
+	(rows as { sql: string }[]).map((row) => ({ ...row, sql: forSpacesToo(row.sql) }));
 const schemaOf = (db: Database.Database) =>
 	db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all();
 
@@ -54,7 +58,7 @@ describe("migration 0073", () => {
 		try {
 			const before = schema();
 			apply();
-			expect(db.prepare(OWN).all()).toEqual(installed.db.prepare(OWN).all());
+			expect(after0074(db.prepare(OWN).all())).toEqual(installed.db.prepare(OWN).all());
 			expect(schema()).toHaveLength(before.length + 2);
 			const after = schema();
 			apply();
