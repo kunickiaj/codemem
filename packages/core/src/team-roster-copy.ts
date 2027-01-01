@@ -45,6 +45,7 @@ import {
 	type TeamDeviceDecision,
 	teamDevices,
 } from "./team-roster-devices.js";
+import { type DeviceNames, namesForNewPeople, recordNewPeople } from "./team-roster-people.js";
 
 /** Below the service's usual turn of 2 minutes, so that every such turn asks again. */
 const READ_AGAIN_AFTER_MS = 90_000;
@@ -239,15 +240,20 @@ export function admitsDisputedDevice(
 }
 
 /**
- * Brings this device's Team records up to the roster. It adds each person whom this device knows
- * and hasn't recorded as removed, and takes over the device choices. A roster older than the
- * recorded one changes nothing.
+ * Brings this device's Team records up to the roster. It adds each person who isn't recorded as
+ * removed, and takes over the device choices. Someone new here needs a name first, so without the
+ * devices' names they wait for the next turn. A roster older than the recorded one changes nothing.
  */
-function recordRoster(db: Database, view: TeamRosterAccessView): void {
+function recordRoster(
+	db: Database,
+	view: TeamRosterAccessView,
+	deviceNames: DeviceNames | null,
+): void {
 	const { contents, teamId, revision } = view;
 	if (!contents) return;
 	const recorded = db.prepare(RECORDED_REVISION_SQL).pluck().get(teamId) as number | null;
 	if (recorded !== null && revision < recorded) return;
+	if (deviceNames) recordNewPeople(db, view, deviceNames);
 	const removed = new Set(view.removedIdentityIds);
 	for (const identityId of contents.memberIdentityIds)
 		if (!removed.has(identityId) && !admitsDisputedDevice(db, view, identityId))
@@ -285,13 +291,17 @@ function keepCopy({ db, target }: TeamRosterContext, answer: TeamRosterCopy): vo
  * file. It only adds the order when no recorded choice is left to say which roster was the newest.
  * The second transaction keeps another process from replacing the file in between.
  */
-export function keepTeamRoster(context: TeamRosterContext, answer: TeamRosterCopy): void {
+export function keepTeamRoster(
+	context: TeamRosterContext,
+	answer: TeamRosterCopy,
+	deviceNames: DeviceNames | null = null,
+): void {
 	const { db, target } = context;
 	const record = db.transaction(() => {
 		const kept = readTeamRosterCopy(db, target.remoteUrl, answer.view) ?? undefined;
 		if (kept && answer.view.revision < kept.view.revision) return;
 		const { view } = withKeptRemovals(answer, kept);
-		if (!isOfAnotherGroup(db, target.remoteUrl, view)) recordRoster(db, view);
+		if (!isOfAnotherGroup(db, target.remoteUrl, view)) recordRoster(db, view, deviceNames);
 	});
 	record.immediate();
 	db.transaction(() => keepCopy(context, answer)).immediate();
@@ -304,8 +314,9 @@ export async function readTeamRoster(
 ): Promise<TeamRosterAccessView> {
 	const readAt = new Date().toISOString();
 	const view = await coordinatorReadTeamRosterAction(context.target, team);
+	const deviceNames = await namesForNewPeople(context, view);
 	try {
-		keepTeamRoster(context, { view, readAt });
+		keepTeamRoster(context, { view, readAt }, deviceNames);
 	} catch {
 		// The answer is still good when it can't be kept. The next read tries again.
 	}
