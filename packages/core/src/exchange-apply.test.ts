@@ -32,7 +32,11 @@ import { applyRowsPage } from "./exchange-start-apply.js";
 import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
 import { nextStartOverStep, saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
 import { countExchangeWaiting, readExchangeWaiting } from "./exchange-waiting.js";
-import { readWaitingChanges, waitingLines } from "./exchange-waiting-status.js";
+import {
+	memoriesWaitingForAccess,
+	readWaitingChanges,
+	waitingLines,
+} from "./exchange-waiting-status.js";
 import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -570,15 +574,74 @@ function use(store: MemoryStore, keepId: number): void {
 	expect(chooseCopy(store, { keepId, shown, now: NOW }).status).toBe("chosen");
 }
 
+/** This device doesn't know its access to the other Space any more. The owner's is still known. */
+const forgetOwnAccess = () =>
+	reader
+		.prepare(
+			"DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ? AND device_id = ?",
+		)
+		.run(OTHER_SPACE, READER);
+
+describe("a text beside a copy in a Space with unknown access that it leaves alone", () => {
+	const reasons: Record<string, (copyId: number) => unknown> = {
+		"its author isn't in that Space": () =>
+			reader
+				.prepare(
+					"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+				)
+				.run(OTHER_SPACE, OWNER),
+		"an earlier move retired it": (copyId) => {
+			const last_scope_reassignment = {
+				side: "old",
+				memory_id: TWO,
+				old_scope_id: OTHER_SPACE,
+				new_scope_id: SPACE,
+				revision: 0,
+			};
+			reader
+				.prepare(
+					"UPDATE memory_items SET active = 0, deleted_at = ?, metadata_json = ? WHERE id = ?",
+				)
+				.run(NOW, toJson({ clock_device_id: OWNER, last_scope_reassignment }), copyId);
+		},
+	};
+
+	it.each(Object.keys(reasons))("asks for a choice, which applies it: %s", async (reason) => {
+		await shareThirdSpace();
+		const here = addMemory(reader, TWO, "copy here", SPACE);
+		addMemory(reader, TWO, "copy in the third Space", THIRD_SPACE);
+		const hidden = addMemory(reader, TWO, "hidden copy", OTHER_SPACE);
+		reader.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(TWO);
+		forgetOwnAccess();
+		reasons[reason]?.(hidden);
+		written("new text", TWO);
+		await applyAll();
+		expect(waiting(TWO)?.reason).toBe("two_copies");
+
+		const shown = reopenReader((store) => {
+			const options = { visibleScopeIds: () => store.visibleScopeIds(), deviceId: READER };
+			expect(memoriesWaitingForAccess(store.db, options).size).toBe(0);
+			const about = shownAbout(store);
+			use(store, here);
+			return about;
+		});
+		expect(shown).toMatch(/Waiting for your choice/);
+		expect(shown).not.toMatch(/hidden copy|other/);
+
+		expect(goBackIfDue(reader, { peerDeviceId: OWNER, stream }, Date.now())).toBe(true);
+		await applyAll();
+		expect(titles()).toContain("new text");
+		expect(waiting(TWO)).toBeUndefined();
+	});
+});
+
 it("asks for a choice only once this device knows its access again, and that one applies the text", async () => {
 	await shareThirdSpace();
 	const here = addMemory(reader, TWO, "copy here", SPACE);
 	addMemory(reader, TWO, "copy in the third Space", THIRD_SPACE);
 	addMemory(reader, TWO, "copy in the other Space", OTHER_SPACE);
 	reader.prepare("UPDATE memory_items SET rev = 0 WHERE import_key = ?").run(TWO);
-	reader
-		.prepare("DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ?")
-		.run(OTHER_SPACE);
+	forgetOwnAccess();
 	written("new text", TWO);
 	await applyAll();
 	expect(waiting(TWO)?.reason).toBe("two_copies");

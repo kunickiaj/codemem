@@ -18,6 +18,7 @@ import {
 	LOCAL,
 	NAMED,
 	openSharingStore,
+	THIRD,
 } from "./two-copies-test-fixtures.js";
 
 vi.mock("./coordinator-settings.js", () => ({ coordinatorGap: () => null }));
@@ -50,11 +51,15 @@ const twice = (key: string) =>
 
 const hide = (id: number) =>
 	store.db.prepare("UPDATE memory_items SET scope_id = 'space-secret' WHERE id = ?").run(id);
-/** Until then, this device doesn't know its access to that Space. */
-const endAccess = () =>
-	store.db.exec(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
-		membership_epoch, status, created_at, updated_at)
-		VALUES ('space-secret', 'Secret', 'team', 'coordinator', 0, 'archived', 'now', 'now')`);
+/** This device loses its access to the third Space, or only what proves it. The author is still in it. */
+const loseThird = (how: "ended" | "unknown") =>
+	store.db
+		.prepare(
+			how === "ended"
+				? "UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?"
+				: "DELETE FROM scope_membership_authorization_evidence WHERE scope_id = ? AND device_id = ?",
+		)
+		.run(THIRD, LOCAL);
 const forget = (id: number) =>
 	store.db
 		.prepare("UPDATE memory_items SET active = 0, deleted_at = ? WHERE id = ?")
@@ -183,13 +188,12 @@ describe("the memories to choose for under a device", () => {
 		["none for one that waits while access isn't known", { waits: true, ended: false }],
 		["none for one that is listed", { waits: false, ended: true }],
 	])("are %s, when a third copy is hidden here", (_what, { waits, ended }) => {
-		const ids = [...twice("key"), hold(store.db, { title: "Title of key" }, "key")];
+		const ids = [...twice("key"), hold(store.db, { title: "Title of key", space: THIRD }, "key")];
 		if (waits) wait("key");
 		else list(ids);
 		const without = offered();
 		expect(without).toHaveLength(1);
-		hide(ids[2] as number);
-		if (ended) endAccess();
+		loseThird(ended ? "ended" : "unknown");
 		expect(offered()).toEqual(waits && ended ? without : []);
 	});
 

@@ -6381,6 +6381,25 @@ function moveRetiredCopyIds(db: Database, op: ReplicationOp, kept: readonly numb
 }
 
 /**
+ * The copies that a text by the memory's author leaves alone while a person can choose between
+ * others: those in Spaces that the author can't write, and those that an earlier move retired.
+ */
+export function copiesLeftAloneByAuthor(
+	db: Database,
+	{ key, scopeId }: { key: string; scopeId: string },
+	validation: InboundScopeValidationOptions,
+): ReadonlySet<number> {
+	const outside = copiesSenderMayNotWrite(db, { key, scopeId }, validation);
+	const copies = db
+		.prepare(
+			"SELECT id, scope_id, active, deleted_at, rev, metadata_json FROM memory_items WHERE import_key = ?",
+		)
+		.all(key) as StoredCopy[];
+	const leftAlone = copies.filter((row) => outside?.has(row.id) || retiredByOldSideMove(row, key));
+	return new Set(leftAlone.map(({ id }) => id));
+}
+
+/**
  * The retired copy a new-side op files: the one its own old side retired, in the scope the move
  * leaves, named by the same operation and revision. Null when there is none, or when another
  * copy was retired at the same or a later revision, since the memory has moved on since.

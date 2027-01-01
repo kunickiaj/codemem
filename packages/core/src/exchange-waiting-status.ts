@@ -10,7 +10,7 @@ import { SHARED_COPY_SQL } from "./exchange-notices.js";
 import { type ExchangeStream, spaceStream } from "./exchange-positions.js";
 import { storedPlacementId } from "./memory-placement.js";
 import { endedAccessCheck } from "./scope-visibility.js";
-import { ACCESS_CLEANUP_OP_TYPE } from "./sync-replication.js";
+import { ACCESS_CLEANUP_OP_TYPE, copiesLeftAloneByAuthor } from "./sync-replication.js";
 import {
 	printable,
 	readSpaceLabels,
@@ -174,11 +174,17 @@ export function memoriesWaitingForAccess(db: Database, options: AccessOptions): 
 interface Access {
 	visible: ReadonlySet<string>;
 	hasEnded: (spaceId: string) => boolean;
+	/** The copies that the text leaves alone in any case. */
+	leftAlone: (row: Row) => ReadonlySet<number>;
 }
 
 const readAccess = (db: Database, { visibleScopeIds, deviceId = "" }: AccessOptions): Access => ({
 	visible: new Set(visibleScopeIds()),
 	hasEnded: endedAccessCheck(db, deviceId),
+	leftAlone: ({ peer, stream, key }) => {
+		const scopeId = stream.slice(spaceStream("").length);
+		return copiesLeftAloneByAuthor(db, { key, scopeId }, { peerDeviceId: peer });
+	},
 });
 
 function readPlaced(db: Database, options: AccessOptions): { placed: Placed[]; hidden: number } {
@@ -194,13 +200,19 @@ function readPlaced(db: Database, options: AccessOptions): { placed: Placed[]; h
  * Whether a copy in a Space with unknown access still counts for a text, whichever one a person
  * chooses. A deletion changes only copies in its own Space, so none of the others count for it.
  */
-const waitsForAccess = (
-	{ opType }: Row,
+function waitsForAccess(
+	row: Row,
 	copies: readonly Copy[],
-	{ visible, hasEnded }: Access,
-): boolean =>
-	opType !== "delete" &&
-	copies.some(({ space, setAside }) => !setAside && !visible.has(space) && !hasEnded(space));
+	{ visible, hasEnded, leftAlone }: Access,
+): boolean {
+	if (row.opType === "delete") return false;
+	const unknown = copies.filter(
+		({ space, setAside }) => !setAside && !visible.has(space) && !hasEnded(space),
+	);
+	if (unknown.length === 0) return false;
+	const untouched = leftAlone(row);
+	return unknown.some(({ id }) => !untouched.has(id));
+}
 
 /** Picking a copy doesn't end the wait of a notice, which is a removal outside the Spaces. */
 const waitsForChoice = (change: Placed): boolean =>
