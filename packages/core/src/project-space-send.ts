@@ -10,7 +10,8 @@
  * request between its own passes sends only while its latest refresh succeeded, and the peer's
  * pass checks what arrives against the records that peer just confirmed. A confirmation also ends
  * three sync intervals after it was made (`confirmedRecently`), so a device whose refreshes stopped
- * running holds its copies instead of sending under records the coordinator may have changed.
+ * running holds its copies instead of sending under records the coordinator may have changed. A pass
+ * or a daemon tick that outlasts an interval reads them again (`rereadDueProjectSpaces`).
  */
 import {
 	type CoordinatorSyncConfig,
@@ -25,6 +26,7 @@ import { recordDeletionBeforeRemoval } from "./project-move-deletion-evidence.js
 import {
 	type CachedProjectSpace,
 	type ProjectSpaceAuthority,
+	projectSpaceCacheAttemptedAt,
 	projectSpaceCacheConfirmedAt,
 	readCachedProjectSpaces,
 	readEverRecordedProjects,
@@ -83,11 +85,31 @@ export function confirmedRecently(
 	config: Pick<CoordinatorSyncConfig, "syncIntervalS">,
 	now: number = Date.now(),
 ): boolean {
-	const at = confirmedAt ? Date.parse(confirmedAt) : Number.NaN;
+	return withinIntervals(confirmedAt, CONFIRMATION_INTERVALS, { config, now });
+}
+
+/** Whether the time is at most this many sync intervals away. */
+function withinIntervals(
+	time: string | null,
+	intervals: number,
+	{ config, now }: { config: Pick<CoordinatorSyncConfig, "syncIntervalS">; now: number },
+): boolean {
+	const at = time ? Date.parse(time) : Number.NaN;
 	if (!Number.isFinite(at)) return false;
 	const intervalS = config.syncIntervalS > 0 ? config.syncIntervalS : DEFAULT_SYNC_INTERVAL_S;
 	// A clock set back also ends the confirmation, so a future stamp can't keep it current.
-	return Math.abs(now - at) <= CONFIRMATION_INTERVALS * intervalS * 1000;
+	return Math.abs(now - at) <= intervals * intervalS * 1000;
+}
+
+/**
+ * Whether a whole interval went by since some group's records were last read. A read that failed
+ * counts too, so a coordinator that can't be reached is asked once an interval.
+ */
+export function projectSpaceReadIsDue(db: Database, config: CoordinatorSyncConfig): boolean {
+	return configuredAuthorities(config).some((authority) => {
+		const attemptedAt = projectSpaceCacheAttemptedAt(db, authority);
+		return attemptedAt !== null && !withinIntervals(attemptedAt, 1, { config, now: Date.now() });
+	});
 }
 
 /**

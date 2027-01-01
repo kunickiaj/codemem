@@ -30,6 +30,7 @@ import {
 	pinnedPairing,
 	type SpaceAccess,
 } from "./exchange-serve.js";
+import { loadProjectSpaceRules } from "./project-space-send.js";
 import { cleanUpReceivedCopies } from "./received-copy-cleanup.js";
 import { listActiveSpaceIds, spaceRecordsMark } from "./scope-membership-cache-read.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
@@ -77,6 +78,8 @@ export interface ExchangePassOptions {
 	deadline?: number;
 	/** Whether the caller may still contact the peer. Asked before and while each request goes. */
 	maySend?: () => boolean;
+	/** Reads this device's Project records again when the last read is too old. */
+	rereadRecords?: () => Promise<void>;
 }
 
 export interface ExchangePassResult {
@@ -202,6 +205,7 @@ function passRun(
 		scanner,
 		logId: readExchangeLog(db).logId,
 		access,
+		rereadRecords: options.rereadRecords ?? (async () => {}),
 		// As for a pull: the sender is the peer that the transport admitted, under the pinned key.
 		inbound: {
 			keysDir,
@@ -219,6 +223,33 @@ function passRun(
 		direct: peer.direct === true,
 		recordReads: RECORD_READS_PER_PASS,
 	};
+}
+
+/**
+ * Takes the Spaces in turn. Content can start to wait on the way, because this device's records got
+ * too old and couldn't be read again. Those Spaces keep their place for the next pass. When nothing
+ * else had a turn, all turns count, so that removals still reach every Space.
+ */
+async function exchangeSpaces(
+	{ options, access, result }: Pass,
+	run: PassRun,
+	authorized: readonly AuthorizedSpace[],
+): Promise<void> {
+	const { db, memory, peer } = options;
+	const outdated = () => loadProjectSpaceRules(db)?.confirmed === false;
+	const outdatedBefore = outdated();
+	const turnsBefore = new Map(memory.turns);
+	const waited: string[] = [];
+	try {
+		for (const space of authorized) {
+			result.spaces.push(await exchangeSpace(run, space, options));
+			if (access(space.space) === "removals_only" && outdated())
+				waited.push(keyOf(peer, space.space));
+		}
+	} finally {
+		if (!outdatedBefore && waited.length < result.spaces.length)
+			for (const key of waited) memory.turns.set(key, turnsBefore.get(key) ?? 0);
+	}
 }
 
 /** The steps after `authorize` has shown that the peer is there. */
@@ -241,8 +272,7 @@ async function exchange(pass: Pass, shared: Iterable<string>): Promise<void> {
 			if (error instanceof ExchangeRequestError) return "failed" as const;
 			throw error;
 		});
-		for (const space of answered.authorized)
-			result.spaces.push(await exchangeSpace(run, space, options));
+		await exchangeSpaces(pass, run, answered.authorized);
 	} finally {
 		// Access that ended during the pass takes its copies now, and no later.
 		if (spaceRecordsMark(db, localDeviceId) !== before) await cleanUpReceivedCopies(db, cleanup);

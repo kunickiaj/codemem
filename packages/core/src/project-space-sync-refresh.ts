@@ -14,7 +14,11 @@ import {
 	refreshConfiguredProjectSpaceCache,
 } from "./project-space-cache.js";
 import { applyProjectSpaceRefiles, hasRefileNotices } from "./project-space-refile.js";
-import { applyProjectSpaceRemovals, takeProjectSpaceRefreshRequest } from "./project-space-send.js";
+import {
+	applyProjectSpaceRemovals,
+	projectSpaceReadIsDue,
+	takeProjectSpaceRefreshRequest,
+} from "./project-space-send.js";
 import { authorityId, refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 
 interface ReadOptions {
@@ -22,6 +26,27 @@ interface ReadOptions {
 	dbPath?: string;
 	/** Stops the reads. */
 	signal?: AbortSignal;
+}
+
+/** The last read of each store's records that runs in this process. */
+const reads = new Map<unknown, Promise<unknown>>();
+/** Each connection to a store in memory has a store of its own. */
+const storeOf = (db: Database) => (db.memory ? db : db.name);
+
+/** Reads every group's records after the reads before it, so that no two run at once. */
+async function readRecords(db: Database, config: CoordinatorSyncConfig, options: ReadOptions) {
+	const store = storeOf(db);
+	const before = reads.get(store);
+	const read = (async () => {
+		await before?.catch(() => {});
+		return refreshConfiguredProjectSpaceCache(db, config, options);
+	})();
+	reads.set(store, read);
+	try {
+		return await read;
+	} finally {
+		if (reads.get(store) === read) reads.delete(store);
+	}
 }
 
 /**
@@ -38,7 +63,7 @@ export async function refreshProjectSpacesForSync(
 	if (!coordinatorEnabled(config)) return;
 	const read = { keysDir: options.keysDir, dbPath: options.dbPath, signal: options.signal };
 	applyProjectSpaceRemovals(db, config);
-	const groups = await refreshConfiguredProjectSpaceCache(db, config, read);
+	const groups = await readRecords(db, config, read);
 	applyProjectSpaceRemovals(db, config);
 	await refileOwnMemories(db, config, {
 		read,
@@ -114,7 +139,26 @@ export async function rereadProjectSpaces(
 	options: ReadOptions = {},
 ): Promise<(() => boolean) | null> {
 	const config = readCoordinatorSyncConfig();
-	const groups = await refreshConfiguredProjectSpaceCache(db, config, options);
+	const groups = await readRecords(db, config, options);
 	applyProjectSpaceRemovals(db, config);
 	return recordsUnchanged(db, config, groups);
+}
+
+/**
+ * Reads the records again once an interval went by since the last read. A pass and a daemon tick
+ * can both outlast the time that one read counts for. A failed read changes nothing about what
+ * waits, and never ends the pass or the tick.
+ */
+export async function rereadDueProjectSpaces(
+	db: Database,
+	options: ReadOptions = {},
+): Promise<void> {
+	try {
+		await reads.get(storeOf(db))?.catch(() => {});
+		if (options.signal?.aborted) return;
+		if (projectSpaceReadIsDue(db, readCoordinatorSyncConfig()))
+			await rereadProjectSpaces(db, options);
+	} catch {
+		// Most failures are in the cache state by now. A locked store is asked again later.
+	}
 }

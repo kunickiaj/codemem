@@ -33,7 +33,10 @@ import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 /** What each pass was told about its connection. */
 const passes = vi.hoisted(() => ({ direct: [] as (boolean | undefined)[] }));
 const removed = vi.hoisted(() => ({ peers: new Set<string>() }));
-const refresh = vi.hoisted(() => ({ requested: vi.fn(async () => {}) }));
+const refresh = vi.hoisted(() => ({
+	requested: vi.fn(async () => {}),
+	due: vi.fn(async () => {}),
+}));
 const asked = vi.hoisted(() => ({
 	status: vi.fn(),
 	answer: null as string | null,
@@ -121,6 +124,7 @@ vi.mock("../../core/src/project-space-sync-refresh.js", async (original) => ({
 	refreshProjectSpacesForSync: async (_db: unknown, options: { signal?: AbortSignal }) =>
 		records.read?.(options),
 	refreshRequestedProjectSpaces: refresh.requested,
+	rereadDueProjectSpaces: refresh.due,
 }));
 
 afterEach(async () => {
@@ -136,6 +140,7 @@ afterEach(async () => {
 	records.writeAgain = null;
 	passes.direct.length = 0;
 	refresh.requested.mockClear();
+	refresh.due.mockClear();
 	vi.unstubAllEnvs();
 });
 
@@ -258,6 +263,18 @@ describe("one call with a peer over the exchange", () => {
 		});
 		expect(queuedForSearch(f.client.db)).toContain(idOf(f.client.db, "from B"));
 	}, 60_000);
+
+	it("asks before each page whether its Project records have to be read again", async () => {
+		const { f, sync } = await caller();
+		const signal = new AbortController().signal;
+
+		await sync({ reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, signal } });
+
+		// One page is read, and one written.
+		expect(refresh.due.mock.calls).toEqual(
+			Array(2).fill([f.client.db, expect.objectContaining({ signal })]),
+		);
+	});
 
 	it("passes on that the peer should read its memberships again", async () => {
 		const { sync } = await caller();

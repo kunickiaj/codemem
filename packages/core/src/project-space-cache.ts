@@ -446,6 +446,21 @@ export function projectSpaceCacheConfirmedAt(
 	return row.last_success_at;
 }
 
+/** When the group's records were last read, also without success, or null if they never were. */
+export function projectSpaceCacheAttemptedAt(
+	db: Database,
+	{ coordinatorId, groupId }: ProjectSpaceAuthority,
+): string | null {
+	const attemptedAt = db
+		.prepare(
+			`SELECT last_attempt_at FROM project_space_cache_state
+			 WHERE coordinator_id = ? AND group_id = ?`,
+		)
+		.pluck()
+		.get(coordinatorId, groupId) as string | undefined;
+	return attemptedAt ?? null;
+}
+
 /**
  * Refreshes every configured group from the coordinator. Without a coordinator URL there is
  * nothing to read, and each group records why, so nothing treats its records as current.

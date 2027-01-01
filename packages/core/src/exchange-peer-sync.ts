@@ -19,6 +19,7 @@ import { readPairingInstanceId } from "./pairing-instance.js";
 import {
 	refreshProjectSpacesForSync,
 	refreshRequestedProjectSpaces,
+	rereadDueProjectSpaces,
 } from "./project-space-sync-refresh.js";
 import { isRelayPeerClient } from "./relay-peer-client.js";
 import {
@@ -167,7 +168,7 @@ async function runOver(
 	send: ExchangeSend,
 	{ deadline, direct, held: heldBack }: Pick<Call, "deadline" | "held"> & { direct: boolean },
 ): Promise<Ran> {
-	const { db, peerDeviceId, keysDir, scanner, memory, reachability } = options;
+	const { db, peerDeviceId, keysDir, dbPath, scanner, memory, reachability } = options;
 	const stop = reachability?.signal;
 	const publicKey = currentPeerPin(db, peerDeviceId);
 	if (!publicKey) throw new Error(PEER_KEY_MISSING_MESSAGE);
@@ -207,6 +208,7 @@ async function runOver(
 			}
 		},
 		maySend: () => !stop?.aborted && !heldBack(),
+		rereadRecords: () => rereadDueProjectSpaces(db, { keysDir, dbPath, signal: stop }),
 		memory,
 		keysDir,
 		scanner,
