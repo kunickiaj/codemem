@@ -1,8 +1,7 @@
 /**
  * The browser steps of a first-time Team invitation's second sign-in: what the ordinary link
  * start, callback and confirmation handlers need, for the attempt that the signed start selected.
- * It takes that attempt no further than `confirmed`. Off unless a caller turns it on, and nothing
- * routes here yet. Each step forward runs the current review's guards in the batch that writes, so
+ * It takes that attempt no further than `confirmed`. Off unless a caller turns it on. Each step forward runs the current review's guards in the batch that writes, so
  * a review that no longer matches stops the attempt. Only a browser whose sign-in has verified the
  * account that claimed the invitation can learn that the approval no longer matches, and never why.
  */
@@ -231,6 +230,20 @@ function upkeepSteps({ backend, clock }: FirstTimeSignInStorage): Steps<UpkeepSt
 	};
 }
 
+/** The attempt of the one link transaction that this browser cookie opened, or null. */
+export async function browserAttemptId(
+	backend: AuthLinkBackend,
+	coordinatorId: string,
+	binderHash: string,
+): Promise<string | null> {
+	const row = await backend.first<{ attemptId: string | null }>({
+		sql: `SELECT attempt_id AS attemptId FROM ${TRANSACTIONS}
+		 WHERE coordinator_id = ? AND binder_hash = ? AND purpose = 'link'`,
+		values: [coordinatorId, binderHash],
+	});
+	return row?.attemptId ?? null;
+}
+
 /** Starting and consuming a browser's transaction, and reading it back. */
 function transactionSteps(context: FirstTimeSignInStorage): Steps<TransactionStep> {
 	return {
@@ -240,12 +253,9 @@ function transactionSteps(context: FirstTimeSignInStorage): Steps<TransactionSte
 			return found ? found.transactions.startAuthBrowserTransaction(input, config) : UNAVAILABLE;
 		},
 		consumeAuthBrowserTransaction: async (input, config) => {
-			const row = await context.backend.first<{ attemptId: string | null }>({
-				sql: `SELECT attempt_id AS attemptId FROM ${TRANSACTIONS}
-				 WHERE coordinator_id = ? AND binder_hash = ? AND purpose = 'link'`,
-				values: [config.coordinatorId, input.binderHash],
-			});
-			const found = await selected(context, row?.attemptId, config);
+			const { coordinatorId } = config;
+			const attemptId = await browserAttemptId(context.backend, coordinatorId, input.binderHash);
+			const found = await selected(context, attemptId, config);
 			return found
 				? found.transactions.consumeAuthBrowserTransaction(input, config)
 				: { kind: "rejected", error: "transaction_unavailable" };

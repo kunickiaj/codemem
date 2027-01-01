@@ -1,6 +1,7 @@
 import type { CoordinatorAuthSchemaStore } from "./coordinator-auth-schema.js";
 import type { CoordinatorDeviceRemovalStore } from "./coordinator-device-removal.js";
 import type { CoordinatorDeviceRevocationStore } from "./coordinator-device-revocation.js";
+import type { FirstTimeInvitationStorage } from "./coordinator-first-time-invitation-start.js";
 import type { GroupAccessState } from "./coordinator-group-access-gate.js";
 import type { GroupAdoptionOperations } from "./coordinator-group-adoption-commit.js";
 import type { GroupViewRequester, GroupViewResult } from "./coordinator-group-view.js";
@@ -620,6 +621,8 @@ export interface CoordinatorStore
 	/** Approves a linked person's Team invitation, for the reviews above. */
 	readonly personTeamApprovals?: PersonTeamApprovalOperations;
 	readonly personSpaceApprovals?: PersonSpaceApprovalOperations;
+	/** What a first-time person's own sign-in and joining work on. */
+	firstTimeInvitationStorage?(): FirstTimeInvitationStorage;
 	previewOrPrepareSourceAttachment?(
 		request: SourceAttachmentApprovalRequest,
 		proof: { deviceId: string; keyId: string },

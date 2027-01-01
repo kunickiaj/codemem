@@ -8,6 +8,7 @@ import type { CoordinatorRemoveDeviceEnrollmentsInput } from "./coordinator-devi
 import type { CoordinatorListDeviceRemovalsInput } from "./coordinator-device-removal-list.js";
 import type { CoordinatorDeviceRemovalPreviewInput } from "./coordinator-device-removal-target.js";
 import { DEVICE_DISABLED, disabledEnrollment } from "./coordinator-disabled-enrollment.js";
+import type { FirstTimeInvitationStorage } from "./coordinator-first-time-invitation-start.js";
 import {
 	adoptedCoordinator,
 	assertGroupAccessOpen,
@@ -1852,6 +1853,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	/** ADR 0005 Section 8 rebind storage; null before its tables exist. */
 	readDeviceRebindBackend(): Promise<AuthLinkBackend | null> {
 		return readDeviceRebindBackend(this.schemaBackend);
+	}
+	/** For a first-time person's second sign-in and joining. */
+	firstTimeInvitationStorage(): FirstTimeInvitationStorage {
+		const { accountChangeBackend: backend, personInvitations: invitations } = this;
+		return { backend, invitations, options: { checkTemp: true } };
 	}
 	readDeviceRejoinBackend(): Promise<AuthLinkBackend | null> {
 		return readDeviceRejoinBackend(this.schemaBackend);

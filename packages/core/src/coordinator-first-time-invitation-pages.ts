@@ -1,7 +1,7 @@
 /**
  * The private pages of a first-time Team invitation's second sign-in: the signed start and the
  * ordinary link start, callback and confirmation handlers over the invitation's own store. Off
- * unless a caller turns it on, and nothing routes here.
+ * unless a caller turns it on.
  *
  * A confirmed attempt waits. Nothing here finalizes it, signs anyone in or gives any access.
  */

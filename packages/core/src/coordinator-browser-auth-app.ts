@@ -64,6 +64,7 @@ import { createDeviceRebindBrowser } from "./coordinator-device-rebind-browser.j
 import { DEVICE_REBIND_BROWSER_PATHS } from "./coordinator-device-rebind-view.js";
 import { createDeviceRejoinBrowser } from "./coordinator-device-rejoin-browser.js";
 import { DEVICE_REJOIN_BROWSER_PATHS } from "./coordinator-device-rejoin-browser-view.js";
+import { firstTimeInvitationRoutes } from "./coordinator-first-time-invitation-routes.js";
 import {
 	type CoordinatorOidcClient,
 	type CoordinatorOidcOptions,
@@ -86,6 +87,8 @@ export interface CoordinatorBrowserAuthOptions {
 	csrfKey?: BrowserCsrfKey;
 	oidcOptions?: CoordinatorOidcOptions;
 	ownerEnrollment?: CoordinatorBrowserOwnerEnrollmentFactory;
+	/** Lets a first-time person sign in again and join. Only `true` turns it on, and nothing does yet. */
+	personInvitationJoins?: boolean;
 }
 export interface CoordinatorBrowserOwnerEnrollmentAdapter {
 	handle(request: Request, trustedClientKey: string): Promise<Response | null>;
@@ -115,6 +118,7 @@ type EnabledPayload = Readonly<{
 	oidcOptions: Readonly<CoordinatorOidcOptions>;
 	callbackPath: string;
 	ownerEnrollment?: CoordinatorBrowserOwnerEnrollmentFactory;
+	personInvitationJoins: boolean;
 }>;
 const enabledPayloads = new WeakMap<object, EnabledPayload>();
 const disabledMaintenancePins = new WeakMap<object, string>();
@@ -125,7 +129,7 @@ export type CoordinatorBrowserAuthStore = CoordinatorBrowserAccountInput["store"
 	CoordinatorBrowserLinkStartInput["store"] &
 	CoordinatorBrowserSigninStartInput["store"] &
 	Partial<CoordinatorAuthBrowserTransactionPurposeStore & CoordinatorAuthSchemaStore> &
-	Partial<Pick<CoordinatorStore, "personInvitations">>;
+	Partial<Pick<CoordinatorStore, "personInvitations" | "firstTimeInvitationStorage">>;
 export type CoordinatorBrowserAuthClientKey = (context: Context) => string | null;
 export interface CoordinatorBrowserAuthRegisterOptions {
 	/**
@@ -137,6 +141,8 @@ export interface CoordinatorBrowserAuthRegisterOptions {
 }
 export interface CoordinatorBrowserAuth {
 	readonly storeConfig: Readonly<CoordinatorAuthBrowserConfig>;
+	/** Whether the device requests of a first-time person are served beside the pages. */
+	readonly personInvitationJoins?: boolean;
 	readonly resolveAccountChanges?: typeof resolveAccountChanges;
 	register(
 		app: Hono,
@@ -265,6 +271,7 @@ export function captureCoordinatorBrowserAuthOptions(
 				oidcOptions,
 				callbackPath,
 				ownerEnrollment: ownerEnrollment as CoordinatorBrowserOwnerEnrollmentFactory | undefined,
+				personInvitationJoins: ownData(input, "personInvitationJoins") === true,
 			}),
 		);
 		return handle;
@@ -279,7 +286,9 @@ export function coordinatorBrowserAuthDeviceRoutes(
 ): CoordinatorBrowserAuth | undefined {
 	const payload = enabledPayloads.get(snapshot);
 	if (!payload) return undefined;
-	return { storeConfig: payload.settings.store, resolveAccountChanges, register: () => {} };
+	const { personInvitationJoins, settings } = payload;
+	const storeConfig = settings.store;
+	return { storeConfig, personInvitationJoins, resolveAccountChanges, register: () => {} };
 }
 
 /** null skips setup; a Response rejects before I/O; true admits the actual mounted route. */
@@ -525,12 +534,12 @@ export async function createCoordinatorBrowserAuth(
 			{ path: "/auth/sign-in", get: signin.handlers.signInPage, post: signin.handlers.signInStart },
 			{
 				path: "/auth/link/start",
-				get: start.handlers.linkStartPage,
-				post: start.handlers.linkStart,
+				get: device.joins.page("linkStartPage", start.handlers.linkStartPage),
+				post: device.joins.form("linkStart", start.handlers.linkStart),
 			},
 			{ path: payload.callbackPath, get: callback.handlers.callback },
-			{ path: "/auth/link/confirm", post: link.handlers.confirm },
-			{ path: "/auth/link/cancel", post: link.handlers.cancel },
+			{ path: "/auth/link/confirm", post: device.joins.form("confirm", link.handlers.confirm) },
+			{ path: "/auth/link/cancel", post: device.joins.form("cancel", link.handlers.cancel) },
 			{
 				path: "/auth/link/complete",
 				get: completion.handlers.page,
@@ -543,7 +552,7 @@ export async function createCoordinatorBrowserAuth(
 			...device.routes,
 			...createHeadlessAdapter(payload, store, limiter, link.handlers.confirmHeadless),
 		]);
-		return browserAuthReady(payload.settings.store, routes, { accountChanges: change.enabled });
+		return browserAuthReady(payload, routes, { accountChanges: change.enabled });
 	} catch (error) {
 		return browserAuthSetupFailure(error);
 	}
@@ -666,12 +675,22 @@ function createDeviceBrowserAdapters(
 	const rebind = createRebindAdapter(payload, store, limiter);
 	const rejoin = createRejoinAdapter(payload, store, limiter);
 	const invitation = createPersonInvitationAdapter(payload, store, limiter);
+	const joins = firstTimeInvitationRoutes({
+		...payload,
+		enabled: payload.personInvitationJoins,
+		store: payload.settings.store,
+		limiter,
+		storage: () => store.firstTimeInvitationStorage?.(),
+	});
 	return {
+		joins,
 		routes: [...rebind.routes, ...rejoin.routes, ...invitation.routes],
 		callbacks: {
 			deviceRebindCallback: rebind.callback,
 			deviceRejoinCallback: rejoin.callback,
-			personInvitationCallback: invitation.callback,
+			// The first sign-in has its own cookie. The second one shares the ordinary link's.
+			personInvitationCallback: async (request: Request) =>
+				(await invitation.callback?.(request)) ?? joins.callback(request),
 		},
 	};
 }
@@ -836,14 +855,15 @@ function rebindNotFound(): Response {
 }
 
 function browserAuthReady(
-	storeConfig: CoordinatorAuthBrowserConfig,
+	{ settings, personInvitationJoins }: EnabledPayload,
 	routes: readonly Route[],
 	options: { accountChanges: boolean },
 ): CoordinatorBrowserAuthResult {
 	return Object.freeze({
 		ok: true,
 		auth: Object.freeze({
-			storeConfig,
+			storeConfig: settings.store,
+			personInvitationJoins,
 			resolveAccountChanges: options.accountChanges ? resolveAccountChanges : undefined,
 			register: (
 				app: Hono,

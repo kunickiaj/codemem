@@ -115,6 +115,7 @@ export async function prepare(
 		setup,
 		t,
 		id,
+		token,
 		admin,
 		claimant,
 		request,
