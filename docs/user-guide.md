@@ -2064,15 +2064,20 @@ A device can end up with more than one copy of the same memory, for example in t
 person who wrote it changes or deletes it, codemem may not be able to tell which copy is meant. You can
 choose the copy that this device uses, in the Viewer or with a command.
 
-In the Viewer, open the menu of a memory in the Feed and select **Choose a copy…**. It is there only
-when this device has another copy that you can use.
+In the Viewer, select **Choose a copy…** in one of these places:
+
+- In the Feed, in the menu of a memory. It is there only when this device has another copy that you
+  can use.
+- In Devices, below the device whose changes wait for your choice or weren't applied because of the
+  copies. If more than ten memories need a choice, the next ones appear after you choose.
 
 The dialog shows every copy you can read here, with its Space. If the copies differ, it shows them in
 full before you can confirm. If a copy changes in the meantime, nothing is stored and the dialog loads
 the copies again. After you choose, you can take the choice back in the same dialog. Later, use
-`codemem sync duplicates show <id>`.
+**Show again** under **Copies not used on this device** in Devices.
 
-The Feed offers this only in a Viewer that other computers can't reach.
+This works only in a Viewer that other computers can't reach. In any other Viewer, Devices names the
+command instead, and the Feed doesn't offer the choice.
 
 With the command:
 

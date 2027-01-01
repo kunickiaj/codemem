@@ -1,11 +1,24 @@
 /* Which stored copy of a memory this device uses. Core decides what can be chosen. A choice sends
  * back `shown`, so the Viewer stores it only for the copies that the person saw. */
 
-import type { CopiesToCompare, CopyWithAnswer, SetAsideCopy, ShowCopyResult } from "@codemem/core";
-import { payloadError, readJsonPayload } from "./internal";
+import type {
+	CopiesToCompare,
+	CopyWithAnswer,
+	DeviceCopyChoices,
+	SetAsideCopy,
+	ShowCopyResult,
+} from "@codemem/core";
+import { fetchJson, payloadError, readJsonPayload } from "./internal";
 
-export type { CopyWithAnswer, SetAsideCopy };
+export type { CopyWithAnswer, DeviceCopyChoices, SetAsideCopy };
 export type ComparedCopies = Extract<CopiesToCompare, { status: "copies" }>;
+
+export interface DeviceCopies {
+	/** Whether this Viewer can store a choice. Otherwise only the command can. */
+	can_choose: boolean;
+	devices: DeviceCopyChoices[];
+	not_used: { copies: SetAsideCopy[]; total: number };
+}
 
 export interface ChosenCopy {
 	set_aside: number[];
@@ -98,3 +111,6 @@ export const showCopy = (memoryId: number): Promise<Extract<ShowCopyResult, { st
 		{ memory_id: memoryId },
 		{ known: SHOW_FAILURES, other: SHOW_FAILED, lost: SHOW_FAILED },
 	);
+
+export const loadDeviceCopies = (signal?: AbortSignal): Promise<DeviceCopies> =>
+	fetchJson<DeviceCopies>("/api/sync/devices/copies", { signal });
