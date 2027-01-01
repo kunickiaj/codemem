@@ -570,6 +570,23 @@ describe("sharing a Space with a Team or a person", () => {
 		expect(access()).toEqual([]);
 	});
 
+	it("tells two people of the same name apart", async () => {
+		const { remote, laptop, phone } = await coordinator();
+		const ids = [`identity-invited-${"5e".repeat(16)}`, `identity-invited-${"7a".repeat(16)}`];
+		giveOwner(remote, laptop.deviceId, ids[0] as string);
+		giveOwner(remote, phone.deviceId, ids[1] as string);
+		const add = store.db.prepare(
+			`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES (?, 'Ada', 0, 'active', 'then', 'then')`,
+		);
+		for (const id of ids) add.run(id);
+
+		expect((await call(ONE)).body.people).toMatchObject([
+			{ name: "Ada", shortId: "5e5e5e5e" },
+			{ name: "Ada", shortId: "7a7a7a7a" },
+		]);
+	});
+
 	it("gives a waiting device access when nothing else changes, and keeps own entries", async () => {
 		const { adopted, laptop, phone, selfId, access, saveNow } =
 			await withTeam("person_all_devices");

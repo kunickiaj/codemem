@@ -22,9 +22,9 @@ const team: ManagedTeam = {
 		},
 	],
 	people: [
-		{ identityId: "grace", name: "Grace", state: "can_add" },
-		{ identityId: "alan", name: "Alan", state: "removed" },
-		{ identityId: "mary", name: "Mary", state: "not_signed_in" },
+		{ identityId: "grace", name: "Grace", shortId: "grace", state: "can_add" },
+		{ identityId: "alan", name: "Alan", shortId: "alan", state: "removed" },
+		{ identityId: "mary", name: "Mary", shortId: "mary", state: "not_signed_in" },
 	],
 	withoutOwner: [],
 };

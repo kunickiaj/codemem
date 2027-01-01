@@ -7,6 +7,7 @@ import {
 	CoordinatorAccessEditError,
 	isAdoptedCoordinatorGroup,
 	MemoryStore,
+	RemoteCoordinatorRequestError,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { buildCoordinatorCommand } from "./coordinator.js";
@@ -424,6 +425,30 @@ it("doesn't adopt when a removal isn't confirmed", async () => {
 	expect(notes()).toContain("may have only some of them on record. The group isn't adopted.");
 	expect(notes()).not.toContain("Nothing was");
 	expect(process.exitCode).toBe(1);
+});
+
+const LIMIT =
+	"The group isn't adopted. The coordinator limits how many requests a device can send in a minute. Wait about a minute, then run the command again.";
+const limited = () => new RemoteCoordinatorRequestError(429, "rate_limited");
+
+it("says to wait when the coordinator's request limit stops a step before the adoption", async () => {
+	mocks.listRemovals.mockRejectedValueOnce(limited());
+	await runInTerminal();
+	expect(notes()).toContain(`couldn't say which devices belong to removed people. ${LIMIT}`);
+	expect(notes()).toContain("Nothing was saved.");
+
+	mocks.preview.mockResolvedValue(withoutRemovals("person-b"));
+	mocks.record.mockRejectedValueOnce(limited());
+	await runInTerminal();
+	expect(notes()).toContain(`may have only some of them on record. ${LIMIT}`);
+	expect(mocks.commit).not.toHaveBeenCalled();
+});
+
+it("says to run it again when the coordinator couldn't say who was removed", async () => {
+	mocks.listRemovals.mockRejectedValueOnce(new Error("lost"));
+	await runInTerminal();
+	expect(notes()).toContain("The group isn't adopted. Run it again.");
+	expect(notes()).not.toContain("Wait about a minute");
 });
 
 it("doesn't adopt when something stops the adoption after the removals are recorded", async () => {

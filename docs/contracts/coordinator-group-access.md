@@ -796,7 +796,7 @@ device that removes a person also takes their devices' own entries out of the Sp
 
 - The person doesn't have to be in the admin device's records. Without a usable record there, the
   preview and the commit read the Team's roster. Somebody on it is named after their device and
-  the start of their ID. `member_not_found` means that the roster was read and doesn't have
+  a short ID, which leaves out the start that most people's IDs share. `member_not_found` means that the roster was read and doesn't have
   them. A Team without a roster gives `member_unknown_here`, and a coordinator that can't be
   asked gives `coordinator_unavailable` or `rate_limited`.
 - The preview lists each active Space where one of the person's devices has its own entry. It

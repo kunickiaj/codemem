@@ -97,6 +97,9 @@ function writePrivateFile(path: string, text: string): void {
 
 export const LIMITED = `${REQUEST_LIMIT} Wait about a minute, then run the command again.`;
 
+/** What to do when a step of the command failed, as the end of its message. */
+export const runAgain = (error: unknown) => (isRequestLimit(error) ? LIMITED : "Run it again.");
+
 export function asExportError(error: unknown): ExportError {
 	if (error instanceof ExportError) return error;
 	if (isRequestLimit(error)) return new ExportError("rate_limited", LIMITED);

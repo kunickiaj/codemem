@@ -130,8 +130,8 @@ function WhoTheyAre({ review }: { review: InvitedPersonReview }) {
 	if (!name)
 		return (
 			<p>
-				You already share with this person, but this device has no name for them. Their ID starts
-				with <code>{shortId}</code>.
+				You already share with this person, but this device has no name for them. Their short ID is{" "}
+				<code>{shortId}</code>.
 			</p>
 		);
 	return (

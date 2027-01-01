@@ -113,16 +113,16 @@ describe("reviewing an invited person", () => {
 	});
 
 	it("gives a short ID beside this device's name for a known person", async () => {
-		store.db
-			.prepare(
-				`INSERT INTO actors (actor_id, display_name, is_local, status, created_at, updated_at)
-				 VALUES ('identity-known', 'Old name', 0, 'active', 'now', 'now')`,
-			)
-			.run();
+		const known = `identity-invited-${"5e".repeat(16)}`;
+		const add = store.db.prepare(
+			`INSERT INTO actors (actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES (?, 'Old name', 0, 'active', 'now', 'now')`,
+		);
+		for (const id of [known, `identity-invited-${"7a".repeat(16)}`]) add.run(id);
 		review.mockResolvedValue(
 			view({
 				person: "known",
-				identityId: "identity-known",
+				identityId: known,
 				currentScopes: [{ scopeId: "space-a", archived: true }],
 				archivedScopeIds: ["space-a"],
 			}),
@@ -133,7 +133,7 @@ describe("reviewing an invited person", () => {
 		expect(response.body).not.toHaveProperty("identityId");
 		expect(response).toMatchObject({
 			body: {
-				shortId: "identity",
+				shortId: "5e5e5e5e",
 				name: "Old name",
 				currentSpaces: [{ name: "space-a", archived: true }],
 				archivedSpaces: ["space-a"],

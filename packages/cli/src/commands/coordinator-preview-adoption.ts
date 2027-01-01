@@ -9,6 +9,7 @@ import {
 	coordinatorReadTeamGroupBindingsAction,
 	expandUserPath,
 	isRefusalExport,
+	isRequestLimit,
 	OLD_ADMIN_DEVICE_NOTICE,
 	type RefusalExport,
 	readCoordinatorRefusesJobEndings,
@@ -39,6 +40,7 @@ import {
 	coordinatorTarget,
 	ExportError,
 	type Options as ExportOptions,
+	LIMITED,
 	readRecords,
 } from "./coordinator-export-refusals.js";
 
@@ -71,7 +73,8 @@ const MESSAGES: Record<string, string> = {
 };
 
 export function adoptionError(error: unknown): ExportError {
-	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
+	if (isRequestLimit(error) || !(error instanceof CoordinatorAccessEditError))
+		return asExportError(error);
 	const { code, status, scopeId } = error;
 	if (code === "space_unusable")
 		return new ExportError(
@@ -250,17 +253,28 @@ async function connectRefusals(answered: Awaited<ReturnType<typeof requestPrevie
 	return refusals;
 }
 
+/** The coordinator didn't say which devices belong to removed people. */
+export class NotChecked {
+	constructor(readonly error: unknown) {}
+
+	get text(): string {
+		const failed = "Couldn't check whether devices of removed people would have access.";
+		return isRequestLimit(this.error) ? `${failed} ${LIMITED}` : failed;
+	}
+}
+
 export async function printPreview(
 	answered: Awaited<ReturnType<typeof requestPreview>>,
 	options: AdoptionOptions,
-): Promise<{ names: AdoptionNames; ofRemovedPeople: RemovedPersonsAccess[] | null }> {
+): Promise<{ names: AdoptionNames; ofRemovedPeople: RemovedPersonsAccess[] | NotChecked }> {
 	const names = await readNames(answered, options);
-	const ofRemovedPeople = await removedPeoplesAccess(answered, options).catch(() => null);
+	const ofRemovedPeople = await removedPeoplesAccess(answered, options).catch(
+		(error: unknown) => new NotChecked(error),
+	);
 	p.log.info(sourceLines(answered.exports, names), { output: process.stderr });
 	const refusals = await connectRefusals(answered);
 	const text = [adoptionPreviewText(answered.preview, names, refusals)];
-	if (ofRemovedPeople === null)
-		text.push("Couldn't check whether devices of removed people would have access.");
+	if (ofRemovedPeople instanceof NotChecked) text.push(ofRemovedPeople.text);
 	else if (ofRemovedPeople.length > 0) text.push(removedPeoplesAccessText(ofRemovedPeople, names));
 	console.log(text.join("\n\n"));
 	return { names, ofRemovedPeople };

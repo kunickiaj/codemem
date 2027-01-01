@@ -10,6 +10,7 @@ import {
 	CoordinatorAccessEditError,
 } from "./coordinator-signed-admin-request.js";
 import { readableName } from "./readable-name.js";
+import { shortPersonId } from "./short-id.js";
 import { isOwned, type RosterDevice } from "./team-roster-devices.js";
 
 /*
@@ -17,7 +18,7 @@ import { isOwned, type RosterDevice } from "./team-roster-devices.js";
  * email signs in with the coordinator, so only its roster is sure to have them.
  */
 
-/** A person as the coordinator has them. The name is their device's, with the start of their ID. */
+/** A person as the coordinator has them. The name is their device's, with a short ID. */
 export interface RosterMember {
 	readonly identityId: string;
 	readonly displayName: string;
@@ -25,21 +26,6 @@ export interface RosterMember {
 	readonly isRemoved: boolean;
 	/** The device that asks is theirs, whatever ID this device has for its own person. */
 	readonly isLocal: boolean;
-}
-
-/** The same for every person, so it says nothing about who it is. */
-const COMMON_START = /^(?:identity-invited-|identity-|local:)/u;
-const ownPart = (identityId: string) => identityId.replace(COMMON_START, "");
-
-/** The start of the ID that no other person in the list shares. */
-function shortId(identityId: string, all: readonly string[]): string {
-	const id = ownPart(identityId);
-	const others = all.filter((other) => other !== identityId).map(ownPart);
-	if (others.includes(id)) return identityId;
-	let length = 8;
-	while (length < id.length && others.some((other) => other.startsWith(id.slice(0, length))))
-		length += 1;
-	return id.slice(0, length);
 }
 
 /** A device that is confirmed as the person's names them before others do, and a working one too. */
@@ -89,7 +75,7 @@ export async function readRosterMembers(
 		const name = (named && names.get(named.deviceId)) || "Unnamed person";
 		return {
 			identityId,
-			displayName: `${name} (${shortId(identityId, ids)})`,
+			displayName: `${name} (${shortPersonId(identityId, ids)})`,
 			isRemoved: removed.has(identityId),
 			isLocal: theirs.some(({ deviceId }) => deviceId === target.device.deviceId),
 		};

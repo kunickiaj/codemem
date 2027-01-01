@@ -133,6 +133,12 @@ it("tells them apart from somebody here with the same name, whom it leaves alone
 	]);
 });
 
+it("shows more of the ID when that of somebody here starts the same way", async () => {
+	addPerson("local:5e5e5e5e-laptop", "Ada");
+	await read();
+	expect(nameOf(PERSON)).toBe("Ada’s phone (5e5e5e5e5)");
+});
+
 it("doesn't put the ID back once an admin gave them a name", async () => {
 	await read();
 	db.prepare("UPDATE actors SET display_name = 'Ada' WHERE actor_id = ?").run(PERSON);
