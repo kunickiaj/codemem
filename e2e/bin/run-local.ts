@@ -14,7 +14,11 @@ import { runProjectSharingScenario } from "../scenarios/project-sharing.js";
 import { runProjectWithdrawalScenario } from "../scenarios/project-withdrawal.js";
 import { runSharingDomainsScenario } from "../scenarios/sharing-domains.js";
 import { runSmokeScenario } from "../scenarios/smoke.js";
-import { runTeamInvitationScenario, TEAM_INVITATION_COMPOSE } from "../scenarios/team-invitation.js";
+import {
+	runTeamInvitationScenario,
+	TEAM_INVITATION_COMPOSE,
+	TEAM_INVITATION_WORKER_COMPOSE,
+} from "../scenarios/team-invitation.js";
 import { runViewerOnboardingScenario } from "../scenarios/viewer-onboarding.js";
 
 const scenarios = {
@@ -33,12 +37,14 @@ const scenarios = {
 	sharingDomains: runSharingDomainsScenario,
 	smoke: runSmokeScenario,
 	teamInvitation: runTeamInvitationScenario,
+	teamInvitationWorker: runTeamInvitationScenario,
 	viewerOnboarding: runViewerOnboardingScenario,
 } as const;
 
 /** Compose files that change the stack for one scenario. */
 const extraComposeFiles: Partial<Record<ScenarioName, readonly string[]>> = {
 	teamInvitation: [TEAM_INVITATION_COMPOSE],
+	teamInvitationWorker: [TEAM_INVITATION_COMPOSE, TEAM_INVITATION_WORKER_COMPOSE],
 };
 
 const processRef = globalThis as typeof globalThis & {

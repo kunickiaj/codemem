@@ -24,6 +24,7 @@ import {
 	listedStatus,
 	openLink,
 	peopleToAdd,
+	requestAddByName,
 	requestApproval,
 	refresh,
 	removeFromTeam,
@@ -105,14 +106,14 @@ interface KnownPerson {
 /** The person opens a new invitation on a device and signs in, until it waits for an admin. */
 async function waitForAdmin(
 	ctx: ScenarioContext,
-	options: { service: string; teamId: string; account: Account; artifact: string },
+	options: { service: string; teamId: string; account: Account; replaces?: boolean; artifact: string },
 ) {
-	const { service, teamId, account, artifact } = options;
+	const { service, teamId, account, replaces, artifact } = options;
 	const { invitationId, link } = await invite(ctx, teamId, account.email, `${artifact}-invite`);
-	const opened = openLink(ctx, service, link, `${artifact}-open`);
-	const pages = signIn(ctx, service, { view: opened, account, artifact: `${artifact}-sign-in` });
+	const opened = openLink(ctx, service, link, `${artifact}-open`, { replaces });
+	const pages = await signIn(ctx, service, { view: opened, account, artifact: `${artifact}-sign-in` });
 	assert(pages.at(-1)?.startsWith("Waiting for approval"), `known person: ${pages.join("\n")}`);
-	const view = refresh(ctx, service, opened, `${artifact}-waiting`);
+	const view = await refresh(ctx, service, opened, `${artifact}-waiting`);
 	stateIs(view, "waiting", "after the known person's sign-in");
 	return { invitationId, view };
 }
@@ -136,7 +137,7 @@ export async function approveKnownPerson(
 	);
 	assertHoldsNone(titlesOn(ctx, device, "62-before"), team.titles, device, "the second Team's memories too early");
 	await approve(ctx, { teamId, invitationId, reviewed, artifact: "63-approve-known" });
-	const joined = refresh(ctx, device, view, "64-known-joined");
+	const joined = await refresh(ctx, device, view, "64-known-joined");
 	stateIs(joined, "joined", "after the known person's approval");
 	assert(!joined.restartNeeded, "a device that already syncs is told to restart");
 	await waitForTitles(ctx, device, team.titles, "65-known-receives");
@@ -200,8 +201,13 @@ export async function joinWithOlderLink(ctx: ScenarioContext, teamId: string): P
  * That person opens an email invitation on a new device. Their account is unknown, so the admin sees
  * someone new. Once they link the account on the device that they already use, the coordinator
  * refuses to make them a second person. Connecting the new device works while that invitation waits.
+ * An invitation to `later`, opened before the new device is connected, can be approved afterwards.
  */
-export async function addUnlinkedPersonByName(ctx: ScenarioContext, team: InvitedTeam): Promise<void> {
+export async function addUnlinkedPersonByName(
+	ctx: ScenarioContext,
+	team: InvitedTeam,
+	later: InvitedTeam,
+): Promise<void> {
 	const { teamId } = team;
 	const service = GUEST;
 	const account = TEAMMATE_ACCOUNT;
@@ -211,6 +217,19 @@ export async function addUnlinkedPersonByName(ctx: ScenarioContext, team: Invite
 	await useAccount(ctx, { service: TEAMMATE, intent: "connect", account, artifact: "122-link-account" });
 	const refused = await requestApproval(ctx, { teamId, invitationId, reviewed, artifact: "123-approve-second-person" });
 	assert(refused.status === 409, `approving a second person: ${JSON.stringify(refused)}`);
+
+	const next = await waitForAdmin(ctx, {
+		service,
+		teamId: later.teamId,
+		account,
+		replaces: true,
+		artifact: "123-later",
+	});
+	const notYet = await requestReview(ctx, later.teamId, next.invitationId, "123-review-too-early");
+	assert(
+		notYet.status === 409 && notYet.body.detail?.includes("This device isn't registered as theirs"),
+		`the review before the device is connected: ${JSON.stringify(notYet)}`,
+	);
 
 	const named = (await peopleToAdd(ctx, teamId, "124-people")).filter(({ name }) => name === TEAMMATE_NAME);
 	const [person] = named;
@@ -224,9 +243,26 @@ export async function addUnlinkedPersonByName(ctx: ScenarioContext, team: Invite
 		server: ACCOUNT_SERVER,
 		artifact: "125-add-device",
 	});
+	const early = await requestAddByName(ctx, { teamId, identityId, artifact: "125-add-too-early" });
+	assert(
+		early.status === 409 && JSON.stringify(early.body).includes("space_access_refused"),
+		`adding the person before the new device's sign-in: ${JSON.stringify(early)}`,
+	);
+	const { device_id: deviceId } = readPeerIdentity(ctx, service, "125-identity");
+	const { memberships } = accessRows(ctx, deviceId, "125-rows");
+	assert(memberships === 0, `the new device is in ${memberships} Spaces before its sign-in`);
 	await useAccount(ctx, { service, intent: "sign_in", account, artifact: "126-desktop-account" });
 	await addByName(ctx, { teamId, identityId, artifact: "127-add-by-name" });
 	for (const receiver of [TEAMMATE, service]) await waitForTitles(ctx, receiver, team.titles, `128-${receiver}-receives`);
+
+	const known = await review(ctx, later.teamId, next.invitationId, "129-review-connected");
+	assert(
+		known.person === "known" && identityId.includes(known.shortId),
+		`the admin isn't shown the same person: ${JSON.stringify(known)}`,
+	);
+	await approve(ctx, { teamId: later.teamId, invitationId: next.invitationId, reviewed: known, artifact: "130-approve" });
+	stateIs(await refresh(ctx, service, next.view, "131-joined"), "joined", "after approving the connected device");
+	await waitForTitles(ctx, service, later.titles, "132-connected-receives");
 }
 
 /** Each way in which an invitation ends without access, one after the other on one device. */
@@ -239,9 +275,9 @@ export async function endWithoutAccess(ctx: ScenarioContext, teamId: string): Pr
 		const { invitationId, link } = await invite(ctx, teamId, account.email, `${artifact}-invite`);
 		return { invitationId, view: openLink(ctx, service, link, `${artifact}-open`) };
 	};
-	const signInAndWait = (view: InvitationView, artifact: string) => {
-		signIn(ctx, service, { view, account, artifact: `${artifact}-sign-in` });
-		const waiting = refresh(ctx, service, view, `${artifact}-waiting`);
+	const signInAndWait = async (view: InvitationView, artifact: string) => {
+		await signIn(ctx, service, { view, account, artifact: `${artifact}-sign-in` });
+		const waiting = await refresh(ctx, service, view, `${artifact}-waiting`);
 		stateIs(waiting, "waiting", "after the guest's sign-in");
 		return waiting;
 	};
@@ -249,35 +285,35 @@ export async function endWithoutAccess(ctx: ScenarioContext, teamId: string): Pr
 	// Another account changes nothing. The invited one still works, until the admin cancels.
 	const wrong = await open("82-wrong-account");
 	const other = { sub: "google-other", email: "other@example.test" };
-	const pages = signIn(ctx, service, { view: wrong.view, account: other, artifact: "83-other-sign-in" });
+	const pages = await signIn(ctx, service, { view: wrong.view, account: other, artifact: "83-other-sign-in" });
 	assert(
 		pages.at(-1)?.startsWith("Use the account you were invited with") && !pages.join().includes(account.email),
 		`another account: ${pages.join("\n")}`,
 	);
-	stateIs(refresh(ctx, service, wrong.view, "84-wrong-account"), "wrong_account", "after another account");
+	stateIs(await refresh(ctx, service, wrong.view, "84-wrong-account"), "wrong_account", "after another account");
 	assert(
 		(await listedStatus(ctx, teamId, wrong.invitationId, "85-list")) === "invited",
 		"another account changed the invitation",
 	);
-	const waiting = signInAndWait(wrong.view, "86-right-account");
+	const waiting = await signInAndWait(wrong.view, "86-right-account");
 	await cancel(ctx, teamId, wrong.invitationId, "87-cancel-waiting");
-	stateIs(refresh(ctx, service, waiting, "88-cancelled"), "cancelled", "after the cancellation");
+	stateIs(await refresh(ctx, service, waiting, "88-cancelled"), "cancelled", "after the cancellation");
 
 	// Cancelled before the sign-in: it doesn't start.
 	const unused = await open("89-unused");
 	await cancel(ctx, teamId, unused.invitationId, "90-cancel-unused");
-	assert(!startSignIn(ctx, service, unused.view, "91-sign-in-cancelled").url, "a cancelled invitation opens a sign-in");
-	stateIs(refresh(ctx, service, unused.view, "92-unavailable"), "unavailable", "cancelled before the sign-in");
+	assert(!(await startSignIn(ctx, service, unused.view, "91-sign-in-cancelled")).url, "a cancelled invitation opens a sign-in");
+	stateIs(await refresh(ctx, service, unused.view, "92-unavailable"), "unavailable", "cancelled before the sign-in");
 
 	// Cancelled after the approval, while this device still shows that it can join.
 	const approved = await open("93-approved");
-	const first = signInAndWait(approved.view, "94-approved");
+	const first = await signInAndWait(approved.view, "94-approved");
 	const reviewed = await review(ctx, teamId, approved.invitationId, "95-review-guest");
 	await approve(ctx, { teamId, invitationId: approved.invitationId, reviewed, artifact: "96-approve-guest" });
-	const ready = refresh(ctx, service, first, "97-guest-approved");
+	const ready = await refresh(ctx, service, first, "97-guest-approved");
 	stateIs(ready, "approved", "after the guest's approval");
 	await cancel(ctx, teamId, approved.invitationId, "98-cancel-approved");
-	assert(!startSignIn(ctx, service, ready, "99-join-cancelled").url, "a cancelled approval opens the second sign-in");
+	assert(!(await startSignIn(ctx, service, ready, "99-join-cancelled")).url, "a cancelled approval opens the second sign-in");
 	stateIs(await settledInvitation(ctx, service, "100-join-refused"), "cancelled", "cancelled after the approval");
 
 	await endByExpiry(ctx, teamId, signInAndWait);
@@ -287,17 +323,18 @@ export async function endWithoutAccess(ctx: ScenarioContext, teamId: string): Pr
 async function endByExpiry(
 	ctx: ScenarioContext,
 	teamId: string,
-	signInAndWait: (view: InvitationView, artifact: string) => InvitationView,
+	signInAndWait: (view: InvitationView, artifact: string) => Promise<InvitationView>,
 ): Promise<void> {
 	const { email } = GUEST_ACCOUNT;
-	const short = inviteForSeconds(ctx, { teamId, email, seconds: 20, artifact: "101-short-invite" });
+	// Long enough for a sign-in that first has to wait for the coordinator's request limit.
+	const short = inviteForSeconds(ctx, { teamId, email, seconds: 100, artifact: "101-short-invite" });
 	const opened = openLink(ctx, GUEST, short.link, "102-open-short");
-	const waiting = signInAndWait(opened, "103-short");
+	const waiting = await signInAndWait(opened, "103-short");
 	await waitFor(
 		async () =>
-			stateIs(refresh(ctx, GUEST, waiting, "104-expired"), "expired", "after the invitation's end"),
+			stateIs(await refresh(ctx, GUEST, waiting, "104-expired"), "expired", "after the invitation's end"),
 		// The coordinator answers ten of these questions in a minute.
-		{ description: "the invitation's end", timeoutMs: 60_000, intervalMs: 7_000 },
+		{ description: "the invitation's end", timeoutMs: 180_000, intervalMs: 7_000 },
 	);
 	assert(
 		(await listedStatus(ctx, teamId, short.invitationId, "105-list-expired")) === null,

@@ -167,17 +167,28 @@ export async function turnOnInvitationLinks(
 	await waitForServer(ctx, service, `${artifact}-ready`);
 }
 
-/** Opens the link, as someone who agrees to what the device asks first. */
+/**
+ * Opens the link, as someone who agrees to what the device asks first. With `replaces`, the device
+ * follows another open invitation, and has to ask whether to give that up.
+ */
 export function openLink(
 	ctx: ScenarioContext,
 	service: string,
 	link: string,
 	artifact: string,
+	{ replaces = false }: { replaces?: boolean } = {},
 ): InvitationView {
-	const opened = accountRequest<InvitationView>(ctx, service, `${ACCEPT}/open`, artifact, {
-		link,
-		confirmCoordinatorJoin: true,
-	});
+	const open = (name: string, answers: Record<string, true>) =>
+		accountRequest<InvitationView & { question?: string }>(ctx, service, `${ACCEPT}/open`, name, {
+			link,
+			confirmCoordinatorJoin: true,
+			...answers,
+		});
+	if (replaces) {
+		const asked = open(`${artifact}-question`, {});
+		assert(asked.body.question === "replace_open", `${service} replaces unasked: ${JSON.stringify(asked)}`);
+	}
+	const opened = open(artifact, replaces ? { replaceOpen: true } : {});
 	assert(
 		opened.status === 200 && opened.body.invitation,
 		`${service} didn't open the link: ${JSON.stringify(opened)}`,
@@ -190,18 +201,44 @@ function keyOf(view: InvitationView): string {
 	return view.invitation.key;
 }
 
+/**
+ * A step that the person takes on their device. When the coordinator has had too many requests, they
+ * read that they should try again later, and do.
+ */
+async function personStep(
+	ctx: ScenarioContext,
+	service: string,
+	step: { path: "refresh" | "sign-in"; view: InvitationView; artifact: string },
+): Promise<InvitationView & { url?: string; view?: InvitationView }> {
+	const { path, view, artifact } = step;
+	const take = (name: string) => {
+		const answer = accountRequest<InvitationView & { url?: string; view?: InvitationView }>(
+			ctx,
+			service,
+			`${ACCEPT}/${path}`,
+			name,
+			{ key: keyOf(view) },
+		);
+		assert(answer.status === 200, `${path} on ${service} failed: ${JSON.stringify(answer)}`);
+		return answer.body;
+	};
+	const limited = (body: ReturnType<typeof take>) => (body.view ?? body).problem === "try_again_later";
+	const first = take(artifact);
+	if (!limited(first)) return first;
+	await new Promise((resolve) => setTimeout(resolve, LIMIT_RESETS_MS));
+	const second = take(`${artifact}-again`);
+	assert(!limited(second), `${path} on ${service} still meets the request limit after a minute`);
+	return second;
+}
+
 /** "Check again". */
 export function refresh(
 	ctx: ScenarioContext,
 	service: string,
 	view: InvitationView,
 	artifact: string,
-): InvitationView {
-	const answer = accountRequest<InvitationView>(ctx, service, `${ACCEPT}/refresh`, artifact, {
-		key: keyOf(view),
-	});
-	assert(answer.status === 200, `${service} can't check the invitation: ${JSON.stringify(answer)}`);
-	return answer.body;
+): Promise<InvitationView> {
+	return personStep(ctx, service, { path: "refresh", view, artifact });
 }
 
 /** What the device answers to "Sign in": the browser's address, or why there is none. */
@@ -210,26 +247,18 @@ export function startSignIn(
 	service: string,
 	view: InvitationView,
 	artifact: string,
-): { url?: string; view?: InvitationView } {
-	const started = accountRequest<{ url?: string; view?: InvitationView }>(
-		ctx,
-		service,
-		`${ACCEPT}/sign-in`,
-		artifact,
-		{ key: keyOf(view) },
-	);
-	assert(started.status === 200, `${service} can't sign in: ${JSON.stringify(started)}`);
-	return started.body;
+): Promise<{ url?: string; view?: InvitationView }> {
+	return personStep(ctx, service, { path: "sign-in", view, artifact });
 }
 
 /** The sign-in that is next, up to the browser's last page. Returns what each page said. */
-export function signIn(
+export async function signIn(
 	ctx: ScenarioContext,
 	service: string,
 	options: { view: InvitationView; account: Account; artifact: string },
-): string[] {
+): Promise<string[]> {
 	const { view, account, artifact } = options;
-	const started = startSignIn(ctx, service, view, artifact);
+	const started = await startSignIn(ctx, service, view, artifact);
 	const { url } = started;
 	assert(
 		url && url.startsWith(`${COORDINATOR_HTTPS_URL}/auth/`),
@@ -317,26 +346,42 @@ export async function peopleToAdd(ctx: ScenarioContext, teamId: string, artifact
 	return body.people;
 }
 
-/** Sharing → Teams → a Team → Add someone, for a person whom the admin's device already knows. */
-export async function addByName(
+interface AddByName {
+	teamId: string;
+	identityId: string;
+	artifact: string;
+}
+
+/** Adds a person by name and returns the whole answer, also when the preview or the save is refused. */
+export async function requestAddByName(
 	ctx: ScenarioContext,
-	options: { teamId: string; identityId: string; artifact: string },
-): Promise<{ devices: Array<{ deviceId: string; state: string }> }> {
-	const { teamId, identityId, artifact } = options;
+	{ teamId, identityId, artifact }: AddByName,
+): Promise<{ status: number; body: unknown; devices: Array<{ deviceId: string; state: string }> }> {
 	const path = accessPath(teamId);
 	const change = { choices: [], addIdentityId: identityId };
-	const reviewed = await post<{
+	const preview = await request<{
 		digest: string;
 		needsUpgradeConfirmation: boolean;
 		person: { devices: Array<{ deviceId: string; state: string }> };
 	}>(ctx, OWNER, `${path}/preview`, `${artifact}-preview`, change);
-	const saved = await post<{ saved: boolean }>(ctx, OWNER, `${path}/commit`, `${artifact}-commit`, {
+	if (preview.status !== 200) return { ...preview, devices: [] };
+	const { digest, needsUpgradeConfirmation, person } = preview.body;
+	const saved = await request(ctx, OWNER, `${path}/commit`, `${artifact}-commit`, {
 		...change,
-		digest: reviewed.digest,
-		adminDevicesUpgraded: reviewed.needsUpgradeConfirmation,
+		digest,
+		adminDevicesUpgraded: needsUpgradeConfirmation,
 	});
-	assert(saved.saved, `adding the person: ${JSON.stringify(saved)}`);
-	return reviewed.person;
+	return { ...saved, devices: person.devices };
+}
+
+/** Sharing → Teams → a Team → Add someone, for a person whom the admin's device already knows. */
+export async function addByName(ctx: ScenarioContext, add: AddByName) {
+	const { status, body, devices } = await requestAddByName(ctx, add);
+	assert(
+		status === 200 && (body as { saved?: boolean }).saved,
+		`adding the person (${status}): ${JSON.stringify(body)}`,
+	);
+	return { devices };
 }
 
 const OPERATIONS = "/api/account/link-operations";
@@ -490,14 +535,8 @@ export function accessRows(
 	deviceId: string,
 	artifact: string,
 ): { enrolled: number; memberships: number; active: number } {
-	const script = [
-		"import { DatabaseSync } from 'node:sqlite';",
-		"const db = new DatabaseSync('/data/coordinator.sqlite', { readOnly: true });",
-		"const count = (rows) => db.prepare('SELECT COUNT(*) AS n FROM ' + rows).get(process.argv.at(-1)).n;",
-		"const memberships = 'coordinator_scope_memberships WHERE device_id = ?';",
-		"const active = count(memberships + \" AND status = 'active'\");",
-		"console.log(JSON.stringify({ enrolled: count('enrolled_devices WHERE device_id = ?'), memberships: count(memberships), active }));",
-	].join("\n");
+	const script =
+		'console.log(await (await fetch("http://127.0.0.1:7349/access?device=" + encodeURIComponent(process.argv.at(-1)))).text())';
 	const result = ctx.compose.exec("coordinator", ["node", "--input-type=module", "-e", script, deviceId], artifact, 30_000);
 	assertStatus(result.status, 0, `reading the coordinator's rows failed: ${result.stderr}`);
 	return parseJson(result.stdout, artifact);

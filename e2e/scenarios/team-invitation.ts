@@ -61,6 +61,8 @@ import {
  */
 
 export const TEAM_INVITATION_COMPOSE = resolve("docker-compose.e2e-team-invitation.yml");
+/** Runs the same scenario on the Worker with D1. */
+export const TEAM_INVITATION_WORKER_COMPOSE = resolve("docker-compose.e2e-team-invitation-worker.yml");
 
 const SHARED: FixtureProject = {
 	cwd: "/workspace/invitation-research",
@@ -126,7 +128,7 @@ async function joinAsNewcomer(ctx: ScenarioContext, teamId: string) {
 	assert(opened.invitation?.state === "sign_in_needed", `after opening: ${JSON.stringify(opened)}`);
 	const before = deviceState(ctx, service, "36-newcomer");
 
-	const first = signIn(ctx, service, { view: opened, account, artifact: "38-first-sign-in" });
+	const first = await signIn(ctx, service, { view: opened, account, artifact: "38-first-sign-in" });
 	const { device } = opened;
 	assert(
 		device && first[0]?.includes(device.name) && first[0].includes(device.shortKey),
@@ -134,7 +136,7 @@ async function joinAsNewcomer(ctx: ScenarioContext, teamId: string) {
 	);
 	assert(first.at(-1)?.startsWith("Waiting for approval"), `first sign-in: ${first.join("\n")}`);
 	assert(!first.join("\n").includes(TEAM_NAME), "the browser names the Team before the approval");
-	const waiting = refresh(ctx, service, opened, "39-check-again");
+	const waiting = await refresh(ctx, service, opened, "39-check-again");
 	assert(waiting.invitation?.state === "waiting", `after the sign-in: ${JSON.stringify(waiting)}`);
 
 	restartServer(ctx, service, "40-restart-while-waiting", ACCOUNT_SERVER);
@@ -163,9 +165,9 @@ async function joinAsNewcomer(ctx: ScenarioContext, teamId: string) {
 	);
 	assertNoAccessYet(ctx, service, before, "48-after-approval");
 
-	const approved = refresh(ctx, service, resumed, "49-check-approved");
+	const approved = await refresh(ctx, service, resumed, "49-check-approved");
 	assert(approved.invitation?.state === "approved", `after the approval: ${JSON.stringify(approved)}`);
-	const second = signIn(ctx, service, { view: approved, account, artifact: "50-second-sign-in" });
+	const second = await signIn(ctx, service, { view: approved, account, artifact: "50-second-sign-in" });
 	assert(
 		second.some((page) => page.includes(`Joining adds you to ${TEAM_NAME} and links this device to your account.`)),
 		`second sign-in: ${second.join("\n")}`,
@@ -225,7 +227,7 @@ export async function runTeamInvitationScenario(ctx: ScenarioContext): Promise<v
 	const person = { account: NEWCOMER_ACCOUNT, identityId, device: NEWCOMER };
 	await approveKnownPerson(ctx, design, person);
 	await endWithoutAccess(ctx, design.teamId);
-	await addUnlinkedPersonByName(ctx, design);
+	await addUnlinkedPersonByName(ctx, design, planning);
 	await addKnownPersonByName(ctx, planning, person);
 	await removePerson(ctx, { from: research, stays: design, identityId, device: NEWCOMER });
 

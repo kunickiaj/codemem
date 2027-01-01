@@ -190,6 +190,7 @@ const specializedScenarios = [
 	{ name: "Project Withdrawal", script: "e2e:project-withdrawal" },
 	{ name: "Sharing Domains", script: "e2e:sharing-domains" },
 	{ name: "Team Invitation", script: "e2e:team-invitation" },
+	{ name: "Team Invitation on the Worker", script: "e2e:team-invitation-worker" },
 	{ name: "Viewer Onboarding", script: "e2e:viewer-onboarding" },
 ];
 

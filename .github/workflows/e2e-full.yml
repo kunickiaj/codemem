@@ -86,6 +86,9 @@ jobs:
           - name: Team Invitation
             script: e2e:team-invitation
             artifact: team-invitation
+          - name: Team Invitation on the Worker
+            script: e2e:team-invitation-worker
+            artifact: team-invitation-worker
           - name: Viewer Onboarding
             script: e2e:viewer-onboarding
             artifact: viewer-onboarding
