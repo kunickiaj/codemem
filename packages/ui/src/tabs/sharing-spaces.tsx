@@ -8,6 +8,7 @@ import { loadManagedSpaces, type ManagedSpace } from "../lib/api/space-access";
 import { loadSpacePlacement } from "../lib/api/space-placement";
 import { ShareSpacesDialog } from "./share-spaces-dialog";
 import { SpaceAccessDialog } from "./space-access-dialog";
+import { spaceInvitationCalls } from "./space-invitation-approval";
 
 /** The list counts the memories of every Space, which takes a while in a large store. */
 const PLACEMENT_MAX_AGE_MS = 30_000;
@@ -122,7 +123,13 @@ export function SharingSpaces({
 				<ShareSpacesDialog onClose={close} onSaved={reload} spaces={spaces} />
 			) : null}
 			{editing && editing !== "several" ? (
-				<SpaceAccessDialog onClose={close} onInvite={invite} onSaved={reload} target={editing} />
+				<SpaceAccessDialog
+					emailInvitations={spaceInvitationCalls}
+					onClose={close}
+					onInvite={invite}
+					onSaved={reload}
+					target={editing}
+				/>
 			) : null}
 		</>
 	);

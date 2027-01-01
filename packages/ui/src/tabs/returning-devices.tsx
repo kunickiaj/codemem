@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import type { ReturningDevice } from "../lib/api/space-access";
 import { formatTimestamp } from "../lib/format";
 import { Name, NameWithId, nameWithId } from "./name-with-id";
@@ -60,7 +61,14 @@ function Keys({ device }: { device: ReturningDevice }) {
 	);
 }
 
-function Device({ device }: { device: ReturningDevice }) {
+export function LostDevice({
+	device,
+	children,
+}: {
+	device: ReturningDevice;
+	/** A choice about the device, below what is on record. */
+	children?: ComponentChildren;
+}) {
 	const { person, removal, teamRemovals } = device;
 	return (
 		<li>
@@ -91,6 +99,7 @@ function Device({ device }: { device: ReturningDevice }) {
 				</p>
 			))}
 			<Keys device={device} />
+			{children}
 		</li>
 	);
 }
@@ -103,7 +112,7 @@ export function ReturningDevices({ devices }: { devices: readonly ReturningDevic
 			<p className="small">They get the whole Space, including earlier memories.</p>
 			<ul>
 				{devices.map((device) => (
-					<Device device={device} key={device.shortId} />
+					<LostDevice device={device} key={device.shortId} />
 				))}
 			</ul>
 		</div>
