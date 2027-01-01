@@ -69,6 +69,7 @@ export interface PersonInvitation {
 }
 
 export type PersonInvitationRefusal =
+	| "person_invitations_off"
 	| "person_invitations_unavailable"
 	| "destination_unavailable"
 	| "invalid_expires_at"
@@ -378,10 +379,13 @@ interface PersonInvitationRouteDeps
 	 * Null while the browser sign-in isn't offered, which stops links being issued or copied.
 	 */
 	signIn: { origin: string; coordinatorId: string } | null;
+	/** Nobody could finish an invitation here, so none is created. Listing and cancelling still work. */
+	refusesNew: boolean;
 	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
 }
 
 const REFUSAL_STATUS = {
+	person_invitations_off: 409,
 	person_invitations_unavailable: 503,
 	destination_unavailable: 409,
 	invalid_expires_at: 400,
@@ -476,6 +480,7 @@ function registerCreateAndList(app: Hono, deps: PersonInvitationRouteDeps): void
 			const input = inputFrom(data);
 			if (!input) return c.json({ error: "invalid_input" }, 400);
 			if (!deps.signIn) return signInUnavailable(c);
+			if (deps.refusesNew) return refused(c, refuse("person_invitations_off"));
 			const { origin, coordinatorId } = deps.signIn;
 			const result = await operations.create(input, coordinatorId);
 			if (result.kind === "refused") return refused(c, result);

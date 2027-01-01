@@ -214,6 +214,8 @@ export interface CreateCoordinatorAppOptions {
 	sourceAttachmentAdmin?: boolean;
 	/** Explicit opt-in for an admin's review and approval of invited people. No default enables it. */
 	personInvitationReviews?: boolean;
+	/** For a coordinator where invited people can't be approved or join: creates no invitation. */
+	refusesNewPersonInvitations?: boolean;
 	/** Explicit test construction for attachment admin routes. No deployed constructor sets this. */
 	testSourceAttachmentRecovery?: boolean;
 	/** Explicit opt-in for disposable coordinators. No deployed constructor supplies it. */
@@ -475,6 +477,7 @@ function registerCoordinatorAdminAccessRoutes(
 		...existingStoreAdmin,
 		storeFactory: () => createStore(),
 		signIn: personInvitationSignIn(opts),
+		refusesNew: opts.refusesNewPersonInvitations === true,
 	});
 	if (opts.personInvitationReviews === true)
 		registerCoordinatorPersonInvitationReviewRoutes(app, {

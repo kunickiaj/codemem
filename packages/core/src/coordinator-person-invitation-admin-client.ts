@@ -28,6 +28,7 @@ const KNOWN_ERRORS = new Set([
 	"unsupported_version",
 	"person_invitations_unavailable",
 	"person_invitation_sign_in_unavailable",
+	"person_invitations_off",
 	"destination_unavailable",
 	"invalid_expires_at",
 	"invitation_link_unavailable",

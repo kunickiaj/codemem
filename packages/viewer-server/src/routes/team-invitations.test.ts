@@ -166,6 +166,14 @@ describe("a Team's invitations", () => {
 		});
 	});
 
+	it("says that the coordinator has invitations turned off", async () => {
+		replies.set(CREATE, json(409, { error: "person_invitations_off" }));
+
+		await expect(call("POST", TEAM, { email: "person@example.test" })).resolves.toMatchObject({
+			body: { detail: "Email invitations are turned off on the coordinator." },
+		});
+	});
+
 	it.each([
 		["no answer", () => Promise.reject(new Error("socket closed"))],
 		["a server error", json(500, { error: "internal" })],

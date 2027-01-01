@@ -223,6 +223,7 @@ describe("creating a person invitation", () => {
 
 	it.each([
 		[409, "destination_unavailable"],
+		[409, "person_invitations_off"],
 		[400, "invalid_expires_at"],
 		[503, "person_invitation_sign_in_unavailable"],
 	])("passes on the refusal %s %s", async (status, error) => {

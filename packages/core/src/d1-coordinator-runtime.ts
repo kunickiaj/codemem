@@ -29,6 +29,8 @@ export interface CreateD1CoordinatorAppOptions {
 	sourceAttachmentAdmin?: boolean;
 	/** Explicit opt-in for an admin's review and approval of invited people. */
 	personInvitationReviews?: boolean;
+	/** Creates no invitation by email, because nobody could finish it here. */
+	refusesNewPersonInvitations?: boolean;
 	testSourceAttachmentRecovery?: boolean;
 	managedTransfers?: CreateCoordinatorAppOptions["managedTransfers"];
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
@@ -61,6 +63,7 @@ export function createD1CoordinatorApp(
 		sourceAttachmentAck: opts.sourceAttachmentAck,
 		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
 		personInvitationReviews: opts.personInvitationReviews,
+		refusesNewPersonInvitations: opts.refusesNewPersonInvitations,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
 		managedTransfers: opts.managedTransfers,
 		relayHealth: createD1HealthMonitor(opts.relayHealth, db) ?? opts.relayHealthInstrumentation,
