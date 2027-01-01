@@ -65,7 +65,7 @@ import {
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
-import { loggedOpId } from "./logged-op-id.js";
+import { loggedOpId, loggedRevision } from "./logged-op-id.js";
 import { decideWithoutCopies, lostCopyIds } from "./lost-copies.js";
 import {
 	type ArrivingBatch,
@@ -1445,27 +1445,31 @@ function stampReassignmentReceipt(
 	metadata[LEGACY_SOURCE_RECEIPT_FIELD] = proof;
 }
 
-/** The IDs of the two sides of this device's move in its log, and the revision once they are there. */
-function loggedReassignment(
-	db: Database,
+/** The two sides of this device's move, as its log holds them. */
+function ownMoveSides(
 	deviceId: string,
 	move: [operationId: string, memoryId: string, oldScopeId: string, newScopeId: string],
-): { oldOpId: string; newOpId: string; revision: number | null } {
-	const own = (side: "old" | "new") =>
-		loggedOpId(db, {
-			op_id: deterministicReassignOpId(...move, side),
-			device_id: deviceId,
-			entity_id: move[1],
-			op_type: REASSIGN_SCOPE_OP_TYPE,
-		}).id;
-	const ids = { oldOpId: own("old"), newOpId: own("new") };
-	const [first, second] = db
-		.prepare("SELECT clock_rev FROM replication_ops WHERE op_id IN (?, ?)")
-		.pluck()
-		.all(ids.oldOpId, ids.newOpId) as number[];
-	if (first === undefined) return { ...ids, revision: null };
-	if (first !== second) throw new Error("reassign_replay_conflict");
-	return { ...ids, revision: Number(first) };
+) {
+	const change = (side: "old" | "new") => ({
+		op_id: deterministicReassignOpId(...move, side),
+		device_id: deviceId,
+		entity_id: move[1],
+		op_type: REASSIGN_SCOPE_OP_TYPE,
+	});
+	return { oldSide: change("old"), newSide: change("new") };
+}
+
+/** The IDs of this move in the log, and its revision. Null when it isn't there yet. */
+function loggedReassignment(
+	db: Database,
+	sides: ReturnType<typeof ownMoveSides>,
+): { oldOpId: string; newOpId: string; revision: number } | null {
+	const oldSide = loggedRevision(db, sides.oldSide);
+	const newSide = loggedRevision(db, sides.newSide);
+	if (!oldSide && !newSide) return null;
+	if (!oldSide || !newSide || oldSide.revision !== newSide.revision)
+		throw new Error("reassign_replay_conflict");
+	return { oldOpId: oldSide.id, newOpId: newSide.id, revision: Number(oldSide.revision) };
 }
 
 /** Files a reassigned copy in its new Space. Returns the ID of the placement that ends, if any. */
@@ -1516,18 +1520,15 @@ export function recordScopeReassignment(
 		.get();
 	if (!existing) throw new Error("reassign_memory_not_found");
 	const memoryId = reassignmentEntityId(existing);
-	const { revision: loggedRevision, ...ids } = loggedReassignment(db, deviceId, [
-		operationId,
-		memoryId,
-		oldScopeId,
-		newScopeId,
-	]);
-	if (loggedRevision !== null) return { revision: loggedRevision, ...ids };
-	const { oldOpId, newOpId } = ids;
+	const sides = ownMoveSides(deviceId, [operationId, memoryId, oldScopeId, newScopeId]);
+	const logged = loggedReassignment(db, sides);
+	if (logged) return logged;
 	if ((cleanText(existing.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) !== oldScopeId) {
 		throw new Error("reassign_old_scope_mismatch");
 	}
 	const revision = Number(existing.rev ?? 0) + 1;
+	const oldOpId = loggedOpId(db, { ...sides.oldSide, clock_rev: revision }).id;
+	const newOpId = loggedOpId(db, { ...sides.newSide, clock_rev: revision }).id;
 	const createdAt = opts.createdAt ?? new Date().toISOString();
 	const reassignment = { deviceId, operationId, oldScopeId, newScopeId, revision };
 	const common = {

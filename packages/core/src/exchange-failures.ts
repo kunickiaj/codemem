@@ -23,11 +23,11 @@ export interface FailureStream {
 }
 
 /** The same change counts once, under whichever of its IDs it is sent. */
-function changeKey({ peerDeviceId, stream }: FailureStream, op: ReplicationOp) {
+function changeKey(db: Database, { peerDeviceId, stream }: FailureStream, op: ReplicationOp) {
 	return {
 		peerDeviceId,
 		stream,
-		opId: sentOpId(op.op_id, peerDeviceId),
+		opId: sentOpId(db, op),
 		memoryKey: op.entity_id,
 		opType: op.op_type,
 		clockRev: Number.isSafeInteger(op.clock_rev) ? op.clock_rev : 0,
@@ -72,7 +72,7 @@ export function countExchangeFailure(
 	op: ReplicationOp,
 	now: number,
 ): boolean {
-	const change = changeKey(of, op);
+	const change = changeKey(db, of, op);
 	const at = new Date(now).toISOString();
 	const failure = db
 		.prepare(`SELECT tries, first_failed_at AS firstFailedAt, last_failed_at AS lastFailedAt
@@ -108,12 +108,12 @@ export function forgetPassedFailures(
 		.get(of.peerDeviceId, of.stream);
 	if (!any) return;
 	const forget = db.prepare(`DELETE FROM exchange_failures WHERE ${SAME_CHANGE_SQL}`);
-	for (const op of passed) forget.run(changeKey(of, op));
+	for (const op of passed) forget.run(changeKey(db, of, op));
 }
 
 /** Ends the count of a change that is stored or decided, and of older versions of its memory. */
 export function settleExchangeFailures(db: Database, of: FailureStream, op: ReplicationOp): void {
-	const change = changeKey(of, op);
+	const change = changeKey(db, of, op);
 	db.prepare(`DELETE FROM exchange_failures WHERE peer_device_id = @peerDeviceId
 		AND stream = @stream AND memory_key = @memoryKey
 		AND (clock_rev < @clockRev OR (op_id = @opId AND op_type = @opType))`).run(change);
