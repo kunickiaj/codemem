@@ -20,6 +20,8 @@ import { authorityId, refreshConfiguredScopeMembershipCache } from "./scope-memb
 interface ReadOptions {
 	keysDir?: string | null;
 	dbPath?: string;
+	/** Stops the reads. */
+	signal?: AbortSignal;
 }
 
 /**
@@ -34,7 +36,7 @@ export async function refreshProjectSpacesForSync(
 ): Promise<void> {
 	const config = options.config ?? readCoordinatorSyncConfig();
 	if (!coordinatorEnabled(config)) return;
-	const read = { keysDir: options.keysDir, dbPath: options.dbPath };
+	const read = { keysDir: options.keysDir, dbPath: options.dbPath, signal: options.signal };
 	applyProjectSpaceRemovals(db, config);
 	const groups = await refreshConfiguredProjectSpaceCache(db, config, read);
 	applyProjectSpaceRemovals(db, config);

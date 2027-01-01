@@ -270,7 +270,28 @@ describe("a pass", () => {
 		expect(titles(caller)).toContain("from the peer");
 		expect(titles(peer, SECOND)).toContain("from the caller");
 		expect(result.upsertMemoryIds).toHaveLength(1);
-		expect((await pass()).upsertMemoryIds).toHaveLength(0);
+		expect(result).toMatchObject({ opsIn: 1, opsOut: 1 });
+		expect(await pass()).toMatchObject({ upsertMemoryIds: [], opsIn: 0, opsOut: 0 });
+	});
+
+	it("holds a page back when something in it is removed while its connection opens", async () => {
+		const id = written(caller, "taken back");
+		const reach = sendTo(peer);
+		const writes: string[] = [];
+
+		const result = await pass({
+			send: (kind, body, _signal, beforeWrite) => {
+				if (kind === "write") remove(caller, id);
+				beforeWrite?.();
+				if (kind === "write") writes.push(new TextDecoder().decode(body));
+				return reach(kind, body);
+			},
+		});
+
+		// The other Space's page has nothing of it and may go.
+		expect(writes.join()).not.toContain("taken back");
+		expect(spaceResult(result)?.out).toBe("more");
+		expect(titles(peer)).not.toContain("taken back");
 	});
 
 	it("says what it stored of a page whose later batch was refused", async () => {
@@ -357,6 +378,29 @@ describe("a pass", () => {
 		expect(titles(caller)).not.toContain("doomed");
 		expect(titles(caller)).not.toContain("new from the peer");
 		expect(titles(peer)).not.toContain("new from the caller");
+	});
+});
+
+describe("a peer that may no longer be contacted", () => {
+	it("sends nothing once the peer may not be contacted while a connection opens", async () => {
+		written(caller, "not for a removed peer");
+		const reach = sendTo(peer);
+		const sent: string[] = [];
+		let allowed = true;
+
+		const result = await pass({
+			maySend: () => allowed,
+			send: (kind, body, _signal, beforeWrite) => {
+				allowed = false;
+				beforeWrite?.();
+				sent.push(kind);
+				return reach(kind, body);
+			},
+		});
+
+		expect(result.ended).toBe("unpaired");
+		expect(sent).toEqual([]);
+		expect(titles(peer)).not.toContain("not for a removed peer");
 	});
 });
 
@@ -763,6 +807,7 @@ describe("cleanup notices", () => {
 		expect(titles(caller)).not.toContain("to remove");
 		expect(titles(peer)).not.toContain("to remove");
 		expect(result.deletedMemoryIds).toHaveLength(1);
+		expect(result).toMatchObject({ opsIn: 1, opsOut: 1 });
 	});
 
 	it("are read from the start again when the peer's filter for this device changed", async () => {

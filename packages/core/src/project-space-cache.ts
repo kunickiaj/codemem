@@ -330,6 +330,8 @@ export async function refreshProjectSpaceCache(
 	fetchPage: ProjectSpacePageFetcher,
 	// The clock `confirmedRecently` reads, so a confirmation's age is measured on one clock.
 	now: () => string = () => new Date(Date.now()).toISOString(),
+	// A read that was stopped stores nothing.
+	signal?: AbortSignal,
 ): Promise<ProjectSpaceRefreshResult> {
 	// Stamped when the read starts: the records are current as of then, not as of the reply.
 	const at = now();
@@ -339,6 +341,7 @@ export async function refreshProjectSpaceCache(
 			authority.groupId,
 			readCursor(db, authority),
 		);
+		signal?.throwIfAborted();
 		if (!complete) {
 			db.transaction(() => persistProgress(db, authority, pages, at)).immediate();
 			return { status: "stale", error: TOO_MANY_PAGES };
@@ -347,7 +350,8 @@ export async function refreshProjectSpaceCache(
 		return { status: "refreshed", ...counts, readAt: at };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		recordAttempt(db, authority, now(), { error: message });
+		// Nor does it count as a failed read, after which the last records would no longer count.
+		if (!signal?.aborted) recordAttempt(db, authority, now(), { error: message });
 		return { status: "stale", error: message };
 	}
 }
@@ -473,7 +477,15 @@ export async function refreshConfiguredProjectSpaceCache(
 				},
 			);
 		};
-		results.set(groupId, await refreshProjectSpaceCache(db, { coordinatorId, groupId }, fetchPage));
+		const authority = { coordinatorId, groupId };
+		const result = await refreshProjectSpaceCache(
+			db,
+			authority,
+			fetchPage,
+			undefined,
+			options.signal,
+		);
+		results.set(groupId, result);
 	}
 	return results;
 }

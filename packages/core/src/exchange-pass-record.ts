@@ -38,6 +38,9 @@ export interface RecordedExchangePass {
 		| "send_failed"
 		| null;
 	notices: StreamOutcome | null;
+	/** Changes stored here, and changes of this device that the peer is past. */
+	opsIn?: number;
+	opsOut?: number;
 	spaces: { space: string; in: StreamOutcome; out: StreamOutcome; error?: string }[];
 }
 
@@ -189,6 +192,8 @@ export function recordExchangePass(
 		const failed = judged.receive ?? judged.send;
 		recordSyncAttempt(db, peerDeviceId, {
 			ok: !failed,
+			opsIn: record.pass?.opsIn,
+			opsOut: record.pass?.opsOut,
 			error: failed?.error,
 			failureCategory: failed?.category,
 			transport: record.transport,

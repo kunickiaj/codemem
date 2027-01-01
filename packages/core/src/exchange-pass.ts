@@ -74,6 +74,8 @@ export interface ExchangePassOptions {
 	now?: () => number;
 	/** Nothing is sent from this time on, by the clock of `now`. */
 	deadline?: number;
+	/** Whether the caller may still contact the peer. Asked before and while each request goes. */
+	maySend?: () => boolean;
 }
 
 export interface ExchangePassResult {
@@ -82,6 +84,9 @@ export interface ExchangePassResult {
 	notices: StreamOutcome | null;
 	/** The Spaces that had their turn. `error` says why one failed. */
 	spaces: { space: string; in: StreamOutcome; out: StreamOutcome; error?: string }[];
+	/** Changes that the pass stored here, and changes of this device that the peer is past. */
+	opsIn: number;
+	opsOut: number;
 	/** Memories that the pass stored or removed here, for the search index. */
 	upsertMemoryIds: number[];
 	deletedMemoryIds: number[];
@@ -202,6 +207,7 @@ function passRun(
 			admittedFingerprint: pinnedFingerprint,
 		},
 		pace: newApplyPace() satisfies ApplyPace,
+		counts: result,
 		upsertMemoryIds: result.upsertMemoryIds,
 		deletedMemoryIds: result.deletedMemoryIds,
 		refusedHere: new Set(),
@@ -246,6 +252,8 @@ export async function runExchangePass(options: ExchangePassOptions): Promise<Exc
 		ended: null,
 		notices: null,
 		spaces: [],
+		opsIn: 0,
+		opsOut: 0,
 		upsertMemoryIds: [],
 		deletedMemoryIds: [],
 	};
@@ -261,6 +269,7 @@ export async function runExchangePass(options: ExchangePassOptions): Promise<Exc
 		send,
 		now,
 		deadline: deadline ?? Number.POSITIVE_INFINITY,
+		maySend: options.maySend,
 	};
 	const access = coordinatorSpaceAccess(options);
 	const byPeer = (space: string) => access(space, peer);

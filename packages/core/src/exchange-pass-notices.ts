@@ -3,7 +3,7 @@ import { goBackIfDue } from "./exchange-apply.js";
 import { applyNoticePage, nextNoticePage } from "./exchange-notices.js";
 import { exchangeFilterHash } from "./exchange-page.js";
 import { ask, PassEndedError } from "./exchange-pass-link.js";
-import type { PassRun, StreamOutcome } from "./exchange-pass-space.js";
+import { countSent, type PassRun, type StreamOutcome } from "./exchange-pass-space.js";
 import {
 	ExchangePositionRefusedError,
 	type ExchangeReading,
@@ -111,6 +111,7 @@ function applyList(run: PassRun, reading: ExchangeReading, list: PeerList): Stre
 		scanner,
 	});
 	run.deletedMemoryIds.push(...applied.deletedMemoryIds);
+	run.counts.opsIn += applied.applied;
 	if (!applied.listFull && list.more) return null;
 	// Reading has reached as far as it can, so notices that wait are tried again.
 	goBackIfDue(db, reading);
@@ -168,7 +169,9 @@ async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 	if (reply.answer !== "notices") throw new PassEndedError("protocol");
 	state.theirs = takeList(run, reading, reply.list);
 	state.peerRead = readPeerRead(reply.read);
-	if (own?.page) state.mine = afterSent(own, state.peerRead);
+	if (!own?.page) return;
+	if (state.peerRead.position === own.page.position) countSent(run, own.page.ops);
+	state.mine = afterSent(own, state.peerRead);
 }
 
 /** Exchanges both lists, as far as one pass goes. */

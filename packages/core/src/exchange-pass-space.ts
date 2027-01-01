@@ -6,6 +6,7 @@ import {
 	ask,
 	ExchangeRequestError,
 	encodeRequest,
+	PageWithdrawnError,
 	PassEndedError,
 	type PassLink,
 } from "./exchange-pass-link.js";
@@ -25,7 +26,10 @@ import {
 import { countExchangeWaiting } from "./exchange-waiting.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { SyncEntryTooLargeError } from "./sync-entry-size.js";
-import type { ApplyReplicationOpsOptions } from "./sync-replication.js";
+import { writeWithoutWaiting } from "./sync-locked-store.js";
+import { type ApplyReplicationOpsOptions, prepareReply } from "./sync-replication.js";
+import { recordSyncTransferReceipts } from "./sync-transfer-activity.js";
+import type { ReplicationOp } from "./types.js";
 
 /*
  * One Space of one pass: the peer's changes are read and applied, then this device's own are written
@@ -68,6 +72,8 @@ export interface PassRun {
 	/** For changes and notices received from this peer. */
 	inbound: ApplyReplicationOpsOptions;
 	pace: ApplyPace;
+	/** Changes stored here, and changes of this device that the peer is past. */
+	counts: { opsIn: number; opsOut: number };
 	upsertMemoryIds: number[];
 	deletedMemoryIds: number[];
 	/** The Spaces whose page this device refused in this pass. A `no` of the peer is not one. */
@@ -214,6 +220,7 @@ async function readPage(
 		vectorWork: run,
 	});
 	read.reading = applied.reading;
+	run.counts.opsIn += applied.applied;
 	if (applied.stopped) return { outcome: stopReading(read, applied.stopped) };
 	const waits = heldBack || countExchangeWaiting(db, reading) > 0;
 	if (!page.more) {
@@ -330,14 +337,67 @@ function passTooLarge(write: Write): StreamOutcome | null {
 	return null;
 }
 
+/**
+ * What the peer is past counts as sent, as the changes that a peer acknowledges do. A locked store
+ * only loses the count.
+ */
+export function countSent(run: PassRun, ops: readonly ReplicationOp[]): void {
+	if (!ops.length) return;
+	run.counts.opsOut += ops.length;
+	const ids = ops.map((op) => op.op_id);
+	writeWithoutWaiting(run.db, () =>
+		recordSyncTransferReceipts(run.db, run.link.peer.deviceId, "send", ids),
+	);
+}
+
+function countPassed(run: PassRun, page: Built, { position }: PlaceForWriter): void {
+	const reached = page.positions.find(
+		(place) => place.kind === "position" && place.value === position,
+	);
+	if (reached) countSent(run, page.ops.slice(0, reached.after));
+}
+
+type SentPage =
+	| { kind: "answered"; page: Built; reply: Record<string, unknown> }
+	/** Nothing was written, and the Space ends like this. */
+	| { kind: "outcome"; outcome: StreamOutcome }
+	| { kind: "too_large" };
+
+/**
+ * Builds the next page and sends it, and holds it back when something in it may not go any more by
+ * the time the connection is open.
+ */
+async function sendPage(write: Write): Promise<SentPage> {
+	const { run, space } = write;
+	const peer = { peerDeviceId: run.link.peer.deviceId, localDeviceId: run.localDeviceId };
+	// Made before the changes are read, so that it sees what changes from then on.
+	const recheck = prepareReply(run.db, peer);
+	const built = buildWrite(write);
+	if (!built.page)
+		return built.outcome === "too_large"
+			? { kind: "too_large" }
+			: { kind: "outcome", outcome: built.outcome };
+	const { page, body } = built;
+	if (body.byteLength > REQUEST_BODY_LIMIT) return { kind: "too_large" };
+	recheck.carries({ ops: page.ops, options: {} });
+	const stillSendable = () =>
+		recheck.revision() === null && admits(run, space.space, writesContent(page.ops));
+	try {
+		const reply = await ask(run.link, "write", body, stillSendable);
+		return { kind: "answered", page, reply };
+	} catch (error) {
+		// The next pass builds the page by what is true then.
+		if (error instanceof PageWithdrawnError) return { kind: "outcome", outcome: "more" };
+		throw error;
+	}
+}
+
 /** Sends one page. Returns how the Space ended, or null to go on. */
 async function writePage(write: Write): Promise<StreamOutcome | null> {
-	const { run } = write;
-	const built = buildWrite(write);
-	if (!built.page) return built.outcome === "too_large" ? passTooLarge(write) : built.outcome;
-	const { page, body } = built;
-	if (body.byteLength > REQUEST_BODY_LIMIT) return passTooLarge(write);
-	const reply = await ask(run.link, "write", body);
+	const sent = await sendPage(write);
+	if (sent.kind === "too_large") return passTooLarge(write);
+	if (sent.kind === "outcome") return sent.outcome;
+	const { page, reply } = sent;
 	if (reply.answer === "no") return "refused";
 	if (reply.answer === "removals_only") {
 		if (write.ahead) return "waiting";
@@ -345,6 +405,7 @@ async function writePage(write: Write): Promise<StreamOutcome | null> {
 		return null;
 	}
 	const next = writtenPlace(reply);
+	if (reply.answer === "full" || reply.answer === "stored") countPassed(write.run, page, next);
 	if (reply.answer === "full") return "waiting";
 	// The page wasn't built from where the peer is, so the next one is.
 	if (reply.answer === "stale") {
