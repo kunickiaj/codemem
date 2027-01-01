@@ -214,6 +214,26 @@ describe("the caller's page", () => {
 	});
 });
 
+describe("a restart of the caller's list", () => {
+	it("is read from its start after the caller asks for a restart", async () => {
+		cleanup(caller, PEER, LOCAL);
+		const page = callerPage();
+		await send({ page });
+
+		const answer = await send({ restart: true });
+
+		expect(result(answer).read).toEqual({ position: null, from: null, attempt: 2 });
+	});
+
+	it("isn't taken together with a restart, which forgets where it was built from", async () => {
+		copy();
+		cleanup(caller, PEER, LOCAL);
+		for (const extra of [{ restart: true, page: callerPage() }, { restart: "yes" }])
+			expect((await send(extra)).status).toBe(400);
+		expect(activeCopies()).toBe(1);
+	});
+});
+
 describe("this device's own list", () => {
 	it("holds back a notice for a memory that is shared again before the answer is written", async () => {
 		cleanup(db, LOCAL, PEER);

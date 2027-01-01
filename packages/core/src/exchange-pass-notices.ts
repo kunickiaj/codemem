@@ -48,6 +48,8 @@ interface NoticeState {
 	peerRead: PeerRead | null;
 	theirs: StreamOutcome | null;
 	mine: StreamOutcome | null;
+	/** The peer was asked to read this device's list from its start. */
+	restarted: boolean;
 }
 
 const streamOf = ({ link }: PassRun) =>
@@ -183,12 +185,16 @@ async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 		savedPages: opened.savedPages,
 	};
 	const own = state.peerRead && state.mine === null ? ownPage(run, state.peerRead) : null;
-	if (own && !own.page) state.mine = own.outcome;
+	// This device can't go on from where the peer stopped. The peer learns that only from this pass.
+	const restart = own !== null && !own.page && !state.restarted;
+	if (restart) state.restarted = true;
+	else if (own && !own.page) state.mine = own.outcome;
 	const body = {
 		pairing_instance_id: link.pairingInstanceId,
 		position: opened.lookAhead ?? opened.position,
 		applied: opened.position,
 		...(own?.page && { page: wire(own.page) }),
+		...(restart && { restart }),
 	};
 	const reply = await askForNotices(link, body, own?.page ? own.stillSendable : undefined);
 	// The next round builds the page by what is true then.
@@ -206,7 +212,7 @@ async function exchangeRound(run: PassRun, state: NoticeState): Promise<void> {
 
 /** Exchanges both lists, as far as one pass goes. */
 export async function exchangeNoticeLists(run: PassRun): Promise<StreamOutcome> {
-	const state: NoticeState = { peerRead: null, theirs: null, mine: null };
+	const state: NoticeState = { peerRead: null, theirs: null, mine: null, restarted: false };
 	try {
 		for (let round = 0; round < NOTICE_ROUNDS; round++) {
 			await exchangeRound(run, state);

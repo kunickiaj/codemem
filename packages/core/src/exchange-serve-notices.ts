@@ -10,6 +10,7 @@ import {
 import { exchangeFilterHash } from "./exchange-page.js";
 import {
 	ExchangePositionRefusedError,
+	forgetExchangePositions,
 	openExchangeStream,
 	readPositionForPeer,
 	readSpaceAttempts,
@@ -45,6 +46,11 @@ export interface NoticesRequest {
 	position: string | null;
 	/** The place up to which the caller has applied everything. */
 	applied?: string | null;
+	/**
+	 * Set when the caller can't go on from the place that this device keeps in its list. This device
+	 * forgets it, so that the caller sends the list from its start.
+	 */
+	restart?: boolean;
 	page: CallerNoticePage | null;
 }
 
@@ -158,6 +164,8 @@ export function exchangeNotices(
 ): NoticesResult {
 	const { db } = server;
 	const { peer, pairingInstanceId } = asked;
+	if (request.restart)
+		forgetExchangePositions(db, { peerDeviceId: peer.deviceId, stream: "notices" });
 	const deletedMemoryIds = request.page ? applyCallerPage(server, asked, request.page) : [];
 	const list = ownList(server, asked, request);
 	const of = { peerDeviceId: peer.deviceId, pairingInstanceId };

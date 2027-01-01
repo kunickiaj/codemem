@@ -408,13 +408,16 @@ function readNoticesRequest(
 ): NoticesRequest | null {
 	if (!body) return null;
 	const { pairing_instance_id: readerPairing, position = null, applied = null } = body;
-	if (!isText(readerPairing, ID_LENGTH)) return null;
+	const { restart = false } = body;
+	if (!isText(readerPairing, ID_LENGTH) || typeof restart !== "boolean") return null;
 	const isPlace = (place: unknown): place is string | null =>
 		place === null || isText(place, POSITION_LENGTH);
 	if (!isPlace(position) || !isPlace(applied)) return null;
-	if (body.page === undefined) return { readerPairing, position, applied, page: null };
-	const page = callerPage(body.page, peer);
-	return page && { readerPairing, position, applied, page };
+	const asks = { readerPairing, position, applied, restart };
+	if (body.page === undefined) return { ...asks, page: null };
+	// A page was built from the place that a restart forgets.
+	const page = restart ? null : callerPage(body.page, peer);
+	return page && { ...asks, page };
 }
 
 /** The pairing and this device's own notices are decided again before the answer is written. */
