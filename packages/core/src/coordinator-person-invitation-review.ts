@@ -88,7 +88,7 @@ interface Context {
 const REVIEW_AGAIN = "The Team or this invitation changed. Review the invitation again.";
 
 /** What the admin can do, where the refusal itself doesn't say it. */
-const MESSAGES: Record<string, string> = {
+export const INVITED_PERSON_REFUSAL_MESSAGES: Record<string, string> = {
 	invitation_approved: "This invitation was already approved.",
 	claim_not_approvable: "This invitation isn't waiting for approval.",
 	approval_plan_changed: REVIEW_AGAIN,
@@ -119,7 +119,10 @@ const MESSAGES: Record<string, string> = {
 const refuse = (reason: string): InvitedPersonRefusal => ({ kind: "refused", reason });
 
 /** The reason and its text. A refused Team save also names people and Spaces. */
-function withoutDetails({ reason, message = MESSAGES[reason] }: InvitedPersonRefusal) {
+function withoutDetails({
+	reason,
+	message = INVITED_PERSON_REFUSAL_MESSAGES[reason],
+}: InvitedPersonRefusal) {
 	return { ...refuse(reason), ...(message !== undefined && { message }) };
 }
 

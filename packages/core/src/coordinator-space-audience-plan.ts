@@ -35,6 +35,7 @@ import {
 } from "./coordinator-space-returns.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
+import type { ProspectiveProjection } from "./coordinator-team-roster-plan.js";
 import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 export interface SpaceTarget {
@@ -187,11 +188,13 @@ async function readSpace(
 	{ groupId, scopeId }: SpaceTarget,
 	{ teams, extras, viewOnly }: Pick<AudienceReadTarget, "teams" | "extras" | "viewOnly">,
 	options: StorageLayoutOptions,
+	project: ProspectiveProjection = (reading) => reading,
 ): Promise<OneSpace | AudienceRefusal> {
 	if (![groupId, scopeId].every(isStorableId)) return refuse("audience_invalid");
 	const target = { groupId, spaces: idList([scopeId]), teams, extras, viewOnly };
-	const reading = await readAudiences(backend, target, options);
-	if (typeof reading === "string") return refuse(reading);
+	const stored = await readAudiences(backend, target, options);
+	if (typeof stored === "string") return refuse(stored);
+	const reading = project(stored);
 	const [header] = reading.headers;
 	if (header?.groupId !== groupId) return refuse("space_not_found");
 	const found = reading.space(header);
@@ -405,6 +408,33 @@ export async function planSpaceAudience(
 	input: AudienceEdit,
 	options: StorageLayoutOptions = {},
 ): Promise<PinnedAudiencePlan | AudienceRefusal> {
+	return planFrom({ backend, options }, input);
+}
+
+/**
+ * The same plan with a person whom an invitation would create. Only the planner for that invitation
+ * calls this, with a projection that it derives from the stored claim. It can't be committed.
+ */
+export async function planInvitedSpaceAudience(
+	backend: AudienceReadBackend,
+	input: AudienceEdit,
+	{ options, project }: { options: StorageLayoutOptions; project: ProspectiveProjection },
+): Promise<PinnedAudiencePlan | AudienceRefusal> {
+	return planFrom({ backend, options, project }, input);
+}
+
+async function planFrom(
+	{
+		backend,
+		options,
+		project,
+	}: {
+		backend: AudienceReadBackend;
+		options: StorageLayoutOptions;
+		project?: ProspectiveProjection;
+	},
+	input: AudienceEdit,
+): Promise<PinnedAudiencePlan | AudienceRefusal> {
 	const invalid = editRefusal(input);
 	if (invalid) return invalid;
 	const { groupId, scopeId, revision, returning: names } = input;
@@ -412,7 +442,7 @@ export async function planSpaceAudience(
 	const target = { groupId, scopeId };
 	const extras = names && returnReads(groupId, idList([scopeId]));
 	const reads = { teams: teamsNeeded(scopeId, entries), extras };
-	const space = await readSpace(backend, target, reads, options);
+	const space = await readSpace(backend, target, reads, options, project);
 	if ("kind" in space) return space;
 	if (space.found.revision !== revision) return refuse("audience_revision_conflict");
 

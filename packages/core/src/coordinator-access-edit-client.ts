@@ -145,7 +145,7 @@ export interface TeamRosterChange extends TeamAccessTarget {
 	readonly digest: string;
 }
 
-interface PreviewNotes {
+export interface PreviewNotes {
 	/** Show each message before the admin commits. */
 	readonly warnings: readonly AccessWarning[];
 	readonly needsUpgradeConfirmation: boolean;
@@ -201,13 +201,13 @@ export function object(value: unknown): Fields {
 }
 export const text = (value: unknown): string => (typeof value === "string" ? value : invalid());
 export const textOrNull = (value: unknown) => (value === null ? null : text(value));
-const flag = (value: unknown): boolean => (typeof value === "boolean" ? value : invalid());
+export const flag = (value: unknown): boolean => (typeof value === "boolean" ? value : invalid());
 export const count = (value: unknown): number =>
 	Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : invalid();
 export const list = <T>(value: unknown, item: (entry: unknown) => T): T[] =>
 	Array.isArray(value) ? value.map(item) : invalid();
 export const texts = (value: unknown) => list(value, text);
-function oneOf<const T extends string>(value: unknown, allowed: readonly T[]): T {
+export function oneOf<const T extends string>(value: unknown, allowed: readonly T[]): T {
 	return allowed.includes(value as T) ? (value as T) : invalid();
 }
 
@@ -361,7 +361,7 @@ const checkedTeam = (value: unknown): CheckedTeam => {
 };
 
 /** One list for each Space of the change, and no other. */
-function rosterProjects(value: unknown, { scopes }: TeamRosterChange): SpaceFiledProjects[] {
+export function rosterProjects(value: unknown, { scopes }: TeamRosterChange): SpaceFiledProjects[] {
 	const spaces = list(value, (item) => {
 		const space = object(item);
 		return { scopeId: text(space.scope_id), projects: list(space.projects, filedProject) };
@@ -378,7 +378,7 @@ export const accessWarnings = (value: unknown): AccessWarning[] =>
 		return { code: text(warning.code), message: text(warning.message) };
 	});
 
-const previewNotes = (fields: Fields): PreviewNotes => ({
+export const previewNotes = (fields: Fields): PreviewNotes => ({
 	warnings: accessWarnings(fields.warnings),
 	needsUpgradeConfirmation: flag(fields.needs_upgrade_confirmation),
 });
@@ -456,11 +456,13 @@ function rosterView(fields: Fields, target: TeamAccessTarget): TeamRosterAccessV
 	};
 }
 
+type RosterTarget = TeamAccessTarget & Pick<TeamRosterEditInput, "returningDevices">;
+
 /** The devices that the edit names for one Space, or nothing when it doesn't ask for returns. */
-const namesIn = ({ returningDevices }: TeamRosterEditInput, scopeId: string) =>
+const namesIn = ({ returningDevices }: RosterTarget, scopeId: string) =>
 	returningDevices?.filter((name) => name.scopeId === scopeId).map(({ deviceId }) => deviceId);
 
-function rosterChange(fields: Fields, target: TeamRosterEditInput): TeamRosterChange {
+export function rosterChange(fields: Fields, target: RosterTarget): TeamRosterChange {
 	const listed = list(fields.scopes, (value) => text(object(value).scope_id));
 	if (target.returningDevices?.some(({ scopeId }) => !listed.includes(scopeId))) invalid();
 	return {
@@ -520,13 +522,15 @@ interface Call<T> {
 	readonly body?: Fields;
 	readonly write?: boolean;
 	readonly errorCodes: readonly string[];
+	/** The texts that a refusal may carry as `guidance`. */
+	readonly refusalTexts?: ReadonlySet<string>;
 	/** Reads the answer, and fails on one that doesn't fit the request. */
 	read(fields: Fields): T;
 }
 
 export async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<T> {
-	const { method, path, body, write = false, errorCodes } = call;
-	const options = { write, errorCodes };
+	const { method, path, body, write = false, errorCodes, refusalTexts } = call;
+	const options = { write, errorCodes, refusalTexts };
 	const { status, payload } = await signedAdminRequest(target, method, path, body, options);
 	try {
 		return call.read(payload);

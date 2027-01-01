@@ -66,6 +66,8 @@ export interface CoordinatorAccessEditErrorDetail {
 	readonly changes?: number;
 	/** The digest of the plan with which the group was adopted. */
 	readonly planDigest?: string;
+	/** What the admin can do, always one of the request's `refusalTexts`. */
+	readonly guidance?: string;
 }
 
 export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
@@ -75,6 +77,7 @@ export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
 	readonly spaces?: number;
 	readonly changes?: number;
 	readonly planDigest?: string;
+	readonly guidance?: string;
 	/**
 	 * The request was a write, and nothing says that the coordinator refused it. It may have been
 	 * saved, so read the state again before saying that nothing changed.
@@ -96,6 +99,7 @@ export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
 		this.spaces = options.spaces;
 		this.changes = options.changes;
 		this.planDigest = options.planDigest;
+		this.guidance = options.guidance;
 	}
 }
 
@@ -105,6 +109,8 @@ export interface SignedAdminRequestOptions {
 	readonly maxResponseBytes?: number;
 	/** The route's own error codes, next to the ones that every such route has. */
 	readonly errorCodes?: readonly string[];
+	/** The texts that a refusal may carry as `guidance`. Any other text of an answer is dropped. */
+	readonly refusalTexts?: ReadonlySet<string>;
 }
 
 const PROBLEMS: Record<AudienceProblem, true> = {
@@ -122,7 +128,10 @@ const PROBLEMS: Record<AudienceProblem, true> = {
 };
 
 /** The details that each refusal defines. Any other field of an answer is left out. */
-const DETAILS: Record<string, readonly (keyof CoordinatorAccessEditErrorDetail)[]> = {
+const DETAILS: Record<
+	string,
+	readonly Exclude<keyof CoordinatorAccessEditErrorDetail, "guidance">[]
+> = {
 	audience_evidence_incomplete: ["problem", "subjectId", "scopeId"],
 	audience_too_large: ["spaces", "changes"],
 	audience_unavailable: ["scopeId"],
@@ -159,7 +168,7 @@ function refusalDetail(
 function refusal(
 	status: number,
 	payload: Record<string, unknown> | null,
-	{ write = false, errorCodes = [] }: SignedAdminRequestOptions,
+	{ write = false, errorCodes = [], refusalTexts }: SignedAdminRequestOptions,
 ): CoordinatorAccessEditError {
 	const sent = payload?.error;
 	const known =
@@ -172,6 +181,7 @@ function refusal(
 	const clearlyRefused = (status >= 400 && status < 500) || sent === "coordinator_clock_wrong";
 	return new CoordinatorAccessEditError(status, sent, {
 		...refusalDetail(sent, payload),
+		...(refusalTexts?.has(payload?.message as string) && { guidance: payload?.message as string }),
 		mayHaveApplied: write && !clearlyRefused,
 	});
 }

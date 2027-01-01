@@ -114,7 +114,9 @@ export interface PersonTeamApprovalOperations {
 	): Promise<PersonTeamApproved | PersonTeamApprovalRefusal>;
 }
 
-const MESSAGES: Partial<Record<PersonTeamApprovalRefusal["reason"], string>> = {
+export const TEAM_APPROVAL_REFUSAL_MESSAGES: Partial<
+	Record<PersonTeamApprovalRefusal["reason"], string>
+> = {
 	access_removed_after_invitation: ACCESS_REMOVED_MESSAGE,
 	coordinator_removal_key_unverified: REMOVAL_KEY_UNVERIFIED_MESSAGE,
 	space_approval_unsupported: "Space invitations can't be approved yet.",
@@ -125,7 +127,9 @@ const MESSAGES: Partial<Record<PersonTeamApprovalRefusal["reason"], string>> = {
 const refuse = (reason: PersonTeamApprovalRefusal["reason"]): PersonTeamApprovalRefusal => ({
 	kind: "refused",
 	reason,
-	...(MESSAGES[reason] && { message: MESSAGES[reason] }),
+	...(TEAM_APPROVAL_REFUSAL_MESSAGES[reason] && {
+		message: TEAM_APPROVAL_REFUSAL_MESSAGES[reason],
+	}),
 });
 
 export type ApprovalBackend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
