@@ -952,6 +952,28 @@ describe("a Space that has to be read from its start", () => {
 	});
 });
 
+describe("removals that a start over reads before the rows", () => {
+	it("tries a removal again that failed here, and reads the rows after it", async () => {
+		const doomed = written(peer, "doomed");
+		await pass();
+		remove(peer, doomed);
+		stored("only stored");
+		changePeerFilter("another");
+		caller.exec(`CREATE TRIGGER no_removal BEFORE UPDATE OF active ON memory_items
+			WHEN NEW.active = 0 BEGIN SELECT RAISE(ABORT, 'not now'); END`);
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "waiting" });
+		expect(titles(caller)).not.toContain("only stored");
+		caller.exec("DROP TRIGGER no_removal");
+		// As if the pause after a failed try were over.
+		caller.prepare("UPDATE exchange_waiting SET tried_at = '2000-01-01T00:00:00.000Z'").run();
+
+		expect(spaceResult(await pass())).toMatchObject({ in: "done" });
+		expect(titles(caller)).not.toContain("doomed");
+		expect(titles(caller)).toContain("only stored");
+	});
+});
+
 describe("rows that are still to come in a start over", () => {
 	it("keeps the rows back while this device can only take removals", async () => {
 		forgetOlderPosition();

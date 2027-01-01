@@ -82,6 +82,8 @@ async function readRemovals(read: Read, lookAhead: string): Promise<StreamOutcom
 		options: run.inbound,
 		scanner,
 		pace: run.pace,
+		// Reading stays in front of a removal that waits, so that it is tried before the rows.
+		startingOver: true,
 		// By what arrived: the peer decides what it puts into an answer.
 		admit: () => admits(run, space.space, writesContent(page.ops)),
 		vectorWork: run,
