@@ -154,6 +154,19 @@ export function addWithheldDeliverySchema(db: Database): void {
 		db.exec("ALTER TABLE withheld_notices ADD COLUMN delivered_at TEXT");
 }
 
+/**
+ * Adds what reading a Space again for a change that was left out needs. Running it again changes
+ * nothing. Earlier releases ignore both columns.
+ */
+export function addReadAgainSchema(db: Database): void {
+	// A hash of the copies that were stored when the change was left out (exchange-skipped.ts).
+	if (!columnExists(db, "unapplied_changes", "copies_state"))
+		db.exec("ALTER TABLE unapplied_changes ADD COLUMN copies_state TEXT");
+	// Why the start over that is being read began. Anything but READ_AGAIN is a normal one.
+	if (!columnExists(db, "exchange_positions", "start_kind"))
+		db.exec("ALTER TABLE exchange_positions ADD COLUMN start_kind TEXT");
+}
+
 /** Adds the two tables and the triggers. Running it again changes nothing. */
 export function addExchangeSchema(db: Database): void {
 	db.exec(`

@@ -6273,7 +6273,7 @@ interface StaleCopies {
  */
 function copiesOutsideSenderSpaces(
 	db: Database,
-	op: ReplicationOp,
+	op: Pick<ReplicationOp, "entity_id" | "op_type" | "scope_id">,
 	sender: { deviceId: string; binding: PinnedKeyBinding },
 	batch: InboundScopeValidationOptions,
 ): StaleCopies {
@@ -6303,6 +6303,22 @@ function copiesOutsideSenderSpaces(
 		scopes,
 		proven,
 	};
+}
+
+/**
+ * The copies of a memory that an update in this Space from this sender would be left out for. Null
+ * when the sender isn't paired as it was admitted.
+ */
+export function copiesSenderMayNotWrite(
+	db: Database,
+	{ key, scopeId }: { key: string; scopeId: string },
+	validation: InboundScopeValidationOptions,
+): ReadonlySet<number> | null {
+	const deviceId = cleanText(validation.peerDeviceId);
+	const binding = deviceId && admittedSenderKey(db, deviceId, validation.pinnedFingerprint);
+	if (!deviceId || !binding) return null;
+	const change = { entity_id: key, op_type: "upsert" as const, scope_id: scopeId };
+	return new Set(copiesOutsideSenderSpaces(db, change, { deviceId, binding }, validation).ids);
 }
 
 /** Each batch's answers to which Spaces a sender may not write, keyed by its validation options. */

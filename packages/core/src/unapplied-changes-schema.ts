@@ -2,7 +2,8 @@ import type { Database } from "./db.js";
 
 /*
  * Changes from paired devices that this device did not apply. The record is local, holds no
- * memory text, and nothing in sync reads it. The writer is in `unapplied-changes.ts`.
+ * memory text. Sync reads it only to ask for changes again (`exchange-skipped.ts`), and never to
+ * decide what may be stored. The writer is in `unapplied-changes.ts`.
  */
 
 /** Adds the two tables. Running it again changes nothing. */

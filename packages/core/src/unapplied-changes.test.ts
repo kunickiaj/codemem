@@ -714,7 +714,7 @@ describe("the planner says a change was left out as unclear", () => {
 	});
 });
 
-it("is read only by status output", () => {
+it("is read only by status output, and to ask again for changes that were left out", () => {
 	const packages = join(dirname(fileURLToPath(import.meta.url)), "../..");
 	// Only each package's sources are listed. Walking whole packages reads their node_modules too.
 	// The device model reads the list to check it. It is test code, like the files named as such.
@@ -749,6 +749,7 @@ it("is read only by status output", () => {
 		"viewer-server/src/application/sync-unapplied.ts",
 	]);
 	expect(using(/FROM unapplied_change/)).toEqual([
+		"core/src/exchange-skipped.ts",
 		"core/src/unapplied-changes-status.ts",
 		"core/src/unapplied-changes.ts",
 	]);

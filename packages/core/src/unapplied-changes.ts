@@ -71,6 +71,8 @@ interface Observation {
 	version: number | null;
 	changedAt: string | null;
 	copyIds: number[];
+	/** The state of the copies, for a change that the exchange may ask for again. */
+	copiesState?: string | null;
 }
 
 interface Frame {
@@ -85,7 +87,10 @@ interface Frame {
 	overflowed: { pending: Map<string, string>; refused: Map<string, string> };
 	/** A change that can't be noted throws, instead of being warned about. */
 	strict?: boolean;
+	copiesState?: CopiesState;
 }
+
+type CopiesState = (change: { key: string; reason: UnappliedReason }) => string | null;
 
 const MAX_PER_PASS = 1_000;
 const MAX_ROWS_PER_PEER = 1_000;
@@ -125,16 +130,19 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
  * in the caller's transaction, so the position is never saved without the list. It throws when a
  * change can't be noted or stored. A full list is no such failure: the peer is then marked as having
  * more that isn't listed. A change noted for a reason that `isWaiting` names isn't listed, because
- * the caller keeps it as one that waits.
+ * the caller keeps it as one that waits. What `copiesState` gives is stored with each change.
  */
 export function recordingUnappliedWithin<T>(
 	db: Database,
 	work: () => T,
-	{ isWaiting }: { isWaiting: (reason: UnappliedReason) => boolean },
+	{
+		isWaiting,
+		copiesState,
+	}: { isWaiting: (reason: UnappliedReason) => boolean; copiesState?: CopiesState },
 ): T {
 	if (!db.inTransaction) throw new Error("unapplied_transaction_required");
 	const outer = frames.get(db);
-	const frame: Frame = { ...emptyFrame(), strict: true };
+	const frame: Frame = { ...emptyFrame(), strict: true, copiesState };
 	frames.set(db, frame);
 	try {
 		const result = work();
@@ -163,7 +171,7 @@ export function noteUnappliedOp(
 	note(db, source, "pending", () => {
 		// A replay of a change that was applied before lost nothing.
 		if (loggedOpId(db, op).logged) return null;
-		const fields = { ...itemFields(db, op), reason };
+		const fields = itemFields(db, op, reason);
 		const change = token("change", op.op_id);
 		if (reason !== "author_not_checked") return { ...fields, change };
 		return { ...fields, change: refusedVersion(op), earlierChange: change };
@@ -186,12 +194,11 @@ function snapshotItemFields(
 	reason: UnappliedReason,
 ): ObservedFields {
 	return {
-		...itemFields(db, item),
+		...itemFields(db, item, reason),
 		change:
 			reason === "author_not_checked"
 				? refusedVersion(item)
 				: token("change", JSON.stringify(changeParts(item))),
-		reason,
 	};
 }
 
@@ -487,9 +494,15 @@ function currentPairing(db: Database, peerDeviceId: string): string | null {
 	return typeof id === "string" ? id : null;
 }
 
-function itemFields(db: Database, item: UnappliedItem): Omit<ObservedFields, "change" | "reason"> {
+function itemFields(
+	db: Database,
+	item: UnappliedItem,
+	reason: UnappliedReason,
+): Omit<ObservedFields, "change"> {
 	return {
-		key: token("key", item.entity_id),
+		reason,
+		copiesState: frames.get(db)?.copiesState?.({ key: item.entity_id, reason }),
+		key: memoryToken(item.entity_id),
 		writer: token("writer", item.clock_device_id),
 		kind: itemKind(item),
 		version: Number.isSafeInteger(item.clock_rev) && item.clock_rev >= 0 ? item.clock_rev : null,
@@ -533,7 +546,10 @@ function refusedVersion(item: UnappliedItem): string {
 	return token("change", JSON.stringify(changeParts({ ...item, op_type })));
 }
 
-function itemKind({ op_type, payload_json }: UnappliedItem): UnappliedKind {
+export function itemKind({
+	op_type,
+	payload_json,
+}: Pick<UnappliedItem, "op_type" | "payload_json">): UnappliedKind {
 	if (op_type === "delete") return "deletion";
 	const payload = storedPayload(payload_json);
 	if (op_type === "reassign_scope") return payload.side === "old" ? "move_old" : "move_new";
@@ -548,6 +564,9 @@ function storedPayload(text: string | null | undefined): { side?: unknown; delet
 		return {};
 	}
 }
+
+/** How the list names a memory. */
+export const memoryToken = (key: string): string => token("key", key);
 
 /** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
 function token(field: string, value: string): string {
@@ -613,10 +632,12 @@ function store(db: Database, frame: Frame): void {
 /** False when the list has no room, which it then says. */
 function storeRow(db: Database, seen: Observation, now: string): boolean {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
+	const copyIds = JSON.stringify(seen.copyIds);
 	const known = db
-		.prepare(`UPDATE unapplied_changes SET last_seen_at = ? WHERE peer_device_id = ?
-			AND pairing_instance = ? AND stream = ? AND change_token IN (?, ?)`)
-		.run(now, ...identity, seen.earlierChange ?? seen.change);
+		.prepare(`UPDATE unapplied_changes SET last_seen_at = ?, copy_ids = ?, copies_state = ?
+			WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
+				AND change_token IN (?, ?)`)
+		.run(now, copyIds, seen.copiesState ?? null, ...identity, seen.earlierChange ?? seen.change);
 	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
 	const count = (sql: string, ...values: string[]) =>
 		db
@@ -632,7 +653,8 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 	}
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
 			change_token, key_token, writer_token, kind, reason, path, version, changed_at, copy_ids,
-			first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+			copies_state, first_seen_at, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
 		...identity,
 		seen.key,
 		seen.writer,
@@ -641,7 +663,8 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 		seen.path,
 		seen.version,
 		seen.changedAt,
-		JSON.stringify(seen.copyIds),
+		copyIds,
+		seen.copiesState ?? null,
 		now,
 		now,
 	);

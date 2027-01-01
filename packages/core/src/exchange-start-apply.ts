@@ -1,7 +1,12 @@
 import { type Database, fromJson } from "./db.js";
 import { failureDecision, takenFromPeer } from "./exchange-apply.js";
 import { countExchangeFailure, forgetPassedFailures } from "./exchange-failures.js";
-import { ExchangePositionRefusedError, type ExchangeReading } from "./exchange-positions.js";
+import {
+	ExchangePositionRefusedError,
+	type ExchangeReading,
+	isReadAgain,
+} from "./exchange-positions.js";
+import { copiesStateWhenSkipped, passesListedDeletion } from "./exchange-skipped.js";
 import { saveRowsPage } from "./exchange-start-reading.js";
 import { hasExchangeWaiting } from "./exchange-waiting.js";
 import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
@@ -165,18 +170,27 @@ function mergeRows(merging: Merging, items: SyncMemorySnapshotItem[]): Bootstrap
 	}
 }
 
+/** Who sent the rows, as for a change from the same pairing. No key matches an empty one. */
+const senderOf = ({ reading, options }: RowsPageToApply) => ({
+	peerDeviceId: reading.peerDeviceId,
+	pinnedFingerprint: options.authorCheck?.sender?.fingerprint ?? "",
+});
+
 export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRowsPage {
 	const { reading, step, answer, options, scanner } = input;
 	const { peerDeviceId, stream } = reading;
 	const { next, mark } = answer;
+	const from = { reading, sender: senderOf(input) };
 	let applied = 0;
 	let stopped: string | null = null;
 	const merge = () => {
 		if (input.admit && !input.admit()) throw new ExchangePositionRefusedError();
-		// A removal that waits for a person was read before this row, so the row would undo it.
-		const unheld = answer.items.filter(
-			({ entity_id }) => !hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: entity_id }),
-		);
+		const readAgain = isReadAgain(db, reading);
+		const unheld = answer.items.filter((item) => {
+			// A removal that waits for a person was read before this row, so the row would undo it.
+			if (hasExchangeWaiting(db, { peerDeviceId, stream, memoryKey: item.entity_id })) return false;
+			return !(readAgain && passesListedDeletion(db, from, item));
+		});
 		const items = receivable(db, input, unheld);
 		const boundary = boundaryOf(reading, step.mark);
 		const settings = {
@@ -197,7 +211,10 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 		return result.ok;
 	};
 	const saved = saveRowsPage(db, reading, { step, next, mark }, () =>
-		recordingUnappliedWithin(db, merge, { isWaiting: () => false }),
+		recordingUnappliedWithin(db, merge, {
+			isWaiting: () => false,
+			copiesState: copiesStateWhenSkipped(db, from),
+		}),
 	);
 	return { reading: saved, applied, stopped };
 }
