@@ -36,6 +36,7 @@ import {
 	recordReplicationOp,
 	setReplicationCursor,
 } from "./sync-replication.js";
+import { listPerPeerScopeSyncState } from "./sync-scope-protocol.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
 
 /** Gives every row of a page an author's statement of this length, as far as it is not 0. */
@@ -1255,6 +1256,26 @@ describe("what a start over that a caller writes is held to", () => {
 			send: sendTo(peer, { direct: true }),
 		});
 		expect(listed()).toEqual(["author_not_checked"]);
+	});
+});
+
+describe("what status says about a Space read over the exchange", () => {
+	const received = () =>
+		listPerPeerScopeSyncState(caller, {
+			localDeviceId: CALLER,
+			peerDeviceId: PEER,
+			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
+			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
+		}).map(({ scope_id, bootstrapped }) => [scope_id, bootstrapped]);
+
+	it("is received once the peer's stored memories are in, and not before", async () => {
+		forgetOlderPosition();
+		stored("only stored");
+		expect(received()).toContainEqual([SPACE, false]);
+
+		await pass();
+
+		expect(received()).toContainEqual([SPACE, true]);
 	});
 });
 

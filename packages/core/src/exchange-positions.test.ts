@@ -590,6 +590,8 @@ it("is used by nothing but its schema step, unpairing, Project records, status a
 		"core/src/schema-migrations.ts",
 		"core/src/sync-bootstrap.ts",
 		"core/src/sync-replication.ts",
+		// Says which Spaces were received.
+		"core/src/sync-scope-protocol.ts",
 		// Leaves out what is already shown as waiting.
 		"core/src/unapplied-changes-status.ts",
 		"viewer-server/src/sync-channel-dispatch.ts",

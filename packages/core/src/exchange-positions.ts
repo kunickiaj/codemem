@@ -250,6 +250,17 @@ export const isReadAgain = (
 			WHERE peer_device_id = ? AND stream = ? AND start_kind IN (?, ?)`)
 		.get(peerDeviceId, stream, READ_AGAIN, others ? READ_AGAIN : READ_AGAIN_OWN_ROWS) !== undefined;
 
+/**
+ * Whether the exchange has this Space from the peer: the peer's stored memories are in, and this
+ * device reads its log.
+ */
+export function exchangeHasRead(db: Database, peerDeviceId: string, scopeId: string): boolean {
+	if (!tableExists(db, "exchange_positions")) return false;
+	const read = db.prepare(`SELECT 1 FROM exchange_positions
+		WHERE peer_device_id = ? AND stream = ? AND position IS NOT NULL`);
+	return read.get(peerDeviceId, spaceStream(scopeId)) !== undefined;
+}
+
 /** Lets the next pass read these streams from the start: one peer's, one Space's, or one of both. */
 export function forgetExchangePositions(
 	db: Database,
