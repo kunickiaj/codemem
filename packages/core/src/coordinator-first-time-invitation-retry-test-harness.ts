@@ -18,6 +18,7 @@ import {
 } from "./coordinator-first-time-invitation-join-page-test-harness.js";
 import type { Context } from "./coordinator-first-time-invitation-plan-test-harness.js";
 import type { Run } from "./coordinator-first-time-invitation-start-test-harness.js";
+import { newDevice } from "./coordinator-person-invitation-sign-in-test-harness.js";
 
 function registerAnswer(run: Run) {
 	it("gives the result again after a lost answer, and only reads", () =>
@@ -58,6 +59,62 @@ function registerAnswer(run: Run) {
 			c.hooks.before = ["approval_commit_id", async () => (reads += 1)];
 			expect(await c.complete(c.request)).toEqual({ kind: "try_again_later" });
 			expect(reads).toBe(0);
+		}));
+}
+
+/** Just after a request read its claim, and at the last read before it would write. */
+const OVERLAPS = ["a.runtime_verifier_hash = ?", "json_object('approvalId'"];
+
+function registerOverlap(run: Run) {
+	it.each(OVERLAPS)("gives the result when the same request finishes meanwhile: %s", (read) =>
+		finishing(run, async (c) => {
+			let first: unknown;
+			let after: unknown;
+			c.hooks.before = [
+				read,
+				async () => {
+					first = await c.complete(c.request);
+					after = await database(c.context);
+				},
+			];
+			expect(await c.complete(c.request)).toEqual(AGAIN);
+			expect(first).toEqual(JOINED);
+			expect(await database(c.context)).toEqual(after);
+		}),
+	);
+
+	it.each([
+		["another runtime secret", { runtimeVerifier: "A".repeat(43) }],
+		["another browser secret", { completionSecret: "A".repeat(43) }],
+		["another attempt", { attemptId: `invite-link:${"e".repeat(64)}` }],
+	])("tells a request with %s nothing when the right one finishes meanwhile", (_name, other) =>
+		finishing(run, async (c) => {
+			const wrong = await signed(c.context, { ...c.unsigned, ...other });
+			let first: unknown;
+			c.hooks.before = [String(OVERLAPS[0]), async () => (first = await c.complete(c.request))];
+			expect(await c.complete(wrong)).toEqual({ kind: "unavailable" });
+			expect(first).toEqual(JOINED);
+		}),
+	);
+
+	it("tells another device nothing when the right one finishes meanwhile", () =>
+		finishing(run, async (c) => {
+			// As if the claim had been this device's when it was read, and it knew both secrets.
+			const device = newDevice("device-other");
+			const claimed = { deviceId: device.id, publicKey: device.publicKey };
+			const backend = {
+				...c.backend,
+				first: async <T>(statement: AuthLinkStatement) => {
+					const row = await c.backend.first<T>(statement);
+					const isClaim = statement.sql.includes("p.claim_public_key AS publicKey");
+					return row && isClaim ? { ...row, ...claimed } : row;
+				},
+			};
+			let first: unknown;
+			c.hooks.before = [String(OVERLAPS[0]), async () => (first = await c.complete(c.request))];
+			const request = await signed(c.context, c.unsigned, { device });
+			expect(await completionFor(c, backend).complete(request)).toEqual({ kind: "unavailable" });
+			expect(first).toEqual(JOINED);
 		}));
 }
 
@@ -174,5 +231,6 @@ function registerEndedSince(run: Run) {
 
 export function registerFirstTimeInvitationRetryTests(run: Run) {
 	registerAnswer(run);
+	registerOverlap(run);
 	registerEndedSince(run);
 }

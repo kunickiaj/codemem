@@ -189,6 +189,8 @@ interface Ready {
 	readonly attempt: StoredAttempt;
 }
 
+const UNAVAILABLE = { kind: "unavailable" } as const;
+
 /** A review that conflicts was replaced just now, which ended every attempt on it. */
 const WITHOUT_REVIEW = {
 	stale: "approval_needed",
@@ -235,16 +237,32 @@ async function write(context: Context, request: Request, ready: Ready) {
 const claimOf = (context: Context, { invitationId }: Request) =>
 	readFirstTimeClaim(context, "p.invitation_id", invitationId);
 
+/**
+ * The result of this request when it finished on another connection since its claim was read, or
+ * else `refusal`. It only reads, and only for the device and key that signed.
+ */
+async function finishedMeanwhile(
+	context: Context,
+	signer: FirstTimeClaim,
+	request: Request,
+	refusal: FirstTimeCompletionResult,
+): Promise<FirstTimeCompletionResult> {
+	const finished = await readFinishedAttempt(context, request);
+	if (finished?.deviceId !== signer.deviceId || finished.publicKey !== signer.publicKey)
+		return refusal;
+	return finishedAnswer(context, finished, request);
+}
+
 /** Why a write that changed nothing was refused, judged again from what is stored now. */
-async function lostWrite(context: Context, request: Request): Promise<FirstTimeCompletionResult> {
+async function lostWrite(
+	context: Context,
+	signer: FirstTimeClaim,
+	request: Request,
+): Promise<FirstTimeCompletionResult> {
 	const claim = await claimOf(context, request);
-	if (!claim) {
-		// The same request may have finished on another connection.
-		const finished = await readFinishedAttempt(context, request);
-		return finished ? finishedAnswer(context, finished, request) : { kind: "unavailable" };
-	}
-	const judged = await judge(context, claim, request);
-	return judged.kind === "ready" ? { kind: "try_again_later" } : judged;
+	const judged = claim ? await judge(context, claim, request) : UNAVAILABLE;
+	if (judged.kind === "ready") return { kind: "try_again_later" };
+	return finishedMeanwhile(context, signer, request, judged);
 }
 
 async function finish(
@@ -255,8 +273,9 @@ async function finish(
 	const refused = await refusedSender(context, claim, request);
 	if (refused) return refused;
 	const judged = await judge(context, claim, request);
-	if (judged.kind !== "ready") return judged;
-	if ((await write(context, request, judged)) !== "committed") return lostWrite(context, request);
+	if (judged.kind !== "ready") return finishedMeanwhile(context, claim, request, judged);
+	if ((await write(context, request, judged)) !== "committed")
+		return lostWrite(context, claim, request);
 	const { plan } = judged.review;
 	return {
 		kind: "joined",
