@@ -12,6 +12,7 @@ import {
 import { AUTH_LINK_PURPOSE } from "./coordinator-auth-link-contract.js";
 import {
 	decodeCoordinatorAuthProof32,
+	encodeCoordinatorAuthProof32,
 	hashCoordinatorAuthProofBytes32,
 } from "./coordinator-auth-proof.js";
 import {
@@ -85,21 +86,17 @@ function hooked(store: unknown, hooks: Hooks): AuthLinkBackend {
 	};
 }
 
-const sha256 = async (value: string) =>
-	Array.from(
-		new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
-		(byte) => byte.toString(16).padStart(2, "0"),
-	).join("");
-
 /** A client's own proofs for one attempt. */
 export async function proofs() {
 	const startCode = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 	const code = decodeCoordinatorAuthProof32(startCode);
 	if (!code) throw new Error("start code");
+	const verifier = crypto.getRandomValues(new Uint8Array(32));
 	return {
 		startCode,
 		browserStartHash: await hashCoordinatorAuthProofBytes32(code),
-		runtimeVerifierHash: await sha256(crypto.randomUUID()),
+		runtimeVerifier: encodeCoordinatorAuthProof32(verifier),
+		runtimeVerifierHash: await hashCoordinatorAuthProofBytes32(verifier),
 	};
 }
 export type Proofs = Awaited<ReturnType<typeof proofs>>;
@@ -206,7 +203,7 @@ export async function timed(run: Run, use: (session: Session) => Promise<void>) 
 }
 
 /** An unowned enrollment lets the ordinary device-claim rules accept a device. */
-async function enroll(context: Context, device: { id: string; publicKey: string }) {
+export async function enroll(context: Context, device: { id: string; publicKey: string }) {
 	const store = context.setup.storeFactory();
 	const { id: deviceId, publicKey } = device;
 	const fingerprint = fingerprintPublicKey(publicKey);

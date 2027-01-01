@@ -1629,8 +1629,9 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 		return rejected("controller_not_active");
 	}
 }
-function deviceFinalizeStatements(
-	i: CoordinatorAuthLinkFinalizeInput,
+/** The order matters: a claim needs its finalized attempt, and a link needs its claim. */
+export function deviceFinalizeStatements(
+	i: Omit<CoordinatorAuthLinkFinalizeInput, "purpose" | "coordinatorId">,
 	c: CoordinatorAuthLinkConfig,
 	now: number,
 	linkId: string,

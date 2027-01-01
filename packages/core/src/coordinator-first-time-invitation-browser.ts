@@ -59,7 +59,7 @@ const ATTEMPTS = "coordinator_auth_link_attempts";
 const TRANSACTIONS = "coordinator_auth_browser_transactions";
 
 /** Holds only for the attempt that the review still selects, for the claimed device and account. */
-function selectedSource(
+export function selectedSource(
 	claim: FirstTimeClaim,
 	review: FirstTimeCurrentReview,
 	attemptId: string,
