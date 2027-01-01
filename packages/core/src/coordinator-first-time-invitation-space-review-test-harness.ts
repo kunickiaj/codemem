@@ -190,7 +190,7 @@ function registerRefusals(run: Run) {
 			expect(await preview(context)).toMatchObject({
 				reason: "account_already_linked",
 				message:
-					"This account is already connected to a person. Add that person to the Space instead.",
+					"This account is already connected to a person. Ask them to use Add a device on a device they already use, and to sign in with Google on this one. Then add them to the Space by name.",
 			});
 		}));
 }

@@ -5,6 +5,7 @@
  *
  * The caller authenticates the admin and has verified the signature of their device.
  */
+
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import type {
 	FirstTimeTeamPlan,
@@ -22,6 +23,7 @@ import {
 	isApprovedInvitation,
 	readPersonApprovalEvidence,
 } from "./coordinator-person-invitation-approval.js";
+import { DEVICE_NOT_REGISTERED_MESSAGE } from "./coordinator-person-invitation-removal-checks.js";
 import type {
 	PersonTeamApprovalOperations,
 	PersonTeamApprovalPreview,
@@ -108,8 +110,7 @@ export const INVITED_PERSON_REFUSAL_MESSAGES: Record<string, string> = {
 		"The coordinator's Google sign-in settings changed after this person signed in. Send a new invitation.",
 	account_not_linked:
 		"The coordinator can't confirm which person this account belongs to. Review the person's account, then review the invitation again.",
-	device_not_eligible:
-		"This person is known, but this device isn't registered as theirs. Connect the device to the person, then review the invitation again.",
+	device_not_eligible: DEVICE_NOT_REGISTERED_MESSAGE,
 	member_removed:
 		"This person was removed from the Team. This invitation doesn't add them again. Review their access on the Team.",
 	membership_history_untrusted:
