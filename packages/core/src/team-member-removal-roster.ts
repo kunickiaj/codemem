@@ -9,6 +9,7 @@ import {
 	type AccessAdminTarget,
 	CoordinatorAccessEditError,
 } from "./coordinator-signed-admin-request.js";
+import { readableName } from "./readable-name.js";
 import { isOwned, type RosterDevice } from "./team-roster-devices.js";
 
 /*
@@ -26,18 +27,6 @@ export interface RosterMember {
 	readonly isLocal: boolean;
 }
 
-/** Somebody else chose the device's name, so it can't hide characters or fill the page. */
-const MAX_NAME_LENGTH = 80;
-
-function readable(name: string | null | undefined): string {
-	const shown = (name ?? "")
-		.replace(/[\p{Cc}\p{Z}]/gu, " ")
-		.replace(/[\p{C}\p{Default_Ignorable_Code_Point}]/gu, "")
-		.replace(/ +/gu, " ")
-		.trim();
-	return [...shown].slice(0, MAX_NAME_LENGTH).join("").trim();
-}
-
 /** The same for every person, so it says nothing about who it is. */
 const COMMON_START = /^(?:identity-invited-|identity-|local:)/u;
 const ownPart = (identityId: string) => identityId.replace(COMMON_START, "");
@@ -46,6 +35,7 @@ const ownPart = (identityId: string) => identityId.replace(COMMON_START, "");
 function shortId(identityId: string, all: readonly string[]): string {
 	const id = ownPart(identityId);
 	const others = all.filter((other) => other !== identityId).map(ownPart);
+	if (others.includes(id)) return identityId;
 	let length = 8;
 	while (length < id.length && others.some((other) => other.startsWith(id.slice(0, length))))
 		length += 1;
@@ -62,7 +52,7 @@ async function deviceNames({ remoteUrl, adminSecret, work }: AccessAdminTarget, 
 	const enrolled = await askWithin(work, () =>
 		coordinatorListDevicesAction({ groupId, remoteUrl, adminSecret, includeDisabled: true }),
 	);
-	return new Map(enrolled.map((row) => [row.device_id, readable(row.display_name)]));
+	return new Map(enrolled.map((row) => [row.device_id, readableName(row.display_name)]));
 }
 
 /** Everybody on the roster, and everybody whose removal the coordinator has recorded. */

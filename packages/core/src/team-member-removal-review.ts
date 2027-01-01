@@ -31,6 +31,7 @@ import {
 	type SpaceDevice,
 	takeOutOwnEntries,
 } from "./own-space-entries.js";
+import { readableName } from "./readable-name.js";
 import { recipientPolicyDigest } from "./recipient-policy-identifiers.js";
 import type { SpaceAccessContext } from "./space-access-edit.js";
 import {
@@ -42,6 +43,7 @@ import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 import { type RosterMember, readRosterMembers } from "./team-member-removal-roster.js";
 import {
 	devicesOfPerson,
+	isDeviceOfPerson,
 	type LostThroughTeam,
 	lostThroughTeam,
 	type NamedDevice,
@@ -266,7 +268,12 @@ function readSubject(
 function devicesOf(subject: Subject, access: FoundAccess | null): readonly NamedDevice[] {
 	const here = new Set(subject.devices.map(({ deviceId }) => deviceId));
 	const others = access?.devices.filter(({ deviceId }) => !here.has(deviceId)) ?? [];
-	return [...subject.devices, ...others].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+	return [...subject.devices, ...others]
+		.map(({ deviceId, displayName }) => ({
+			deviceId,
+			displayName: readableName(displayName) || deviceId,
+		}))
+		.sort((a, b) => a.deviceId.localeCompare(b.deviceId));
 }
 
 function previewDigest(
@@ -340,6 +347,8 @@ async function findSpacesAccess(
 		const access = spaceAccess(db, context);
 		if (!access) return "coordinator_unavailable";
 		const found = await readPersonAccess(access, { groupId, ...input });
+		if (isDeviceOfPerson(found.enrolled, context.localDeviceId, input.identityId))
+			return "cannot_remove_yourself";
 		const ending = await sendWithin(context.coordinator.work, () =>
 			coordinatorPreviewTeamMemberRemovalAction(context.coordinator, { groupId, ...input }),
 		);

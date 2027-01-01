@@ -12,6 +12,7 @@ import type { FiledProject } from "./coordinator-filed-projects.js";
 import { CoordinatorAccessEditError } from "./coordinator-signed-admin-request.js";
 import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
+import { readableName } from "./readable-name.js";
 import {
 	type AccessReview,
 	isSameProjects,
@@ -210,8 +211,8 @@ export async function readPersonAccess(
 	const enrolled = await listEnrolled(context, groupId);
 	const all = await listSpaces(context, groupId);
 	const read = await readActiveSpaces(context, groupId, all);
-	const names = new Map(enrolled.map((row) => [row.device_id, row.display_name]));
-	const named = (deviceId: string) => ({ deviceId, displayName: names.get(deviceId) ?? deviceId });
+	const names = new Map(enrolled.map((row) => [row.device_id, readableName(row.display_name)]));
+	const named = (deviceId: string) => ({ deviceId, displayName: names.get(deviceId) || deviceId });
 
 	const owners = ownersOf(db, enrolled);
 	const personName = db.prepare("SELECT display_name FROM actors WHERE actor_id = ?").pluck();

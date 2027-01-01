@@ -153,24 +153,29 @@ it("reviews and removes somebody whom only the coordinator has", async () => {
 	});
 });
 
-const membership = (status: string) =>
+const person = (identityId: string, name: string) =>
+	db
+		.prepare(
+			`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES (?, ?, 0, 'active', 'then', 'then')`,
+		)
+		.run(identityId, name);
+
+const membership = (status: string, identityId = ZOE) =>
 	db
 		.prepare(
 			`INSERT INTO policy_team_memberships(team_id, identity_id, role, status, provenance,
 			 revision, migration_state, idempotency_key, created_at, updated_at)
 			 VALUES (?, ?, 'member', ?, 'test', 'r1', 'user_managed', 'zoe', 'then', 'then')`,
 		)
-		.run(team, ZOE, status);
+		.run(team, identityId, status);
 
 it.each([
 	["a membership without a person", () => membership("active")],
 	[
 		"a membership that ended here",
 		() => {
-			db.prepare(
-				`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
-				 VALUES (?, 'Zoe', 0, 'active', 'then', 'then')`,
-			).run(ZOE);
+			person(ZOE, "Zoe");
 			membership("revoked");
 		},
 	],
@@ -296,11 +301,27 @@ it("refuses to remove the person who asks, under whatever ID the coordinator has
 	});
 });
 
+it("refuses to remove the person who asks, also when a record here has them under that ID", async () => {
+	person("admin-there", "Somebody");
+	membership("active", "admin-there");
+	const error = "cannot_remove_yourself";
+	expect(await previewOf("admin-there")).toEqual({ state: "rejected", error });
+	const digest = { identityId: "admin-there", expectedDigest: "0".repeat(64) };
+	expect(await commit(digest as TeamMemberRemovalPreview)).toEqual({ state: "rejected", error });
+	expect(removalsThere()).toEqual([]);
+});
+
+it("doesn't list a device that the coordinator also has as somebody else's", async () => {
+	giveOwner(coordinator, "spare", "ada");
+	coordinator.db
+		.prepare("UPDATE enrolled_devices SET identity_id = ? WHERE device_id = 'spare'")
+		.run(ZOE);
+	expect((await ready()).devices.map(({ deviceId }) => deviceId)).toEqual(["phone"]);
+	expect((await ready("ada")).devices.map(({ deviceId }) => deviceId)).not.toContain("spare");
+});
+
 it("lists the coordinator's devices for somebody whose record here has none", async () => {
-	db.prepare(
-		`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
-		 VALUES (?, 'Zoe', 0, 'active', 'then', 'then')`,
-	).run(ZOE);
+	person(ZOE, "Zoe");
 	const before = await ready();
 	membership("active");
 	const preview = await ready();
@@ -310,6 +331,13 @@ it("lists the coordinator's devices for somebody whose record here has none", as
 	});
 	// The same person with the same devices, so a record that arrives doesn't undo a review.
 	expect(preview.expectedDigest).toBe(before.expectedDigest);
+});
+
+it("shortens a long device name from this device's own record too", async () => {
+	expect((await ready("ada")).devices.length).toBeGreaterThan(0);
+	db.prepare("UPDATE identity_devices SET display_name = ?").run("x".repeat(200));
+	for (const { displayName } of (await ready("ada")).devices)
+		expect(displayName.length).toBeLessThanOrEqual(80);
 });
 
 it("asks for no roster when this device has a record", async () => {
@@ -342,7 +370,26 @@ it.each([
 	[null, "Unnamed person (5f0c11d2)"],
 ])("shows the device name %j so that it can be read", async (name, shown) => {
 	nameDevice("phone", name);
-	expect((await ready()).displayName).toBe(shown);
+	const { displayName, devices, ownEntries, teamAccess } = await ready();
+	expect(displayName).toBe(shown);
+	const label = shown.startsWith("Unnamed") ? "phone" : shown.replace(" (5f0c11d2)", "");
+	const phone = { deviceId: "phone", displayName: label };
+	expect(devices).toEqual([phone]);
+	expect(ownEntries?.spaces[0]?.devices).toMatchObject([phone]);
+	expect(teamAccess?.spaces[0]?.ends).toEqual([phone]);
+});
+
+it("shows the whole ID when two people's differ only in how they start", async () => {
+	const twin = ZOE.replace("identity-invited-", "identity-");
+	giveOwner(coordinator, "other", twin);
+	nameDevice("other", "Zoe's phone");
+	await storeRoster(
+		coordinator,
+		{ groupId: GROUP, teamId: team },
+		{ people: ["ada", "admin-there", twin, ZOE] },
+	);
+	expect((await ready()).displayName).toBe(`Zoe's phone (${ZOE})`);
+	expect((await ready(twin)).displayName).toBe(`Zoe's phone (${twin})`);
 });
 
 it("shows more of the ID when another person's starts the same way", async () => {

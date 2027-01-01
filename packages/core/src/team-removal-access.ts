@@ -1,6 +1,7 @@
 import type { SpaceAudienceView } from "./coordinator-access-edit-client.js";
 import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
 import type { TeamRemovalAccess } from "./coordinator-team-member-removal-admin-client.js";
+import { readableName } from "./readable-name.js";
 
 /*
  * What the coordinator ends by itself when a person is removed from a Team in a group whose Spaces
@@ -85,17 +86,36 @@ function teamSpace(
 	};
 }
 
-/** The devices that an enrollment or an ownership record ties to the person. */
+const named = (row: CoordinatorEnrollment): NamedDevice => ({
+	deviceId: row.device_id,
+	displayName: readableName(row.display_name) || row.device_id,
+});
+
+/** Whether the enrollment or the ownership record names the person. The two can disagree. */
+const mayBelongTo = (row: CoordinatorEnrollment, identityId: string) =>
+	[row.identity_id, row.ownership_identity_id].includes(identityId);
+
+/**
+ * Whether the coordinator has the device as the person's. A record here can have the admin under
+ * another ID than the coordinator does, so a removal asks this too.
+ */
+export const isDeviceOfPerson = (
+	enrolled: readonly CoordinatorEnrollment[],
+	deviceId: string | null,
+	identityId: string,
+): boolean => enrolled.some((row) => row.device_id === deviceId && mayBelongTo(row, identityId));
+
+/** The devices that are recorded as the person's, and not also as somebody else's. */
 export const devicesOfPerson = (
 	enrolled: readonly CoordinatorEnrollment[],
 	identityId: string,
 ): NamedDevice[] =>
 	enrolled
-		.filter((row) => row.identity_id === identityId || row.ownership_identity_id === identityId)
-		.map((row) => ({
-			deviceId: row.device_id,
-			displayName: row.display_name || row.device_id,
-		}));
+		.filter((row) => mayBelongTo(row, identityId))
+		.filter((row) =>
+			[row.identity_id, row.ownership_identity_id].every((id) => !id || id === identityId),
+		)
+		.map(named);
 
 /** Names what the coordinator's answer counts. The coordinator decides, so this saves nothing. */
 export function teamAccessOf(
@@ -107,19 +127,16 @@ export function teamAccessOf(
 	const lost = lostThroughTeam(access);
 	const lostIn = (scopeId: string) =>
 		new Set(lost.filter((row) => row.scopeId === scopeId).map(({ deviceId }) => deviceId));
-	const devices = new Map(
-		enrolled.map((row) => [
-			row.device_id,
-			{ deviceId: row.device_id, displayName: row.display_name || row.device_id },
-		]),
-	);
+	const devices = new Map(enrolled.map((row) => [row.device_id, named(row)]));
 	const labels = new Map(audiences.map(({ space }) => [space.scope_id, space.label]));
 	const theirs = new Map(
-		devicesOfPerson(enrolled, identityId).map((device) => [device.deviceId, device]),
+		enrolled
+			.filter((row) => mayBelongTo(row, identityId))
+			.map((row) => [row.device_id, named(row)]),
 	);
 	const namesPerson = ({ view }: AudienceOfSpace) =>
 		view.entries.some((entry) => entry.kind === "identity" && entry.identityId === identityId);
-	const named = ({ space }: AudienceOfSpace) => ({ scopeId: space.scope_id, label: space.label });
+	const spaceOf = ({ space }: AudienceOfSpace) => ({ scopeId: space.scope_id, label: space.label });
 	// Where the person is named too, only the losses in `lost` happen.
 	const spaces = audiences
 		.filter(({ view }) =>
@@ -139,6 +156,6 @@ export function teamAccessOf(
 			label: labels.get(row.scopeId) ?? row.scopeId,
 		})),
 		isTruncated: access.truncated,
-		sharedDirectly: audiences.filter(namesPerson).map(named),
+		sharedDirectly: audiences.filter(namesPerson).map(spaceOf),
 	};
 }
