@@ -77,6 +77,7 @@ const view = (overrides: object = {}) =>
 		approval: null,
 		contents: { deviceMode: "reviewed_allowlist" },
 		scopes: [{ scopeId: "space-a", gains: ["device-new"], loses: [] }],
+		archivedScopeIds: [],
 		projects: [{ scopeId: "space-a", projects: [{ projectName: "garden" }] }],
 		currentScopes: [],
 		warnings: [{ message: "A warning" }],
@@ -108,6 +109,32 @@ describe("reviewing an invited person", () => {
 			groupId: "group-a",
 			teamId: "team-a",
 			invitationId: "invitation-a",
+		});
+	});
+
+	it("gives the ID that the approval is for beside this device's name for it", async () => {
+		store.db
+			.prepare(
+				`INSERT INTO actors (actor_id, display_name, is_local, status, created_at, updated_at)
+				 VALUES ('identity-known', 'Old name', 0, 'active', 'now', 'now')`,
+			)
+			.run();
+		review.mockResolvedValue(
+			view({
+				person: "known",
+				identityId: "identity-known",
+				currentScopes: [{ scopeId: "space-a", archived: true }],
+				archivedScopeIds: ["space-a"],
+			}),
+		);
+
+		await expect(post("review")).resolves.toMatchObject({
+			body: {
+				identityId: "identity-known",
+				name: "Old name",
+				currentSpaces: [{ name: "space-a", archived: true }],
+				archivedSpaces: ["space-a"],
+			},
 		});
 	});
 
@@ -159,12 +186,12 @@ describe("approving an invited person", () => {
 		});
 	});
 
-	it("shows a repeated approval of an added person as done", async () => {
+	it("doesn't answer that an approval was saved when the invitation was already approved", async () => {
 		approve.mockRejectedValue(failure("invitation_approved"));
 
-		await expect(post("approve", { digest: "digest" })).resolves.toMatchObject({
-			status: 200,
-			body: { result: "added" },
+		await expect(post("approve", { digest: "another digest" })).resolves.toMatchObject({
+			status: 409,
+			body: { detail: "This invitation was already approved. Reload the page." },
 		});
 	});
 

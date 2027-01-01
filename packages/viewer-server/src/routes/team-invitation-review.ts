@@ -93,6 +93,11 @@ async function described(team: InvitationTeam, view: InvitedPersonReviewView) {
 		enrolled.has(id) ? device(id) : { ...device(id), name: view.device.name };
 	return {
 		person: view.person,
+		/**
+		 * The approval is for this ID. The name is only this device's record of it, so the page
+		 * shows both.
+		 */
+		identityId: view.identityId,
 		name: view.person === "known" ? personName || "Unnamed person" : null,
 		device: view.device,
 		teamName: view.teamName,
@@ -115,7 +120,12 @@ async function described(team: InvitationTeam, view: InvitedPersonReviewView) {
 					?.projects.map((project) => project.projectName) ?? null,
 		})),
 		/** Spaces that a new person's device can already read. */
-		currentSpaces: view.currentScopes.map(({ scopeId }) => space(scopeId)),
+		currentSpaces: view.currentScopes.map(({ scopeId, archived }) => ({
+			name: space(scopeId),
+			archived,
+		})),
+		/** Spaces of the Team that give nobody access now. */
+		archivedSpaces: view.archivedScopeIds.map(space),
 		warnings: view.warnings.map((warning) => warning.message),
 		needsUpgradeConfirmation: view.needsUpgradeConfirmation,
 	};
@@ -144,13 +154,9 @@ export async function approveInvitedPerson(
 		replaces,
 		adminDevicesUpgraded: adminDevicesUpgraded === true,
 	};
-	try {
-		const { result } = await coordinatorApproveInvitedPersonAction(target, input);
-		return { result };
-	} catch (error) {
-		// A repeated request finds the first one saved.
-		if (error instanceof CoordinatorAccessEditError && error.code === "invitation_approved")
-			return { result: "added" as const };
+	// "Already approved" stays a refusal: nothing says that it was this reviewed plan.
+	const { result } = await coordinatorApproveInvitedPersonAction(target, input).catch((error) => {
 		throw translated(error);
-	}
+	});
+	return { result };
 }
