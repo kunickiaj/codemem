@@ -196,10 +196,10 @@ async function readJoin(
 	if (!found || account.issuer !== found.claim.issuer || account.subject !== found.claim.subject)
 		return null;
 	const { plan } = found.review;
-	// These pages say "Team". A Space invitation is refused here, so nothing can confirm it.
-	if (plan.destinationKind !== "team") return null;
+	const { destinationKind, device } = plan;
+	const name = destinationKind === "team" ? plan.teamName : plan.spaceName;
 	const access = firstTimeJoinAccess(plan, found.claim.deviceId);
-	return { teamName: plan.teamName, device: plan.device, access };
+	return { destinationKind, name, device, access };
 }
 
 const UNAVAILABLE = { kind: "rejected", error: "attempt_unavailable" } as const;

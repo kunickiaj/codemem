@@ -32,7 +32,6 @@ import {
 import { firstTimeSignInStorage } from "./coordinator-first-time-invitation-start.js";
 import {
 	ATTEMPTS,
-	attempts,
 	begun,
 	ORIGIN,
 	type Run,
@@ -65,7 +64,7 @@ async function approveSpace({ context, backend, storage: [invitations, options] 
 	return shown;
 }
 
-/** The second sign-in up to the verified account. The browser pages refuse to go further. */
+/** The second sign-in up to the verified account. */
 async function signedIn(s: Session) {
 	const web = await webFor(s);
 	const { client, started } = await begun(s);
@@ -74,7 +73,7 @@ async function signedIn(s: Session) {
 	return { web, client, started, consent };
 }
 
-/** Confirms through the store, in place of the pages that a Space invitation doesn't have yet. */
+/** Confirms through the store, which tries the completion without the pages. */
 async function confirmedSpace(s: Session) {
 	const { web, client, started } = await signedIn(s);
 	const { attemptId } = started;
@@ -220,15 +219,6 @@ function registerFinish(run: Run) {
 		);
 	});
 }
-
-const pages = (run: Run) =>
-	it("can't be confirmed in the browser, whose pages say Team", () =>
-		approved(run, async (s) => {
-			const { consent } = await signedIn(s);
-			expect(consent.status).toBe(403);
-			expect(consent.body).not.toContain("Team");
-			expect(await attempts(s.context)).toMatchObject([{ state: "oidc_verified" }]);
-		}));
 
 const sql =
 	(statement: string) =>
@@ -417,7 +407,6 @@ function registerEndedSince(run: Run) {
 
 export function registerFirstTimeSpaceCompletionTests(run: Run) {
 	registerFinish(run);
-	pages(run);
 	registerRaces(run);
 	registerEndedSince(run);
 }

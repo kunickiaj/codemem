@@ -389,6 +389,7 @@ function registerBrowserHalfRoutes(
 	opts: Pick<CreateCoordinatorAppOptions, "personInvitationsOff">,
 ): void {
 	const browserDeps = { ...deps, config: ready.auth.storeConfig, storeFactory: ready.storeFactory };
+	const invitationDeps = { ...browserDeps, spaceInvitations: ready.auth.spaceInvitations };
 	registerDeviceRejoinEvents(app, browserDeps);
 	registerCoordinatorAccountLinkStatusRoute(app, browserDeps);
 	// A legacy link option has no rebind or headless code-entry pages.
@@ -406,10 +407,16 @@ function registerBrowserHalfRoutes(
 	if (ready.clientAddress && opts.personInvitationsOff !== true)
 		app.post(
 			PERSON_INVITATION_SIGN_IN_PATH,
-			createPersonInvitationSignInHandler({ ...browserDeps, clientAddress: ready.clientAddress }),
+			createPersonInvitationSignInHandler({
+				...invitationDeps,
+				clientAddress: ready.clientAddress,
+			}),
 		);
 	if (ready.clientAddress && ready.auth.personInvitationJoins === true)
-		registerPersonInvitationJoinRoutes(app, { ...browserDeps, clientAddress: ready.clientAddress });
+		registerPersonInvitationJoinRoutes(app, {
+			...invitationDeps,
+			clientAddress: ready.clientAddress,
+		});
 	// Code entry is mounted only with a verified client address; without that page,
 	// a device could create attempts that no browser can ever claim.
 	if (ready.clientAddress) registerCoordinatorDeviceHeadlessLinkRoutes(app, browserDeps);
@@ -482,6 +489,9 @@ function registerCoordinatorAdminAccessRoutes(
 		storeFactory: () => createStore(),
 		signIn: personInvitationSignIn(opts),
 		refusesNew: opts.personInvitationsOff === true,
+		refusesSpaces: !(
+			opts.browserAuth?.kind === "ready" && opts.browserAuth.auth.spaceInvitations === true
+		),
 	});
 	if (opts.personInvitationReviews === true)
 		registerCoordinatorPersonInvitationReviewRoutes(app, {

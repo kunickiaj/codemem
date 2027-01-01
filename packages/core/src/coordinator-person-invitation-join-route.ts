@@ -21,7 +21,7 @@ import {
 	firstTimeInvitationStart,
 	firstTimeSignInStorage,
 } from "./coordinator-first-time-invitation-start.js";
-import { PERSON_INVITATION_VERSION } from "./coordinator-person-invitation.js";
+import { PERSON_INVITATION_VERSION, personTokenDigest } from "./coordinator-person-invitation.js";
 import { registerPersonInvitationLinkPage } from "./coordinator-person-invitation-link-page.js";
 import { PERSON_INVITATION_SIGN_IN_PATH } from "./coordinator-person-invitation-sign-in.js";
 import {
@@ -29,6 +29,7 @@ import {
 	personInvitationStatus,
 	signedStatusRequest,
 } from "./coordinator-person-invitation-status.js";
+import { invitationKind } from "./coordinator-space-invitation-gate.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
@@ -57,6 +58,8 @@ export interface PersonInvitationJoinRouteDeps
 	/** Verified connection address from the platform. Never a client-selected header. */
 	readonly clientAddress: CoordinatorBrowserAuthClientKey;
 	readonly limiter: InMemoryRequestRateLimiter;
+	/** Only `true` answers for a Space invitation. */
+	readonly spaceInvitations?: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -66,6 +69,8 @@ type Storage = ReturnType<NonNullable<CoordinatorStore["firstTimeInvitationStora
 const UNAVAILABLE: Answer = [404, { error: "invitation_unavailable" }];
 const APPROVAL_NEEDED: Answer = [409, { error: "approval_needed" }];
 const TRY_AGAIN_LATER: Answer = [429, { error: "try_again_later" }];
+/** For a Space invitation while those are off: as a coordinator that doesn't serve the request. */
+const NOT_SERVED: Answer = [404, { error: "not_found" }];
 
 function statusAnswer(status: PersonInvitationStatus, coordinatorId: string): Answer {
 	if (status.kind === "unavailable") return UNAVAILABLE;
@@ -95,8 +100,11 @@ function startAnswer(result: FirstTimeSignInResult): Answer {
 }
 
 function joinAnswer(result: FirstTimeCompletionResult): Answer {
-	if (result.kind === "joined")
-		return [200, { result: result.kind, team_name: result.teamName, access: result.access }];
+	if (result.kind === "joined") {
+		const { kind, teamName, spaceName, access } = result;
+		const space = spaceName === undefined ? {} : { space_name: spaceName };
+		return [200, { result: kind, team_name: teamName, ...space, access }];
+	}
 	if (result.kind === "joined_but_ended") return [200, { result: result.kind }];
 	if (result.kind === "approval_needed") return APPROVAL_NEEDED;
 	if (result.kind === "sign_in_again") return [409, { error: "sign_in_again" }];
@@ -106,6 +114,8 @@ function joinAnswer(result: FirstTimeCompletionResult): Answer {
 interface Step<Body> {
 	readonly path: string;
 	readonly texts: readonly (keyof Body & string)[];
+	/** How the body names its invitation. */
+	named(body: Body): Promise<readonly ["invitation" | "tokenDigest", string]>;
 	answer(deps: PersonInvitationJoinRouteDeps, storage: Storage, body: Body): Promise<Answer>;
 }
 
@@ -123,6 +133,7 @@ const on = ({ config, limiter }: PersonInvitationJoinRouteDeps, { options }: Sto
 const STATUS: Step<Timed<"token" | "device_id" | "public_key">> = {
 	path: PERSON_INVITATION_STATUS_PATH,
 	texts: ["token", "device_id", "public_key", "signature"],
+	named: async ({ token }) => ["tokenDigest", await personTokenDigest(token)],
 	async answer({ config, limiter }, { backend, invitations, options }, body) {
 		const request = {
 			token: body.token,
@@ -153,6 +164,7 @@ const SIGN_IN: Step<
 		"loopback_redirect",
 		"signature",
 	],
+	named: async (body) => ["invitation", body.invitation_id],
 	async answer(deps, storage, body) {
 		const signIn = firstTimeInvitationStart(
 			storage.backend,
@@ -175,6 +187,7 @@ const JOIN: Step<Timed<"invitation_id" | "attempt_id" | "runtime_verifier" | "co
 	{
 		path: PERSON_INVITATION_JOIN_PATH,
 		texts: ["invitation_id", "attempt_id", "runtime_verifier", "completion_secret", "signature"],
+		named: async (body) => ["invitation", body.invitation_id],
 		async answer(deps, storage, body) {
 			const completion = firstTimeInvitationCompletion(
 				storage.backend,
@@ -203,6 +216,19 @@ function exactBody<Body>(data: Json | null, { texts }: Step<Body>): Body | null 
 	return exact ? (data as Body) : null;
 }
 
+async function answerFor<Body>(
+	deps: PersonInvitationJoinRouteDeps,
+	storage: Storage,
+	step: Step<Body>,
+	body: Body,
+): Promise<Answer> {
+	if (!deps.spaceInvitations) {
+		const [by, value] = await step.named(body);
+		if ((await invitationKind(storage.invitations, by, value)) === "space") return NOT_SERVED;
+	}
+	return step.answer(deps, storage, body);
+}
+
 async function serve<Body>(
 	c: Context,
 	deps: PersonInvitationJoinRouteDeps,
@@ -224,7 +250,7 @@ async function serve<Body>(
 	const store = deps.storeFactory();
 	try {
 		const storage = store.firstTimeInvitationStorage?.();
-		return send(storage ? await step.answer(deps, storage, body) : UNAVAILABLE);
+		return send(storage ? await answerFor(deps, storage, step, body) : UNAVAILABLE);
 	} finally {
 		await store.close();
 	}

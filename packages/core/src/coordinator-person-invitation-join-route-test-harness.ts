@@ -64,7 +64,7 @@ async function joinedAnswer({ sql, claimant }: Pick<Context, "sql" | "claimant">
 }
 
 /** Sends one request from an address of its own, unless the test keeps one. */
-async function send(t: App, path: string, body: object | string, origin = ORIGIN) {
+export async function send(t: App, path: string, body: object | string, origin = ORIGIN) {
 	const text = typeof body === "string" ? body : JSON.stringify(body);
 	const response = await t.app.request(`${origin}${path}`, { method: "POST", body: text });
 	if (response.status !== 429)
@@ -89,10 +89,10 @@ function statusBody(token: string, device: Device, changes: { signed?: object } 
 		signature: device.sign(message),
 	};
 }
-const statusOf = (t: App, token: string, device: Device) =>
+export const statusOf = (t: App, token: string, device: Device) =>
 	send(t, PERSON_INVITATION_STATUS_PATH, statusBody(token, device));
 
-function startBody(context: Context, client: Proofs) {
+export function startBody(context: Context, client: Proofs) {
 	const start = signedStart(context, client);
 	return {
 		version: 1,
@@ -108,7 +108,7 @@ function startBody(context: Context, client: Proofs) {
 const hashed = (secret: string) =>
 	hashCoordinatorAuthProofBytes32(new Uint8Array(Buffer.from(secret, "base64url")));
 
-async function joinBody(context: Context, request: Omit<FirstTimeCompletion, "signature">) {
+export async function joinBody(context: Context, request: Omit<FirstTimeCompletion, "signature">) {
 	const message = firstTimeCompletionMessage({
 		...request,
 		origin: ORIGIN,
@@ -140,7 +140,7 @@ async function serving(setup: Setup) {
 }
 type Serving = Awaited<ReturnType<typeof serving>>;
 
-const everything = async (context: Context) => ({
+export const everything = async (context: Context) => ({
 	...(await everythingElse(context)),
 	reviews: await context.sql("SELECT * FROM coordinator_invitation_link_reviews"),
 });
@@ -162,7 +162,7 @@ async function started({ context, t }: Serving) {
 export async function consenting(
 	{ t }: Pick<Serving, "t">,
 	{ client, attemptId }: { client: { startCode: string }; attemptId: string },
-	{ subject = "subject-new", jar = cookieJar() } = {},
+	{ subject = "subject-new", jar = cookieJar(), title = "Sign in to join the Team" } = {},
 ) {
 	const url = `${ORIGIN}/auth/link/start`;
 	const query = { attempt_id: attemptId, start_code: client.startCode };
@@ -170,7 +170,7 @@ export async function consenting(
 	const page = await t.app.request(`${url}?${new URLSearchParams(query)}`, { headers });
 	const text = await page.text();
 	jar.apply(page);
-	expect([page.status, text]).toEqual([200, expect.stringContaining("Sign in to join the Team")]);
+	expect([page.status, text]).toEqual([200, expect.stringContaining(title)]);
 	const continued = await submit(t, jar, url, { ...query, csrf: hiddenField(text, "csrf") });
 	expect(continued.response.status).toBe(200);
 	const callbackUrl = await providerUrl(t, continued.response);

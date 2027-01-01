@@ -14,6 +14,7 @@ import { createFirstTimeInvitationPages } from "./coordinator-first-time-invitat
 import type { FirstTimeInvitationStorage } from "./coordinator-first-time-invitation-start.js";
 import { isInvitationAttemptId } from "./coordinator-invitation-link-attempt-id.js";
 import type { CoordinatorOidcOptions } from "./coordinator-oidc.js";
+import { type InvitationKind, invitationKind } from "./coordinator-space-invitation-gate.js";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 type Pages = NonNullable<Awaited<ReturnType<typeof createFirstTimeInvitationPages>>>;
@@ -25,6 +26,8 @@ type Handler = (
 
 export interface FirstTimeInvitationRoutesInput {
 	readonly enabled: boolean;
+	/** Only `true` serves a Space invitation's attempt. Otherwise it is as when turned off. */
+	readonly spaces?: boolean;
 	/** The browser sign-in settings, as the ordinary handlers take them. */
 	readonly config: unknown;
 	readonly store: CoordinatorAuthBrowserConfig;
@@ -44,37 +47,69 @@ async function formAttemptId(request: Request): Promise<string | null> {
 		: null;
 }
 
-export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput) {
-	const { enabled, store } = input;
-	let ready: Pages | undefined;
+/** What the attempt's pages call its destination. Null when no review selects the attempt. */
+type Wording = InvitationKind | null;
+
+/** The wording for an invitation's attempt, or `off` for a Space one while those are off. */
+async function wordingOf(
+	{ spaces, storage }: FirstTimeInvitationRoutesInput,
+	attemptId: string,
+): Promise<Wording | "off"> {
+	const invitations = storage()?.invitations;
+	const kind = invitations ? await invitationKind(invitations, "attempt", attemptId) : null;
+	if (kind === "space" && !spaces) return "off";
+	// Without Space invitations, every attempt is a Team's.
+	return kind ?? (spaces ? null : "team");
+}
+
+/** One set of pages for each wording. */
+function pagesFor(input: FirstTimeInvitationRoutesInput) {
+	const { enabled } = input;
+	const ready = new Map<Wording, Pages>();
 	// The provider is asked only once an invitation needs it. A failure is tried again next time.
-	const resolve = async (): Promise<Pages> => {
-		if (ready) return ready;
+	return async (destinationKind: Wording): Promise<Pages> => {
+		const made = ready.get(destinationKind);
+		if (made) return made;
 		const storage = input.storage();
 		const pages =
 			storage &&
 			(await createFirstTimeInvitationPages(storage.backend, storage.invitations, {
 				...storage.options,
 				enabled,
+				destinationKind,
 				config: input.config,
 				csrfKey: input.csrfKey,
 				limiter: input.limiter,
 				oidcOptions: input.oidcOptions,
 			}));
 		if (!pages) throw new Error("first_time_invitation_pages_unavailable");
-		ready ??= pages;
-		return ready;
+		ready.set(destinationKind, pages);
+		return pages;
 	};
+}
+
+export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput) {
+	const { enabled, store } = input;
+	const resolve = pagesFor(input);
 	type Step = "linkStartPage" | "linkStart" | "confirm" | "cancel";
-	const serve = async (step: Step, request: Request, clientKey: string) =>
-		(await resolve())[step](request, clientKey);
+	const serve = async (
+		step: Step,
+		attemptId: string,
+		ordinary: Handler,
+		...args: Parameters<Handler>
+	) => {
+		const wording = await wordingOf(input, attemptId);
+		if (wording === "off") return ordinary(...args);
+		const [request, clientKey] = args;
+		return (await resolve(wording))[step](request, clientKey);
+	};
 	return {
 		page: (step: "linkStartPage", ordinary: Handler): Handler => {
 			if (!enabled) return ordinary;
 			return (request, clientKey, address) => {
 				const attemptId = new URL(request.url).searchParams.get("attempt_id");
 				if (!isInvitationAttemptId(attemptId)) return ordinary(request, clientKey, address);
-				return serve(step, request, clientKey);
+				return serve(step, attemptId, ordinary, request, clientKey, address);
 			};
 		},
 		form: (step: Exclude<Step, "linkStartPage">, ordinary: Handler): Handler => {
@@ -86,9 +121,10 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 				const { csrfKey, limiter, publicOrigin } = input;
 				const scope = { store, publicOrigin };
 				const form = { request, scope, csrfKey, action, limiter, clientKey } as const;
-				if (admitBrowserFormSetup(form) || !isInvitationAttemptId(await formAttemptId(request)))
-					return ordinary(request, clientKey, address);
-				return serve(step, request, clientKey);
+				if (admitBrowserFormSetup(form)) return ordinary(request, clientKey, address);
+				const attemptId = await formAttemptId(request);
+				if (!isInvitationAttemptId(attemptId)) return ordinary(request, clientKey, address);
+				return serve(step, attemptId, ordinary, request, clientKey, address);
 			};
 		},
 		/** Null when the browser's transaction isn't an invitation's. */
@@ -100,7 +136,9 @@ export function firstTimeInvitationRoutes(input: FirstTimeInvitationRoutesInput)
 			const { coordinatorId } = store;
 			const attemptId = await browserAttemptId(storage.backend, coordinatorId, cookie.cookieHash);
 			if (!isInvitationAttemptId(attemptId)) return null;
-			return (await (await resolve()).callback(request)).response;
+			const wording = await wordingOf(input, attemptId);
+			if (wording === "off") return null;
+			return (await (await resolve(wording)).callback(request)).response;
 		},
 	};
 }

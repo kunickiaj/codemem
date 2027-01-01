@@ -89,6 +89,8 @@ export interface CoordinatorBrowserAuthOptions {
 	ownerEnrollment?: CoordinatorBrowserOwnerEnrollmentFactory;
 	/** Lets an invited person sign in, and a first-time one join. Only `true` turns it on. */
 	personInvitationJoins?: boolean;
+	/** Serves Space invitations too. Only with `personInvitationJoins`, and only when `true`. */
+	spaceInvitations?: boolean;
 }
 export interface CoordinatorBrowserOwnerEnrollmentAdapter {
 	handle(request: Request, trustedClientKey: string): Promise<Response | null>;
@@ -119,6 +121,7 @@ type EnabledPayload = Readonly<{
 	callbackPath: string;
 	ownerEnrollment?: CoordinatorBrowserOwnerEnrollmentFactory;
 	personInvitationJoins: boolean;
+	spaceInvitations: boolean;
 }>;
 const enabledPayloads = new WeakMap<object, EnabledPayload>();
 const disabledMaintenancePins = new WeakMap<object, string>();
@@ -143,6 +146,8 @@ export interface CoordinatorBrowserAuth {
 	readonly storeConfig: Readonly<CoordinatorAuthBrowserConfig>;
 	/** Whether the device requests of a first-time person are served beside the pages. */
 	readonly personInvitationJoins?: boolean;
+	/** True only when Space invitations are served, which needs `personInvitationJoins` too. */
+	readonly spaceInvitations?: boolean;
 	readonly resolveAccountChanges?: typeof resolveAccountChanges;
 	register(
 		app: Hono,
@@ -272,6 +277,9 @@ export function captureCoordinatorBrowserAuthOptions(
 				callbackPath,
 				ownerEnrollment: ownerEnrollment as CoordinatorBrowserOwnerEnrollmentFactory | undefined,
 				personInvitationJoins: ownData(input, "personInvitationJoins") === true,
+				spaceInvitations:
+					ownData(input, "personInvitationJoins") === true &&
+					ownData(input, "spaceInvitations") === true,
 			}),
 		);
 		return handle;
@@ -286,9 +294,14 @@ export function coordinatorBrowserAuthDeviceRoutes(
 ): CoordinatorBrowserAuth | undefined {
 	const payload = enabledPayloads.get(snapshot);
 	if (!payload) return undefined;
-	const { personInvitationJoins, settings } = payload;
-	const storeConfig = settings.store;
-	return { storeConfig, personInvitationJoins, resolveAccountChanges, register: () => {} };
+	const { personInvitationJoins, spaceInvitations, settings } = payload;
+	return {
+		storeConfig: settings.store,
+		personInvitationJoins,
+		spaceInvitations,
+		resolveAccountChanges,
+		register: () => {},
+	};
 }
 
 /** null skips setup; a Response rejects before I/O; true admits the actual mounted route. */
@@ -678,6 +691,7 @@ function createDeviceBrowserAdapters(
 	const joins = firstTimeInvitationRoutes({
 		...payload,
 		enabled: payload.personInvitationJoins,
+		spaces: payload.spaceInvitations,
 		store: payload.settings.store,
 		publicOrigin: payload.settings.publicOrigin,
 		limiter,
@@ -706,6 +720,7 @@ function createPersonInvitationAdapter(
 	const schema = storeMethod(store, "readAccountConnectionSchemaState");
 	const handlers = createPersonInvitationBrowser({
 		enabled: payload.personInvitationJoins,
+		spaces: payload.spaceInvitations,
 		store,
 		client: lazyOidcClient(payload),
 		scope: payload.settings,
@@ -857,7 +872,7 @@ function rebindNotFound(): Response {
 }
 
 function browserAuthReady(
-	{ settings, personInvitationJoins }: EnabledPayload,
+	{ settings, personInvitationJoins, spaceInvitations }: EnabledPayload,
 	routes: readonly Route[],
 	options: { accountChanges: boolean },
 ): CoordinatorBrowserAuthResult {
@@ -866,6 +881,7 @@ function browserAuthReady(
 		auth: Object.freeze({
 			storeConfig: settings.store,
 			personInvitationJoins,
+			spaceInvitations,
 			resolveAccountChanges: options.accountChanges ? resolveAccountChanges : undefined,
 			register: (
 				app: Hono,
