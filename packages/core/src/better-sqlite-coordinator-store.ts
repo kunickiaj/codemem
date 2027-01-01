@@ -406,6 +406,10 @@ import {
 } from "./coordinator-peer-discovery.js";
 import { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
+	type PersonInvitationReviewOperations,
+	personInvitationReviewOperations,
+} from "./coordinator-person-invitation-review.js";
+import {
 	PERSON_INVITATION_SCHEMA_SQL,
 	SQLITE_PERSON_INVITATION_PRESENT_SQL,
 } from "./coordinator-person-invitation-schema.js";
@@ -1731,6 +1735,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	readonly keptAccess: KeptAccessOperations;
 	readonly personInvitations: PersonInvitationOperations;
 	readonly personTeamApprovals: PersonTeamApprovalOperations;
+	readonly personInvitationReviews: PersonInvitationReviewOperations;
 	readonly personSpaceApprovals: PersonSpaceApprovalOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
 	readonly groupAdoption: GroupAdoptionOperations;
@@ -1774,9 +1779,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.path = path ?? DEFAULT_COORDINATOR_DB_PATH;
 		this.db = connectCoordinator(this.path, options);
 		const ledgerBackend = sqliteLedgerBackend(() => this.db);
-		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock, {
-			checkTemp: true,
-		});
+		const layout = { checkTemp: true } as const;
+		const clock = options.authClock;
+		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, clock, layout);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend, { checkTemp: true });
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock, {
@@ -1796,14 +1801,13 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const inviteTokenKeys = options.inviteTokenKeys;
 		const tokenKeys = () =>
 			inviteTokenKeys ?? sqliteInviteTokenKeys(this.path, { create: !options.existingOnly });
-		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys, {
-			checkTemp: true,
-		});
+		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys, layout);
 		this.personTeamApprovals = personTeamApprovalOperations(
 			rawAuthBackend,
 			this.personInvitations,
 			{ checkTemp: true },
 		);
+		this.personInvitationReviews = personInvitationReviewOperations(rawAuthBackend, this, layout);
 		this.personSpaceApprovals = personSpaceApprovalOperations(
 			rawAuthBackend,
 			this.personInvitations,
@@ -1816,9 +1820,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			this.accountChangeBackend,
 			options.authClock,
 		);
-		this.authLinks = new AuthLinkOperations(authBackend, options.authClock, undefined, {
-			checkTemp: true,
-		});
+		this.authLinks = new AuthLinkOperations(authBackend, clock, undefined, layout);
 		this.accountLinkStatus = new AccountLinkStatusOperations(authBackend, options.authClock);
 		this.accountOwnerTarget = new AccountOwnerTargetOperations(authBackend, this);
 		this.authSessions = new AuthSessionOperations(authBackend, options.authClock);

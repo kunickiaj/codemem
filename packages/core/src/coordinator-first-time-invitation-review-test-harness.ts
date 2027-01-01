@@ -35,7 +35,7 @@ interface Hooks {
 	loseAnswer?: true;
 }
 
-function hooked(backend: AuthLinkBackend, hooks: Hooks): AuthLinkBackend {
+export function hooked(backend: AuthLinkBackend, hooks: Hooks): AuthLinkBackend {
 	const once = async (name: "beforeSave" | "beforeFinalCheck" | "beforeClear") => {
 		const change = hooks[name];
 		delete hooks[name];

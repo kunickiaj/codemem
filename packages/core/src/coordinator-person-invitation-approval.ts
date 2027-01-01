@@ -93,6 +93,20 @@ export async function explainEndedInvitation<Result extends { readonly kind: str
 	return isEnded ? { ...result, message: ENDED_MESSAGE } : result;
 }
 
+/** Whether this invitation ended by being approved, so that repeating the approval changes nothing. */
+export async function isApprovedInvitation(
+	operations: PersonInvitationOperations,
+	wanted: WantedInvitation,
+): Promise<boolean> {
+	const { backend, ready } = operations.storage();
+	if (!(await ready())) return false;
+	const sql = `SELECT 1 AS approved FROM main.coordinator_person_invitations
+	 WHERE invitation_id = ? AND group_id = ? AND destination_kind = ? AND destination_id = ?
+	  AND state = 'approved'`;
+	const [found] = await backend.batch([{ sql, values: keyOf(wanted), read: true }]);
+	return (found as { results: unknown[] }).results.length > 0;
+}
+
 /**
  * Null unless this invitation of this destination is waiting for approval, was issued with a
  * watermark that can be proved, and was claimed by a confirmed device. The caller authenticates

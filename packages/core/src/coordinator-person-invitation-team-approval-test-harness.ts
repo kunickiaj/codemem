@@ -47,6 +47,7 @@ const AT = "2026-01-01T00:00:00.000Z";
 export interface Context {
 	readonly setup: Setup;
 	readonly t: App;
+	readonly admin: ReturnType<typeof newDevice>;
 	readonly claimant: ReturnType<typeof newDevice>;
 	readonly id: string;
 	readonly request: PersonTeamApprovalRequest;
@@ -129,6 +130,7 @@ export async function prepare(
 	const context: Context = {
 		setup,
 		t,
+		admin,
 		claimant,
 		id,
 		request,

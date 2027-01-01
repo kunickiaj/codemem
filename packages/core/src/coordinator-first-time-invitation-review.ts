@@ -1,8 +1,8 @@
 /**
  * An admin's staged review of a first-time Team invitation. The row names who approved which plan
  * for which claim, until the invitation expires. It gives no access: it enrolls no device, links no
- * account and changes no ownership, Team or Space. Off unless a caller turns it on, and nothing
- * routes here yet. The caller authenticates the admin and verifies the claimant.
+ * account and changes no ownership, Team or Space. Off unless a caller turns it on. The caller
+ * authenticates the admin and verifies the claimant.
  *
  * A review that reads as current is not permission to finish: the write that completes it has to
  * run its guards.
@@ -84,7 +84,18 @@ export interface FirstTimeStaleReview {
 	readonly kind: "stale";
 }
 
+/** A saved approval whose person still has to sign in again. For the admin only. */
+export interface WaitingApproval {
+	readonly invitationId: string;
+	readonly approvalId: string;
+	readonly digest: string;
+	readonly approvedByDeviceId: string;
+	readonly approvedAt: string;
+	readonly expiresAt: string;
+}
+
 export interface FirstTimeReviewPreview extends FirstTimeTeamPlan {
+	readonly approval: WaitingApproval | null;
 	/** The staged review that staging this plan would replace. */
 	readonly replaces: string | null;
 	/** For the admin: that review no longer matches, so it can't be finished. */
@@ -109,6 +120,11 @@ export interface FirstTimeInvitationReviewOperations {
 	read(
 		claim: FirstTimeReviewClaimant,
 	): Promise<FirstTimeCurrentReview | FirstTimeStaleReview | null>;
+	/**
+	 * The approvals of a group that still wait for their person, newest first. Each may have to be
+	 * approved again, which only a preview finds out. Null without the storage.
+	 */
+	waiting(groupId: string): Promise<readonly WaitingApproval[] | null>;
 	/**
 	 * Deletes unstarted reviews whose claim has ended or expired. A review with a selected attempt
 	 * is kept. False when the cleanup didn't run.
@@ -143,10 +159,13 @@ const storedReview = ({ backend }: Context, invitationId: string) =>
 		identityId: string;
 		digest: string;
 		approvedByDeviceId: string;
+		approvedAt: string;
+		expiresAt: string;
 		teamName: string | null;
 	}>({
 		sql: `SELECT approval_id AS approvalId, identity_id AS identityId, review_digest AS digest,
-		 approved_by_device_id AS approvedByDeviceId, ${TEAM_NAME} AS teamName
+		 approved_by_device_id AS approvedByDeviceId, approved_at AS approvedAt,
+		 expires_at AS expiresAt, ${TEAM_NAME} AS teamName
 		 FROM ${TABLE} r WHERE invitation_id = ?`,
 		values: [invitationId],
 	});
@@ -193,12 +212,33 @@ async function previewReview(context: Context, request: FirstTimeTeamRequest) {
 	const plan = await context.planner.plan(request);
 	if (plan.kind === "refused") return plan;
 	const stored = await storedReview(context, request.invitationId);
-	if (!stored) return { ...plan, replaces: null, needsApprovalAgain: false };
+	if (!stored) return { ...plan, approval: null, replaces: null, needsApprovalAgain: false };
 	const seen = await readSnapshot<{ approver: { publicKey: string }[] }>(context.backend, {
 		approver: approverRead(request.invitationId),
 	});
 	const matching = await matchingPlan(context, request, stored, seen.rows.approver[0]);
-	return { ...plan, replaces: stored.approvalId, needsApprovalAgain: !matching };
+	const { approvalId, digest, approvedByDeviceId, approvedAt, expiresAt } = stored;
+	const { invitationId } = request;
+	const approval = { invitationId, approvalId, digest, approvedByDeviceId, approvedAt, expiresAt };
+	return { ...plan, approval, replaces: approvalId, needsApprovalAgain: !matching };
+}
+
+const WAITING_SQL = `SELECT json_object('invitationId', r.invitation_id, 'approvalId', r.approval_id,
+ 'digest', r.review_digest, 'approvedByDeviceId', r.approved_by_device_id,
+ 'approvedAt', r.approved_at, 'expiresAt', r.expires_at) AS row
+ FROM ${TABLE} r
+ JOIN main.coordinator_person_invitations p
+  ON p.invitation_id = r.invitation_id AND p.claimed_at = r.claimed_at
+ WHERE p.group_id = ? AND p.state = 'claimed' AND r.expires_at > ?
+ ORDER BY r.approved_at DESC, r.invitation_id`;
+
+async function waitingApprovals(context: Context, groupId: string) {
+	if (!(await storageReady(context))) return null;
+	const read = { sql: WAITING_SQL, values: [groupId, now(context)] };
+	const seen = await readSnapshot<{ waiting: WaitingApproval[] }>(context.backend, {
+		waiting: read,
+	});
+	return seen.rows.waiting;
 }
 
 /** Only the review that the admin saw may be replaced. */
@@ -394,6 +434,7 @@ const DISABLED: FirstTimeInvitationReviewOperations = {
 	preview: async () => refuse("invitation_review_disabled"),
 	stage: async () => refuse("invitation_review_disabled"),
 	read: async () => null,
+	waiting: async () => null,
 	clearDead: async () => false,
 };
 
@@ -421,6 +462,7 @@ export function firstTimeInvitationReviewOperations(
 		preview: (request) => previewReview(context, request),
 		stage: (request) => stageReview(context, request),
 		read: (claim) => readReview(context, claim),
+		waiting: (groupId) => waitingApprovals(context, groupId),
 		clearDead: () => clearDead(context),
 	};
 }

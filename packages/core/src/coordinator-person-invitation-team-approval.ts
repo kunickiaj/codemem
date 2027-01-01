@@ -2,8 +2,8 @@
  * An admin's reviewed approval of a person invitation to a Team, for a person whose account is
  * already linked and whose device is already enrolled. It only adds that person to the Team's
  * roster. It links no account, enrolls no device, changes no ownership and readmits nobody: a
- * write that readmits has to check `teamReadmissionGateOpen` itself. Nothing routes here yet, and
- * the caller authenticates the admin.
+ * write that readmits has to check `teamReadmissionGateOpen` itself. The caller authenticates the
+ * admin.
  */
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import {

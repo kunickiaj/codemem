@@ -278,6 +278,10 @@ import {
 import type { CoordinatorPeerRemovalLookupInput } from "./coordinator-peer-removal-query.js";
 import { PersonInvitationOperations } from "./coordinator-person-invitation.js";
 import {
+	type PersonInvitationReviewOperations,
+	personInvitationReviewOperations,
+} from "./coordinator-person-invitation-review.js";
+import {
 	type PersonSpaceApprovalOperations,
 	personSpaceApprovalOperations,
 } from "./coordinator-person-invitation-space-approval.js";
@@ -2223,6 +2227,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly inviteTokens: InviteTokenStorage;
 	readonly personInvitations: PersonInvitationOperations;
 	readonly personTeamApprovals: PersonTeamApprovalOperations;
+	readonly personInvitationReviews: PersonInvitationReviewOperations;
 	readonly personSpaceApprovals: PersonSpaceApprovalOperations;
 
 	/**
@@ -2260,6 +2265,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		this.personInvitations = new PersonInvitationOperations(ledgerBackend, tokenKeys);
 		const approvals = createRawD1AuthLinkBackend(db);
 		this.personTeamApprovals = personTeamApprovalOperations(approvals, this.personInvitations);
+		this.personInvitationReviews = personInvitationReviewOperations(approvals, this);
 		this.personSpaceApprovals = personSpaceApprovalOperations(approvals, this.personInvitations);
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
