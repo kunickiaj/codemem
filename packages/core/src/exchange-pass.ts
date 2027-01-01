@@ -78,7 +78,7 @@ export interface ExchangePassOptions {
 	deadline?: number;
 	/** Whether the caller may still contact the peer. Asked before and while each request goes. */
 	maySend?: () => boolean;
-	/** Reads this device's Project records again when the last read is too old. */
+	/** Reads this device's Project records again when the last read is too old. A throw fails the Space. */
 	rereadRecords?: () => Promise<void>;
 }
 

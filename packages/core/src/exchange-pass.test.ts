@@ -601,6 +601,25 @@ describe("a pass that can't go on", () => {
 		expect(result).toMatchObject({ ended: "send_failed", spaces: [] });
 	});
 
+	it("moves nothing of a Space whose records couldn't be read again, and goes on", async () => {
+		written(caller, "caller first");
+		written(caller, "caller second", { space: SECOND });
+		memory.turns.set(`${PEER}\0${SPACE}`, -1);
+		let calls = 0;
+		const rereadRecords = async () => {
+			// As the first Space is read, and as it is written.
+			if (++calls <= 2) throw new Error("database is locked");
+		};
+
+		const result = await pass({ rereadRecords });
+
+		const failed = { space: SPACE, in: "failed", out: "failed", error: "database is locked" };
+		expect(result.spaces[0]).toEqual(failed);
+		expect(spaceResult(result, SECOND)).toMatchObject({ in: "done", out: "done" });
+		expect(titles(peer)).not.toContain("caller first");
+		expect(titles(peer, SECOND)).toContain("caller second");
+	});
+
 	it("goes on with the next Space when one fails", async () => {
 		written(peer, "second", { space: SECOND });
 		const send = sendTo(peer);

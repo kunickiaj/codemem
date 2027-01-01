@@ -735,8 +735,10 @@ export function createLongTickRecordReads({
 	keysDir?: string;
 	signal?: AbortSignal;
 }): () => Promise<void> {
+	let reading = false;
 	return async () => {
-		if (signal?.aborted) return;
+		if (reading || signal?.aborted) return;
+		reading = true;
 		let db: Database | undefined;
 		try {
 			db = connectForWrite(dbPath);
@@ -745,6 +747,7 @@ export function createLongTickRecordReads({
 			// The next interval or tick tries again.
 		} finally {
 			db?.close();
+			reading = false;
 		}
 	};
 }

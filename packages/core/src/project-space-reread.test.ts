@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as databases from "./db.js";
 import { connect, type Database } from "./db.js";
 import { projectSpaceCacheConfirmedAt } from "./project-space-cache.js";
 import { loadProjectSpaceRules } from "./project-space-send.js";
@@ -10,6 +11,7 @@ import {
 	rereadDueProjectSpaces,
 } from "./project-space-sync-refresh.js";
 import { confirmTestProjectSpaces, testProjectSpacesPage } from "./project-space-test-fixtures.js";
+import type { signedCoordinatorGet } from "./signed-coordinator-get.js";
 import { createLongTickRecordReads } from "./sync-daemon.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -26,7 +28,9 @@ const coordinator = vi.hoisted(() => ({
 }));
 vi.mock("./signed-coordinator-get.js", async (original) => ({
 	...(await original<object>()),
-	signedCoordinatorGet: async (_db: unknown, _url: string, { nonce }: { nonce: string }) => {
+	signedCoordinatorGet: async (...request: Parameters<typeof signedCoordinatorGet>) => {
+		const { nonce } = request[2];
+		request[5]?.signal?.throwIfAborted();
 		coordinator.asked++;
 		coordinator.most = Math.max(coordinator.most, ++coordinator.running);
 		try {
@@ -136,6 +140,47 @@ describe("reading the Project records again", () => {
 	});
 });
 
+describe("a read of the Project records that can't go on", () => {
+	it("fails when the store is locked, so that a pass doesn't go on by the old records", async () => {
+		const writer = connect(dbPath);
+		db.pragma("busy_timeout = 0");
+		coordinator.wait = async () => {
+			writer.exec("BEGIN IMMEDIATE");
+			await unreachable();
+		};
+		later(11);
+		try {
+			await expect(rereadDueProjectSpaces(db)).rejects.toThrow("locked");
+		} finally {
+			writer.close();
+		}
+	});
+
+	it("stops waiting for another read when it is told to, and starts none beside it", async () => {
+		let finish = () => {};
+		coordinator.wait = () =>
+			new Promise((resolve) => {
+				finish = resolve;
+			});
+		const slow = refreshProjectSpacesForSync(db);
+		await vi.waitFor(() => expect(coordinator.running).toBe(1));
+		later(11);
+
+		await rereadDueProjectSpaces(db, { signal: AbortSignal.timeout(10) });
+		// A pass's first read was asked for while the other one runs, and stops as it waits.
+		await refreshProjectSpacesForSync(db, { signal: AbortSignal.timeout(10) });
+		const next = rereadDueProjectSpaces(db);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(coordinator).toMatchObject({ asked: 1, running: 1 });
+
+		finish();
+		await slow;
+		coordinator.wait = async () => {};
+		await next;
+		expect(coordinator.most).toBe(1);
+	});
+});
+
 describe("a daemon tick that outlasts the interval", () => {
 	it("reads the records on a connection of its own", async () => {
 		later(11);
@@ -144,6 +189,26 @@ describe("a daemon tick that outlasts the interval", () => {
 
 		expect(coordinator.asked).toBe(1);
 		expect(confirmed()).toBe(true);
+	});
+
+	it("opens one connection at a time, however long a read takes", async () => {
+		let finish = () => {};
+		coordinator.wait = () =>
+			new Promise((resolve) => {
+				finish = resolve;
+			});
+		const opened = vi.spyOn(databases, "connectForWrite");
+		const read = createLongTickRecordReads({ dbPath });
+		later(11);
+
+		const first = read();
+		await vi.waitFor(() => expect(coordinator.running).toBe(1));
+		await Promise.all([read(), read()]);
+
+		expect(opened).toHaveBeenCalledOnce();
+		finish();
+		await first;
+		opened.mockRestore();
 	});
 
 	it("isn't ended by a read that fails, which ends no hold either", async () => {

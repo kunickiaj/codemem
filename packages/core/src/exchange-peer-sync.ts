@@ -175,6 +175,8 @@ async function runOver(
 	const [localDeviceId] = ensureDeviceIdentity(db, { keysDir });
 	const localPublicKey = loadPublicKey(keysDir);
 	if (!localPublicKey) throw new Error("public key missing");
+	const left = Math.max(0, Math.ceil(deadline - performance.now()));
+	const untilDeadline = signalOf(stop, AbortSignal.timeout(left));
 	let answered = false;
 	let thrown: unknown;
 	const pass = await runExchangePass({
@@ -208,7 +210,7 @@ async function runOver(
 			}
 		},
 		maySend: () => !stop?.aborted && !heldBack(),
-		rereadRecords: () => rereadDueProjectSpaces(db, { keysDir, dbPath, signal: stop }),
+		rereadRecords: () => rereadDueProjectSpaces(db, { keysDir, dbPath, signal: untilDeadline }),
 		memory,
 		keysDir,
 		scanner,

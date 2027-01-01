@@ -266,14 +266,17 @@ describe("one call with a peer over the exchange", () => {
 
 	it("asks before each page whether its Project records have to be read again", async () => {
 		const { f, sync } = await caller();
-		const signal = new AbortController().signal;
+		const stop = new AbortController();
+		const { signal } = stop;
 
 		await sync({ reachability: { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, signal } });
 
 		// One page is read, and one written.
-		expect(refresh.due.mock.calls).toEqual(
-			Array(2).fill([f.client.db, expect.objectContaining({ signal })]),
-		);
+		const calls = refresh.due.mock.calls as unknown as [unknown, { signal: AbortSignal }][];
+		expect(calls.map(([db]) => db)).toEqual([f.client.db, f.client.db]);
+		expect(calls[0]?.[1].signal.aborted).toBe(false);
+		stop.abort();
+		expect(calls[0]?.[1].signal.aborted).toBe(true);
 	});
 
 	it("passes on that the peer should read its memberships again", async () => {

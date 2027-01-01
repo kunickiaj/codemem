@@ -28,25 +28,36 @@ interface ReadOptions {
 	signal?: AbortSignal;
 }
 
-/** The last read of each store's records that runs in this process. */
+/** For each store, when the reads of its records that this process has started are all over. */
 const reads = new Map<unknown, Promise<unknown>>();
 /** Each connection to a store in memory has a store of its own. */
 const storeOf = (db: Database) => (db.memory ? db : db.name);
 
+/** Waits for the reads that run now, and no longer than until `signal` aborts. */
+async function readsEnded(db: Database, signal?: AbortSignal): Promise<void> {
+	const running = reads.get(storeOf(db));
+	if (!running || signal?.aborted) return;
+	const over = new AbortController();
+	const stopped = new Promise<void>((resolve) => {
+		signal?.addEventListener("abort", () => resolve(), { signal: over.signal });
+	});
+	await Promise.race([running, stopped]);
+	// The daemon's signal lives as long as the process, so it must not keep the listener.
+	over.abort();
+}
+
 /** Reads every group's records after the reads before it, so that no two run at once. */
 async function readRecords(db: Database, config: CoordinatorSyncConfig, options: ReadOptions) {
 	const store = storeOf(db);
-	const before = reads.get(store);
-	const read = (async () => {
-		await before?.catch(() => {});
-		return refreshConfiguredProjectSpaceCache(db, config, options);
-	})();
-	reads.set(store, read);
-	try {
-		return await read;
-	} finally {
-		if (reads.get(store) === read) reads.delete(store);
-	}
+	const read = readsEnded(db, options.signal).then(() =>
+		refreshConfiguredProjectSpaceCache(db, config, options),
+	);
+	// A read that was stopped while it waited leaves the one before it running.
+	const ended = Promise.allSettled([reads.get(store), read]).then(() => {
+		if (reads.get(store) === ended) reads.delete(store);
+	});
+	reads.set(store, ended);
+	return read;
 }
 
 /**
@@ -146,19 +157,15 @@ export async function rereadProjectSpaces(
 
 /**
  * Reads the records again once an interval went by since the last read. A pass and a daemon tick
- * can both outlast the time that one read counts for. A failed read changes nothing about what
- * waits, and never ends the pass or the tick.
+ * can both outlast the time that one read counts for. A failed read is in the cache state, so what
+ * waits goes on waiting. It throws only when the store can't take that down.
  */
 export async function rereadDueProjectSpaces(
 	db: Database,
 	options: ReadOptions = {},
 ): Promise<void> {
-	try {
-		await reads.get(storeOf(db))?.catch(() => {});
-		if (options.signal?.aborted) return;
-		if (projectSpaceReadIsDue(db, readCoordinatorSyncConfig()))
-			await rereadProjectSpaces(db, options);
-	} catch {
-		// Most failures are in the cache state by now. A locked store is asked again later.
-	}
+	await readsEnded(db, options.signal);
+	if (options.signal?.aborted) return;
+	if (projectSpaceReadIsDue(db, readCoordinatorSyncConfig()))
+		await rereadProjectSpaces(db, options);
 }
