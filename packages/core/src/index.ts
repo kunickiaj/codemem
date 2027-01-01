@@ -2062,6 +2062,7 @@ export {
 	readShownRepositoryIdentitySnapshot,
 	savedProjectNames,
 } from "./shown-repository-identities.js";
+export { spaceLabel } from "./space-access-change.js";
 export {
 	type AccessReview,
 	reviewSpaceAccess,

@@ -18,6 +18,7 @@ import {
 	resolveDbPath,
 	runSyncPass,
 	schema,
+	spaceLabel,
 	syncProtocolMismatch,
 	syncStatusHeaders,
 	syncsOverExchange,
@@ -308,10 +309,9 @@ function spacesCopied(
 	for (const { scope_id: scopeId } of [...changed, ...removed])
 		if (scopeId && !ended.has(scopeId) && devicesReadInSpace(db, scopeId).includes(peerDeviceId))
 			ended.set(scopeId, "failed");
-	const labelOf = db.prepare("SELECT label FROM replication_scopes WHERE scope_id = ?").pluck();
 	return [...ended].map(([scopeId, read]) => ({
 		scopeId,
-		label: (labelOf.get(scopeId) as string | undefined) ?? scopeId,
+		label: spaceLabel(db, scopeId),
 		applied: changed.filter((row) => row.scope_id === scopeId).length,
 		removed: removed.filter((row) => row.scope_id === scopeId).length,
 		...(read !== "done" && { skipped: read === "refused" ? "not_available" : "failed" }),
