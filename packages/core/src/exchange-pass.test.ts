@@ -822,6 +822,20 @@ describe("cleanup notices", () => {
 		expect((await pass()).notices).toBe("done");
 	});
 
+	it("are sent from the start when only this device calls and its filter for the peer changed", async () => {
+		noticed(peer, "key:first");
+		await pass();
+		caller
+			.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?")
+			.run(toJson(["another"]), PEER);
+		noticed(peer, "key:second");
+
+		const result = await pass();
+
+		expect(result.notices).toBe("done");
+		expect(titles(peer)).not.toContain("to remove");
+	});
+
 	it("says what was removed before a later request couldn't be sent", async () => {
 		noticed(caller, "key:mine");
 		noticed(peer, "key:theirs");
