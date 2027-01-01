@@ -205,14 +205,18 @@ function addressLines({ cancelled, addresses }: Extract<Invitations, { checked: 
 	return [...listed, `codemem couldn't list the ${which} of them.`];
 }
 
+/** The review's list is all that a lost answer leaves, and the save may have cancelled newer ones. */
+const LATE = "Invitations created after your review may have been cancelled too.";
+const ONLY_LATE = "Invitations created after your review may have been cancelled.";
+
 /** After a save whose answer was lost: what the review listed may have been cancelled. */
 export function unansweredInvitationLines(
 	invitations: SpaceAccessReview["preview"]["invitations"],
 ): string[] {
 	if (!invitations) return [];
-	if (!invitations.checked) return [UNCHECKED_INVITATIONS];
+	if (!invitations.checked) return [UNCHECKED_INVITATIONS, LATE];
 	const { cancelled, addresses, mayBeOthers } = invitations;
-	if (cancelled === 0) return [];
+	if (cancelled === 0) return [ONLY_LATE];
 	const one = cancelled === 1;
 	const which = addresses
 		? `${one ? "The invitation" : "Invitations"} to this Space for ${one ? "this address" : "these addresses"}`
@@ -221,6 +225,7 @@ export function unansweredInvitationLines(
 		`${which} may have been cancelled. Send ${one ? "it" : "them"} again if needed.`,
 		...addressLines(invitations),
 		...(mayBeOthers ? [MAY_BE_UNFAMILIAR] : []),
+		LATE,
 	];
 }
 

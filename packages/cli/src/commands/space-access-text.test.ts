@@ -89,18 +89,26 @@ it("words what may have been cancelled after a lost answer", () => {
 		"  b@example.test",
 		"  c@example.test",
 		"Someone removed had no device with access, so some of these may be for other people.",
+		"Invitations created after your review may have been cancelled too.",
 	]);
 	expect(unansweredInvitationLines(cancels())).toEqual([
 		"3 pending email invitations to this Space may have been cancelled. Send them again if needed.",
+		"Invitations created after your review may have been cancelled too.",
 	]);
 	expect(unansweredInvitationLines({ checked: false, mayBeOthers: false })).toEqual([
 		"The coordinator couldn't check email invitations. Pending ones to this Space may stay open.",
+		"Invitations created after your review may have been cancelled too.",
 	]);
 });
 
-it.each([
-	["takes nobody out", undefined],
-	["lists none", { ...cancels([]), cancelled: 0, mayBeOthers: true }],
-])("says nothing after a lost answer when the review %s", (_name, invitations) => {
-	expect(unansweredInvitationLines(invitations)).toEqual([]);
+it("says nothing after a lost answer when the save takes nobody out", () => {
+	expect(unansweredInvitationLines(undefined)).toEqual([]);
+});
+
+it("warns of newer invitations after a lost answer when the review listed none", () => {
+	const none = { ...cancels([]), cancelled: 0, mayBeOthers: true };
+
+	expect(unansweredInvitationLines(none)).toEqual([
+		"Invitations created after your review may have been cancelled.",
+	]);
 });

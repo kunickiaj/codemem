@@ -373,8 +373,9 @@ Run it on an enrolled device that has the admin secret.
   Space that are recorded for them. The command says how many and lists their
   addresses, before it asks and after it saves. An older coordinator gives only the
   number. If the answer to the save is lost, the command lists what it showed before
-  the save, as invitations that may have been cancelled. When the person has no device with access, some of the cancelled
-  ones may be for other people, so send those again. When the coordinator can't
+  the save, as invitations that may have been cancelled, and says that newer ones may
+  have been cancelled too. When the person has no device with access, some of the
+  cancelled ones may be for other people, so send those again. When the coordinator can't
   check invitations, it saves no change that takes out a person without a device.
   `--json` has `invitations` (`null` when there is nothing to say).
 - The command shows who gets and who loses access, and the Projects in the

@@ -372,6 +372,9 @@ describe("the email invitations after a save whose answer was lost", () => {
 	])("keeps the reviewed addresses after a lost answer (%j)", async (addresses, said) => {
 		await savedWithoutAnswer(cancels(addresses, addresses.length));
 		expect(mount.textContent).toContain(said);
+		expect(mount.textContent).toContain(
+			"Invitations created after your review may have been cancelled too.",
+		);
 		expect(listed()).toEqual(addresses);
 		expect(mount.textContent).not.toContain("Cancelled ");
 		expect(mount.textContent).not.toContain("other people");
@@ -391,11 +394,16 @@ describe("the email invitations after a save whose answer was lost", () => {
 		expect(listed()).toEqual([]);
 	});
 
-	it.each([
-		["takes nobody out", null],
-		["lists none", { ...cancels([], 0), mayBeOthers: true }],
-	])("says nothing after a lost answer when the review %s", async (_name, invitations) => {
-		await savedWithoutAnswer(invitations);
+	it("warns of newer invitations after a lost answer when the review listed none", async () => {
+		await savedWithoutAnswer({ ...cancels([], 0), mayBeOthers: true });
+		expect(mount.textContent).toContain(
+			"Invitations created after your review may have been cancelled.",
+		);
+		expect(listed()).toEqual([]);
+	});
+
+	it("says nothing after a lost answer when the save takes nobody out", async () => {
+		await savedWithoutAnswer(null);
 		expect(mount.textContent).not.toMatch(/invitation/i);
 		expect(mount.querySelector("ul")).toBeNull();
 	});
