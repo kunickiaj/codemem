@@ -1,7 +1,7 @@
 /** Indexes the facts of memories that were stored before the triggers did it. */
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Database } from "./db.js";
-import { indexedBody, needsFactsIndexed } from "./memory-fact-index-schema.js";
+import { bodyWithFacts, hasFactsIndexed, needsFactsIndexed } from "./memory-fact-index-schema.js";
 import {
 	PeriodicRetentionRunner,
 	type PeriodicRetentionRunnerOptions,
@@ -11,7 +11,7 @@ import {
 } from "./periodic-retention.js";
 
 /** Small enough that a slow disk writes one batch well within another writer's five seconds. */
-const BATCH_MEMORIES = 100;
+const BATCH_MEMORIES = 50;
 const BATCH_PAUSE_MS = 25;
 
 interface Position {
@@ -40,21 +40,22 @@ function findUnindexed(db: Database, position: Position, batch: number) {
 	return { through, ids };
 }
 
-/** Replaces the index entries of these memories, unless a trigger has done it since. */
+/** Reads the memories again, because one may have changed since, and replaces their entries. */
 function indexFacts(db: Database, ids: number[]): number {
 	const pending = db
 		.prepare(`SELECT id FROM memory_items
-			WHERE id IN (SELECT value FROM json_each(?)) AND ${needsFactsIndexed("memory_items")}
-				AND id NOT IN (SELECT memory_id FROM memory_fact_index)`)
+			WHERE id IN (SELECT value FROM json_each(?))
+				AND ${needsFactsIndexed("memory_items")} AND NOT ${hasFactsIndexed("memory_items")}`)
 		.pluck()
 		.all(JSON.stringify(ids)) as number[];
 	const list = JSON.stringify(pending);
 	const fromPending = "FROM memory_items WHERE id IN (SELECT value FROM json_each(?))";
 	db.prepare(`INSERT INTO memory_fts(memory_fts, rowid, title, body_text, tags_text)
 		SELECT 'delete', id, title, body_text, tags_text ${fromPending}`).run(list);
-	db.prepare("INSERT INTO memory_fact_index(memory_id) SELECT value FROM json_each(?)").run(list);
 	db.prepare(`INSERT INTO memory_fts(rowid, title, body_text, tags_text)
-		SELECT id, title, ${indexedBody("memory_items")}, tags_text ${fromPending}`).run(list);
+		SELECT id, title, ${bodyWithFacts("memory_items")}, tags_text ${fromPending}`).run(list);
+	db.prepare(`INSERT OR REPLACE INTO memory_fact_index(memory_id, word_counts)
+		SELECT id, sz FROM memory_fts_docsize WHERE id IN (SELECT value FROM json_each(?))`).run(list);
 	return pending.length;
 }
 
@@ -70,8 +71,10 @@ export function indexMissingFactsBatch(db: Database, batch = BATCH_MEMORIES): nu
 	const { through, ids } = findUnindexed(db, position, batch);
 	return db
 		.transaction(() => {
-			// Another process may have done this batch since.
-			if (readPosition(db)?.checked_through_id !== position.checked_through_id) return 0;
+			// Another process may have done this batch since, or a rebuild may have started over.
+			const current = readPosition(db);
+			if (current?.checked_through_id !== position.checked_through_id) return 0;
+			if (current.end_id !== position.end_id) return 0;
 			const indexed = indexFacts(db, ids);
 			advance(db, position, through);
 			return indexed;

@@ -104,13 +104,14 @@ Retrieval has two search backends and a merge/re-rank layer that combines them f
 
 The `memory_fts` virtual table is an FTS5 index over `title`, `body_text`, and `tags_text` from `memory_items`. It's kept in sync automatically via SQLite triggers on insert, update, and delete. Each change replaces the words of that memory, so a redacted, edited or forgotten fact can no longer be found.
 
-Older memories can have facts that their text doesn't repeat. For an active memory, the triggers index those facts after `body_text`, without changing the memory. `memory_fact_index` lists the memories whose facts are indexed, because SQLite needs the exact old words to remove them. After the upgrade, the maintenance worker in `codemem serve` adds the facts of older memories in small batches, and `memory_fact_index_backfill` holds its position until it has finished. Stores opened only by a command or the MCP server keep finding older memories by their title, text and tags until `codemem serve` runs.
+Older memories can have facts that their text doesn't repeat. For an active memory, the triggers index those facts after `body_text`, without changing the memory. SQLite needs the exact old words to remove an entry, so `memory_fact_index` records which entries hold facts, with the word counts of each.
 
-SQLite's own rebuild command leaves these facts out. To rebuild the index, run these statements together, then start `codemem serve`:
+After the upgrade, the maintenance worker in `codemem serve` adds the facts of older memories in small batches, and `memory_fact_index_backfill` holds its position until it has finished. Until then, or when `codemem serve` never runs, a search can miss an older memory by a fact that its text doesn't repeat. It still finds the memory by its title, text and tags.
+
+SQLite's own rebuild command leaves these facts out. It damages nothing, because the changed word counts make the records invalid. To rebuild the index with the facts, stop `codemem serve`, run these statements together, and start it again:
 
 ```sql
 BEGIN IMMEDIATE;
-DELETE FROM memory_fact_index;
 INSERT INTO memory_fts(memory_fts) VALUES('rebuild');
 INSERT OR REPLACE INTO memory_fact_index_backfill(id, checked_through_id, end_id)
   SELECT 1, 0, COALESCE(MAX(id), 0) FROM memory_items;

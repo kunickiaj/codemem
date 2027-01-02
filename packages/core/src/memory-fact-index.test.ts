@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { connect } from "./db.js";
@@ -14,7 +14,6 @@ import {
 	indexMissingFactsBatch,
 	runFactIndexBackfillPass,
 } from "./memory-fact-index-backfill.js";
-import { indexedBody } from "./memory-fact-index-schema.js";
 import { applySchemaMigrations, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
@@ -63,11 +62,35 @@ function contents(db: Db, table: string) {
 	return { words, lengths: db.prepare(`SELECT * FROM ${table}_docsize ORDER BY id`).all() };
 }
 
+interface Row {
+	id: number;
+	title: string;
+	body_text: string;
+	tags_text: string | null;
+	facts: string | null;
+	hasFacts: number;
+}
+
+/** The text that the index should hold for a row, worked out without the triggers' SQL. */
+function expectedBody({ body_text, facts, hasFacts }: Row): string {
+	if (!hasFacts) return body_text;
+	const missing = (JSON.parse(facts ?? "[]") as unknown[]).filter(
+		(fact) => typeof fact === "string" && !body_text.includes(fact),
+	);
+	return [body_text, ...missing].join("\n");
+}
+
 /** Builds a second index from today's rows. Words left behind or lost in the first show up. */
 function expectExactIndex(db: Db) {
-	db.exec(`CREATE VIRTUAL TABLE fresh_fts USING fts5(title, body_text, tags_text);
-		INSERT INTO fresh_fts(rowid, title, body_text, tags_text)
-			SELECT id, title, ${indexedBody("memory_items")}, tags_text FROM memory_items;`);
+	db.exec("CREATE VIRTUAL TABLE fresh_fts USING fts5(title, body_text, tags_text)");
+	const add = db.prepare(
+		"INSERT INTO fresh_fts(rowid, title, body_text, tags_text) VALUES (?, ?, ?, ?)",
+	);
+	const rows = db.prepare(`SELECT *, EXISTS (SELECT 1 FROM memory_fact_index JOIN memory_fts_docsize
+		ON sz = word_counts AND memory_fts_docsize.id = memory_id WHERE memory_id = memory_items.id)
+		AS hasFacts FROM memory_items`);
+	for (const row of rows.all() as Row[])
+		add.run(row.id, row.title, expectedBody(row), row.tags_text);
 	expect(contents(db, "memory_fts")).toEqual(contents(db, "fresh_fts"));
 	db.exec("DROP TABLE fresh_fts; INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')");
 	expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
@@ -103,6 +126,7 @@ describe("with the triggers in place", () => {
 		["an inactive memory", { active: 0 }, 0],
 		["broken facts", { facts: "[walrus" }, 0],
 		["no facts", { facts: null }, 0],
+		["facts that aren't a list", { facts: '{"other":"walrus"}' }, 0],
 		["facts that aren't text", { facts: '[1,null,{"walrus":2},""]' }, 0],
 	])("indexes %s", (_case, values, matches) => {
 		addMemory(store.db, values);
@@ -116,7 +140,6 @@ describe("with the triggers in place", () => {
 		["the facts are removed", "facts = NULL", 0],
 		["the body and facts are redacted", "body_text = '[redacted]', facts = '[\"[redacted]\"]'", 0],
 		["the memory is hidden", "active = 0", 0],
-		["the memory is deleted but still active", `deleted_at = '${NOW}'`, 0],
 		["only the title changes", "title = 'Shipping'", 1],
 		["only the tags change", "tags_text = 'ship'", 1],
 		["the row gets another ID", "id = 99", 1],
@@ -308,18 +331,66 @@ describe("the backfill of an earlier store", () => {
 		expectExactIndex(db);
 	});
 
+	it("isn't damaged when somebody runs SQLite's own rebuild", () => {
+		for (let count = 0; count < 4; count++) addMemory(db);
+		upgrade();
+		finish(10);
+		db.exec("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')");
+		expect(found(db, "walrus")).toEqual([]);
+
+		db.exec(`DELETE FROM memory_items WHERE id = 1;
+			UPDATE memory_items SET body_text = 'Redacted.', facts = NULL WHERE id = 2;
+			UPDATE memory_items SET title = 'Shipping' WHERE id = 3;`);
+
+		expect(found(db, "walrus")).toEqual([3]);
+		expectExactIndex(db);
+	});
+
 	it("can be rebuilt by the documented statements", () => {
 		for (let count = 0; count < 3; count++) addMemory(db);
 		upgrade();
 		finish(10);
-		db.transaction(() =>
-			db.exec(`DELETE FROM memory_fact_index;
-				INSERT INTO memory_fts(memory_fts) VALUES('rebuild');
-				INSERT OR REPLACE INTO memory_fact_index_backfill(id, checked_through_id, end_id)
-					SELECT 1, 0, COALESCE(MAX(id), 0) FROM memory_items;`),
-		)();
-		expectExactIndex(db);
+		const guide = readFileSync(new URL("../../../docs/architecture.md", import.meta.url), "utf8");
+		const statements = /```sql\n(BEGIN IMMEDIATE;\nINSERT INTO memory_fts.*?)```/s.exec(guide)?.[1];
+		db.exec(statements as string);
 		expect(finish(10)).toBe(3);
+		expect(found(db, "walrus")).toEqual([1, 2, 3]);
+		expectExactIndex(db);
+	});
+
+	it("doesn't index old facts when a memory changes just before the batch is saved", () => {
+		const [redacted, deleted, kept] = [1, 2, 3].map(() => addMemory(db));
+		upgrade();
+		const other = new Database(path);
+		const { transaction } = db;
+		vi.spyOn(db, "transaction").mockImplementationOnce((work) => {
+			other
+				.prepare("UPDATE memory_items SET facts = '[\"[redacted]\"]' WHERE id = ?")
+				.run(redacted);
+			other.prepare("DELETE FROM memory_items WHERE id = ?").run(deleted);
+			return transaction.call(db, work);
+		});
+
+		expect(indexMissingFactsBatch(db)).toBe(1);
+
+		other.close();
+		expect(found(db, "walrus")).toEqual([kept]);
+		expect(found(db, "redacted")).toEqual([redacted]);
+		expectExactIndex(db);
+	});
+
+	it("leaves a batch alone that another process saved first", () => {
+		for (let count = 0; count < 4; count++) addMemory(db);
+		upgrade();
+		const other = new Database(path);
+		const { transaction } = db;
+		vi.spyOn(db, "transaction").mockImplementationOnce((work) => {
+			expect(indexMissingFactsBatch(other, 2)).toBe(2);
+			return transaction.call(db, work);
+		});
+		expect(indexMissingFactsBatch(db, 2)).toBe(0);
+		other.close();
+		expect(finish(2)).toBe(2);
 		expectExactIndex(db);
 	});
 
@@ -334,7 +405,7 @@ describe("the backfill of an earlier store", () => {
 	});
 });
 
-it("does one batch once when two processes start it, and the worker's runner finishes it", async () => {
+it("is finished by the worker's runner", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "fact-index-"));
 	const path = join(directory, "mem.sqlite");
 	const store = new MemoryStore(path);

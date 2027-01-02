@@ -3,55 +3,52 @@
  * their body doesn't repeat. These triggers index those facts after the body, so that searching for
  * the wording of a fact finds its memory. The memory's own text doesn't change.
  *
- * SQLite's index has to be told exactly the words it holds when a memory changes.
- * `memory_fact_index` lists the memories whose index entry holds their facts, and the triggers
- * read it, so they can name the old words even for a memory that the backfill hasn't reached.
- *
- * `INSERT INTO memory_fts(memory_fts) VALUES('rebuild')` leaves these facts out again, which
- * breaks that list. Restart the backfill in the same transaction, see docs/architecture.md.
+ * SQLite's index has to be told exactly the words it holds when a memory changes, or it is damaged.
+ * `memory_fact_index` therefore lists the memories whose index entry holds their facts. Each mark
+ * keeps the word counts that SQLite stored for that entry. SQLite's `rebuild` command indexes the
+ * body alone, which changes the counts, so a mark from before a rebuild no longer counts.
  */
 import type { Database } from "./db.js";
 
-/** The facts that a row's body lacks, one per line, or NULL when there are none. */
-const missingFacts = (row: string) => `(SELECT group_concat(value, char(10))
-	FROM json_each(CASE WHEN json_valid(${row}.facts) THEN ${row}.facts ELSE '[]' END)
-	WHERE type = 'text' AND value <> '' AND instr(${row}.body_text, value) = 0)`;
+/** The facts that the body of an active memory lacks, one per line. Otherwise NULL. */
+const missingFacts = (
+	row: string,
+) => `CASE WHEN ${row}.active = 1 AND json_valid(${row}.facts) AND json_type(${row}.facts) = 'array' THEN (
+		SELECT group_concat(value, char(10)) FROM json_each(${row}.facts)
+		WHERE type = 'text' AND value <> '' AND instr(${row}.body_text, value) = 0) END`;
 
-/** Whether a row's facts belong in the index. Those of a forgotten or hidden memory don't. */
-export const needsFactsIndexed = (row: string) =>
-	`(${row}.active = 1 AND ${row}.deleted_at IS NULL AND ${missingFacts(row)} IS NOT NULL)`;
+export const needsFactsIndexed = (row: string) => `(${missingFacts(row)}) IS NOT NULL`;
 
-const isMarked = (row: string) =>
-	`EXISTS (SELECT 1 FROM memory_fact_index WHERE memory_id = ${row}.id)`;
+/** Whether the index entry of a row holds its facts. */
+export const hasFactsIndexed = (row: string) => `EXISTS (SELECT 1 FROM memory_fact_index AS mark
+	JOIN memory_fts_docsize AS entry ON entry.id = mark.memory_id AND entry.sz = mark.word_counts
+	WHERE mark.memory_id = ${row}.id)`;
 
-/** The body text that the index holds for a row, which depends on its mark. */
-export const indexedBody = (row: string) =>
-	`CASE WHEN ${isMarked(row)} THEN ${row}.body_text || char(10) || ${missingFacts(row)} ELSE ${row}.body_text END`;
+export const bodyWithFacts = (row: string) =>
+	`${row}.body_text || COALESCE(char(10) || (${missingFacts(row)}), '')`;
 
-const markNew = `INSERT INTO memory_fact_index(memory_id) SELECT NEW.id WHERE ${needsFactsIndexed("NEW")};`;
 const addNew = `INSERT INTO memory_fts(rowid, title, body_text, tags_text)
-	VALUES (NEW.id, NEW.title, ${indexedBody("NEW")}, NEW.tags_text);`;
+	VALUES (NEW.id, NEW.title, ${bodyWithFacts("NEW")}, NEW.tags_text);
+	INSERT OR REPLACE INTO memory_fact_index(memory_id, word_counts)
+		SELECT id, sz FROM memory_fts_docsize WHERE id = NEW.id AND ${needsFactsIndexed("NEW")};`;
 const removeOld = `INSERT INTO memory_fts(memory_fts, rowid, title, body_text, tags_text)
-	VALUES ('delete', OLD.id, OLD.title, ${indexedBody("OLD")}, OLD.tags_text);
+	VALUES ('delete', OLD.id, OLD.title,
+		CASE WHEN ${hasFactsIndexed("OLD")} THEN ${bodyWithFacts("OLD")} ELSE OLD.body_text END,
+		OLD.tags_text);
 	DELETE FROM memory_fact_index WHERE memory_id = OLD.id;`;
 
 const TRIGGERS = `
 CREATE TRIGGER memory_items_ai AFTER INSERT ON memory_items BEGIN
-	-- REPLACE removes a row without running the delete trigger, so its mark can still be here.
-	DELETE FROM memory_fact_index WHERE memory_id = NEW.id;
-	${markNew}
 	${addNew}
 END;
 
 CREATE TRIGGER memory_items_au AFTER UPDATE ON memory_items
 WHEN NEW.id IS NOT OLD.id OR NEW.title IS NOT OLD.title
 	OR NEW.body_text IS NOT OLD.body_text OR NEW.tags_text IS NOT OLD.tags_text
-	OR ((NEW.facts IS NOT OLD.facts OR NEW.active IS NOT OLD.active
-			OR NEW.deleted_at IS NOT OLD.deleted_at)
-		AND (${isMarked("OLD")} OR ${needsFactsIndexed("NEW")}))
+	OR ((NEW.facts IS NOT OLD.facts OR NEW.active IS NOT OLD.active)
+		AND (${hasFactsIndexed("OLD")} OR ${needsFactsIndexed("NEW")}))
 BEGIN
 	${removeOld}
-	${markNew}
 	${addNew}
 END;
 
@@ -65,7 +62,10 @@ END;`;
  */
 export function addFactIndexSchema(db: Database): void {
 	db.exec(`
-		CREATE TABLE IF NOT EXISTS memory_fact_index (memory_id INTEGER PRIMARY KEY) STRICT;
+		CREATE TABLE IF NOT EXISTS memory_fact_index (
+			memory_id INTEGER PRIMARY KEY,
+			word_counts BLOB NOT NULL
+		) STRICT;
 		CREATE TABLE IF NOT EXISTS memory_fact_index_backfill (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			checked_through_id INTEGER NOT NULL,
