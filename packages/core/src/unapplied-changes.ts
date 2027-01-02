@@ -713,30 +713,44 @@ export const ABOUT_COPIES: readonly UnappliedReason[] = [
 
 /**
  * Whether the list has room for one more entry of this device. Entries marked as seen don't count,
- * and in a full list one of them makes way. The one that goes is one that can't lead to another
- * read of its Space, if there is such a one, and was offered longest ago.
+ * and in a full list one of them makes way where one can. Where none can, the list holds twice its
+ * limits at most.
  */
 function makeRoom(db: Database, peer: string): boolean {
-	const count = (where: string, ...values: string[]) =>
-		db
-			.prepare(`SELECT COUNT(*) FROM unapplied_changes ${where}`)
-			.pluck()
-			.get(...values) as number;
+	const open = (where: string, ...values: string[]) =>
+		countEntries(db, `${where} AND dismissed_at IS NULL`, ...values);
 	const ofPeer = "WHERE peer_device_id = ?";
-	if (count(`${ofPeer} AND dismissed_at IS NULL`, peer) >= MAX_ROWS_PER_PEER) return false;
-	if (count("WHERE dismissed_at IS NULL") >= MAX_ROWS) return false;
-	if (count(ofPeer, peer) >= MAX_ROWS_PER_PEER) removeSeenEntry(db, ofPeer, peer);
-	else if (count("") >= MAX_ROWS) removeSeenEntry(db, "");
-	return true;
+	if (open(ofPeer, peer) >= MAX_ROWS_PER_PEER) return false;
+	if (open("WHERE 1") >= MAX_ROWS) return false;
+	return keepsWithin(db, MAX_ROWS_PER_PEER, ofPeer, peer) && keepsWithin(db, MAX_ROWS, "WHERE 1");
 }
 
-function removeSeenEntry(db: Database, where: string, ...values: string[]): void {
-	db.prepare(`DELETE FROM unapplied_changes WHERE id = (
-		SELECT id FROM unapplied_changes ${where || "WHERE 1"} AND dismissed_at IS NOT NULL
-		ORDER BY reason IN (SELECT value FROM json_each(?)), last_seen_at, id LIMIT 1)`).run(
-		...values,
-		JSON.stringify(ABOUT_COPIES),
-	);
+const countEntries = (db: Database, where: string, ...values: string[]) =>
+	db
+		.prepare(`SELECT COUNT(*) FROM unapplied_changes ${where}`)
+		.pluck()
+		.get(...values) as number;
+
+/**
+ * Removes a seen entry from a full list. One that says something about copies stays, because sync
+ * reads it to decide what to read again and which deletion rows to pass. So does the last entry of a
+ * device, pairing and Space, which is why the device still says that changes were never applied, and
+ * to whom that may be shown. Of the others, the one offered longest ago goes.
+ */
+function keepsWithin(db: Database, limit: number, where: string, ...values: string[]): boolean {
+	const stored = countEntries(db, where, ...values);
+	if (stored < limit) return true;
+	const removed = db
+		.prepare(`DELETE FROM unapplied_changes WHERE id = (
+			SELECT id FROM unapplied_changes AS seen ${where} AND dismissed_at IS NOT NULL
+				AND reason NOT IN (SELECT value FROM json_each(?))
+				AND EXISTS (SELECT 1 FROM unapplied_changes AS other
+					WHERE other.peer_device_id = seen.peer_device_id
+						AND other.pairing_instance = seen.pairing_instance
+						AND other.stream = seen.stream AND other.id <> seen.id)
+			ORDER BY last_seen_at, id LIMIT 1)`)
+		.run(...values, JSON.stringify(ABOUT_COPIES));
+	return removed.changes > 0 || stored < 2 * limit;
 }
 
 /**

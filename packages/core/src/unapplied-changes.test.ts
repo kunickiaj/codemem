@@ -798,61 +798,69 @@ it("writes no warning for a pairing that ended after the changes were noted", ()
 });
 
 describe("a full list with changes marked as seen", () => {
-	const total = (dismissed?: "dismissed") =>
-		db
-			.prepare(
-				`SELECT COUNT(*) FROM unapplied_changes ${dismissed ? "WHERE dismissed_at IS NOT NULL" : ""}`,
-			)
-			.pluck()
-			.get();
-
-	const list = (first: number, count: number) =>
+	const list = (first: number, count: number, reason: "two_copies" | "unreadable") =>
 		recordingUnapplied(db, () => {
 			for (let index = first; index < first + count; index += 1)
-				noteUnappliedOp(db, from(PEER), change(`seen-${index}`), "two_copies");
+				noteUnappliedOp(db, from(PEER), change(`seen-${index}`), reason);
 		});
-
-	it("gives a new change the place of one marked as seen when a device's list is full", () => {
-		list(0, 1_000);
+	const total = (where = "") =>
+		db.prepare(`SELECT COUNT(*) FROM unapplied_changes ${where}`).pluck().get();
+	const seen = "WHERE dismissed_at IS NOT NULL";
+	const dismissFirst = (count: number) =>
 		db.exec(`UPDATE unapplied_changes SET dismissed_at = '2026-12-01', last_seen_at = '2026-12-01'
-			WHERE id IN (SELECT id FROM unapplied_changes ORDER BY id LIMIT 2)`);
-
-		list(1_000, 1);
-
-		expect(total()).toBe(1_000);
-		expect(total("dismissed")).toBe(1);
-		expect(
-			db.prepare("SELECT 1 FROM unapplied_change_marks WHERE since IS NOT NULL").get(),
-		).toBeUndefined();
-	});
-
-	it("takes the place of a seen change that can't lead to another read first", () => {
-		list(0, 1_000);
-		db.exec(`UPDATE unapplied_changes SET dismissed_at = '2026-12-01', last_seen_at = '2026-12-01'
-			WHERE id IN (SELECT id FROM unapplied_changes ORDER BY id LIMIT 2);
-			UPDATE unapplied_changes SET reason = 'unreadable', last_seen_at = '2026-12-02'
-			WHERE id = (SELECT id FROM unapplied_changes ORDER BY id LIMIT 1 OFFSET 1)`);
-
-		list(1_000, 1);
-
-		expect(
-			db
-				.prepare("SELECT reason FROM unapplied_changes WHERE dismissed_at IS NOT NULL")
-				.pluck()
-				.all(),
-		).toEqual(["two_copies"]);
-	});
-
-	it("gives a new change the place of one marked as seen when the whole list is full", () => {
+			WHERE id IN (SELECT id FROM unapplied_changes ORDER BY id LIMIT ${count})`);
+	const marked = () =>
+		db.prepare("SELECT 1 FROM unapplied_change_marks WHERE since IS NOT NULL").get() !== undefined;
+	/** Fills the whole list with seen entries of other devices, one per device of them `apart`. */
+	const fillStore = (devices: number) =>
 		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
 			INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token, kind,
 				reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
-			SELECT 'old-' || (i % 20), '', '', i, 'content', 'two_copies', 'pull', '[]', '', '',
+			SELECT 'old-' || (i % ${devices}), '', '', i, 'content', 'unreadable', 'pull', '[]', '', '',
 				'2026-12-01' FROM n`);
 
-		list(0, 1);
+	it("gives a new change the place of one marked as seen when a device's list is full", () => {
+		list(0, 1_000, "unreadable");
+		dismissFirst(2);
 
-		expect(total()).toBe(10_000);
-		expect(total("dismissed")).toBe(9_999);
+		list(1_000, 1, "unreadable");
+
+		expect([total(), total(seen), marked()]).toEqual([1_000, 1, false]);
+	});
+
+	it("gives a new change the place of one marked as seen when the whole list is full", () => {
+		fillStore(20);
+
+		list(0, 1, "unreadable");
+
+		expect([total(), total(seen)]).toEqual([10_000, 9_999]);
+	});
+
+	it("keeps the last entry of a device, which says that changes were never applied", () => {
+		fillStore(10_000);
+
+		list(0, 1, "unreadable");
+
+		expect([total(), total(seen)]).toEqual([10_001, 10_000]);
+	});
+
+	it("keeps seen entries about copies, which sync still reads", () => {
+		list(0, 1_000, "two_copies");
+		dismissFirst(2);
+
+		list(1_000, 1, "two_copies");
+
+		expect([total(), total(seen), marked()]).toEqual([1_001, 2, false]);
+	});
+
+	it("stops at twice the limit when no seen entry can make way", () => {
+		list(0, 1_000, "two_copies");
+		dismissFirst(1_000);
+		list(1_000, 1_000, "two_copies");
+		db.exec("UPDATE unapplied_changes SET dismissed_at = '2026-12-01'");
+
+		list(2_000, 1, "two_copies");
+
+		expect([total(), marked()]).toEqual([2_000, true]);
 	});
 });
