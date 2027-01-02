@@ -2083,6 +2083,10 @@ What you ask for yourself doesn't wait, such as resuming a Project, answering a 
     device brings that version, or a later one by the same writer, into that Space. There can be more
     than one entry when a version came with different times, when an earlier release listed it, or
     when you marked an older entry as seen.
+  - A version that only repeats what is stored here isn't listed. That includes one that comes
+    without a Project, and a deletion of a memory that is already deleted here, when this device has
+    that version or a deletion at least as new. The sync daemon also ends such entries that are
+    listed already.
 - `codemem sync duplicates` lists the memories this device stores more than once in one scope,
   with the row ID of each copy. Sync sends and serves none of their copies. A version
   from another device that is newer than all of them can replace them with one copy. Otherwise remove

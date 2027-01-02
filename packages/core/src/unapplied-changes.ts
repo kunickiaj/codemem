@@ -594,6 +594,9 @@ function storedPayload(text: string | null | undefined): {
 	}
 }
 
+/** How the list names the device that wrote a version. */
+export const writerToken = (deviceId: string): string => token("writer", deviceId);
+
 /** How a listed change is found by its ID, except one whose author wasn't checked. */
 export const listedChangeToken = (opId: string): string => token("change", opId);
 
@@ -621,7 +624,7 @@ export const MOVE_OLD_SIDE = "move_old_side";
  * Whether a removal is the old side of a move. A change shows it by its ID, as early releases wrote
  * it, and what its payload says doesn't count. A row has no ID and says it itself.
  */
-const isMoveOldSide = ({ op_type, op_id, payload_json }: UnappliedItem): boolean =>
+export const isMoveOldSide = ({ op_type, op_id, payload_json }: UnappliedItem): boolean =>
 	op_type === "delete" &&
 	(op_id === undefined
 		? storedPayload(payload_json).inactive_kind === "retracted"

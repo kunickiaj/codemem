@@ -134,6 +134,7 @@ import {
 	markProjectMoveDeletion,
 	stampMoveMetadata,
 } from "./project-move-arrival.js";
+import { isLaterVersion } from "./project-move-arrival-plan.js";
 import {
 	projectMoveDeletionEvidence,
 	recordDeletionBeforeRemoval,
@@ -222,13 +223,16 @@ import {
 	endArrivedMove,
 	endDeleted,
 	fixedTime,
+	isMoveOldSide,
 	NOT_A_DELETION,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
+	type UnappliedItem,
 	type UnappliedReason,
 } from "./unapplied-changes.js";
 import { reasonForUnclearCopy, unappliedOutcome } from "./unapplied-outcome.js";
+import { deletedCopiesIn, recordedDeletionCovers } from "./unapplied-repeats.js";
 import { compareVersions, readVersionClock } from "./version-clock.js";
 import {
 	ownWriterStatement,
@@ -8091,22 +8095,24 @@ type RefusedVersion = Pick<ReplicationOp, "op_type" | "entity_id" | "scope_id" |
 	clock_rev: unknown;
 	clock_updated_at: unknown;
 	clock_device_id: unknown;
+	op_id?: string;
 };
 
 /**
  * Whether a refused change only repeats the one copy that is stored in its Space, so that nothing
  * is missing here. It decides what is listed, never what is applied. An upsert repeats the copy when
  * it says the same under any version. For the version that is held, either may also lack what devices
- * fill in or leave out themselves, and a deletion repeats a deleted copy. An earlier version by the
- * same writer counts too, because sync would drop it whoever sent it. False when a field that is
- * compared can't be read.
+ * fill in or leave out themselves. An earlier version by the same writer counts too, because sync
+ * would drop it whoever sent it. A deletion has its own rule, in repeatsDeletion. False when a
+ * field that is compared can't be read.
  */
 export function repeatsHeldMemory(
 	db: Database,
 	op: RefusedVersion,
 	localDeviceId: string | undefined,
 ): boolean {
-	if (op.op_type !== "upsert" && op.op_type !== "delete") return false;
+	if (op.op_type === "delete") return repeatsDeletion(db, op);
+	if (op.op_type !== "upsert") return false;
 	const [held, second] = db
 		.prepare("SELECT * FROM memory_items WHERE import_key = ? LIMIT 2")
 		.all(op.entity_id) as MemoryItemRow[];
@@ -8116,24 +8122,60 @@ export function repeatsHeldMemory(
 	const placement = namedPlacementId(parsePayload(op.payload_json));
 	if (placement && placement !== storedPlacementId(db, held.id)) return false;
 	const here = buildPayloadFromMemoryRow(held);
-	const sameVersion =
-		op.clock_rev === here.rev &&
-		op.clock_updated_at === here.updated_at &&
-		op.clock_device_id === snapshotClockDeviceId(here, held);
-	if (op.op_type === "delete") return sameVersion && sentAsDeletion(held);
+	const sameVersion = isVersionOf(op, here, held);
 	// Names that were stored without a check can be wrong, so a change that corrects them differs.
 	const said = receivedEvidence(db, held.id) ? withoutNamesOrVersion : withoutVersion;
 	try {
 		const sent = parseMemoryPayload({ ...op, op_id: "" }, []);
 		if (!sent) return false;
-		if (isDeepStrictEqual(said(sent), said(here))) return true;
+		// A sender fills in the Project of the memory's session, which can have none. Storing such a
+		// change keeps the Project of the copy, so only a Project that is sent can differ.
+		const stored = cleanText(sent.project) ? here : { ...here, project: sent.project };
+		if (isDeepStrictEqual(said(sent), said(stored))) return true;
 		if (!sameVersion) return isEarlierThanHeld(db, op, { held, here, localDeviceId });
-		const [one, other] = [withNamesOf(sent, here), withNamesOf(here, sent)];
+		const [one, other] = [withNamesOf(sent, stored), withNamesOf(stored, sent)];
 		return isDeepStrictEqual(said(withTags(one)), said(withTags(other)));
 	} catch {
 		return false;
 	}
 }
+
+/**
+ * Whether a refused deletion leaves nothing to do: every copy in its Space is deleted here, and it
+ * is the version of one of them or a person's deletion that is at least as new is recorded. The
+ * old side of a move isn't a deletion, so only the very version of a copy counts for it. It never
+ * throws, because a snapshot asks it before it applies its rows.
+ */
+function repeatsDeletion(db: Database, op: RefusedVersion): boolean {
+	try {
+		const scopeId = cleanText(op.scope_id);
+		const copies = deletedCopiesIn(db, op.entity_id, scopeId);
+		if (!copies) return false;
+		const placement = namedPlacementId(parsePayload(op.payload_json));
+		if (placement && copies.some(({ id }) => placement !== storedPlacementId(db, id))) {
+			return false;
+		}
+		const isCopy = ({ rev, updatedAt, writer }: (typeof copies)[number]) =>
+			op.clock_rev === rev && op.clock_updated_at === updatedAt && op.clock_device_id === writer;
+		if (copies.some(isCopy)) return true;
+		const clock = readVersionClock(op);
+		// A snapshot row can carry any extra field.
+		const op_id = typeof op.op_id === "string" ? op.op_id : undefined;
+		if (!scopeId || !clock || isMoveOldSide({ ...op, op_id } as UnappliedItem)) return false;
+		return recordedDeletionCovers(
+			db,
+			{ key: op.entity_id, scopeId },
+			(recorded) => isLaterVersion(recorded, clock) || compareVersions(recorded, clock) === 0,
+		);
+	} catch {
+		return false;
+	}
+}
+
+const isVersionOf = (op: RefusedVersion, here: MemoryPayload, held: MemoryItemRow): boolean =>
+	op.clock_rev === here.rev &&
+	op.clock_updated_at === here.updated_at &&
+	op.clock_device_id === snapshotClockDeviceId(here, held);
 
 /**
  * Whether a refused version is an earlier one of the live copy here, by the same writer. Something

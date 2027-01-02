@@ -741,7 +741,7 @@ it("is read only by status output, and to ask again for changes that were left o
 			.sort();
 
 	// The package's exports, the status collector, the view of changes that wait, what Devices offers a
-	// choice for, and the tables' two owners.
+	// choice for, the tables' two owners and the daemon's sweep of repeated entries.
 	expect(using(/copy-choice-offers\.js/)).toEqual(["core/src/index.ts"]);
 	expect(using(/unapplied-changes-status\.js/)).toEqual([
 		"core/src/copy-choice-offers.ts",
@@ -761,6 +761,7 @@ it("is read only by status output, and to ask again for changes that were left o
 		"core/src/exchange-skipped.ts",
 		"core/src/unapplied-changes-status.ts",
 		"core/src/unapplied-changes.ts",
+		"core/src/unapplied-repeats.ts",
 	]);
 });
 

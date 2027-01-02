@@ -54,6 +54,7 @@ import type {
 	SyncReachabilityMaintenance,
 	SyncReachabilityOptions,
 } from "./sync-reachability-pass.js";
+import { endRepeatedEntries } from "./unapplied-repeats.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -491,6 +492,8 @@ export async function syncDaemonTick(
 		});
 	}
 
+	// After the passes, so that what they stored counts.
+	endRepeatedEntries(db);
 	return results;
 }
 
