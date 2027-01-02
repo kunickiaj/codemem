@@ -4,6 +4,8 @@ import { join } from "node:path";
 import {
 	connectCoordinator,
 	coordinatorCommitSpaceAudienceWithProjectsAction,
+	coordinatorListPersonInvitationsAction,
+	coordinatorListWaitingApprovalsAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorReadSpaceAudienceAction,
 	type InvitePayload,
@@ -176,6 +178,42 @@ describe("CODEMEM_TEAM_INVITATIONS_ENABLED", () => {
 
 		expect(await invite()).toEqual({ status: 503, error: "person_invitation_sign_in_unavailable" });
 		expect(invitations()).toEqual({ n: 0 });
+	});
+});
+
+describe("Team invitations with no Google sign-in", () => {
+	let directory: string;
+
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "codemem-team-invitations-no-sign-in-"));
+		vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		rmSync(directory, { recursive: true, force: true });
+	});
+
+	// The Team screen offers email invitations only where this list can be read.
+	it("refuses the list of waiting approvals, and still lists the invitations", async () => {
+		const group = await adoptedCoordinator({
+			directory,
+			groupId: "group-a",
+			deviceIds: ["phone"],
+			spaces: { work: ["phone"] },
+		});
+		env.COORDINATOR_DB = sqliteD1(group.db);
+		env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET = group.target.adminSecret;
+		env.CODEMEM_TEAM_INVITATIONS_ENABLED = "true";
+		env.CODEMEM_COORDINATOR_BROWSER_AUTH_CONFIG = undefined;
+		answerClients();
+		const target = { ...group.target, remoteUrl: ORIGIN };
+		const named = { groupId: "group-a" };
+
+		await expect(coordinatorListWaitingApprovalsAction(target, named)).rejects.toMatchObject({
+			code: "person_invitation_sign_in_unavailable",
+		});
+		await expect(coordinatorListPersonInvitationsAction(target, named)).resolves.toEqual([]);
 	});
 });
 
