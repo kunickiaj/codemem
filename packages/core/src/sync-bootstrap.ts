@@ -162,6 +162,7 @@ import {
 import { reasonForUnclearCopy, unappliedOutcome } from "./unapplied-outcome.js";
 import {
 	queueVectorBackfillForIncrementalSync,
+	queueVectorBackfillForReadPage,
 	queueVectorBackfillForSyncBootstrap,
 } from "./vector-migration.js";
 import { readVersionClock } from "./version-clock.js";
@@ -199,8 +200,10 @@ export interface BootstrapApplicationOptions {
 	/**
 	 * A snapshot merged page by page queues the vector catch-up once. Earlier pages `defer` it.
 	 * The last page asks for a `full` scan, whose total the runner counts, so it covers every page.
+	 * With `changed`, each page queues the memories it added or changed, and starts a scan only when
+	 * too many of them wait.
 	 */
-	vectorCatchUp?: "defer" | "full";
+	vectorCatchUp?: "defer" | "full" | "changed";
 	/** Explicit context for a snapshot fetched by an authenticated scoped caller. */
 	legacySourceInbound?: Pick<LegacySourceInboundWindow, "scopeIds" | "admission"> & {
 		/** From authenticated snapshot fetch, never from the item's fields. */
@@ -838,6 +841,8 @@ interface SnapshotTarget {
 	refused: Set<SyncMemorySnapshotItem>;
 	/** Copies that a merge marked deleted where they are, with the time each now has. */
 	deactivated: Array<{ id: number; updatedAt: string }>;
+	/** New rows with a text, which have no vectors yet. */
+	added: number[];
 	/** Copies that a merge updated where they are. */
 	updated: number[];
 	/** Copies that a merge deleted, whose vectors have to go too. */
@@ -883,6 +888,7 @@ function snapshotTarget(
 		refused: new Set(),
 		deactivated: [],
 		removed: [],
+		added: [],
 		updated: [],
 		pickedKeys: new Set(),
 		replacedSetAside: new Map(),
@@ -1510,7 +1516,9 @@ function addSnapshotItem(
 	const setAsideAt = target.replacedSetAside.get(item.entity_id);
 	if (setAsideAt) setCopyAside(target.db, inserted.memoryId, setAsideAt);
 	settleSnapshotCopy(target, item, { ...inserted, scopeId, coversCopy: true });
-	return inserted.embeddable ? 1 : 0;
+	if (!inserted.embeddable) return 0;
+	target.added.push(inserted.memoryId);
+	return 1;
 }
 
 /** Ends the entries of an item that was just added to `scopeId`, or whose deletion was. */
@@ -1895,16 +1903,28 @@ function updateSnapshotCopy(
 }
 
 /** Has the vectors of changed copies updated, and their missing ops prepared. */
-function followUpChangedCopies({ db, deactivated, updated, removed }: SnapshotTarget): void {
-	// A later item of the same snapshot can delete a copy that an earlier one updated.
-	const live = db
-		.prepare<[string], { id: number; updatedAt: string }>(`SELECT id, updated_at AS updatedAt
-			FROM memory_items WHERE id IN (SELECT value FROM json_each(?)) AND active = 1`)
-		.all(JSON.stringify(updated));
-	queueVectorBackfillForIncrementalSync(db, {
-		upsertMemoryIds: live.map(({ id }) => id),
-		deleteMemoryIds: [...removed, ...deactivated.map(({ id }) => id)],
-	});
+function followUpChangedCopies(
+	{ db, deactivated, added, updated, removed }: SnapshotTarget,
+	mode: BootstrapApplicationOptions["vectorCatchUp"],
+): void {
+	const selectLive = db.prepare<
+		[string],
+		{ id: number; updatedAt: string }
+	>(`SELECT id, updated_at AS updatedAt
+		FROM memory_items WHERE id IN (SELECT value FROM json_each(?)) AND active = 1`);
+	// A later item of the same snapshot can delete a copy that an earlier one added or updated.
+	const live = selectLive.all(JSON.stringify(updated));
+	const changedMemoryIds = live.map(({ id }) => id);
+	const deleteMemoryIds = [...removed, ...deactivated.map(({ id }) => id)];
+	if (mode === "changed") {
+		const addedMemoryIds = selectLive.all(JSON.stringify(added)).map(({ id }) => id);
+		queueVectorBackfillForReadPage(db, { addedMemoryIds, changedMemoryIds, deleteMemoryIds });
+	} else {
+		queueVectorBackfillForIncrementalSync(db, {
+			upsertMemoryIds: changedMemoryIds,
+			deleteMemoryIds,
+		});
+	}
 	const [earliest] = [...live, ...deactivated].map(({ updatedAt }) => updatedAt).sort();
 	if (earliest !== undefined) requestReplicationBackfillFrom(db, earliest);
 }
@@ -2579,7 +2599,7 @@ function queueSnapshotVectors(
 	embeddableApplied: number,
 	mode: BootstrapApplicationOptions["vectorCatchUp"],
 ): void {
-	if (mode === "defer") return;
+	if (mode === "defer" || mode === "changed") return;
 	queueVectorBackfillForSyncBootstrap(db, {
 		embeddableTotal: mode === "full" ? null : embeddableApplied,
 	});
@@ -2612,7 +2632,7 @@ function finishSnapshot(
 	options?: BootstrapApplicationOptions,
 ): void {
 	const { db, peerDeviceId, result } = target;
-	followUpChangedCopies(target);
+	followUpChangedCopies(target, options?.vectorCatchUp);
 	queueSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
 	recordSyncTransferObservation(db, peerDeviceId, "receive", options?.activityOptions);
 	options?.onApplied?.();

@@ -48,6 +48,13 @@ export function hasIndexedVectorMetadata(db: Database): boolean {
 }
 
 /**
+ * The table to read vector metadata from in a query of its own. Reading it from vec0 takes seconds
+ * on a large store, which is too long for a write transaction.
+ */
+export const vectorMetadataTable = (db: Database): "validated_vector_rows" | "memory_vectors" =>
+	hasIndexedVectorMetadata(db) ? "validated_vector_rows" : "memory_vectors";
+
+/**
  * Walk the distinct models with one index seek each. The only index on
  * `validated_vector_rows` that contains memory_id leads with model, so a
  * memory-only filter must be expanded into (model, memory_id) lookups.
@@ -69,6 +76,19 @@ function indexedModels(db: Database): Array<string | null> {
 		.prepare("SELECT 1 FROM validated_vector_rows WHERE model IS NULL LIMIT 1")
 		.get();
 	return hasNullModel ? [null, ...models] : models;
+}
+
+/** Whether the indexed table has a row above `afterRowId` with another model. */
+export function hasIndexedRowOfOtherModel(
+	db: Database,
+	{ model, afterRowId }: { model: string; afterRowId: number },
+): boolean {
+	const find = db.prepare(
+		"SELECT 1 FROM validated_vector_rows WHERE model IS ? AND rowid > ? LIMIT 1",
+	);
+	return indexedModels(db).some(
+		(other) => other !== model && find.get(other, afterRowId) !== undefined,
+	);
 }
 
 function* readIndexedRows(

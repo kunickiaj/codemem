@@ -32,6 +32,12 @@ import {
 	type VectorCutoverValidation,
 } from "./vector-cutover-validation.js";
 import { resolveVectorLayout } from "./vector-layout.js";
+import {
+	hasIndexedRowOfOtherModel,
+	hasIndexedVectorMetadata,
+	readVectorMetadataRows,
+	vectorMetadataTable,
+} from "./vector-metadata-rows.js";
 import { prepareVectorWrites } from "./vector-writes.js";
 import {
 	backfillVectors,
@@ -45,6 +51,15 @@ export { VECTOR_MODEL_MIGRATION_JOB } from "./vector-backfill-queue.js";
 
 const LEGACY_DEFAULT_EMBEDDING_MODEL = "Xenova/bge-small-en-v1.5";
 const SYNC_BOOTSTRAP_TRIGGER = "sync_bootstrap";
+
+/** Memories that a scan looks at in one pass. Those with complete vectors are passed over. */
+const SCAN_PAGE_SIZE = 250;
+
+/**
+ * The most memories that wait one by one after a Space is read from its start. Their IDs are stored
+ * in one JSON value that is written again for every batch, so beyond this a complete scan is cheaper.
+ */
+export const MAX_QUEUED_MEMORIES = 5_000;
 
 export interface VectorModelMigrationOptions {
 	batchSize?: number;
@@ -407,7 +422,11 @@ async function runQueuedSyncVectorWork(
 
 export function queueVectorBackfillForSyncBootstrap(
 	db: SqliteDatabase,
-	options: { embeddableTotal?: number | null } = {},
+	options: {
+		embeddableTotal?: number | null;
+		/** The memories that stay queued, by default all. The scan gets to the others. */
+		queuedMemoryIds?: readonly number[];
+	} = {},
 ): void {
 	const embeddableTotal =
 		typeof options.embeddableTotal === "number" && options.embeddableTotal >= 0
@@ -420,7 +439,10 @@ export function queueVectorBackfillForSyncBootstrap(
 			last_cursor_id: 0,
 			processed_embeddable: 0,
 			trigger: SYNC_BOOTSTRAP_TRIGGER,
-			pending_upsert_memory_ids: metadataMemoryIds(existingMetadata.pending_upsert_memory_ids),
+			pending_upsert_memory_ids: [
+				...(options.queuedMemoryIds ??
+					metadataMemoryIds(existingMetadata.pending_upsert_memory_ids)),
+			],
 			pending_delete_memory_ids: metadataMemoryIds(existingMetadata.pending_delete_memory_ids),
 			// Bootstrap resets the scan, not the queued work. Retain its revision so
 			// later enqueues cannot reuse a revision observed by an in-flight drain.
@@ -440,10 +462,76 @@ export function queueVectorBackfillForSyncBootstrap(
 	wakeActiveVectorMigrationRunner();
 }
 
+/**
+ * Whether the job is a scan of every memory, which a memory added above its position can wait for.
+ * Earlier versions gave such a job the trigger of queued changes, but kept its position and total. A plain queue
+ * has no total, or one that the scan before it has reached.
+ */
+function isScanUnderWay(job: MaintenanceJobSnapshot | null): boolean {
+	if (!hasInFlightMigrationJob(job)) return false;
+	const metadata = (job?.metadata ?? {}) as MigrationMetadata;
+	if (metadata.trigger !== SYNC_INCREMENTAL_TRIGGER) return true;
+	const { last_cursor_id, processed_embeddable, embeddable_total } = metadata;
+	return (last_cursor_id ?? 0) > 0 || (processed_embeddable ?? 0) < (embeddable_total ?? 0);
+}
+
+/**
+ * Those of the memories that may have vectors, which search must not use for a newer text. Without the
+ * indexed table that is all of them: vec0 is slow to read, and not loaded while embeddings are off.
+ */
+function mayHaveVectors(db: SqliteDatabase, memoryIds: number[]): number[] {
+	if (!hasIndexedVectorMetadata(db)) return memoryIds;
+	const rows = readVectorMetadataRows(db, { memoryIds }, "vector-queue-overflow");
+	const found = new Set(Array.from(rows, ({ memory_id }) => Number(memory_id)));
+	return memoryIds.filter((id) => found.has(id));
+}
+
+/**
+ * Queues the memories that a page of a Space read from its start added, changed or deleted, in the
+ * caller's transaction. A page that did none of it leaves the job as it is. Once too many wait, added
+ * memories are left to a scan: the one under way keeps its position, and otherwise one is queued. A
+ * memory with older vectors stays queued, because search checks those only while it is.
+ */
+export function queueVectorBackfillForReadPage(
+	db: SqliteDatabase,
+	work: { addedMemoryIds: readonly number[]; changedMemoryIds: readonly number[] } & Pick<
+		ReplicationVectorWork,
+		"deleteMemoryIds"
+	>,
+): void {
+	const { addedMemoryIds, changedMemoryIds, deleteMemoryIds } = work;
+	const job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
+	const metadata = (job?.metadata ?? {}) as MigrationMetadata;
+	const waiting = new Set([
+		...metadataMemoryIds(metadata.pending_upsert_memory_ids),
+		...addedMemoryIds,
+		...changedMemoryIds,
+	]);
+	// Resuming a cancelled job would drop its position and the memories that wait in it.
+	const resumeMigration = job?.status !== "cancelled";
+	const queue = (upsertMemoryIds: number[]) => {
+		queueVectorBackfill(db, { upsertMemoryIds, deleteMemoryIds }, { resumeMigration });
+		wakeActiveVectorMigrationRunner();
+	};
+	if (!resumeMigration || waiting.size <= MAX_QUEUED_MEMORIES) {
+		queue([...addedMemoryIds, ...changedMemoryIds]);
+		return;
+	}
+	if (isScanUnderWay(job)) {
+		const position = Number(metadata.last_cursor_id ?? 0);
+		queue([...addedMemoryIds.filter((id) => id <= position), ...changedMemoryIds]);
+		return;
+	}
+	queue([]);
+	if (addedMemoryIds.length + changedMemoryIds.length === 0) return;
+	queueVectorBackfillForSyncBootstrap(db, { queuedMemoryIds: mayHaveVectors(db, [...waiting]) });
+}
+
 function vectorModels(db: SqliteDatabase): Array<{ model: string; rows: number }> {
 	return db
 		.prepare(
-			"SELECT model, COUNT(*) AS rows FROM memory_vectors GROUP BY model ORDER BY rows DESC, model ASC",
+			`SELECT model, COUNT(*) AS rows FROM ${vectorMetadataTable(db)}
+			 GROUP BY model ORDER BY rows DESC, model ASC`,
 		)
 		.all() as Array<{ model: string; rows: number }>;
 }
@@ -470,12 +558,25 @@ function exactVectorRowIdPage(rows: { rowid: bigint }[]): { rowid: number }[] | 
 	return exactRows;
 }
 
+function scanIndexedVectors(
+	db: SqliteDatabase,
+	targetModel: string,
+	afterRowId: number,
+): SourceModelScanResult {
+	// Read first, so that a row added in between is above it and is checked the next time.
+	const maxRowId = readMaxMemoryVectorRowId(db);
+	if (maxRowId === null || hasIndexedRowOfOtherModel(db, { model: targetModel, afterRowId }))
+		return { found: true, scannedMaxRowId: null };
+	return { found: false, scannedMaxRowId: Math.max(maxRowId, afterRowId) };
+}
+
 function scanForSourceModelVectorsAfter(
 	db: SqliteDatabase,
 	targetModel: string,
 	afterRowId: number,
 ): SourceModelScanResult {
 	if (!Number.isSafeInteger(afterRowId)) return { found: true, scannedMaxRowId: null };
+	if (hasIndexedVectorMetadata(db)) return scanIndexedVectors(db, targetModel, afterRowId);
 	if (!hasMemoryVectorRowidsShadowTable(db)) {
 		const found = Boolean(
 			db.prepare("SELECT 1 FROM memory_vectors WHERE model != ? LIMIT 1").pluck().get(targetModel),
@@ -605,11 +706,51 @@ function describeIncompleteTargetMemories(count: number): string {
 	return `${count} ${count === 1 ? "memory" : "memories"}`;
 }
 
+interface ScanBatch {
+	/** Every memory the scan passes, in order of ID. */
+	ids: number[];
+	/** Those of them whose vectors are missing or incomplete. */
+	incompleteIds: number[];
+	embeddable: number;
+	/** The position after this batch. */
+	lastId: number;
+	isLast: boolean;
+}
+
+/** Passes over memories with complete vectors until `batchSize` others are found. */
 function selectNextMigrationBatch(
 	db: SqliteDatabase,
-	afterId: number,
+	targetModel: string,
+	{ last_cursor_id: position }: MigrationMetadata,
 	batchSize: number,
-): MemoryRow[] {
+): ScanBatch {
+	const pageSize = Math.max(SCAN_PAGE_SIZE, batchSize);
+	const page = selectActiveMemories(db, position ?? 0, pageSize);
+	const pageIds = page.map(({ id }) => id);
+	const complete = new Set(findMemoryIdsWithCompleteActiveVectorCoverage(db, pageIds, targetModel));
+	const incompleteIds = pageIds.filter((id) => !complete.has(id)).slice(0, batchSize);
+	const isFull = incompleteIds.length === batchSize;
+	const lastId = (isFull ? incompleteIds : pageIds).at(-1) ?? position ?? 0;
+	const rows = page.filter(({ id }) => id <= lastId);
+	return {
+		ids: rows.map(({ id }) => id),
+		incompleteIds,
+		embeddable: rows.filter(isEmbeddableMemory).length,
+		lastId,
+		isLast: !isFull && page.length < pageSize,
+	};
+}
+
+/** Without any, nothing is embedded: an empty list would mean every memory. */
+async function embedIncomplete(
+	db: SqliteDatabase,
+	{ incompleteIds: memoryIds }: ScanBatch,
+	options: { signal?: AbortSignal; client: EmbeddingClient },
+): Promise<void> {
+	if (memoryIds.length > 0) await backfillVectors(db, { memoryIds, ...options });
+}
+
+function selectActiveMemories(db: SqliteDatabase, afterId: number, limit: number): MemoryRow[] {
 	return db
 		.prepare(
 			`SELECT id, title, body_text
@@ -618,7 +759,7 @@ function selectNextMigrationBatch(
 			 ORDER BY id ASC
 			 LIMIT ?`,
 		)
-		.all(afterId, batchSize) as MemoryRow[];
+		.all(afterId, limit) as MemoryRow[];
 }
 
 function isEmbeddableMemory(row: MemoryRow): boolean {
@@ -974,7 +1115,7 @@ function completeCoveredSyncJob(
 				.prepare(
 					`SELECT COUNT(*) AS c FROM memory_items
 			 WHERE active = 1
-			   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_vectors WHERE model = ?)`,
+			   AND id NOT IN (SELECT memory_id FROM ${vectorMetadataTable(db)} WHERE model = ?)`,
 				)
 				.get(targetModel) as { c?: number } | undefined;
 			if (Number(uncovered?.c ?? 0) > 0) return false;
@@ -1776,7 +1917,8 @@ async function runOwnedVectorMigrationPass(
 	const existingJobTrigger = existingMeta.trigger;
 	// Bootstrap is a fresh corpus scan. An old row for each ID does not prove
 	// current chunk coverage, especially for edits below the previous cursor.
-	const fromSyncTrigger = existingJobTrigger === SYNC_INCREMENTAL_TRIGGER;
+	const fromSyncTrigger =
+		existingJobTrigger === SYNC_INCREMENTAL_TRIGGER && !isScanUnderWay(existingJob);
 	const hasKnownIncompleteCoverage = Number(existingMeta.uncovered_target_memories ?? 0) > 0;
 	if (!sourceModel && fromSyncTrigger && hasInFlightJob && !hasKnownIncompleteCoverage) {
 		if (completeCoveredSyncJob(db, existingJob, targetModel, requestMetadata)) return;
@@ -1844,38 +1986,35 @@ async function runOwnedVectorMigrationPass(
 		metadata = started.metadata as MigrationMetadata;
 	}
 
-	const batchRows = selectNextMigrationBatch(db, metadata.last_cursor_id ?? 0, effectiveBatchSize);
-	const batchIds = batchRows.map((row) => row.id);
-	const embeddableInBatch = batchRows.filter(isEmbeddableMemory).length;
-	const lastCursorId = batchRows.at(-1)?.id ?? metadata.last_cursor_id ?? 0;
+	const batch = selectNextMigrationBatch(db, targetModel, metadata, effectiveBatchSize);
 	const processedEmbeddable = Math.min(
 		embeddableTotal,
-		(metadata.processed_embeddable ?? 0) + embeddableInBatch,
+		(metadata.processed_embeddable ?? 0) + batch.embeddable,
 	);
 
-	if (batchIds.length > 0) {
-		await backfillVectors(db, { memoryIds: batchIds, signal: options.signal, client });
+	if (batch.ids.length > 0) {
+		await embedIncomplete(db, batch, { signal: options.signal, client });
 		// If the signal fired mid-batch, backfillVectors may have processed
-		// only a prefix of batchRows. Don't advance the cursor or mark the
+		// only a prefix of the batch. Don't advance the cursor or mark the
 		// job completed in that case — the next tick after restart needs to
 		// re-process this batch from the same cursor to cover any rows the
 		// abort skipped. Leave the metadata untouched.
 		if (options.signal?.aborted) return;
 		const prunedCoveredRows = withMigrationJobOwner(db, owner.job, () =>
-			pruneStaleCurrentModelVectors(db, batchIds, targetModel),
+			pruneStaleCurrentModelVectors(db, batch.ids, targetModel),
 		);
 		if (prunedCoveredRows === undefined) return;
 		const metadataAfterPrune: MigrationMetadata = {
 			...metadata,
 			removed_stale_rows: Number(metadata.removed_stale_rows ?? 0) + prunedCoveredRows,
 		};
-		if (batchRows.length < effectiveBatchSize) {
+		if (batch.isLast) {
 			await finalizeMigrationCutover(
 				db,
 				owner,
 				targetModel,
 				metadataAfterPrune,
-				lastCursorId,
+				batch.lastId,
 				processedEmbeddable,
 				embeddableTotal,
 				options.signal,
@@ -1897,7 +2036,7 @@ async function runOwnedVectorMigrationPass(
 					removed_stale_rows:
 						Number(latestMetadata.removed_stale_rows ?? metadata.removed_stale_rows ?? 0) +
 						prunedCoveredRows,
-					last_cursor_id: lastCursorId,
+					last_cursor_id: batch.lastId,
 					processed_embeddable: processedEmbeddable,
 					embeddable_total: embeddableTotal,
 				},
