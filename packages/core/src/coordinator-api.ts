@@ -73,6 +73,7 @@ import {
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { registerCoordinatorGroupAdoptionRoutes } from "./coordinator-group-adoption-route.js";
 import { groupViewResponse } from "./coordinator-group-view-response.js";
+import { isCanonicalCoordinatorIdentifier } from "./coordinator-identifier.js";
 import { registerCoordinatorInviteRevocationRoute } from "./coordinator-invite-revocation.js";
 import {
 	inviteTokenRefusals,
@@ -144,6 +145,7 @@ import {
 	normalizeDeviceDisplayName,
 	normalizeHumanPresentationName,
 	normalizeProjectInviteSummaries,
+	normalizeStoredDeviceName,
 } from "./project-invite-identity.js";
 import { acceptedProjectIntentDigest, parseAcceptedProjectIntent } from "./project-share-intent.js";
 import {
@@ -838,7 +840,12 @@ export async function readRequestBytes(
 }
 
 /** Refusals that name the state of the device itself. Each answers 403. */
-const DEVICE_REFUSALS = new Set(["device_revoked", "device_removed", "device_disabled"]);
+const DEVICE_REFUSALS = new Set([
+	"device_revoked",
+	"device_removed",
+	"device_disabled",
+	"device_id_invalid",
+]);
 
 function deviceRevokedResponse(c: Context, error: unknown): Response {
 	const ownership = deviceOwnershipErrorResponse(c, error);
@@ -951,6 +958,39 @@ async function acceptProjectInvitation(
 	}
 }
 
+const DEVICE_NAME_REFUSED =
+	"The device's name has hidden or control characters, or more than 120 characters. Use another name, then try again. The invitation stays valid.";
+
+/** The name to store for a device, or the reason to refuse it. */
+function deviceNameToStore(
+	c: Context,
+	value: string | null | undefined,
+	{ field, detail }: { field: string; detail?: string },
+): { refusal: Response } | { displayName: string | null } {
+	try {
+		return { displayName: normalizeStoredDeviceName(value, field) };
+	} catch (error) {
+		const code = error instanceof Error ? error.message : `${field}_invalid`;
+		return { refusal: c.json({ error: code, detail }, 400) };
+	}
+}
+
+/** Refuses an ID that can't be stored, and a fingerprint of another key. */
+function deviceKeyRefusal(
+	c: Context,
+	{
+		deviceId,
+		publicKey,
+		fingerprint,
+	}: { deviceId: string; publicKey: string; fingerprint: string },
+): Response | null {
+	if (!isCanonicalCoordinatorIdentifier(deviceId))
+		return c.json({ error: "device_id_invalid" }, 400);
+	if (fingerprintPublicKey(publicKey) !== fingerprint)
+		return c.json({ error: "fingerprint_mismatch" }, 400);
+	return null;
+}
+
 async function acceptEnrollmentInvitation(
 	c: Context,
 	store: CoordinatorStore,
@@ -967,12 +1007,17 @@ async function acceptEnrollmentInvitation(
 	// An admin turned this device off, and a legacy invitation does not turn it back on.
 	if (enrollment && !enrollment.enabled) return c.json({ error: "device_disabled" }, 403);
 	if (enrollment) return c.json({ ...reply, status: "already_enrolled" });
+	// An ordinary code sends the person's name here. The refusal names the option that changes it.
+	const field = "recipient_display_name";
+	const name = deviceNameToStore(c, input.displayName, { field, detail: DEVICE_NAME_REFUSED });
+	if ("refusal" in name) return name.refusal;
+	const { displayName } = name;
 	if (policy === "approval_required") {
-		const request = await store.createJoinRequest({ ...input, groupId, inviteId });
+		const request = await store.createJoinRequest({ ...input, displayName, groupId, inviteId });
 		return c.json({ ...reply, status: "pending", request_id: request.request_id });
 	}
 	if (policy !== "auto_admit") return c.json({ error: `unknown invite policy: ${policy}` }, 400);
-	const { deviceId, fingerprint, publicKey, displayName } = input;
+	const { deviceId, fingerprint, publicKey } = input;
 	await store.enrollDevice(
 		groupId,
 		{ deviceId, fingerprint, publicKey, displayName },
@@ -983,13 +1028,16 @@ async function acceptEnrollmentInvitation(
 
 async function enrollAdminDevice(
 	c: Context,
-	store: CoordinatorStore,
+	createStore: () => CoordinatorStore,
 	groupId: string,
 	input: Parameters<CoordinatorStore["enrollDevice"]>[1],
 ): Promise<Response> {
+	const name = deviceNameToStore(c, input.displayName, { field: "display_name" });
+	if ("refusal" in name) return name.refusal;
+	const store = createStore();
 	try {
 		await store.createGroup(groupId);
-		await store.enrollDevice(groupId, input);
+		await store.enrollDevice(groupId, { ...input, displayName: name.displayName });
 		return c.json({ ok: true });
 	} catch (error) {
 		return deviceRevokedResponse(c, error);
@@ -2162,11 +2210,10 @@ export function createCoordinatorApp(
 		if (!groupId || !deviceId || !fingerprint || !publicKey) {
 			return c.json({ error: "group_id_device_id_fingerprint_public_key_required" }, 400);
 		}
-		if (fingerprintPublicKey(publicKey) !== fingerprint) {
-			return c.json({ error: "fingerprint_mismatch" }, 400);
-		}
+		const refused = deviceKeyRefusal(c, { deviceId, publicKey, fingerprint });
+		if (refused) return refused;
 
-		return enrollAdminDevice(c, createStore(), groupId, {
+		return enrollAdminDevice(c, createStore, groupId, {
 			deviceId,
 			fingerprint,
 			publicKey,
@@ -3347,9 +3394,8 @@ export function createCoordinatorApp(
 		if (!token || !deviceId || !fingerprint || !publicKey) {
 			return c.json({ error: "token_device_id_fingerprint_public_key_required" }, 400);
 		}
-		if (fingerprintPublicKey(publicKey) !== fingerprint) {
-			return c.json({ error: "fingerprint_mismatch" }, 400);
-		}
+		const refused = deviceKeyRefusal(c, { deviceId, publicKey, fingerprint });
+		if (refused) return refused;
 
 		const store = createStore();
 		try {

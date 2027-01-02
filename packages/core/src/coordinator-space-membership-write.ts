@@ -1,5 +1,6 @@
 import type { AccessLoss } from "./coordinator-audience-derivation.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { usableDeviceIdSql } from "./coordinator-scope-authorization.js";
 
 /**
  * The actor type of a membership change that an audience or Team edit made. A grant that has it
@@ -234,7 +235,8 @@ function completeStatement(
 		 AND NOT EXISTS (SELECT 1 FROM json_each(?) s
 		  WHERE json_extract(s.value, '$[1]') <> (SELECT count(*)
 		   FROM main.coordinator_scope_memberships
-		   WHERE scope_id = json_extract(s.value, '$[0]') AND status = 'active'))
+		   WHERE scope_id = json_extract(s.value, '$[0]') AND status = 'active'
+		    AND ${usableDeviceIdSql("device_id")}))
 		 THEN 1 ELSE json_extract('{}', 'space_audience_commit_incomplete') END AS complete`,
 		values: [changes, effectPrefix(commitId), commitId, commitId, changes, active],
 	};

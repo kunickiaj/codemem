@@ -14,7 +14,11 @@ import { coordinatorUrlRefusal, INVITE_COORDINATOR_URL_REFUSED } from "./coordin
 import { resolveDbPath } from "./db.js";
 import { openDeviceDatabase } from "./device-database-open.js";
 import { readCodememConfigFile, readCodememConfigFileAtPath } from "./observer-config.js";
-import { friendlyDeviceName, normalizeIdentityDisplayName } from "./project-invite-identity.js";
+import {
+	friendlyDeviceName,
+	normalizeIdentityDisplayName,
+	storedDeviceNameOrNull,
+} from "./project-invite-identity.js";
 import {
 	assertAddDeviceIdentityAdoptionAllowed,
 	previewRecipientPolicyOnboardingFromReviewedIntent,
@@ -97,7 +101,8 @@ export function resolveInviteProfile(
 	const recipientActorId = resolveInviteActor(payload, config, deviceId, opts);
 	let recipientDisplayName =
 		String(opts.recipientDisplayName ?? config.actor_display_name ?? deviceId).trim() || deviceId;
-	let displayName = recipientDisplayName;
+	// An ordinary code sends this name for the device. The coordinator refuses one it can't show.
+	let displayName = storedDeviceNameOrNull(recipientDisplayName) ?? fallbackDeviceName;
 	if (payload.operation_id || recipientInvite) {
 		recipientDisplayName =
 			payload.kind === "add_device"

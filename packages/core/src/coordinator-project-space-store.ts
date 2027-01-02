@@ -15,6 +15,7 @@ import {
 	type ReviewedSpaceMember,
 	reviewedAudienceJson,
 } from "./coordinator-project-space-audience.js";
+import { usableDeviceIdSql } from "./coordinator-scope-authorization.js";
 import { isReservedSpaceId } from "./reserved-space-ids.js";
 
 /** A device advertises this sync feature once it files and sends by Project-to-Space records. */
@@ -274,7 +275,7 @@ const CURRENT_SCOPE = `(SELECT scope_id FROM ${RECORDS} WHERE group_id = ?1 AND 
  */
 const AFFECTED_MEMBERS = `FROM coordinator_scope_memberships m
 	JOIN coordinator_scopes s ON s.scope_id = m.scope_id AND s.status = 'active'
-	WHERE m.status = 'active'
+	WHERE m.status = 'active' AND ${usableDeviceIdSql("m.device_id")}
 		AND m.membership_epoch >= s.membership_epoch
 		AND (m.group_id IS NULL OR m.group_id IS s.group_id)
 		AND (m.coordinator_id IS NULL OR m.coordinator_id IS s.coordinator_id)

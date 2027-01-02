@@ -460,6 +460,7 @@ import {
 	type CapturedScopeMember,
 	captureScopeAuthorizationInput,
 	ENROLLMENT_FIELDS,
+	enrollmentFieldsSql,
 	isCurrentScopeMember,
 	MEMBERSHIP_FIELDS,
 	parseScopeAuthorizationMembers,
@@ -467,6 +468,7 @@ import {
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
 	scopeAuthorizationError,
+	usableDeviceIdSql,
 } from "./coordinator-scope-authorization.js";
 import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
 import {
@@ -558,6 +560,7 @@ import {
 } from "./coordinator-team-roster-schema.js";
 import { adoptedTurnOnGuards } from "./coordinator-turn-on.js";
 import { readCodememConfigFile } from "./observer-config.js";
+import { storedDeviceNameOrNull } from "./project-invite-identity.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 export const DEFAULT_COORDINATOR_DB_PATH = join(homedir(), ".codemem", "coordinator.sqlite");
@@ -2635,6 +2638,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				   ON presence_records.group_id = enrolled_devices.group_id
 				  AND presence_records.device_id = enrolled_devices.device_id
 				 WHERE enrolled_devices.group_id = ? ${where}
+				   AND ${usableDeviceIdSql("enrolled_devices.device_id")}
 				 ORDER BY enrolled_devices.created_at ASC, enrolled_devices.device_id ASC`)
 				.all(groupId)
 				.map(rowToEnrollmentWithPresence),
@@ -4127,7 +4131,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			deviceId: row.device_id,
 			fingerprint: row.fingerprint,
 			publicKey: row.public_key,
-			displayName: (row.display_name ?? "").trim() || null,
+			displayName: storedDeviceNameOrNull(row.display_name),
 		});
 		this.assertJoinApprovalCurrentSync(guard);
 		const grant = bootstrap
@@ -4446,7 +4450,8 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	): CapturedScopeMember[] {
 		const memberships = this.db
 			.prepare(
-				"SELECT * FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id ASC",
+				`SELECT * FROM coordinator_scope_memberships
+				 WHERE scope_id = ? AND ${usableDeviceIdSql("device_id")} ORDER BY device_id ASC`,
 			)
 			.all(scope.scope_id) as CoordinatorScopeMembership[];
 		const captured: Array<Omit<CapturedScopeMember, "keyId">> = [];
@@ -4457,7 +4462,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			if (!isCurrentScopeMember(scope, membership)) continue;
 			const enrollment = this.db
 				.prepare(
-					`SELECT ${ENROLLMENT_FIELDS.join(", ")} FROM enrolled_devices WHERE group_id = ? AND device_id = ?`,
+					`SELECT ${enrollmentFieldsSql("e")} FROM enrolled_devices e WHERE group_id = ? AND device_id = ?`,
 				)
 				.get(groupId, membership.device_id) as CoordinatorEnrollment | undefined;
 			if (!enrollment) continue;
@@ -4634,7 +4639,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			.prepare(`SELECT scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id,
 					manifest_issuer_device_id, manifest_hash, signed_manifest_json, updated_at
 				 FROM coordinator_scope_memberships
-				 WHERE scope_id = ? ${statusWhere}
+				 WHERE scope_id = ? ${statusWhere} AND ${usableDeviceIdSql("device_id")}
 				 ORDER BY device_id ASC`)
 			.all(normalizedScopeId)
 			.map((row) => rowToRecord<CoordinatorScopeMembership>(row));

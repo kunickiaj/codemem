@@ -1,5 +1,6 @@
 import { DEVICE_REVOCATION_SUBJECT_EXISTS_SQL } from "./coordinator-device-revocation.js";
 import { disabledEnrollment } from "./coordinator-disabled-enrollment.js";
+import { isCanonicalCoordinatorIdentifier } from "./coordinator-identifier.js";
 import {
 	changesKeyTextOnly,
 	DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL,
@@ -26,6 +27,12 @@ function disabledRequestDevice(row: JoinReviewRow, keyId: string | null, storeKe
 	});
 }
 
+/** A request can be older than the check on the join route. */
+function withReadableDeviceId(row: JoinReviewRow): JoinReviewRow {
+	if (!isCanonicalCoordinatorIdentifier(row.device_id)) throw new Error("device_id_invalid");
+	return row;
+}
+
 /** Evidence captured before hashing must remain current at every approval writer. */
 export function joinReviewGuardEvidence(
 	row: JoinReviewRow,
@@ -34,7 +41,7 @@ export function joinReviewGuardEvidence(
 	currentPublicKey: string | null,
 	storeKeyId: boolean,
 ) {
-	const disabled = disabledRequestDevice(row, keys.recipient, storeKeyId);
+	const disabled = disabledRequestDevice(withReadableDeviceId(row), keys.recipient, storeKeyId);
 	const revocationSql = `${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} OR ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}`;
 	const revocationValues = [row.device_id, keys.recipient, seed?.device_id ?? null, keys.seed];
 	// Reviewer/seed identity is not recipient ownership proof. Retain the old key even after upsert.

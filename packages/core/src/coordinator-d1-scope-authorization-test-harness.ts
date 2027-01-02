@@ -340,18 +340,26 @@ function registerPresentation(test: Test) {
 			expectIds(result, f, ["a", "b"]);
 		},
 	);
-	test.for(["display_name", "identity_id"])(
-		"rejects NUL in %s rather than returning empty authority",
-		async (field, { fixture: f }) => {
-			// Arrange
-			await seed(f);
-			await update(f, "enrolled_devices", field, "invalid\0metadata", { member: true });
-			// Act
-			const result = await authorize(f);
-			// Assert
-			expect(result).toEqual(unavailable);
-		},
-	);
+	test("keeps a member whose name has NUL", async ({ fixture: f }) => {
+		// Arrange
+		await seed(f);
+		await update(f, "enrolled_devices", "display_name", "invalid\0metadata", { member: true });
+		// Act
+		const result = await authorize(f);
+		// Assert
+		expectIds(result, f, ["a", "b"]);
+	});
+	test("rejects NUL in identity_id rather than returning empty authority", async ({
+		fixture: f,
+	}) => {
+		// Arrange
+		await seed(f);
+		await update(f, "enrolled_devices", "identity_id", "invalid\0metadata", { member: true });
+		// Act
+		const result = await authorize(f);
+		// Assert
+		expect(result).toEqual(unavailable);
+	});
 	test.for(["active", "revoked"])(
 		"validates malformed role only for %s membership",
 		async (status, { fixture: f }) => {

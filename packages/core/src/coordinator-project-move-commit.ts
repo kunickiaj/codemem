@@ -1,4 +1,5 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { usableDeviceIdSql } from "./coordinator-scope-authorization.js";
 
 /*
  * The scope provisioning a Space migration uses to create a Project: a new `managed_project`
@@ -26,6 +27,7 @@ export const ACTIVE_COORDINATOR_SCOPE_MEMBERS_FROM_SQL = `FROM coordinator_scope
 	WHERE s.status = 'active' AND s.authority_type = 'coordinator'
 	AND g.archived_at IS NULL
 	AND m.status = 'active' AND m.membership_epoch >= s.membership_epoch
+	AND ${usableDeviceIdSql("m.device_id")}
 	AND (m.group_id IS NULL OR m.group_id = s.group_id)
 	AND (m.coordinator_id IS NULL OR m.coordinator_id = s.coordinator_id)
 	AND (m.manifest_issuer_device_id IS NULL OR m.manifest_issuer_device_id = s.manifest_issuer_device_id)

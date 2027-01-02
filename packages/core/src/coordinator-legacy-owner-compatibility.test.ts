@@ -130,6 +130,7 @@ describe.each(["SQLite", "D1"] as const)("%s legacy completion ownership", (back
 	registerReplay(test);
 	registerSourceValidity(test);
 	registerUnrelatedEnrollments(test);
+	registerUnusableDeviceId(test);
 	registerLabels(test);
 });
 
@@ -224,6 +225,34 @@ function registerUnrelatedEnrollments(test: CompletionTest) {
 			});
 		});
 	}
+}
+
+function registerUnusableDeviceId(test: CompletionTest) {
+	test("completes although the group has an entry whose ID has a null character", async ({
+		fixture: f,
+	}) => {
+		await enroll(f, "g1");
+		const store = (deviceId: string) =>
+			f.db
+				.prepare(
+					`INSERT INTO enrolled_devices (group_id, device_id, public_key, fingerprint, enabled, created_at)
+					 VALUES ('g1', ?, ?, ?, 1, ?)`,
+				)
+				.run(deviceId, OTHER_KEY, fingerprintPublicKey(OTHER_KEY), NOW);
+		store("no\0body");
+		const before = snapshot(f).slice(1);
+		const input = manifest("g1");
+		expect(await f.store.createLegacyTeamCompletion("g1", input)).toMatchObject({
+			status: "created",
+		});
+		expect(snapshot(f).slice(1)).toEqual(before);
+
+		f.db.prepare("DELETE FROM coordinator_legacy_team_completions").run();
+		store("not-reviewed");
+		await expect(f.store.createLegacyTeamCompletion("g1", input)).rejects.toThrow(
+			"completion_manifest_unavailable",
+		);
+	});
 }
 
 function registerCompletedOwners(test: CompletionTest) {

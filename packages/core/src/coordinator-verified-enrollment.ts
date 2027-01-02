@@ -3,6 +3,7 @@ import { hash, identifier } from "./coordinator-device-ownership-evidence-classi
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import {
 	ENROLLMENT_FIELDS,
+	enrollmentFieldsSql,
 	requireScopeAuthorizationRecord,
 } from "./coordinator-scope-authorization.js";
 import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
@@ -17,7 +18,7 @@ type EnrollmentRow = Pick<CoordinatorEnrollment, (typeof ENROLLMENT_FIELDS)[numb
 export type EnrollmentAuthority = Pick<CoordinatorScope, "coordinator_id" | "group_id">;
 export type EnrollmentDenial = "enrollment_disabled" | "device_revoked" | "device_removed";
 
-const PEER_SQL = `SELECT ${ENROLLMENT_FIELDS.map((field) => `e.${field}`).join(", ")},
+const PEER_SQL = `SELECT ${enrollmentFieldsSql("e")},
  e.key_id AS enrollment_key_id, b.device_id AS bound_device_id, b.key_id AS bound_key_id,
  b.coordinator_id AS bound_coordinator_id, b.identity_id AS bound_identity_id,
  b.binding_id, b.provenance, b.source_ref, b.bound_at,
