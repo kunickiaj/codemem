@@ -95,6 +95,28 @@ export function markVectorScanNeeded(
 	})();
 }
 
+/**
+ * The mark and a queue can hold opposite work for one memory, and neither says which is newer. The
+ * stored memory does.
+ */
+export function vectorWorkByCurrentState(
+	db: Database,
+	memoryIds: readonly number[],
+): VectorScanMark {
+	const active = new Set(
+		db
+			.prepare(
+				"SELECT id FROM memory_items WHERE active = 1 AND id IN (SELECT value FROM json_each(?))",
+			)
+			.pluck()
+			.all(JSON.stringify(memoryIds)) as number[],
+	);
+	return {
+		upsertMemoryIds: memoryIds.filter((id) => active.has(id)),
+		deleteMemoryIds: memoryIds.filter((id) => !active.has(id)),
+	};
+}
+
 /** Keeps the request for a scan, after its memories were queued. */
 export function forgetMarkedMemories(db: Database): void {
 	db.prepare("UPDATE maintenance_jobs SET metadata_json = NULL WHERE kind = ?").run(

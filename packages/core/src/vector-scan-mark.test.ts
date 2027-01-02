@@ -201,6 +201,39 @@ describe("vector work while embeddings are off", () => {
 		expect([...vectorHashes().keys()].sort()).toEqual([1, 2, 3]);
 	});
 
+	it("queues a memory by what it is now, whichever change came last", async () => {
+		write([1, 2]);
+		await settle();
+		indexVectors();
+		embeddingsOff(true);
+		remove(1);
+		embeddingsOff(false);
+		db.prepare("UPDATE memory_items SET active = 1, body_text = 'Back again' WHERE id = 1").run();
+		queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: [1], deleteMemoryIds: [] });
+		vi.mocked(embeddings.getEmbeddingClient).mockResolvedValueOnce(null);
+
+		await runVectorMigrationPass(db);
+
+		expect(checkedBySearch()).toContain(1);
+		expect(
+			getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.metadata?.pending_delete_memory_ids,
+		).not.toContain(1);
+	});
+
+	it("stays set aside when a pass that was under way finishes its step", async () => {
+		write([1, 2, 3]);
+		vi.mocked(embeddings.embedTexts).mockImplementationOnce(async (texts) => {
+			embeddingsOff(true);
+			retireQueuedVectorWork(db);
+			embeddingsOff(false);
+			return texts.map(() => new Float32Array(384));
+		});
+
+		await runVectorMigrationPass(db, { batchSize: 1 });
+
+		expect(shownAsWaiting()).toEqual([]);
+	});
+
 	it("leaves the queue alone where embeddings are on", () => {
 		write([1]);
 

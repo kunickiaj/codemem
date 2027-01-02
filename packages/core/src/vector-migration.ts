@@ -43,6 +43,7 @@ import {
 	markVectorScanNeeded,
 	mayHaveVectors,
 	readVectorScanMark,
+	vectorWorkByCurrentState,
 } from "./vector-scan-mark.js";
 import { prepareVectorWrites } from "./vector-writes.js";
 import {
@@ -396,7 +397,8 @@ function startMarkedVectorScan(db: SqliteDatabase): void {
 		const mark = readVectorScanMark(db);
 		if (!mark) return;
 		const underWay = isScanUnderWay(getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB));
-		queueVectorBackfill(db, mark, { resumeMigration: true });
+		const marked = [...mark.upsertMemoryIds, ...mark.deleteMemoryIds];
+		queueVectorBackfill(db, vectorWorkByCurrentState(db, marked), { resumeMigration: true });
 		if (underWay) {
 			forgetMarkedMemories(db);
 			return;
@@ -416,13 +418,20 @@ export function retireQueuedVectorWork(db: SqliteDatabase): void {
 		const job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
 		if (!job || job.status === "completed" || job.status === "cancelled") return;
 		const metadata = (job.metadata ?? {}) as MigrationMetadata;
-		markVectorScanNeeded(db, {
-			upsertMemoryIds: metadataMemoryIds(metadata.pending_upsert_memory_ids),
-			deleteMemoryIds: metadataMemoryIds(metadata.pending_delete_memory_ids),
-		});
+		const queued = [
+			...metadataMemoryIds(metadata.pending_upsert_memory_ids),
+			...metadataMemoryIds(metadata.pending_delete_memory_ids),
+		];
+		markVectorScanNeeded(db, vectorWorkByCurrentState(db, queued));
 		completeMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, {
 			message: "Vectors will be checked when embeddings are turned on",
-			metadata: { ...metadata, pending_upsert_memory_ids: [], pending_delete_memory_ids: [] },
+			metadata: {
+				...metadata,
+				pending_upsert_memory_ids: [],
+				pending_delete_memory_ids: [],
+				// A pass that another process has under way may not write over this.
+				job_generation: Number(metadata.job_generation ?? 0) + 1,
+			},
 		});
 	}).immediate();
 }
