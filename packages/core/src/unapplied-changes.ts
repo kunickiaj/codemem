@@ -712,6 +712,60 @@ export const ABOUT_COPIES: readonly UnappliedReason[] = [
 ];
 
 /**
+ * Whether the list has room for one more entry of this device. Entries marked as seen don't count,
+ * and in a full list one of them makes way where one can. Where none can, the list holds twice its
+ * limits at most.
+ */
+function makeRoom(db: Database, peer: string): boolean {
+	const open = (where: string, ...values: string[]) =>
+		countEntries(db, `${where} AND dismissed_at IS NULL`, ...values);
+	const ofPeer = "WHERE peer_device_id = ?";
+	if (open(ofPeer, peer) >= MAX_ROWS_PER_PEER) return false;
+	if (open("WHERE 1") >= MAX_ROWS) return false;
+	return keepsWithin(db, MAX_ROWS_PER_PEER, ofPeer, peer) && keepsWithin(db, MAX_ROWS, "WHERE 1");
+}
+
+const countEntries = (db: Database, where: string, ...values: string[]) =>
+	db
+		.prepare(`SELECT COUNT(*) FROM unapplied_changes ${where}`)
+		.pluck()
+		.get(...values) as number;
+
+/**
+ * Removes a seen entry from a full list. One that says something about copies stays, because sync
+ * reads it to decide what to read again and which deletion rows to pass. So does the last seen entry
+ * of a device, pairing, stream and set of copy Spaces: nothing else ever ends it, so the device still
+ * says that changes were never applied, to everyone who could read that before. Of the others, the
+ * one offered longest ago goes.
+ */
+function keepsWithin(db: Database, limit: number, where: string, ...values: string[]): boolean {
+	const stored = countEntries(db, where, ...values);
+	if (stored < limit) return true;
+	// A copy that is gone counts as a Space of its own, as NULL.
+	const removed = db
+		.prepare(`DELETE FROM unapplied_changes WHERE id = (
+			WITH seen AS (
+				SELECT id, reason, last_seen_at, peer_device_id, pairing_instance, stream,
+					(SELECT json_group_array(space) FROM (
+						SELECT DISTINCT CASE WHEN memory.id IS NOT NULL
+							THEN COALESCE(memory.scope_id, '') END AS space
+						FROM json_each(entry.copy_ids) AS copy
+						LEFT JOIN memory_items AS memory ON memory.id = copy.value
+						ORDER BY space)) AS spaces
+				FROM unapplied_changes AS entry ${where} AND dismissed_at IS NOT NULL
+			), grouped AS (
+				SELECT id, reason, last_seen_at, COUNT(*) OVER (
+					PARTITION BY peer_device_id, pairing_instance, stream, spaces) AS alike
+				FROM seen
+			)
+			SELECT id FROM grouped
+			WHERE alike > 1 AND reason NOT IN (SELECT value FROM json_each(?))
+			ORDER BY last_seen_at, id LIMIT 1)`)
+		.run(...values, JSON.stringify(ABOUT_COPIES));
+	return removed.changes > 0 || stored < 2 * limit;
+}
+
+/**
  * False when the list has no room, which it then says. A change that is listed again gets what its
  * copies are to blame for now. Another reason doesn't take the place of that one, because the copies
  * can still be unclear. Today's sync gives no state of the copies.
@@ -736,15 +790,7 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 			seen.earlierChange ?? seen.change,
 		);
 	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
-	const count = (sql: string, ...values: string[]) =>
-		db
-			.prepare(sql)
-			.pluck()
-			.get(...values) as number;
-	const full =
-		count("SELECT COUNT(*) FROM unapplied_changes WHERE peer_device_id = ?", seen.peer) >=
-			MAX_ROWS_PER_PEER || count("SELECT COUNT(*) FROM unapplied_changes") >= MAX_ROWS;
-	if (full) {
+	if (!makeRoom(db, seen.peer)) {
 		markPeer(db, seen, now);
 		return false;
 	}

@@ -796,3 +796,94 @@ it("writes no warning for a pairing that ended after the changes were noted", ()
 
 	expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: false });
 });
+
+describe("a full list with changes marked as seen", () => {
+	const list = (first: number, count: number, reason: "two_copies" | "unreadable") =>
+		recordingUnapplied(db, () => {
+			for (let index = first; index < first + count; index += 1)
+				noteUnappliedOp(db, from(PEER), change(`seen-${index}`), reason);
+		});
+	const total = (where = "") =>
+		db.prepare(`SELECT COUNT(*) FROM unapplied_changes ${where}`).pluck().get();
+	const seen = "WHERE dismissed_at IS NOT NULL";
+	const dismissFirst = (count: number) =>
+		db.exec(`UPDATE unapplied_changes SET dismissed_at = '2026-12-01', last_seen_at = '2026-12-01'
+			WHERE id IN (SELECT id FROM unapplied_changes ORDER BY id LIMIT ${count})`);
+	const marked = () =>
+		db.prepare("SELECT 1 FROM unapplied_change_marks WHERE since IS NOT NULL").get() !== undefined;
+	/** Fills the whole list with seen entries of other devices, one per device of them `apart`. */
+	const fillStore = (devices: number) =>
+		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+			INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token, kind,
+				reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
+			SELECT 'old-' || (i % ${devices}), '', '', i, 'content', 'unreadable', 'pull', '[]', '', '',
+				'2026-12-01' FROM n`);
+
+	it("gives a new change the place of one marked as seen when a device's list is full", () => {
+		list(0, 1_000, "unreadable");
+		dismissFirst(2);
+
+		list(1_000, 1, "unreadable");
+
+		expect([total(), total(seen), marked()]).toEqual([1_000, 1, false]);
+	});
+
+	it("gives a new change the place of one marked as seen when the whole list is full", () => {
+		fillStore(20);
+
+		list(0, 1, "unreadable");
+
+		expect([total(), total(seen)]).toEqual([10_000, 9_999]);
+	});
+
+	it("keeps the last entry of a device, which says that changes were never applied", () => {
+		fillStore(10_000);
+
+		list(0, 1, "unreadable");
+
+		expect([total(), total(seen)]).toEqual([10_001, 10_000]);
+	});
+
+	it("keeps the last seen entry of a device that also has an open one", () => {
+		fillStore(10_000);
+		db.exec(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token,
+			kind, reason, path, copy_ids, first_seen_at, last_seen_at)
+			VALUES ('old-1', '', '', 'open', 'content', 'unreadable', 'pull', '[]', '', '')`);
+
+		list(0, 1, "unreadable");
+
+		expect(total("WHERE peer_device_id = 'old-1' AND dismissed_at IS NOT NULL")).toBe(1);
+	});
+
+	it("keeps a seen entry for each set of Spaces that its copies are in", () => {
+		fillStore(10_000);
+		db.exec(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token,
+			kind, reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
+			VALUES ('old-1', '', '', 'elsewhere', 'content', 'unreadable', 'pull',
+				'[${copy(db, "key:other", "scope-b")}]', '', '', '2026-12-01')`);
+
+		list(0, 1, "unreadable");
+
+		expect(total("WHERE peer_device_id = 'old-1'")).toBe(2);
+	});
+
+	it("keeps seen entries about copies, which sync still reads", () => {
+		list(0, 1_000, "two_copies");
+		dismissFirst(2);
+
+		list(1_000, 1, "two_copies");
+
+		expect([total(), total(seen), marked()]).toEqual([1_001, 2, false]);
+	});
+
+	it("stops at twice the limit when no seen entry can make way", () => {
+		list(0, 1_000, "two_copies");
+		dismissFirst(1_000);
+		list(1_000, 1_000, "two_copies");
+		db.exec("UPDATE unapplied_changes SET dismissed_at = '2026-12-01'");
+
+		list(2_000, 1, "two_copies");
+
+		expect([total(), marked()]).toEqual([2_000, true]);
+	});
+});
