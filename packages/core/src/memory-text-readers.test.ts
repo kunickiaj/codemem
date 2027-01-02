@@ -98,6 +98,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/semantic/validated-vector-index-mutations.ts",
 		"core/src/session-context-backfill.ts",
 		"core/src/session-repository-identity.ts",
+		"core/src/unapplied-repeats.ts",
 		"core/src/summary-dedup-backfill.ts",
 		"core/src/vector-index-upgrade.ts",
 		"core/src/vector-migration.ts",

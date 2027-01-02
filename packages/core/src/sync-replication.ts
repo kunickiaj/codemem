@@ -8165,7 +8165,7 @@ function repeatsDeletion(db: Database, op: RefusedVersion): boolean {
 		return recordedDeletionCovers(
 			db,
 			{ key: op.entity_id, scopeId },
-			(recorded) => !isLaterVersion(clock, recorded),
+			(recorded) => isLaterVersion(recorded, clock) || compareVersions(recorded, clock) === 0,
 		);
 	} catch {
 		return false;

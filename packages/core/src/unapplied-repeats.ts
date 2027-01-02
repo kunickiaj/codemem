@@ -93,7 +93,7 @@ function repeatsStored(db: Database, entry: Entry, localDeviceId: string): boole
 		(copy) =>
 			copy.active === 1 &&
 			copy.deletedAt === null &&
-			isVersion(copy, entry) &&
+			isVersion(key, copy, entry) &&
 			isVouchedFor(db, copy, localDeviceId),
 	);
 }
@@ -165,22 +165,30 @@ function repeatsDeletion(db: Database, entry: Entry, key: string): boolean {
 	if (entry.versionToken === MOVE_OLD_SIDE) return false;
 	const copies = deletedCopiesIn(db, key, entry.stream);
 	if (!copies) return false;
-	if (copies.some((copy) => isVersion(copy, entry))) return true;
-	// At the same revision, only the very version counts.
+	if (copies.some((copy) => isVersion(key, copy, entry))) return true;
 	return recordedDeletionCovers(db, { key, scopeId: entry.stream }, (recorded) => {
-		const [rev, updatedAt, writer] = recorded;
-		const clock = { clock_rev: rev, clock_updated_at: updatedAt, clock_device_id: writer };
-		const named = { entity_id: key, op_type: "delete", ...clock };
-		const tokens = [versionToken(named), unprovenVersionToken(named)];
-		return rev > (entry.version as number) || tokens.includes(entry.versionToken ?? "");
+		const [rev, updatedAt] = recorded;
+		if (rev !== entry.version) return rev > (entry.version as number);
+		// The list keeps a time in one form only, so within a second only the very version counts.
+		const second = (time: string) => Math.floor(Date.parse(time) / 1000);
+		return isListed(key, recorded, entry) || second(updatedAt) > second(entry.changedAt as string);
 	});
 }
 
-const isVersion = (copy: Copy, { version, changedAt, writer }: Entry): boolean =>
-	copy.rev === version &&
-	fixedTime(copy.updatedAt) === changedAt &&
+/** Whether a version is the very one that the entry lists. */
+function isListed(key: string, [rev, updatedAt, writer]: MoveClock, entry: Entry): boolean {
+	const clock = { clock_rev: rev, clock_updated_at: updatedAt, clock_device_id: writer };
+	const named = { entity_id: key, op_type: "delete", ...clock };
+	return [versionToken(named), unprovenVersionToken(named)].includes(entry.versionToken ?? "");
+}
+
+/** An entry that an earlier release listed has no token, and is matched by the parts it kept. */
+const isVersion = (key: string, copy: Copy, entry: Entry): boolean =>
+	copy.rev === entry.version &&
+	fixedTime(copy.updatedAt) === entry.changedAt &&
 	copy.writer !== null &&
-	writerToken(copy.writer) === writer;
+	writerToken(copy.writer) === entry.writer &&
+	(entry.versionToken === null || isListed(key, [copy.rev, copy.updatedAt, copy.writer], entry));
 
 const isVouchedFor = (db: Database, copy: Copy, localDeviceId: string): boolean =>
 	receivedEvidence(db, copy.id) !== null ||

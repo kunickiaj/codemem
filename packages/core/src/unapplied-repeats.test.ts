@@ -184,6 +184,26 @@ describe("an entry that is listed already", () => {
 		expect(listed()).toEqual(["content"]);
 	});
 
+	it("stays for a version that isn't the very one stored", () => {
+		const payload = text(TOM, { ...SENT, title: "Other title" });
+		const other = { payload_json: JSON.stringify(payload) };
+		fromMia(version({ ...other, clock_updated_at: "2026-12-05T00:00:00Z" }));
+
+		endRepeatedEntries(db);
+
+		expect(listed()).toEqual(["content"]);
+	});
+
+	it("ends for a clearly earlier deletion at the recorded revision", () => {
+		fromMiaSnapshot(6, {}, { clock_updated_at: "2026-12-05T00:00:00.000Z" });
+		fromTom(removal({ clock_rev: 6 }));
+		expect(listed()).toEqual(["deletion"]);
+
+		endRepeatedEntries(db);
+
+		expect(listed()).toEqual([]);
+	});
+
 	it("ends for a deletion of the version that is deleted here", () => {
 		fromMiaSnapshot(5);
 		deleteHere();
@@ -294,6 +314,13 @@ describe("what doesn't count as a deletion here", () => {
 			person_delete_clock = json_set(person_delete_clock, '$[1]', ?)`).run(later, later);
 
 		fromMiaSnapshot(6, {}, { clock_updated_at: "2026-12-06T00:00:00Z" });
+		endRepeatedEntries(db);
+
+		expect(listed()).toEqual(["deletion"]);
+	});
+
+	it("lists a later revision whatever its time looks like", () => {
+		fromMiaSnapshot(8, {}, { clock_updated_at: "2026-12-08" });
 		endRepeatedEntries(db);
 
 		expect(listed()).toEqual(["deletion"]);
