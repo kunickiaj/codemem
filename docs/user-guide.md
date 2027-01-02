@@ -1331,7 +1331,8 @@ access by itself. To bring a new person into a Team:
    They pick the person, review the changes, and save.
    In a Team that takes reviewed devices only, the admin also includes the device.
 
-Their device gets the Team's Spaces after step 4.
+Their device gets the Team's Spaces after step 4. It can then also send
+[memories it already has](#memories-already-on-this-device) of the Projects in those Spaces.
 
 Before the admin creates the invitation, its review lists the Projects shared
 with the Team directly and, by Space, the Projects in the Spaces shared with
@@ -1484,10 +1485,34 @@ When you remove someone from a Project, their devices receive nothing more from 
 Open **Sharing → Invitations → Review an invite** and paste any code you received. Sharing reviews it and shows what accepting it does:
 
 - **Team and add-device invitations** show the Projects the invitation concerns before you accept. Accepting may not give you access right away. See [When an admin manages access](#when-an-admin-manages-access).
+  Once you have access, your device can also send memories that it already has. See [Memories already on this device](#memories-already-on-this-device).
   A device that already has memories of its own keeps its person, so it refuses an invitation that would give it another one. That includes forgotten memories and memories from before sharing was set up. Its settings and sync stay as they are.
 - **An invitation to specific Projects** can't be accepted while they're paused. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
 - **A device pairing code** belongs in **Devices**. Choose **Review in Devices**. Devices opens its pairing form with the code already filled in, so you can check the other device before trusting it.
 - **An older connection-only code** connects this device to a coordinator. It shares no Projects and adds you to no Team. If an admin has to approve the device, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.
+
+### Memories already on this device
+
+This device can also share memories that it saved before it joined. When a Project is in a Space that this device has access to, the device sends its own shared memories of that Project to the other devices in the Space. That includes memories in **This device only**. codemem doesn't ask you first. It can happen as soon as the device gets access, for Projects that are already in the Space, and again when an admin adds another Project.
+
+Which memories are sent depends on how their Project got its name:
+
+- **You set the name yourself,** for example with `CODEMEM_PROJECT`. The same name is enough, even if your Project has nothing to do with the one in the Space.
+- **The name came from a Git remote.** The admin must have approved that remote for the Project. This also applies to older memories for which codemem didn't record how the name was set.
+- **The name came from a folder.** The memories stay on this device.
+
+To keep memories on this device, do one of these before you join, or before an admin adds the Project:
+
+- **One memory:** choose **Only me** on it in the Feed. It stays on this device even when its Project is shared.
+- **A whole Project:** add its name to `sync_projects_exclude` in this device's codemem config file:
+
+  ```json
+  { "sync_projects_exclude": ["garden"] }
+  ```
+
+  The device then sends that Project's memories to no other device, including your own, until you remove the name. A pairing with its own Project filters ignores this list, so [exclude the Project there](#manual-pairing) too.
+
+Neither choice takes back memories that were already sent.
 
 ### Stop receiving a Project on this device
 
