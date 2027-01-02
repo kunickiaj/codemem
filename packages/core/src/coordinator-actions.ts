@@ -2039,6 +2039,7 @@ export async function coordinatorEnrollHostedDeviceAction(opts: {
 	const enrollment: CoordinatorEnrollment = {
 		group_id: groupId,
 		device_id: deviceId,
+		identity_id: null,
 		public_key: publicKey,
 		fingerprint,
 		display_name: opts.displayName ?? null,
