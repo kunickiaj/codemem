@@ -181,6 +181,7 @@ import {
 	effectiveSyncProjectFilters,
 	recordForgottenMemoryTombstone,
 	recordReplicationOp,
+	shownVisibility,
 	syncCopyAllowedByFilters,
 } from "./sync-replication.js";
 import type {
@@ -478,6 +479,25 @@ interface RememberOptions {
 	/** Internal new-row notification; deduplication never invokes this callback. */
 	onCreated?: (created: CreatedMemory) => void;
 }
+
+/** What decides the visibility a memory is shown with. Metadata is cut to that, so rows group. */
+const SHOWN_VISIBILITY_COLUMNS = {
+	visibility: schema.memoryItems.visibility,
+	workspace_id: schema.memoryItems.workspace_id,
+	workspace_kind: schema.memoryItems.workspace_kind,
+	metadata_json: sql<string | null>`CASE WHEN json_valid(${schema.memoryItems.metadata_json})
+		THEN json_object(
+			'visibility', json_extract(${schema.memoryItems.metadata_json}, '$.visibility'),
+			'workspace_id', json_extract(${schema.memoryItems.metadata_json}, '$.workspace_id'),
+			'workspace_kind', json_extract(${schema.memoryItems.metadata_json}, '$.workspace_kind'))
+		END`.as("shown_metadata"),
+};
+const SHOWN_VISIBILITY_GROUPS = [
+	schema.memoryItems.visibility,
+	schema.memoryItems.workspace_id,
+	schema.memoryItems.workspace_kind,
+	sql`shown_metadata`,
+];
 
 export class MemoryStore {
 	readonly db: Database;
@@ -1780,14 +1800,10 @@ export class MemoryStore {
 		const explicitWorkspaceKind = clean(metadata.workspace_kind);
 		const explicitWorkspaceId = clean(metadata.workspace_id);
 
-		// Visibility defaults to "shared" (matches Python behavior)
-		let visibility = clean(metadata.visibility);
-		if (!visibility || (visibility !== "private" && visibility !== "shared")) {
-			if (explicitWorkspaceKind === "shared" || explicitWorkspaceId?.startsWith("shared:")) {
-				visibility = "shared";
-			} else {
-				visibility = "shared";
-			}
+		// Visibility defaults to "shared". A value that names neither choice must not become shared.
+		const visibility = clean(metadata.visibility) ?? "shared";
+		if (visibility !== "private" && visibility !== "shared") {
+			throw new Error("visibility must be private or shared");
 		}
 
 		// Workspace kind derives from visibility
@@ -3996,7 +4012,7 @@ export class MemoryStore {
 				actor_display_name: schema.actors.display_name,
 				session_project: schema.sessions.project,
 				memory_project: schema.memoryItems.project,
-				visibility: schema.memoryItems.visibility,
+				...SHOWN_VISIBILITY_COLUMNS,
 				total: sql<number>`COUNT(*)`,
 			})
 			.from(schema.syncPeers)
@@ -4019,7 +4035,7 @@ export class MemoryStore {
 				schema.actors.display_name,
 				schema.sessions.project,
 				schema.memoryItems.project,
-				schema.memoryItems.visibility,
+				...SHOWN_VISIBILITY_GROUPS,
 			)
 			.orderBy(schema.syncPeers.name, schema.syncPeers.peer_device_id)
 			.all();
@@ -4043,7 +4059,7 @@ export class MemoryStore {
 				private_count: 0,
 			};
 			const total = Number(row.total ?? 0);
-			if (String(row.visibility ?? "") === "private") {
+			if (shownVisibility(row) === "private") {
 				current.private_count = Number(current.private_count ?? 0) + total;
 			} else {
 				current.shareable_count = Number(current.shareable_count ?? 0) + total;

@@ -18,6 +18,7 @@ import {
 	schema,
 	sessionsWithUnreadableMemories,
 	shownAuthors,
+	shownVisibility,
 	summaryLikeSqlPredicate,
 	uncheckedAuthorCondition,
 	unreadableMemoriesSql,
@@ -320,6 +321,7 @@ function serializeMemoryRow(
 	return {
 		...withoutDedupKey(row),
 		kind: canonicalMemoryKind((row.kind as string | null | undefined) ?? null, row.metadata_json),
+		visibility: shownVisibility(row as Parameters<typeof shownVisibility>[0]),
 		metadata_json: metadata,
 		owned_by_self,
 	};
