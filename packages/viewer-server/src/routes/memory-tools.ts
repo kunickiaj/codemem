@@ -168,6 +168,11 @@ function parseGetFilters(queryGetter: (name: string) => string | undefined): Fil
 	return buildFilters(filterRaw);
 }
 
+/** A memory that a read reports as not found. An active one can still have a deletion time. */
+function isGone(item: { active?: unknown; deleted_at?: string | null } | null | undefined) {
+	return !item?.active || Boolean(item.deleted_at);
+}
+
 function getMemoryForAccess(
 	store: MemoryStore,
 	memoryId: number,
@@ -398,7 +403,7 @@ function expandMemories(
 
 	for (const memoryId of orderedIds) {
 		const item = store.get(memoryId);
-		if (!item?.active) {
+		if (isGone(item)) {
 			missingNotFound.push(memoryId);
 			continue;
 		}

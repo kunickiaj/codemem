@@ -3,6 +3,7 @@
  * feeds a pack or a list may return it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { automaticSummarySession } from "./automatic-continuity.js";
 import * as embeddings from "./embeddings.js";
 import { buildMemoryPack, buildMemoryPackAsync, buildMemoryPackWithTrace } from "./pack.js";
 import { findByConcept } from "./ref-queries.js";
@@ -165,4 +166,37 @@ describe("an active memory with a deletion time", () => {
 			expect(response.item_ids).toContain(live);
 		},
 	);
+});
+
+it("doesn't let a deleted summary decide which session an automatic pack continues", () => {
+	const stream = (streamId: string) =>
+		store.getOrCreateSessionForOpencodeSession({
+			opencodeSessionId: "synthetic-moved",
+			streamId,
+			project: filters.project,
+		});
+	const kept = stream("kept");
+	const withdrawn = stream("withdrawn");
+	store.remember(kept, "session_summary", "Kept recap", "Orchid beds watered.", 0.9);
+	const newer = store.remember(
+		withdrawn,
+		"session_summary",
+		"Newer recap",
+		"Orchid beds withdrawn.",
+		0.9,
+	);
+	store.db
+		.prepare("UPDATE memory_items SET created_at = '2099-01-01T00:00:00Z' WHERE id = ?")
+		.run(newer);
+	store.db
+		.prepare("UPDATE memory_items SET deleted_at = '2027-01-02T00:00:00Z' WHERE id = ?")
+		.run(newer);
+
+	const chosen = automaticSummarySession(
+		store.db,
+		{ source: "opencode", hostSessionId: "synthetic-moved" },
+		filters.project,
+	);
+
+	expect(chosen).toBe(kept);
 });

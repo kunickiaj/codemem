@@ -979,3 +979,25 @@ it("leaves out a distill candidate that changed right after the report was made"
 		cleanup();
 	}
 });
+
+describe("memory_expand on a memory with a deletion time", () => {
+	it("says that a memory with a deletion time isn't found", async () => {
+		const { app, ensureStore, cleanup } = createTestApp();
+		try {
+			const store = ensureStore();
+			const { ids } = seedMemories(store);
+			store.db
+				.prepare("UPDATE memory_items SET deleted_at = '2027-01-01T00:00:00Z' WHERE id = ?")
+				.run(ids[0]);
+			const res = await app.request("/api/memories/expand", {
+				method: "POST",
+				headers: jsonHeaders(),
+				body: JSON.stringify({ ids: [ids[0]] }),
+			});
+			const body = (await res.json()) as { errors: Array<{ code: string }> };
+			expect(body.errors.map((error) => error.code)).toEqual(["NOT_FOUND"]);
+		} finally {
+			cleanup();
+		}
+	});
+});
