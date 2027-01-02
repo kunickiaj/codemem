@@ -157,3 +157,14 @@ export function readVectorMetadataRows(
 	if (hasIndexedVectorMetadata(db)) return readIndexedRows(db, filter, marker);
 	return readVec0Rows(db, filter, marker);
 }
+
+/**
+ * Those of the memories that may have vectors, which search must not use for a newer text. Without the
+ * indexed table that is all of them: vec0 is slow to read, and not loaded while embeddings are off.
+ */
+export function mayHaveVectors(db: Database, memoryIds: number[]): number[] {
+	if (!hasIndexedVectorMetadata(db)) return memoryIds;
+	const rows = readVectorMetadataRows(db, { memoryIds }, "vector-queue-overflow");
+	const found = new Set(Array.from(rows, ({ memory_id }) => Number(memory_id)));
+	return memoryIds.filter((id) => found.has(id));
+}

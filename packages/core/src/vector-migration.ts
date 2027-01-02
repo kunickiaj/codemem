@@ -17,6 +17,7 @@ import {
 } from "./maintenance-jobs.js";
 import type { ReplicationVectorWork } from "./sync-replication.js";
 import {
+	MAX_QUEUED_MEMORIES,
 	mergeQueuedSyncMemoryIds,
 	metadataMemoryIds,
 	queueVectorBackfill,
@@ -26,6 +27,9 @@ import {
 	type VectorBackfillQueueMetadata,
 	VectorMigrationJobGenerationError,
 } from "./vector-backfill-queue.js";
+
+export { MAX_QUEUED_MEMORIES };
+
 import { readVectorCorpusFence } from "./vector-corpus-epoch.js";
 import {
 	prepareVectorCutoverValidation,
@@ -35,7 +39,7 @@ import { resolveVectorLayout } from "./vector-layout.js";
 import {
 	hasIndexedRowOfOtherModel,
 	hasIndexedVectorMetadata,
-	readVectorMetadataRows,
+	mayHaveVectors,
 	vectorMetadataTable,
 } from "./vector-metadata-rows.js";
 import { prepareVectorWrites } from "./vector-writes.js";
@@ -54,12 +58,6 @@ const SYNC_BOOTSTRAP_TRIGGER = "sync_bootstrap";
 
 /** Memories that a scan looks at in one pass. Those with complete vectors are passed over. */
 const SCAN_PAGE_SIZE = 250;
-
-/**
- * The most memories that wait one by one after a Space is read from its start. Their IDs are stored
- * in one JSON value that is written again for every batch, so beyond this a complete scan is cheaper.
- */
-export const MAX_QUEUED_MEMORIES = 5_000;
 
 export interface VectorModelMigrationOptions {
 	batchSize?: number;
@@ -351,6 +349,7 @@ function finalizeQueuedSyncVectorWork(
 					...nextMetadata,
 					local_repair_preserves_migration_state:
 						latestMetadata.local_repair_preserves_migration_state,
+					scan_needed: latestMetadata.scan_needed,
 				},
 				options.targetModel,
 			);
@@ -377,6 +376,19 @@ export function queueVectorBackfillForIncrementalSync(
 
 	queueVectorBackfill(db, work, { resumeMigration: true });
 	wakeActiveVectorMigrationRunner();
+}
+
+/**
+ * Starts the complete scan that took over from a long queue. A scan under way isn't started again, so
+ * the request waits for it: it may be past some of the memories.
+ */
+function startNeededScan(db: SqliteDatabase): void {
+	if (isEmbeddingDisabled()) return;
+	db.transaction(() => {
+		const job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
+		if (!job?.metadata?.scan_needed || job.status === "cancelled" || isScanUnderWay(job)) return;
+		queueVectorBackfillForSyncBootstrap(db);
+	}).immediate();
 }
 
 async function runQueuedSyncVectorWork(
@@ -473,17 +485,6 @@ function isScanUnderWay(job: MaintenanceJobSnapshot | null): boolean {
 	if (metadata.trigger !== SYNC_INCREMENTAL_TRIGGER) return true;
 	const { last_cursor_id, processed_embeddable, embeddable_total } = metadata;
 	return (last_cursor_id ?? 0) > 0 || (processed_embeddable ?? 0) < (embeddable_total ?? 0);
-}
-
-/**
- * Those of the memories that may have vectors, which search must not use for a newer text. Without the
- * indexed table that is all of them: vec0 is slow to read, and not loaded while embeddings are off.
- */
-function mayHaveVectors(db: SqliteDatabase, memoryIds: number[]): number[] {
-	if (!hasIndexedVectorMetadata(db)) return memoryIds;
-	const rows = readVectorMetadataRows(db, { memoryIds }, "vector-queue-overflow");
-	const found = new Set(Array.from(rows, ({ memory_id }) => Number(memory_id)));
-	return memoryIds.filter((id) => found.has(id));
 }
 
 /**
@@ -1732,11 +1733,12 @@ async function resolveMigrationClient(
 	const isInFlightJob = isActiveMigrationJob(existingJob);
 	if (isEmbeddingDisabled()) {
 		if (isInFlightJob) {
-			withMigrationJobOwner(db, existingJob, () =>
+			// Work queued since the pass began is only in the latest metadata.
+			withMigrationJobOwner(db, existingJob, (latest) =>
 				failMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, "Embeddings are disabled", {
 					message: "Vector re-indexing is waiting for embeddings to be enabled",
 					metadata: {
-						...(existingJob?.metadata ?? {}),
+						...(latest?.metadata ?? {}),
 						reconciliation_target_coverage_complete: undefined,
 					},
 				}),
@@ -1747,11 +1749,12 @@ async function resolveMigrationClient(
 	const client = await getEmbeddingClient();
 	if (!client) {
 		if (isInFlightJob) {
-			withMigrationJobOwner(db, existingJob, () =>
+			// Work queued since the pass began is only in the latest metadata.
+			withMigrationJobOwner(db, existingJob, (latest) =>
 				failMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, "Embedding client unavailable", {
 					message: "Vector re-indexing is waiting for the embedding client",
 					metadata: {
-						...(existingJob?.metadata ?? {}),
+						...(latest?.metadata ?? {}),
 						reconciliation_target_coverage_complete: undefined,
 					},
 				}),
@@ -1797,6 +1800,10 @@ async function runTrackedVectorMigrationPass(
 	owner.failureHandled = false;
 	try {
 		owner.job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
+		if (owner.job?.metadata?.scan_needed) {
+			startNeededScan(db);
+			owner.job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
+		}
 		const preparedJob = prepareMigrationJob(db, owner.job);
 		if (preparedJob === undefined) return;
 		owner.job = preparedJob;
