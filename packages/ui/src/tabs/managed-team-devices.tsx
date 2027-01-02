@@ -238,7 +238,9 @@ export function useManagedTeam(
 		setInvitation(null);
 		setStatus("");
 	};
-	const shown = { teamId, team, setTeam, copyError, setCopyError };
+	/** For a change that ends after the dialog was closed, which leaves nothing here to read. */
+	const changed = () => void onChanged?.();
+	const shown = { teamId, team, setTeam, copyError, setCopyError, changed };
 	return { ...panel, ...shown, ...request, saving, status, propose, save, reload, reset };
 }
 
@@ -606,6 +608,7 @@ function BodyPanel({
 				item={state.invitation}
 				onAdded={state.reload}
 				onBack={() => state.setInvitation(null)}
+				onClosedAnswer={state.changed}
 				teamId={state.teamId}
 			/>
 		);

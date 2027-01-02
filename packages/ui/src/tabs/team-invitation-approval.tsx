@@ -8,6 +8,7 @@ import type {
 	TeamInvitation,
 } from "../lib/api/team-invitations";
 import { formatTimestamp } from "../lib/format";
+import { showGlobalNotice } from "../lib/notice";
 import { nameWithId } from "./name-with-id";
 
 /*
@@ -28,6 +29,8 @@ interface Props {
 	onBack: () => void;
 	/** The person is, or may now be, in the Team. */
 	onAdded?: () => void;
+	/** Reads the page again when the approval is answered after this was closed. */
+	onClosedAnswer?: () => void;
 }
 
 /** What a review of either destination says about the person and the approval. */
@@ -46,6 +49,9 @@ interface Approval<Review extends ReviewedPerson> {
 	/** Said once the person is added. */
 	added: string;
 	onAdded?: () => void;
+	onClosedAnswer?: () => void;
+	/** Names the invitation in a notice shown after this was closed. */
+	email: string;
 }
 
 const WAITING = "Ask them to open the invitation link and sign in again.";
@@ -63,6 +69,22 @@ const afterUnconfirmed = ({ approval }: ReviewedPerson) =>
 
 const savedText = (result: "added" | "waiting_for_sign_in", added: string) =>
 	result === "added" ? added : `Approved. ${WAITING}`;
+
+const UNCONFIRMED_CLOSED =
+	"Couldn't confirm the approval. Review it again to see whether it was saved.";
+
+/** The admin closed the dialog before the answer, so a notice says it and the page is read again. */
+function answeredClosed<Review extends ReviewedPerson>(
+	{ email, onClosedAnswer }: Approval<Review>,
+	text: string,
+	type: "success" | "warning",
+) {
+	showGlobalNotice(`Invitation for ${email}: ${text}`, type);
+	onClosedAnswer?.();
+}
+
+const failedClosed = <Review extends ReviewedPerson>(approval: Approval<Review>, cause: unknown) =>
+	answeredClosed(approval, isUnconfirmed(cause) ? UNCONFIRMED_CLOSED : textOf(cause), "warning");
 
 function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) {
 	const { added, onAdded } = approval;
@@ -103,13 +125,13 @@ function useApproval<Review extends ReviewedPerson>(approval: Approval<Review>) 
 		setNote("");
 		try {
 			const result = await approval.approve(review, adminDevicesUpgraded);
+			if (!open.current) return answeredClosed(approval, savedText(result, added), "success");
 			if (result === "added") onAdded?.();
-			if (!open.current) return;
 			setSaving(false);
 			setReview(null);
 			setNote(savedText(result, added));
 		} catch (cause) {
-			if (!open.current) return;
+			if (!open.current) return failedClosed(approval, cause);
 			setSaving(false);
 			if (isUnconfirmed(cause)) {
 				onAdded?.();
@@ -313,7 +335,8 @@ export function InvitationApproval<Review extends ReviewedPerson>(props: FramePr
 	);
 }
 
-export function TeamInvitationApproval({ teamId, item, calls, onBack, onAdded }: Props) {
+export function TeamInvitationApproval(props: Props) {
+	const { teamId, item, calls, onBack, onAdded, onClosedAnswer } = props;
 	const { invitationId } = item;
 	return (
 		<InvitationApproval<InvitedPersonReview>
@@ -324,6 +347,7 @@ export function TeamInvitationApproval({ teamId, item, calls, onBack, onAdded }:
 			email={item.email}
 			onAdded={onAdded}
 			onBack={onBack}
+			onClosedAnswer={onClosedAnswer}
 			review={() => calls.review(teamId, invitationId)}
 			then="cancel this invitation and add them by name"
 		>

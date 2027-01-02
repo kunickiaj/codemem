@@ -918,6 +918,7 @@ function WithEmailInvitations({
 					if (isStale.current) flow.reload(step);
 					isStale.current = false;
 				}}
+				onClosedAnswer={onSaved}
 				space={target}
 			/>
 		);

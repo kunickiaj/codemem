@@ -504,13 +504,54 @@ describe("Devices dialog of a Team", () => {
 		vi.fn().mockRejectedValue(new SpaceAccessError("The coordinator couldn't be reached."));
 	const copy = { ...team, readAt: "2026-12-29T10:00:00.000Z" };
 
-	async function openDialog(calls: Pick<ManagedTeamCalls, "load" | "loadCopy">) {
+	async function openDialog(
+		calls: Pick<ManagedTeamCalls, "load" | "loadCopy">,
+		onChanged?: () => void,
+	) {
 		const managedCalls = { ...calls, preview: vi.fn(), commit: vi.fn() };
-		const props = { disabled: false, displayName: "SRE", loadDevices, teamId: "team-a" };
+		const shown = { disabled: false, displayName: "SRE", teamId: "team-a" };
+		const props = { ...shown, loadDevices, onChanged };
 		act(() => render(<RecipientPolicyTeamDevices {...props} managedCalls={managedCalls} />, mount));
 		act(() => button("People and devices in SRE")?.click());
 		await flush();
 	}
+
+	it("can be closed before an approval is answered, and then reads the page again", async () => {
+		const item = { invitationId: "one", email: "sam@example.test", status: "needs_approval" };
+		const review = {
+			...{ person: "first_time", name: null, shortId: "p-1234", digest: "d", approval: null },
+			device: { name: "Laptop", shortKey: "SHA256:aaaa" },
+			...{ spaces: [], currentSpaces: [], archivedSpaces: [], warnings: [] },
+		};
+		const answer = {} as { resolve: (result: "added") => void; reject: (cause: Error) => void };
+		const answered = new Promise<"added">((resolve, reject) =>
+			Object.assign(answer, { resolve, reject }),
+		);
+		vi.spyOn(teamInvitationCalls, "load").mockResolvedValue({ items: [item] } as never);
+		vi.spyOn(teamInvitationCalls, "review").mockResolvedValue(review as never);
+		const approve = vi.spyOn(teamInvitationCalls, "approve").mockReturnValue(answered);
+		const load = vi.fn().mockResolvedValue(team);
+		const onChanged = vi.fn();
+		await openDialog({ load, loadCopy: vi.fn().mockResolvedValue(null) }, onChanged);
+		const press = async (label: string) => {
+			act(() => button(label)?.click());
+			await flush();
+		};
+
+		await press("Review");
+		await press("Approve");
+		await press("Close");
+		expect(document.body.textContent).not.toContain("Invitation for sam@example.test");
+		expect(onChanged).not.toHaveBeenCalled();
+
+		answer.resolve("added");
+		await flush();
+
+		expect(onChanged).toHaveBeenCalledOnce();
+		expect(load).toHaveBeenCalledOnce();
+		expect(approve).toHaveBeenCalledOnce();
+		vi.restoreAllMocks();
+	});
 
 	it("says why a managed Team can't be loaded, and doesn't show this device's own review", async () => {
 		const load = unreachable();
