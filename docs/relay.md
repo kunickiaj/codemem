@@ -66,7 +66,7 @@ When a relayed pass fails, `codemem sync attempts` shows an error ending in a re
 
 | Code | Usual cause | What to do |
 | --- | --- | --- |
-| `relay_rejected` | The other device isn't connected to the relay, or the coordinator didn't approve the route. | Make sure the other device is online with the local service running. The next pass retries. |
+| `relay_rejected` | The other device isn't connected to the relay, the coordinator didn't approve the route, or the relay is at a request limit. | Make sure the other device is online with the local service running. The next pass retries if that device answered over the relay in the last 30 minutes. Otherwise the service waits longer after each refusal, up to 30 minutes. |
 | `relay_unavailable` | This device couldn't reach or register with the relay. | Check that the coordinator is reachable. The operator may have turned relay off for the group. |
 | `relay_admission_failed` | The coordinator didn't approve this device for relay, or couldn't be reached. | Check that the device is still enrolled in the group. Right after an operator turns relay on, approvals fail for about six minutes while relay health warms up. |
 | `relay_expired` | The relayed sync ran out of time. | Retry. If it keeps happening, tell the operator. |

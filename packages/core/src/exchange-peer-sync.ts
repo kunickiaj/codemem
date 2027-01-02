@@ -385,8 +385,8 @@ async function relayPass(call: Call, directError: string): Promise<ExchangeAttem
 	const ran = await call.run(send, { direct: false });
 	const { pass, ok, answered } = ran;
 	const reason = factory.failureReason();
-	const outcome = { ok, relayFailureReason: reason };
-	const store = () => updatePeer(call, () => recordRelayOutcome(db, peerDeviceId, outcome));
+	const outcome = { ok, relayFailureReason: reason, peerAnswered: answered };
+	const store = () => updatePeer(call, () => recordRelayOutcome(db, peerDeviceId, outcome, relay));
 	if (ok) store();
 	// A failed pass must return its own result, so this doesn't wait for a locked store.
 	else writeWithoutWaiting(db, store);

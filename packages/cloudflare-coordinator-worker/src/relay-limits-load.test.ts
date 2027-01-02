@@ -3,7 +3,8 @@
  * pace a pass allows, against a real relay, real clients and the real quota and
  * admission budget SQL with this Worker's limits. Time for the limits is
  * simulated, so three minutes of traffic run in seconds. The shared device's
- * admission budget, which the schema caps, fits three such pairs and no more.
+ * admission budget, which the schema caps, fits three such pairs in one group
+ * and no more.
  */
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,13 +44,14 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-/** The quota v0.56.0 stored for a Worker serving one group. */
-function storedByV056(): RelayQuotaProfile {
-	const current = relayQuotaShardProfile(1);
-	const control = { ratePerMinute: 120, burst: 16 };
+/** The quota v0.56.0 stored. Each group a Worker serves got an equal share of the total. */
+function storedByV056(groups: number): RelayQuotaProfile {
+	const current = relayQuotaShardProfile(groups);
+	const device = { ratePerMinute: 120, burst: 16 };
+	const share = { ratePerMinute: 120 / groups, burst: 16 / groups };
 	return {
 		...current,
-		control: { service: control, realm: control, device: control },
+		control: { service: share, realm: share, device },
 		open: {
 			...current.open,
 			device: { ratePerMinute: 30, burst: 4 },
@@ -62,26 +64,35 @@ type Budget = readonly [pool: string, audience: string, group: string, rate: num
 const bind = (values: readonly (string | number)[]) =>
 	Object.fromEntries(values.map((value, index) => [index + 1, value]));
 
-/** The admission rows v0.56.0 setup wrote for one group. */
-function budgetsFromV056(
-	db: Database.Database,
-	namespace: { authorityId: string; relayAudienceId: string; groupId: string },
-): void {
-	const { authorityId, relayAudienceId: audience, groupId } = namespace;
-	const rows: Budget[] = [
-		["authority", "", "", 240, 128],
-		["device", "", "", 96, 16],
-		["device-registration", "", "", 2, 2],
-		["relay-route", audience, "", 120, 64],
-		["relay-registration", audience, "", 120, 64],
-		["relay-route", audience, groupId, 120, 64],
-		["relay-registration", audience, groupId, 120, 64],
-	];
-	const insert = db.prepare(
-		"INSERT INTO admission_budget_allocations(authority_id,pool,audience_id,group_id,rate_per_min,burst) VALUES (?1,?2,?3,?4,?5,?6)",
-	);
-	for (const row of rows) insert.run(bind([authorityId, ...row]));
-}
+/** The clients' group, and any others the same Worker serves. */
+const groupIds = (own: string, groups: number) => [
+	own,
+	...Array.from({ length: groups - 1 }, (_, other) => `other-${other}`),
+];
+
+/** The admission rows v0.56.0 setup wrote. */
+const budgetsFromV056 =
+	(groups: number) =>
+	(
+		db: Database.Database,
+		namespace: { authorityId: string; relayAudienceId: string; groupId: string },
+	): void => {
+		const { authorityId, relayAudienceId: audience, groupId } = namespace;
+		const pools = ["relay-route", "relay-registration"];
+		const rows: Budget[] = [
+			["authority", "", "", 240 * groups, 128 * groups],
+			["device", "", "", 96, 16],
+			["device-registration", "", "", 2, 2],
+			...pools.map((pool): Budget => [pool, audience, "", 120 * groups, 64 * groups]),
+			...pools.flatMap((pool) =>
+				groupIds(groupId, groups).map((group): Budget => [pool, audience, group, 120, 64]),
+			),
+		];
+		const insert = db.prepare(
+			"INSERT INTO admission_budget_allocations(authority_id,pool,audience_id,group_id,rate_per_min,burst) VALUES (?1,?2,?3,?4,?5,?6)",
+		);
+		for (const row of rows) insert.run(bind([authorityId, ...row]));
+	};
 
 type Fixture = Awaited<ReturnType<typeof relayClientFixture>>;
 
@@ -96,21 +107,22 @@ function emptyAllowances(f: Fixture, nowMs: number): string[] {
 }
 
 /** What the two admin routes do with `raise_limits`, on the fixture's databases. */
-function raiseLimits(f: Fixture): void {
+function raiseLimits(f: Fixture, groups: number): void {
 	const { authorityId, relayAudienceId, groupId } = f.namespace;
 	const realmId = relayRealmId(authorityId, groupId);
-	raiseRelayQuota(f.quotaDb, { realmId, profile: relayQuotaShardProfile(1) });
+	raiseRelayQuota(f.quotaDb, { realmId, profile: relayQuotaShardProfile(groups) });
+	const served = groupIds(groupId, groups);
 	const allocations = f.budgetDb
 		.prepare(
 			"SELECT pool, audience_id, group_id, rate_per_min, burst FROM admission_budget_allocations",
 		)
 		.all() as Parameters<typeof planRelayAdmissionSetup>[1]["allocations"];
 	const plan = planRelayAdmissionSetup(
-		{ authorityId, audienceId: relayAudienceId, groupIds: [groupId] },
+		{ authorityId, audienceId: relayAudienceId, groupIds: served },
 		{
 			policy: { revision: 1, state: "enabled" },
 			audienceState: "enabled",
-			realms: new Map([[groupId, "enabled"]]),
+			realms: new Map(served.map((group) => [group, "enabled"])),
 			allocations,
 		},
 		{ raiseLimits: true },
@@ -124,7 +136,7 @@ function raiseLimits(f: Fixture): void {
 }
 
 /** Registered devices, each serving a small answer or, every fifth time, a large page. */
-async function devices(pairs: number) {
+async function devices(pairs: number, groups = 1) {
 	const peers = PEERS.slice(0, pairs);
 	const directions = peers.flatMap((peer): [Device, Device][] => [
 		["source", peer],
@@ -136,8 +148,8 @@ async function devices(pairs: number) {
 	const clock = simulatedRelayPairPacing();
 	const f = await relayClientFixture(identities, undefined, {
 		simulatedPairPacing: clock,
-		quotaProfile: storedByV056(),
-		admissionBudgets: budgetsFromV056,
+		quotaProfile: storedByV056(groups),
+		admissionBudgets: budgetsFromV056(groups),
 		routeBytes: 2 * MiB,
 		extraDevices: peers
 			.filter((peer) => peer !== "target")
@@ -192,12 +204,17 @@ async function devices(pairs: number) {
 }
 
 describe("relay limits under busy pairs that share a device", () => {
-	it.each([2, 3])(
-		"completes every request for %i pairs once an operator has raised the limits",
-		async (pairs) => {
+	it.each([
+		{ pairs: 2, groups: 1 },
+		{ pairs: 3, groups: 1 },
+		// Two groups halve each group's control limit.
+		{ pairs: 2, groups: 2 },
+	])(
+		"completes every request for $pairs pairs once an operator has raised the limits, $groups group(s)",
+		async ({ pairs, groups }) => {
 			// Arrange
-			const { f, sync, routes } = await devices(pairs);
-			raiseLimits(f);
+			const { f, sync, routes } = await devices(pairs, groups);
+			raiseLimits(f, groups);
 			// Act
 			const completed = await sync();
 			// Assert

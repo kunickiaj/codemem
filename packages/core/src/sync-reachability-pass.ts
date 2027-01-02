@@ -362,9 +362,11 @@ async function relayPass(
 		// Relay gets its own lifetime, bounded only by an explicit caller deadline.
 		deadlineMs: reachability.deadlineMs,
 	});
-	if (scoped.ok) recordRelayOutcome(db, peerDeviceId, scoped);
+	const { relay } = reachability;
+	const store = () => recordRelayOutcome(db, peerDeviceId, scoped, relay);
+	if (scoped.ok) store();
 	// A failed pass must return its own result, so this doesn't wait for a locked store.
-	else writeWithoutWaiting(db, () => recordRelayOutcome(db, peerDeviceId, scoped));
+	else writeWithoutWaiting(db, store);
 	return relayResult(scoped, direct);
 }
 
@@ -372,14 +374,30 @@ const RELAY_REJECTION_BACKOFF_MS = [2, 4, 8, 16, 30].map((minutes) => minutes * 
 /** A "no relay client" observation is trusted this long; after that the rejection back-off applies. */
 const RELAY_UNSUPPORTED_TTL_MS = 24 * 60 * 60_000;
 
+/** A peer that answered over the relay this recently is one the relay admits. */
+const RELAY_ADMITTED_MS = RELAY_REJECTION_BACKOFF_MS[RELAY_REJECTION_BACKOFF_MS.length - 1] ?? 0;
+/** When each peer last answered, kept per client and not across restarts. */
+const relayAnswers = new WeakMap<RelayPeerClient, Map<string, number>>();
+
+function noteRelayAnswer(relay: RelayPeerClient, peerDeviceId: string): void {
+	const peers = relayAnswers.get(relay) ?? new Map<string, number>();
+	relayAnswers.set(relay, peers.set(peerDeviceId, Date.now()));
+}
+
+function answeredRecently(relay: RelayPeerClient, peerDeviceId: string): boolean {
+	const age = Date.now() - (relayAnswers.get(relay)?.get(peerDeviceId) ?? Number.NaN);
+	return age >= 0 && age < RELAY_ADMITTED_MS;
+}
+
 /**
  * Why relay is not tried for this peer right now, or null to try it.
  *
  * A peer that last advertised `relay_aware` without `relay` over direct sync runs
  * no relay client, so the realm has no route for it. That observation expires after
- * a day, because the peer may turn relay on while direct sync is unavailable. A peer
- * that recently sent REJECTED is retried on a growing schedule, since REJECTED
- * carries no reason and most often means the peer is offline or not on relay.
+ * a day, because the peer may turn relay on while direct sync is unavailable. A
+ * refused peer is retried on a growing schedule, since REJECTED carries no reason
+ * and, from a peer that hasn't answered lately, most often means it is offline or
+ * not on relay.
  */
 export function relaySkipReason(
 	db: Database,
@@ -425,9 +443,11 @@ function parseJson(text: string): unknown {
 export function recordRelayOutcome(
 	db: Database,
 	peerDeviceId: string,
-	result: Pick<SyncScopeResult, "ok" | "relayFailureReason">,
+	result: Pick<SyncScopeResult, "ok" | "relayFailureReason"> & { peerAnswered?: boolean },
+	relay: RelayPeerClient,
 ): void {
 	const now = new Date().toISOString();
+	if (result.ok || result.peerAnswered) noteRelayAnswer(relay, peerDeviceId);
 	if (result.ok) {
 		db.prepare(
 			`UPDATE sync_peers SET last_sync_at = ?, last_seen_at = ?, last_error = NULL,
@@ -436,7 +456,15 @@ export function recordRelayOutcome(
 		noteCurrentPeerVersion(db, peerDeviceId);
 		return;
 	}
+	if (result.peerAnswered) {
+		db.prepare(
+			"UPDATE sync_peers SET relay_retry_after = NULL, relay_rejections = 0 WHERE peer_device_id = ?",
+		).run(peerDeviceId);
+		return;
+	}
 	if (result.relayFailureReason !== "relay_rejected") return;
+	// The peer answered lately, so take this for a relay at a limit and try again next pass.
+	if (answeredRecently(relay, peerDeviceId)) return;
 	const rejections =
 		((
 			db

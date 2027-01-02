@@ -705,7 +705,7 @@ describe("a peer that was paired again during a call", () => {
 
 describe("one call with a peer that no address reaches", () => {
 	/** A has only an address that answers nothing, and B waits at the relay. */
-	async function behindRelay(options?: { connected: boolean }) {
+	async function behindRelay(options?: Parameters<typeof answerOverRelay>[1]) {
 		const devices = await caller();
 		saveAddresses(devices.f, CLOSED);
 		const relay = await answerOverRelay(devices.f, options);
@@ -794,6 +794,37 @@ describe("one call with a peer that no address reaches", () => {
 		expect(peerRow(f)).toMatchObject({ relay_rejections: 1 });
 		expect(second).toMatchObject({ ok: false, transport: "wait", pass: null });
 		expect(second.error).toContain("all addresses failed");
+	}, 60_000);
+
+	it("doesn't pause relay for a refusal right after the peer answered over it", async () => {
+		let answering: { close(): Promise<void> } | undefined;
+		const { f, sync } = await behindRelay({ onAnswering: (target) => (answering = target) });
+		expect(await sync()).toMatchObject({ ok: true, transport: "relay" });
+		await answering?.close();
+
+		const refused = await sync();
+		const next = await sync();
+
+		expect(refused.error).toContain("relay_rejected");
+		expect(peerRow(f)).toMatchObject({ relay_rejections: 0 });
+		expect(next).toMatchObject({ transport: "relay" });
+	}, 60_000);
+
+	it("counts an answer in a relay pass that then failed", async () => {
+		let answering: { close(): Promise<void> } | undefined;
+		const { f, sync } = await behindRelay({ onAnswering: (target) => (answering = target) });
+		const answer = f.exchange.getMockImplementation() as ExchangeServer;
+		f.exchange.mockImplementationOnce(answer).mockImplementationOnce(async () => {
+			throw new Error("the other device failed");
+		});
+		f.seed("client", "from A");
+		expect(await sync()).toMatchObject({ ok: false, transport: "relay" });
+		await answering?.close();
+
+		const refused = await sync();
+
+		expect(refused.error).toContain("relay_rejected");
+		expect(peerRow(f)).toMatchObject({ relay_rejections: 0 });
 	}, 60_000);
 
 	it("keeps the direct answer of an earlier release when the relay gets none", async () => {

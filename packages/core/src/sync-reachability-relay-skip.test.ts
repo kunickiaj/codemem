@@ -93,6 +93,8 @@ function rejected() {
 	});
 }
 
+const unreachable = () => vi.fn<RequestJsonExecutor>().mockRejectedValue(networkError());
+
 function peerRow() {
 	return db
 		.prepare(
@@ -282,4 +284,60 @@ it("caps the back-off at thirty minutes", async () => {
 	const row = peerRow();
 	expect(row.relay_rejections).toBe(7);
 	expect(Date.parse(row.relay_retry_after ?? "") - Date.now()).toBe(30 * 60_000);
+});
+
+it("doesn't pause a peer that answered over the relay in the last 30 minutes", async () => {
+	// Arrange: one answered pass, then the relay refuses.
+	const relay = approvedClient();
+	const pass = () => runReachableSyncPass(db, "peer", [], options(unreachable(), relay));
+	await pass();
+	vi.setSystemTime(new Date("2026-11-06T12:29:59Z"));
+	rejected();
+	// Act
+	await pass();
+	// Assert: the next pass asks the relay again.
+	expect(peerRow()).toMatchObject({ relay_rejections: 0, relay_retry_after: null });
+	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+	expect(scoped).toHaveBeenCalledTimes(3);
+});
+
+it("pauses again once the last answer is 30 minutes old, and a refusal doesn't renew it", async () => {
+	const relay = approvedClient();
+	const pass = () => runReachableSyncPass(db, "peer", [], options(unreachable(), relay));
+	await pass();
+	vi.setSystemTime(new Date("2026-11-06T12:20:00Z"));
+	rejected();
+	await pass();
+	vi.setSystemTime(new Date("2026-11-06T12:30:00Z"));
+	rejected();
+	await pass();
+	expect(peerRow()).toMatchObject({
+		relay_rejections: 1,
+		relay_retry_after: "2026-11-06T12:32:00.000Z",
+	});
+});
+
+it("clears the pause when a pass fails after the peer answered", async () => {
+	const relay = approvedClient();
+	const pass = () => runReachableSyncPass(db, "peer", [], options(unreachable(), relay));
+	rejected();
+	await pass();
+	vi.setSystemTime(new Date("2026-11-06T12:02:00Z"));
+	scoped.mockResolvedValueOnce({
+		ok: false,
+		scope_id: "space",
+		opsIn: 0,
+		opsOut: 0,
+		bootstrapped: false,
+		error: "scoped channel exchange failed: relay_rejected",
+		failureCategory: "other",
+		relayFailureReason: "relay_rejected",
+		peerAnswered: true,
+	});
+	await pass();
+	expect(peerRow()).toMatchObject({ relay_rejections: 0, relay_retry_after: null });
+	// That answer counts, so a refusal right after it doesn't pause either.
+	rejected();
+	await pass();
+	expect(peerRow()).toMatchObject({ relay_rejections: 0, relay_retry_after: null });
 });
