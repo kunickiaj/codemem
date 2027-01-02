@@ -155,16 +155,19 @@ describe("a page of a Space read from its start", () => {
 		});
 	});
 
-	it("keeps a cancelled scan and the memories that wait in it", () => {
+	it.each([
+		["a few", [3]],
+		["as many as may wait", range(1_000, MAX_QUEUED_MEMORIES)],
+	])("keeps a cancelled scan and the memories that wait in it: %s", (_, waiting) => {
 		startModelScan();
-		queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: [3], deleteMemoryIds: [] });
+		queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: waiting, deleteMemoryIds: [] });
 		updateMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, { status: "cancelled" });
 
 		readPage({ addedMemoryIds: [50] });
 
 		expect(job()).toMatchObject({
 			status: "cancelled",
-			metadata: { last_cursor_id: 40, pending_upsert_memory_ids: [3, 50] },
+			metadata: { last_cursor_id: 40, pending_upsert_memory_ids: [...waiting, 50] },
 		});
 	});
 
@@ -172,6 +175,7 @@ describe("a page of a Space read from its start", () => {
 		["at its first step", { last_cursor_id: 0 }],
 		["in the middle", { last_cursor_id: 1 }],
 		["that an earlier version labelled", { last_cursor_id: 1, trigger: "sync_incremental" }],
+		["labelled at its first step", { last_cursor_id: 0, trigger: "sync_incremental" }],
 	])("leaves an unfinished scan to check every other memory %s", async (_, position) => {
 		addMemories([1, 2, 3, 4]);
 		addVectors([1, 3]);

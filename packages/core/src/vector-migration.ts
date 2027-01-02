@@ -464,12 +464,15 @@ export function queueVectorBackfillForSyncBootstrap(
 
 /**
  * Whether the job is a scan of every memory, which a memory added above its position can wait for.
- * Earlier versions gave such a job the trigger of queued changes, but kept its position.
+ * Earlier versions gave such a job the trigger of queued changes, but kept its position and total. A plain queue
+ * has no total, or one that the scan before it has reached.
  */
 function isScanUnderWay(job: MaintenanceJobSnapshot | null): boolean {
 	if (!hasInFlightMigrationJob(job)) return false;
-	const { trigger, last_cursor_id } = (job?.metadata ?? {}) as MigrationMetadata;
-	return trigger !== SYNC_INCREMENTAL_TRIGGER || Number(last_cursor_id ?? 0) > 0;
+	const metadata = (job?.metadata ?? {}) as MigrationMetadata;
+	if (metadata.trigger !== SYNC_INCREMENTAL_TRIGGER) return true;
+	const { last_cursor_id, processed_embeddable, embeddable_total } = metadata;
+	return (last_cursor_id ?? 0) > 0 || (processed_embeddable ?? 0) < (embeddable_total ?? 0);
 }
 
 /**
@@ -504,13 +507,13 @@ export function queueVectorBackfillForReadPage(
 		...addedMemoryIds,
 		...changedMemoryIds,
 	]);
+	// Resuming a cancelled job would drop its position and the memories that wait in it.
+	const resumeMigration = job?.status !== "cancelled";
 	const queue = (upsertMemoryIds: number[]) => {
-		// Resuming a cancelled job would drop its position and the memories that wait in it.
-		const resumeMigration = job?.status !== "cancelled";
 		queueVectorBackfill(db, { upsertMemoryIds, deleteMemoryIds }, { resumeMigration });
 		wakeActiveVectorMigrationRunner();
 	};
-	if (waiting.size <= MAX_QUEUED_MEMORIES) {
+	if (!resumeMigration || waiting.size <= MAX_QUEUED_MEMORIES) {
 		queue([...addedMemoryIds, ...changedMemoryIds]);
 		return;
 	}
