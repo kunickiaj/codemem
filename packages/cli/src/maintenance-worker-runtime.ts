@@ -17,6 +17,7 @@ import {
 	MemoryStore as MemoryStoreCtor,
 	REF_BACKFILL_JOB,
 	RefBackfillRunner,
+	RemovalNoticeRunner,
 	ReplicationBackfillRunner,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
@@ -267,6 +268,8 @@ function createRetentionRunners(
 	// spends a few milliseconds on this per tick; the first full check of a store runs here.
 	runners.push(new ReplicationBackfillRunner({ dbPath, signal, logger }));
 	runners.push(new FactIndexBackfillRunner({ dbPath, signal, logger }));
+	// Cleanup notices that were applied before their removals were recorded.
+	runners.push(new RemovalNoticeRunner({ dbPath, signal, logger }));
 	return runners;
 }
 

@@ -233,7 +233,7 @@ const DELETED: Record<string, (key: string) => void> = {
 
 const PLACEMENT = "22222222-2222-4222-8222-222222222222";
 function cleanup(key: string, placementId?: string) {
-	const notice = change(key, { rev: 5, type: "access_cleanup" });
+	const notice = change(key, { rev: 3, type: "access_cleanup" });
 	const payload = {
 		cleanup_scope_id: SPACE,
 		target_peer_device_id: LOCAL,
@@ -423,15 +423,13 @@ describe("the record of a dropped deletion", () => {
 	});
 });
 
-describe("text that comes back after a notice alone", () => {
-	it.each(cases(ARRIVES))("goes with the author's removal in %s", async (_how, arrive) => {
+describe("a notice alone", () => {
+	it.each(cases(ARRIVES))("keeps out text in %s that isn't newer", async (_how, arrive) => {
 		byChange(change(KEY, { rev: 2 }));
 		cleanup(KEY);
 		await arrive(change(KEY, { rev: 2 }));
-		expect(shown()).toEqual(["version 2"]);
-		await arrive(change(KEY, { rev: 3, type: "delete" }));
 		expect(shown()).toEqual([]);
-		await arrive(change(KEY, { rev: 2 }));
-		expect(shown()).toEqual([]);
+		await arrive(change(KEY, { rev: 4 }));
+		expect(shown()).toEqual(["version 4"]);
 	});
 });

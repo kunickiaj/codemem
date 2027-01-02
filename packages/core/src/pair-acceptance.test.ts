@@ -122,7 +122,7 @@ describe("a saved pairing", () => {
 			DELETE FROM schema_migrations WHERE id >= 41;`);
 
 		expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([
-			41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+			41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
 		]);
 
 		expect(eligibility()).toEqual({ eligible: false, reason: "peer_not_accepted" });

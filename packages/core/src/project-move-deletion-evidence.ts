@@ -149,7 +149,7 @@ interface RemovedRow {
 export const REMOVED_ROW_AUTHOR = "dropped-row:";
 
 /** Whether this device shows a copy of the memory in the Space. A copy that was set aside isn't. */
-const isShownInSpace = (db: Database, key: string, scopeId: string): boolean =>
+export const isShownInSpace = (db: Database, key: string, scopeId: string): boolean =>
 	db
 		.prepare(`SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ? AND active = 1
 			AND deleted_at IS NULL AND ${notSetAsideSql(db, "memory_items.id")}`)
