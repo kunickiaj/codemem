@@ -152,6 +152,11 @@ snapshots and computes no trace hashes. Callback exceptions cannot interrupt
 cleanup or change wire replies. Successful exchanges and ordinary rejections
 produce no diagnostic events.
 
+A refusal by a limit has its own line. `relay_quota_refused` carries the quota's
+`purpose` and `scope`. `relay_admission_refused` carries the admission budget's
+`pool` and `level`. Both carry `count`, which goes up by one for each refusal of
+that limit since the process started. Neither names a device, group or realm.
+
 The coordinator Worker writes these events to operator logs with the fixed prefix
 `relay_transport_trace`. Each route event contains `event`, `trace`, `reason`,
 `site`, `side`, `accepted`, `bytes`, `frames`, `queuedFrames`, `pendingWrites`, and

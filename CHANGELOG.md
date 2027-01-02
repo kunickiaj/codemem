@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The relay logs which limit refused a request, as `relay_quota_refused` or `relay_admission_refused`, so operators can see which limit ran out.
+
 ## [0.56.0] - 2027-01-01
 
 Devices sync in a new way from this release, so update all devices that sync with each other together. Admins can share several Spaces with a Team in one step, and you can choose which copy of a memory a device uses when it has more than one.

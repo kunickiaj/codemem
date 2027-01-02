@@ -1,5 +1,6 @@
 import { RELAY_ADMISSION_CLOCK_SQL as CLOCK } from "./relay-admission-clock.js";
 import type { RelayAdmissionBudgetStatus } from "./relay-admission-decision.js";
+import { logRelayRefusal } from "./relay-refusal-log.js";
 import type { RelayQuotaPort } from "./relay-server.js";
 
 /** Structural synchronous SQLite boundary. This database belongs only to the relay. */
@@ -379,8 +380,15 @@ function reserveTransaction(
 	const now = policy.now;
 	if (typeof now !== "number" || !Number.isSafeInteger(now) || now < 0) throw DENIED;
 	if (signal.aborted) throw DENIED;
-	for (const [scope, subject] of requestScopes(request))
-		reserveBucket(database, request, scope, subject, now);
+	for (const [scope, subject] of requestScopes(request)) {
+		try {
+			reserveBucket(database, request, scope, subject, now);
+		} catch (error) {
+			if (error === DENIED)
+				logRelayRefusal("relay_quota_refused", { purpose: request.purpose, scope });
+			throw error;
+		}
+	}
 	return "reserved";
 }
 

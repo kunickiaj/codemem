@@ -4,6 +4,9 @@ import {
 	adapterFixture,
 	adapterHarness,
 	registerAdapterScenarios,
+	relayIngress,
+	seedProfiles,
+	traversalIngress,
 } from "./admission-budget-adapter-test-fixtures.js";
 import { ADMISSION_BUDGET_SCHEMA_STATEMENTS } from "./admission-budget-schema.js";
 import type { WriteDatabase } from "./peer-traversal-coordinator-attempt-write-test-fixtures.js";
@@ -75,4 +78,22 @@ it("denies missing durable ingress before enrollment lookup or any signature/key
 	expect(verify).not.toHaveBeenCalled();
 	expect(h.query).not.toHaveBeenCalled();
 	expect(h.protocolWrite).not.toHaveBeenCalled();
+});
+
+it("logs which relay budget refused, without IDs, and stays quiet for traversal", async () => {
+	const f = await create();
+	await seedProfiles(f, { disabled: true });
+	const { relay, traversal } = adapterHarness(f).adapters;
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+	expect(await relay.reserveIngress(relayIngress(f))).toBe("denied");
+	expect(await relay.reserveIngress(relayIngress(f))).toBe("denied");
+	expect(await traversal.reserveIngress(traversalIngress(f))).toBe("denied");
+
+	const count = warn.mock.calls[0]?.[1].count;
+	const limit = { pool: "relay-route", level: "group" };
+	expect(warn.mock.calls).toEqual([
+		["relay_admission_refused", { ...limit, count }],
+		["relay_admission_refused", { ...limit, count: count + 1 }],
+	]);
 });

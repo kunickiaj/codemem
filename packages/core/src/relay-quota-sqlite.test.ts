@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type RelayQuotaContractHost,
 	type RelayQuotaContractStorage,
@@ -643,4 +643,21 @@ describe("static service ceiling split", () => {
 		// Act / Assert
 		expect(() => relayQuotaShardProfile(shards)).toThrow();
 	});
+});
+
+it("logs which quota refused, without IDs", async () => {
+	const { quota } = fixture();
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const open = request("open", 1, "secret-device", "secret-peer");
+	const results = [];
+	for (let i = 0; i < 4; i++) results.push(await quota.reserve(open, signal()));
+	expect(results).toEqual(["reserved", "reserved", "denied", "denied"]);
+
+	const count = warn.mock.calls[0]?.[1].count;
+	const limit = { purpose: "open", scope: "pair" };
+	expect(warn.mock.calls).toEqual([
+		["relay_quota_refused", { ...limit, count }],
+		["relay_quota_refused", { ...limit, count: count + 1 }],
+	]);
+	warn.mockRestore();
 });

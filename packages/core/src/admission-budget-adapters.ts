@@ -12,6 +12,7 @@ import type {
 	RelayAdmissionDeviceReservation,
 	RelayAdmissionIngressReservation,
 } from "./relay-admission-decision.js";
+import { logRelayRefusal } from "./relay-refusal-log.js";
 
 export interface AdmissionBudgetAdapterOptions {
 	readonly database: {
@@ -70,9 +71,16 @@ function scopesFor(
 	return [device];
 }
 
+function levelOf({ deviceId, groupId, audienceId }: AdmissionBudgetKey): string {
+	if (deviceId) return "device";
+	if (groupId) return "group";
+	return audienceId ? "audience" : "authority";
+}
+
 async function reserveScopes(
 	writer: Writer,
 	keys: readonly AdmissionBudgetKey[],
+	{ logRefusal = false } = {},
 ): Promise<RelayAdmissionBudgetStatus> {
 	// Compile every key before the first write. Invalid downstream scopes must not
 	// consume an earlier scope, and caller mutation cannot redirect later writes.
@@ -80,12 +88,16 @@ async function reserveScopes(
 		buildAdmissionBudgetReservationStatement({ ...key, execId: freshExecId() }),
 	);
 	if (statements.some((statement) => statement === null)) return "unknown";
-	for (const statement of statements) {
+	for (const [index, statement] of statements.entries()) {
 		if (!statement) return "unknown";
 		const row = await writer(statement.sql, statement.bindings);
 		const receipt = readAdmissionBudgetReservationReceipt(row, statement);
 		if (!receipt) return "unknown";
-		if (receipt.status === "denied") return "denied";
+		if (receipt.status !== "denied") continue;
+		const key = keys[index];
+		if (logRefusal && key)
+			logRelayRefusal("relay_admission_refused", { pool: key.pool, level: levelOf(key) });
+		return "denied";
 	}
 	return "reserved";
 }
@@ -115,7 +127,7 @@ async function reserveRelay(
 			deviceId,
 		);
 		if (!scopes) return "unknown";
-		return await reserveScopes(writer, scopes);
+		return await reserveScopes(writer, scopes, { logRefusal: true });
 	} catch {
 		return "unknown";
 	}
@@ -153,7 +165,7 @@ async function reserveRelaySharedIngress(
 			groupId: "",
 			deviceId: "",
 		};
-		return await reserveScopes(writer, [shared, authority]);
+		return await reserveScopes(writer, [shared, authority], { logRefusal: true });
 	} catch {
 		return "unknown";
 	}
