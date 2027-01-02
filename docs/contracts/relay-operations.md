@@ -220,8 +220,8 @@ limits and capacity reservations persist across hibernation and restart.
 | --- | ---: | ---: | ---: | ---: |
 | Sockets | 1,024 total physical connections | 128 total physical connections | 1 active registration plus at most 1 closing replacement per realm | — |
 | Routes | 256 | 32 | 4 | 2 unordered, one per direction |
-| Open rate per minute (burst) | 1,024 | 128 | 30 (4) | 20 (2) |
-| Control rate per minute (burst) | — | — | 120 (16) | — |
+| Open rate per minute (burst) | 1,024 | 128 | 120 (16) | 40 (4) |
+| Control rate per minute (burst) | 480 (64) | 480 (64) | 480 (64) | — |
 | Traffic per minute (burst) | 1 GiB (256 MiB) | 128 MiB (64 MiB) | 64 MiB (40 MiB) | 40 MiB (40 MiB) |
 | App-managed queued ciphertext | 128 MiB | 16 MiB | 2 MiB | 256 KiB per direction |
 
@@ -313,8 +313,10 @@ coordinator routes keep their existing limiter behavior.
 | Registration purpose for that device/realm | 2 attempts/minute, burst 2, including reconnects and renewals. |
 
 Thirty opens/minute require up to 90 checks plus registration, so the separate
-96-check ceiling accommodates that proposed open rate without consuming the
-presence bucket. All device limits in this contract are per `(deviceId, realm)`;
+96-check ceiling accommodates that rate without consuming the presence bucket.
+This check budget is the lower of the two per-device limits. The open ceiling in
+the capacity table is higher, so a device that syncs with several peers reaches
+the check budget first. All device limits in this contract are per `(deviceId, realm)`;
 authority and audience parent allocations prevent multiplication across realms.
 
 Before enrollment lookups, admission-only authority/realm ingress reservations

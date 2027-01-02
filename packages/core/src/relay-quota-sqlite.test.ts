@@ -16,6 +16,7 @@ import {
 	RELAY_QUOTA_MAX_SHARDS,
 	type RelayQuotaDatabase,
 	type RelayQuotaProfile,
+	raiseRelayQuota,
 	relayQuotaShardProfile,
 	setRelayQuotaEnabled,
 	tightenRelayQuota,
@@ -608,7 +609,7 @@ describe("static service ceiling split", () => {
 		});
 		expect(shares.open?.service).toEqual({ ratePerMinute: 341, burst: 341 });
 		expect(shares.open?.realm).toEqual({ ratePerMinute: 128, burst: 128 });
-		expect(shares.open?.pair).toEqual({ ratePerMinute: 20, burst: 2 });
+		expect(shares.open?.pair).toEqual({ ratePerMinute: 40, burst: 4 });
 		expect(() => fixture(shares)).not.toThrow();
 	});
 
@@ -642,5 +643,97 @@ describe("static service ceiling split", () => {
 	it.each([0, 1.5, 9, 17])("refuses %s shards", (shards) => {
 		// Act / Assert
 		expect(() => relayQuotaShardProfile(shards)).toThrow();
+	});
+});
+
+describe("operator limit raise", () => {
+	const small = { ratePerMinute: 60, burst: 2 };
+	const large = { ratePerMinute: 120, burst: 8 };
+	const controlOnly = (limit: typeof small): RelayQuotaProfile => ({
+		control: { service: limit, realm: limit, device: limit },
+	});
+	/** A quota whose SQLite clock the test moves by hand. */
+	function clocked(selected: RelayQuotaProfile) {
+		let nowMs = 1_800_000_000_000;
+		const db = database();
+		db.function("strftime", { varargs: true }, (format) => {
+			if (format === "%s") return String(Math.floor(nowMs / 1000));
+			return new Date(nowMs).toISOString().slice(17, 23);
+		});
+		const { quota } = fixture(selected, db);
+		const take = async (count: number) => {
+			const results: string[] = [];
+			for (let i = 0; i < count; i++)
+				results.push(await quota.reserve(request("control"), signal()));
+			return results.filter((result) => result === "reserved").length;
+		};
+		const advance = (ms: number) => {
+			nowMs += ms;
+		};
+		return { db, take, advance };
+	}
+	const raiseTo = (db: Database.Database, limit: typeof small) =>
+		raiseRelayQuota(db, { realmId, profile: controlOnly(limit) });
+
+	it("adds no balance, then refills into the new size at the new rate", async () => {
+		// Arrange: an empty bucket.
+		const { db, take, advance } = clocked(controlOnly(small));
+		expect(await take(3)).toBe(2);
+		// Act
+		raiseTo(db, large);
+		const atOnce = await take(1);
+		advance(4000);
+		const later = await take(20);
+		// Assert: four seconds at 120 a minute are eight tokens, up to the new burst.
+		expect([atOnce, later]).toEqual([0, 8]);
+	});
+
+	it("counts the time before the raise at the old rate and size", async () => {
+		// Arrange: an empty bucket that has been idle for an hour.
+		const { db, take, advance } = clocked(controlOnly(small));
+		await take(2);
+		advance(3_600_000);
+		// Act
+		raiseTo(db, large);
+		// Assert: the old burst, not the new one.
+		expect(await take(20)).toBe(2);
+	});
+
+	it("keeps a closed allocation closed", async () => {
+		// Arrange
+		const { db, take, advance } = clocked(controlOnly(small));
+		await take(1);
+		db.prepare(
+			"UPDATE relay_quota_allocations SET rate = 0, burst = 0 WHERE purpose = 'control' AND scope = 'device'",
+		).run();
+		// Act
+		raiseTo(db, large);
+		advance(60_000);
+		// Assert
+		expect(await take(1)).toBe(0);
+		expect(
+			db
+				.prepare(
+					"SELECT scope, rate, burst FROM relay_quota_allocations WHERE purpose = 'control' AND rate > 0 ORDER BY scope",
+				)
+				.all(),
+		).toEqual([
+			{ scope: "realm", rate: 120, burst: 8 },
+			{ scope: "service", rate: 120, burst: 8 },
+		]);
+	});
+
+	it("never lowers a stored allocation, and refuses another realm", () => {
+		// Arrange
+		const { db } = clocked(controlOnly(large));
+		// Act
+		raiseTo(db, small);
+		// Assert
+		expect(
+			db.prepare("SELECT rate, burst FROM relay_quota_allocations WHERE purpose = 'control'").all(),
+		).toContainEqual({ rate: 120, burst: 8 });
+		expect(() =>
+			raiseRelayQuota(db, { realmId: "b".repeat(64), profile: controlOnly(large) }),
+		).toThrow("Relay quota realm mismatch");
 	});
 });

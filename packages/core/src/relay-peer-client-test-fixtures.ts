@@ -33,6 +33,7 @@ import {
 	createSqliteRelayQuota,
 	initializeRelayQuotaSchema,
 	provisionLocalRelayQuota,
+	type RelayQuotaProfile,
 	setRelayQuotaEnabled,
 } from "./relay-quota-sqlite.js";
 import type { RelayServerOptions } from "./relay-server.js";
@@ -93,6 +94,12 @@ export interface RelayClientTestOptions {
 	readonly routeBytes?: number;
 	/** Refill rate for the device and relay-route admission budgets. Defaults to 1 per minute. */
 	readonly admissionRatePerMinute?: number;
+	/** Writes the admission budget allocations in place of the fixture's own. */
+	readonly admissionBudgets?: (db: Database.Database, namespace: Namespace) => void;
+	/** Replaces the fixture's quota profile. */
+	readonly quotaProfile?: RelayQuotaProfile;
+	/** Devices enrolled beyond source and target. Give `client` their identity as overrides. */
+	readonly extraDevices?: readonly { readonly deviceId: string; readonly publicKey: string }[];
 }
 
 async function admissionDatabase(
@@ -112,6 +119,15 @@ async function admissionDatabase(
 		device_id: deviceIds[row.device_id === "source" ? "source" : "target"],
 		public_key: identities[row.device_id === "source" ? "source" : "target"].expectedPin,
 	}));
+	const [enrolled] = template.rows;
+	if (!enrolled) throw new Error("Missing fixture device row");
+	for (const [index, device] of (options.extraDevices ?? []).entries())
+		template.rows.push({
+			...enrolled,
+			device_id: device.deviceId,
+			public_key: device.publicKey,
+			fingerprint: String(index + 2).repeat(64),
+		});
 	const db = new Database(":memory:");
 	db.exec(PARTICIPANT_TEST_SCHEMA_SQL);
 	for (const sql of [
@@ -123,6 +139,12 @@ async function admissionDatabase(
 		audience: namespace.relayAudienceId,
 	}))
 		db.prepare(sql).run(bind(values));
+	if (options.admissionBudgets) options.admissionBudgets(db, namespace);
+	else allocateFixtureBudgets(db, namespace, rate);
+	return db;
+}
+
+function allocateFixtureBudgets(db: Database.Database, namespace: Namespace, rate: number): void {
 	const allocate = (pool: string, audience = "", group = "", rate = 1, burst = 16) =>
 		db
 			.prepare(
@@ -137,7 +159,6 @@ async function admissionDatabase(
 		allocate(pool, namespace.relayAudienceId, "", rate);
 		allocate(pool, namespace.relayAudienceId, namespace.groupId, rate);
 	}
-	return db;
 }
 
 function admissionHttp(
@@ -174,7 +195,8 @@ function admissionHttp(
 		outgoing.end(Buffer.from(await response.arrayBuffer()));
 	});
 	http.once("close", () => storage.close());
-	return http;
+	// Budgets are charged to `budgetDb`, a copy of `db` when time is simulated.
+	return { http, budgetDb: storage.budget };
 }
 
 async function coordinatorFixture(http: Server, options: RelayClientTestOptions) {
@@ -206,7 +228,7 @@ function quotaFixture(namespace: Namespace, options: RelayClientTestOptions) {
 		traffic = { ratePerMinute: 16 * 1024 * 1024, burst: 16 * 1024 * 1024 };
 	provisionLocalRelayQuota(quotaDb, {
 		realmId,
-		profile: {
+		profile: options.quotaProfile ?? {
 			upgrade: { service: control, realm: control },
 			control: { service: control, realm: control, device: control },
 			open: {
@@ -295,6 +317,23 @@ async function faultProxyFixture(
 	});
 }
 
+/** Closes clients first, then what carries them, then their storage. */
+function fixtureDisposer(owned: {
+	clients: readonly RelayPeerClient[];
+	proxy: RelayFaultProxy | undefined;
+	runtime: ReturnType<typeof runtimeFixture>;
+	servers: readonly Server[];
+	databases: readonly Database.Database[];
+}) {
+	return async () => {
+		await Promise.all(owned.clients.map((client) => client.close()));
+		await owned.proxy?.close();
+		await owned.runtime.close();
+		for (const server of owned.servers) await closeServer(server);
+		for (const database of owned.databases) database.close();
+	};
+}
+
 /** Real local protocol participants with disposable identities and separate quota/admission databases. */
 export async function relayClientFixture(
 	identities: Identities = { source: disposableIdentity(1), target: disposableIdentity(2) },
@@ -312,7 +351,7 @@ export async function relayClientFixture(
 		relayAudienceId: relayAudienceId(`wss://${host}`, service.keyId),
 	};
 	const db = await admissionDatabase(identities, deviceIds, namespace, options);
-	const http = admissionHttp(db, namespace, options);
+	const { http, budgetDb } = admissionHttp(db, namespace, options);
 	const { coordinator, checks, checkTimes, admissionUrl } = await coordinatorFixture(http, options);
 	const { quotaDb, quota } = quotaFixture(namespace, options);
 	const runtime = runtimeFixture(socketServer, namespace, coordinator, quota, options);
@@ -338,6 +377,7 @@ export async function relayClientFixture(
 		client,
 		identities,
 		db: db as Database.Database,
+		budgetDb: budgetDb as Database.Database,
 		quotaDb: quotaDb as Database.Database,
 		runtime,
 		checks,
@@ -347,14 +387,12 @@ export async function relayClientFixture(
 		url: `ws://${host}/v1/relay`,
 		admissionUrl,
 		servicePublicKey: service.publicKey,
-		async dispose() {
-			await Promise.all(clients.map((client) => client.close()));
-			await proxy?.close();
-			await runtime.close();
-			await closeServer(socketServer);
-			await closeServer(http);
-			quotaDb.close();
-			db.close();
-		},
+		dispose: fixtureDisposer({
+			clients,
+			proxy,
+			runtime,
+			servers: [socketServer, http],
+			databases: [quotaDb, db],
+		}),
 	};
 }

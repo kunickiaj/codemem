@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The relay allows more control messages, route opens and route checks, so several devices can sync at once without running out. New installs get the higher limits. A Cloudflare coordinator that already runs relay keeps its stored limits until the operator raises them with `"raise_limits":true`, as the deployment guide describes. Deploying alone changes nothing.
+
 ## [0.56.0] - 2027-01-01
 
 Devices sync in a new way from this release, so update all devices that sync with each other together. Admins can share several Spaces with a Team in one step, and you can choose which copy of a memory a device uses when it has more than one.

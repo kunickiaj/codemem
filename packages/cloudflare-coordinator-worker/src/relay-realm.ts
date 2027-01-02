@@ -10,6 +10,7 @@ import {
 	type RelayDiagnosticSite,
 	type RelayServerLimits,
 	type RelayServerSocket,
+	raiseRelayQuota,
 	relayAddressKey,
 	relayAudienceId,
 	relayQuotaShardProfile,
@@ -182,10 +183,15 @@ export class RelayRealm extends DurableObject<Record<string, never>> {
 	 * Operator path, reached only through the Worker's authenticated admin route.
 	 * The first call provisions the static share of the service ceilings for the
 	 * configured realm count. Later calls only lower allotments to the current
-	 * share, so adding realms keeps the sum within each ceiling. Then the quota
+	 * share, so adding realms keeps the sum within each ceiling. `raiseLimits`
+	 * raises a stored share to the one this Worker computes. Then the quota
 	 * root switch is set. Disabling also closes every socket now.
 	 */
-	async provisionQuota(realmId: string, enabled: boolean): Promise<RelayQuotaProvisioning> {
+	async provisionQuota(
+		realmId: string,
+		enabled: boolean,
+		options: { readonly raiseLimits?: boolean } = {},
+	): Promise<RelayQuotaProvisioning> {
 		const config = this.config;
 		if (!config?.realms.has(realmId)) return { ok: false, error: "relay_not_configured" };
 		const database = durableObjectRelayQuotaDatabase(this.ctx.storage);
@@ -198,6 +204,7 @@ export class RelayRealm extends DurableObject<Record<string, never>> {
 		const profile = relayQuotaShardProfile(config.realms.size);
 		if (stored === undefined) provisionLocalRelayQuota(database, { realmId, profile });
 		else tightenRelayQuota(database, { realmId, profile });
+		if (options.raiseLimits) raiseRelayQuota(database, { realmId, profile });
 		setRelayQuotaEnabled(database, { realmId, enabled });
 		if (!enabled) this.closeAll("worker_operator_disable");
 		return { ok: true, realmId, enabled };

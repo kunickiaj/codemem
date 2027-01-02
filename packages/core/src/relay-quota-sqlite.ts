@@ -29,8 +29,8 @@ export type RelayQuotaProfile = Readonly<
 const MiB = 1024 * 1024;
 const CEILINGS: Record<Purpose, Record<Scope, readonly [number, number]>> = {
 	upgrade: { service: [120, 16], realm: [120, 16], device: [0, 0], pair: [0, 0] },
-	control: { service: [120, 16], realm: [120, 16], device: [120, 16], pair: [0, 0] },
-	open: { service: [1024, 1024], realm: [128, 128], device: [30, 4], pair: [20, 2] },
+	control: { service: [480, 64], realm: [480, 64], device: [480, 64], pair: [0, 0] },
+	open: { service: [1024, 1024], realm: [128, 128], device: [120, 16], pair: [40, 4] },
 	traffic: {
 		service: [1024 * MiB, 256 * MiB],
 		realm: [128 * MiB, 64 * MiB],
@@ -148,8 +148,13 @@ function readAllocation(profile: RelayQuotaProfile, purpose: Purpose, scope: Sco
  */
 const MIN_SHARD_BURST: Record<Purpose, number> = { upgrade: 1, control: 2, open: 1, traffic: 1 };
 
-/** The most realm objects whose static shares still allow a complete registration. */
+/**
+ * The most realm objects whose static shares still allow a complete
+ * registration. Never above 8, the most relay groups one Worker is documented
+ * and tested to serve.
+ */
 export const RELAY_QUOTA_MAX_SHARDS: number = Math.min(
+	8,
 	...PURPOSES.map((purpose) => {
 		const [rate, burst] = CEILINGS[purpose].service;
 		return Math.min(rate, Math.floor(burst / MIN_SHARD_BURST[purpose]));
@@ -165,7 +170,8 @@ export const RELAY_QUOTA_MAX_SHARDS: number = Math.min(
  * minting capacity or provisioning a realm that can never register.
  */
 export function relayQuotaShardProfile(shards: number): RelayQuotaProfile {
-	if (!Number.isSafeInteger(shards) || shards < 1) throw new Error("Invalid relay quota shards");
+	if (!Number.isSafeInteger(shards) || shards < 1 || shards > RELAY_QUOTA_MAX_SHARDS)
+		throw new Error("Invalid relay quota shards");
 	const share = (value: number) => Math.floor(value / shards);
 	return Object.fromEntries(
 		PURPOSES.map((purpose) => {
@@ -241,6 +247,49 @@ export function tightenRelayQuota(
 			);
 			for (const { purpose, scope, rate, burst } of allocations)
 				update.run(rate, burst, purpose, scope, rate, burst);
+		})
+		.immediate();
+}
+
+// Each bucket refills up to now at its old rate and size first, so raising them
+// adds no balance. A bucket whose allocation is closed (0/0) is left alone.
+const RAISE_BUCKETS = `UPDATE relay_quota_buckets AS b SET
+ balance = (CASE WHEN t.now < b.refilled_at_ms OR b.last_rate = 0 THEN b.balance
+  WHEN t.now - b.refilled_at_ms >= (b.last_capacity - b.balance + b.last_rate - 1) / b.last_rate
+   THEN b.last_capacity
+  ELSE b.balance + (t.now - b.refilled_at_ms) * b.last_rate END),
+ refilled_at_ms = MAX(b.refilled_at_ms, t.now),
+ last_rate = MAX(b.last_rate, a.rate),
+ last_capacity = MAX(b.last_capacity, a.burst * 60000)
+ FROM relay_quota_allocations AS a, (SELECT ${CLOCK} AS now) AS t
+ WHERE a.purpose = b.purpose AND a.scope = b.scope AND a.rate > 0`;
+
+/**
+ * Explicit operator step. Raises each open allocation, and what its buckets
+ * remember, to `profile`. It never lowers, reopens a closed (0/0) allocation or
+ * adds balance: buckets refill into the new size from the time of the call.
+ */
+export function raiseRelayQuota(
+	database: RelayQuotaDatabase,
+	options: { readonly realmId: string; readonly profile: RelayQuotaProfile },
+): void {
+	if (!validRealm(options.realmId)) throw new Error("Invalid relay quota realm");
+	const allocations = PURPOSES.flatMap((purpose) =>
+		SCOPES.map((scope) => readAllocation(options.profile, purpose, scope)),
+	);
+	database
+		.transaction(() => {
+			requireQuotaProtection(database);
+			const root = database
+				.prepare("SELECT realm_id FROM relay_quota_root WHERE singleton = 1")
+				.get() as { realm_id?: unknown } | undefined;
+			if (root?.realm_id !== options.realmId) throw new Error("Relay quota realm mismatch");
+			const update = database.prepare(
+				"UPDATE relay_quota_allocations SET rate = MAX(rate, ?), burst = MAX(burst, ?) WHERE purpose = ? AND scope = ? AND rate > 0 AND (rate < ? OR burst < ?)",
+			);
+			for (const { purpose, scope, rate, burst } of allocations)
+				update.run(rate, burst, purpose, scope, rate, burst);
+			database.prepare(RAISE_BUCKETS).run();
 		})
 		.immediate();
 }

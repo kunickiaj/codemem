@@ -82,11 +82,11 @@ const CASES: readonly [string, RelayAdmissionTarget, RelayAdmissionSnapshot, unk
 			statements: [
 				[BUMP, A, 2],
 				["insert relay_admission_audiences", A, NEW_AUDIENCE, 2],
-				[RAISE, A, "authority", "", "", 960, 512, 480, 256],
-				[ADD, A, "relay-route", NEW_AUDIENCE, "", 240, 128],
+				[RAISE, A, "authority", "", "", 1440, 576, 480, 256],
+				[ADD, A, "relay-route", NEW_AUDIENCE, "", 720, 192],
 				[ADD, A, "relay-registration", NEW_AUDIENCE, "", 240, 128],
-				[ADD, A, "relay-route", NEW_AUDIENCE, "g1", 120, 64],
-				[ADD, A, "relay-route", NEW_AUDIENCE, "g2", 120, 64],
+				[ADD, A, "relay-route", NEW_AUDIENCE, "g1", 360, 96],
+				[ADD, A, "relay-route", NEW_AUDIENCE, "g2", 360, 96],
 				[ADD, A, "relay-registration", NEW_AUDIENCE, "g1", 120, 64],
 				[ADD, A, "relay-registration", NEW_AUDIENCE, "g2", 120, 64],
 			],
@@ -101,10 +101,10 @@ const CASES: readonly [string, RelayAdmissionTarget, RelayAdmissionSnapshot, unk
 			statements: [
 				[BUMP, A, 2],
 				[REALM, A, "g2", 2],
-				[RAISE, A, "authority", "", "", 420, 224, 240, 128],
-				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 180, 96, 120, 64],
+				[RAISE, A, "authority", "", "", 660, 256, 240, 128],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 420, 128, 120, 64],
 				[RAISE, A, "relay-registration", OLD_AUDIENCE, "", 240, 128, 120, 64],
-				[ADD, A, "relay-route", OLD_AUDIENCE, "g2", 120, 64],
+				[ADD, A, "relay-route", OLD_AUDIENCE, "g2", 360, 96],
 				[ADD, A, "relay-registration", OLD_AUDIENCE, "g2", 120, 64],
 			],
 		},
@@ -191,15 +191,15 @@ describe("relay admission setup plan", () => {
 
 	it("raises only a row that still holds its snapshot values", () => {
 		// Arrange: a stored rate above the need is kept while the burst rises.
-		const snapshot = withRows(setUp(["g1"]), row("relay-route", OLD_AUDIENCE, "", 300, 64));
+		const snapshot = withRows(setUp(["g1"]), row("relay-route", OLD_AUDIENCE, "", 500, 64));
 		// Act
 		const plan = planRelayAdmissionSetup(target(["g1", "g2"]), snapshot);
 		// Assert
 		if (!plan.ok) throw new Error(plan.error);
 		const raises = plan.value.statements.filter(({ sql }) => sql.startsWith("UPDATE admission"));
 		expect(raises.map(({ values }) => values)).toEqual([
-			[A, "authority", "", "", 540, 256, 240, 128],
-			[A, "relay-route", OLD_AUDIENCE, "", 300, 128, 300, 64],
+			[A, "authority", "", "", 740, 288, 240, 128],
+			[A, "relay-route", OLD_AUDIENCE, "", 500, 160, 500, 64],
 			[A, "relay-registration", OLD_AUDIENCE, "", 240, 128, 120, 64],
 		]);
 		for (const { sql } of raises) {
@@ -224,15 +224,89 @@ describe("relay admission setup plan", () => {
 				["insert relay_admission_authority_policy", A],
 				["insert relay_admission_audiences", A, OLD_AUDIENCE, 1],
 				[REALM, A, "g1", 1],
-				[ADD, A, "authority", "", "", 240, 128],
+				[ADD, A, "authority", "", "", 480, 160],
 				[ADD, A, "device", "", "", 96, 16],
 				[ADD, A, "device-registration", "", "", 2, 2],
-				[ADD, A, "relay-route", OLD_AUDIENCE, "", 120, 64],
+				[ADD, A, "relay-route", OLD_AUDIENCE, "", 360, 96],
 				[ADD, A, "relay-registration", OLD_AUDIENCE, "", 120, 64],
-				[ADD, A, "relay-route", OLD_AUDIENCE, "g1", 120, 64],
+				[ADD, A, "relay-route", OLD_AUDIENCE, "g1", 360, 96],
 				[ADD, A, "relay-registration", OLD_AUDIENCE, "g1", 120, 64],
 			],
 		});
+	});
+});
+
+/** setUp's rows are what v0.56.0 wrote: 120/64 route checks for each group. */
+const routeRows = (snapshot: RelayAdmissionSnapshot, groups: Record<string, [number, number]>) =>
+	withRows(
+		snapshot,
+		...Object.entries(groups).map(([group, [rate, burst]]) =>
+			row("relay-route", OLD_AUDIENCE, group, rate, burst),
+		),
+	);
+const raise = (groups: readonly string[], snapshot: RelayAdmissionSnapshot) =>
+	shape(planRelayAdmissionSetup(target(groups), snapshot, { raiseLimits: true }));
+
+describe("relay admission limit raise", () => {
+	it("leaves a completed setup alone until the raise is asked for", () => {
+		// Act
+		const plan = planRelayAdmissionSetup(target(["g1", "g2"]), setUp(["g1", "g2"]));
+		// Assert
+		expect(shape(plan)).toEqual({ policyRevision: 1, statements: [] });
+	});
+
+	it("raises the authority, then the route parent, then each group, and only route checks", () => {
+		// Act
+		const plan = raise(["g1", "g2"], setUp(["g1", "g2"]));
+		// Assert
+		expect(plan).toEqual({
+			policyRevision: 1,
+			statements: [
+				[RAISE, A, "authority", "", "", 960, 320, 480, 256],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 720, 192, 240, 128],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "g1", 360, 96, 120, 64],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "g2", 360, 96, 120, 64],
+			],
+		});
+	});
+
+	it("keeps closed rows and disabled groups as they are", () => {
+		// Arrange: g2 is disabled and g3 is closed.
+		const stored = routeRows(setUp(["g1", "g2", "g3"]), { g3: [0, 0] });
+		const snapshot = {
+			...stored,
+			realms: new Map([...stored.realms, ["g2", "disabled"]]),
+		};
+		// Act
+		const plan = raise(["g1", "g2", "g3"], snapshot);
+		// Assert: the parent covers g1's new share and g2's old one.
+		expect(plan).toMatchObject({
+			statements: [
+				[RAISE, A, "authority", "", "", 840, 384, 720, 384],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 480, 192, 360, 192],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "g1", 360, 96, 120, 64],
+			],
+		});
+	});
+
+	it("raises no group under a disabled policy", () => {
+		// Arrange
+		const snapshot = { ...setUp(["g1"]), policy: { revision: 1, state: "disabled" } };
+		// Act / Assert
+		expect(raise(["g1"], snapshot)).toEqual({ policyRevision: 1, statements: [] });
+	});
+
+	it("writes nothing when repeated", () => {
+		// Arrange: the rows a raise leaves behind.
+		const stored = setUp(["g1"]);
+		const raised = withRows(
+			stored,
+			row("authority", "", "", 480, 160),
+			row("relay-route", OLD_AUDIENCE, "", 360, 96),
+			row("relay-route", OLD_AUDIENCE, "g1", 360, 96),
+		);
+		// Act / Assert
+		expect(raise(["g1"], raised)).toEqual({ policyRevision: 1, statements: [] });
 	});
 });
 
