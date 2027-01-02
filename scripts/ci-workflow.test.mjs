@@ -956,6 +956,11 @@ describe("device model workflow contract", () => {
 		);
 	});
 
+	it("gives the fixed and the generated sequences time to finish on a slow runner", () => {
+		const job = getJob(fullE2eWorkflow, "device-model");
+		assert.match(job, /^ {4}timeout-minutes: 45$/m);
+	});
+
 	it("scopes the device model to sync code and the harness on pull requests", () => {
 		const pattern = getJob(fullE2eWorkflow, "device-model").match(/grep -qE '([^']+)'/)?.[1];
 		assert.ok(pattern, "expected the scope pattern");
@@ -963,6 +968,8 @@ describe("device model workflow contract", () => {
 
 		for (const path of [
 			"packages/core/src/sync-pass.ts",
+			"packages/core/src/exchange-apply.ts",
+			"packages/core/src/exchange-pass.ts",
 			"packages/core/src/snapshot-recorded-deletion.ts",
 			"packages/core/src/project-move-arrival.ts",
 			"packages/core/src/memory-tombstones.ts",
