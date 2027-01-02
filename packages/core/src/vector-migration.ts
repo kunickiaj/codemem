@@ -1733,11 +1733,12 @@ async function resolveMigrationClient(
 	const isInFlightJob = isActiveMigrationJob(existingJob);
 	if (isEmbeddingDisabled()) {
 		if (isInFlightJob) {
-			withMigrationJobOwner(db, existingJob, () =>
+			// Work queued since the pass began is only in the latest metadata.
+			withMigrationJobOwner(db, existingJob, (latest) =>
 				failMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, "Embeddings are disabled", {
 					message: "Vector re-indexing is waiting for embeddings to be enabled",
 					metadata: {
-						...(existingJob?.metadata ?? {}),
+						...(latest?.metadata ?? {}),
 						reconciliation_target_coverage_complete: undefined,
 					},
 				}),
@@ -1748,11 +1749,12 @@ async function resolveMigrationClient(
 	const client = await getEmbeddingClient();
 	if (!client) {
 		if (isInFlightJob) {
-			withMigrationJobOwner(db, existingJob, () =>
+			// Work queued since the pass began is only in the latest metadata.
+			withMigrationJobOwner(db, existingJob, (latest) =>
 				failMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, "Embedding client unavailable", {
 					message: "Vector re-indexing is waiting for the embedding client",
 					metadata: {
-						...(existingJob?.metadata ?? {}),
+						...(latest?.metadata ?? {}),
 						reconciliation_target_coverage_complete: undefined,
 					},
 				}),

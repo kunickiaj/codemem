@@ -184,3 +184,38 @@ describe("a vector queue that nothing works through", () => {
 		expect(metadata().scan_needed).toBe(true);
 	});
 });
+
+describe("a long vector queue and a worker beside it", () => {
+	it("counts deletions toward the limit", async () => {
+		await indexed([1]);
+		embeddingsOff(true);
+		write(many(10).slice(1));
+
+		queueVectorBackfill(db, { upsertMemoryIds: [], deleteMemoryIds: [1] });
+
+		expect(metadata()).toMatchObject({
+			pending_upsert_memory_ids: [],
+			pending_delete_memory_ids: [1],
+			scan_needed: true,
+		});
+	});
+
+	it("keeps what was queued while a worker failed to get its embedding client", async () => {
+		await indexed([1]);
+		store([2]);
+		queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: [2], deleteMemoryIds: [] });
+		vi.mocked(embeddings.getEmbeddingClient).mockImplementationOnce(async () => {
+			embeddingsOff(true);
+			write([1], "Redacted");
+			write(many(10));
+			embeddingsOff(false);
+			return null;
+		});
+
+		await runVectorMigrationPass(db);
+
+		expect(metadata().pending_upsert_memory_ids).toEqual([1]);
+		expect(metadata().scan_needed).toBe(true);
+		expect(searchable().has(1)).toBe(false);
+	});
+});

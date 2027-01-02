@@ -152,7 +152,8 @@ function limitWhileEmbeddingsOff(
 	job: MaintenanceJobSnapshot | null,
 ): VectorBackfillQueueMetadata {
 	const waiting = metadataMemoryIds(metadata.pending_upsert_memory_ids);
-	if (!isEmbeddingDisabled() || waiting.length <= MAX_QUEUED_MEMORIES) return metadata;
+	const total = waiting.length + metadataMemoryIds(metadata.pending_delete_memory_ids).length;
+	if (!isEmbeddingDisabled() || total <= MAX_QUEUED_MEMORIES) return metadata;
 	if (job?.status === "cancelled") return metadata;
 	const kept = mayHaveVectors(db, waiting);
 	if (kept.length === waiting.length) return metadata;
