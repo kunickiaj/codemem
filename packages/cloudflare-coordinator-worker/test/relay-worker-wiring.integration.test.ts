@@ -1049,6 +1049,7 @@ describe("relay admission limit raise", () => {
 	it.each([
 		["the group is disabled", "disable-group"],
 		["the policy is disabled", "disable-policy"],
+		["the audience is revoked", "revoke-audience"],
 		["the group's budget is closed", "close-group"],
 	])("writes nothing when %s after the raise was planned", async (_name, change) => {
 		// Arrange: rows as v0.56.0 wrote them, read before the operator's change.
@@ -1078,6 +1079,14 @@ describe("relay admission limit raise", () => {
 			"disable-policy": [
 				prepare(
 					"UPDATE relay_admission_authority_policy SET policy_revision = 2, operator_state = 'disabled' WHERE authority_id = ?1",
+				),
+			],
+			"revoke-audience": [
+				prepare(
+					"UPDATE relay_admission_authority_policy SET policy_revision = 2 WHERE authority_id = ?1",
+				),
+				prepare(
+					"UPDATE relay_admission_audiences SET state = 'revoked', changed_revision = 2 WHERE authority_id = ?1",
 				),
 			],
 			"close-group": [set("relay-route", groupId, 0, 0)],

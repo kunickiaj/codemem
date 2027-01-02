@@ -100,13 +100,15 @@ const ALLOCATION_RAISE = `UPDATE admission_budget_allocations
  SET rate_per_min = ?5, burst = ?6
  WHERE authority_id = ?1 AND pool = ?2 AND audience_id = ?3 AND group_id = ?4
  AND rate_per_min = ?7 AND burst = ?8`;
-// Aborts the whole batch when a group about to be raised, or the policy, is no
-// longer enabled, or the group's row no longer holds the values the plan read.
+// Aborts the whole batch when the policy, audience or a group about to be raised
+// is no longer enabled, or the group's row no longer holds what the plan read.
 // It inserts only on such a mismatch, and the metadata trigger refuses a second
 // policy row, which the route reports as a conflict.
 const RAISE_GUARD = `INSERT INTO relay_admission_authority_policy(authority_id,policy_revision,operator_state)
  SELECT ?1,1,'enabled' WHERE NOT EXISTS (
  SELECT 1 FROM relay_admission_authority_policy p
+ JOIN relay_admission_audiences u ON u.authority_id = p.authority_id AND u.audience_id = ?3
+  AND u.state = 'enabled'
  JOIN relay_admission_realms r ON r.authority_id = p.authority_id AND r.group_id = ?2
   AND r.operator_state = 'enabled'
  JOIN admission_budget_allocations a ON a.authority_id = p.authority_id AND a.pool = 'relay-route'
