@@ -155,12 +155,13 @@ describe("a vector queue that nothing works through", () => {
 		expect(metadata().scan_needed).toBeUndefined();
 	});
 
-	it("keeps every ID of a cancelled migration past the limit, and leaves it cancelled", () => {
+	it("keeps every ID of a cancelled migration past the limit, and leaves it cancelled", async () => {
+		await indexed([1]);
 		startMaintenanceJob(db, { kind: VECTOR_MODEL_MIGRATION_JOB, title: "Re-indexing" });
 		db.prepare("UPDATE maintenance_jobs SET status = 'cancelled'").run();
 		embeddingsOff(true);
 
-		write(many(1));
+		write(many(10));
 
 		expect(getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.status).toBe("cancelled");
 		expect(metadata().pending_upsert_memory_ids).toHaveLength(MAX_QUEUED_MEMORIES + 1);
