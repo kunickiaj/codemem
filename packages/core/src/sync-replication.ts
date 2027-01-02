@@ -3197,7 +3197,12 @@ export function shownVisibility<Visibility extends string | null>(row: {
 	metadata_json: string | null;
 }): Visibility | "private" {
 	const metadata_json = storedMetadataObject(row.metadata_json);
-	return saysPrivate({ ...row, metadata_json }) ? "private" : row.visibility;
+	try {
+		return saysPrivate({ ...row, metadata_json }) ? "private" : row.visibility;
+	} catch {
+		// A value that can't be read as text must not break the page that lists the memory.
+		return "private";
+	}
 }
 
 /**

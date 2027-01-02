@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryCorrection } from "./memory-correction.js";
 import { MemoryStore } from "./store.js";
 import { initTestSchema } from "./test-utils.js";
@@ -88,5 +88,58 @@ describe("a visibility other than private or shared", () => {
 		expect(
 			store.db.prepare("SELECT visibility FROM memory_items ORDER BY id").pluck().all(),
 		).toEqual(rows.map(([column]) => column));
+	});
+
+	it("shows a value that can't be read as text as private", () => {
+		const id = save("shared");
+		store.db
+			.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+			.run('{"visibility":{"toString":null}}', id);
+
+		expect(store.get(id)?.visibility).toBe("private");
+	});
+
+	it("can still be corrected when its column holds another value", () => {
+		const id = save("shared");
+		store.db.prepare("UPDATE memory_items SET visibility = 'personal' WHERE id = ?").run(id);
+
+		expect(store.memoryCorrectionForUser(id)).toMatchObject({ visibility: "private" });
+	});
+
+	it("gates a correction by the stored visibility, not the one shown", () => {
+		const id = save("shared");
+		store.db
+			.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+			.run('{"visibility":"secret"}', id);
+		const preview = store.memoryCorrectionForUser(id);
+		const gate = vi.spyOn(store as never, "assertSharedMutationAllowed").mockImplementation(() => {
+			throw new Error("sync needs attention");
+		});
+
+		expect(() =>
+			store.memoryCorrectionForUser(id, {
+				body: preview.body,
+				revision: preview.revision,
+				visibility: preview.visibility as "private",
+				start: 0,
+				end: 4,
+				replacement: "Text",
+			}),
+		).toThrow("sync needs attention");
+		expect(gate).toHaveBeenCalledWith("shared");
+	});
+
+	it("counts the same in the teammate review as where the memory is read", () => {
+		const id = save("shared");
+		store.db
+			.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+			.run('{"metadata_json":{"visibility":"secret"}}', id);
+		store.db
+			.prepare(`INSERT INTO sync_peers(peer_device_id, actor_id, created_at)
+				VALUES ('peer', 'teammate', '2026-01-01')`)
+			.run();
+
+		expect(store.get(id)?.visibility).toBe("private");
+		expect(store.sharingReviewSummary()).toMatchObject([{ private_count: 1, shareable_count: 0 }]);
 	});
 });

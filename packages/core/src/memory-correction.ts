@@ -104,10 +104,13 @@ export function memoryCorrection(
 	const row = db
 		.prepare(`SELECT m.*, s.project AS session_project FROM memory_items m
 		JOIN sessions s ON s.id=m.session_id WHERE m.id = ? AND active = 1 AND deleted_at IS NULL
-		AND visibility IN ('private','shared') AND rev >= 1 AND body_text IS NOT NULL`)
+		AND rev >= 1 AND body_text IS NOT NULL`)
 		.get(id) as Source | undefined;
+	// A value that is neither counts only where the memory is kept on this device.
+	const visibility = row && shownVisibility(row);
 	if (
 		!row ||
+		(visibility !== "private" && visibility !== "shared") ||
 		!store.getForMutation(id) ||
 		!store.memoryOwnedBySelf({ ...row }) ||
 		!memoryWrittenHere(db, id, localReplicationDeviceId(db))
@@ -121,7 +124,6 @@ export function memoryCorrection(
 	)
 		throw new Error("memory not found");
 	const { project: memory_project, session_project } = row;
-	const visibility = shownVisibility(row);
 	const audience =
 		visibility === "shared"
 			? correctionAudience(store, id, { memory_project, session_project }, keysDir)

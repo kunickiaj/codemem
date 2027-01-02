@@ -489,7 +489,8 @@ const SHOWN_VISIBILITY_COLUMNS = {
 		THEN json_object(
 			'visibility', json_extract(${schema.memoryItems.metadata_json}, '$.visibility'),
 			'workspace_id', json_extract(${schema.memoryItems.metadata_json}, '$.workspace_id'),
-			'workspace_kind', json_extract(${schema.memoryItems.metadata_json}, '$.workspace_kind'))
+			'workspace_kind', json_extract(${schema.memoryItems.metadata_json}, '$.workspace_kind'),
+			'metadata_json', json_extract(${schema.memoryItems.metadata_json}, '$.metadata_json'))
 		END`.as("shown_metadata"),
 };
 const SHOWN_VISIBILITY_GROUPS = [
@@ -2181,7 +2182,13 @@ export class MemoryStore {
 			.transaction(() => {
 				const current = memoryCorrection(this, memoryId, edit, this.runtimeKeyOptions.keysDir);
 				if (edit) {
-					this.assertSharedMutationAllowed(current.visibility);
+					// The stored value gates the write, whatever the preview shows.
+					this.assertSharedMutationAllowed(
+						this.db
+							.prepare("SELECT visibility FROM memory_items WHERE id = ?")
+							.pluck()
+							.get(memoryId) as string | null,
+					);
 					queueVectorBackfill(this.db, { upsertMemoryIds: [memoryId], deleteMemoryIds: [] });
 				}
 				return current;
