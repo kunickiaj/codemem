@@ -712,6 +712,34 @@ export const ABOUT_COPIES: readonly UnappliedReason[] = [
 ];
 
 /**
+ * Whether the list has room for one more entry of this device. Entries marked as seen don't count,
+ * and in a full list one of them makes way. The one that goes is one that can't lead to another
+ * read of its Space, if there is such a one, and was offered longest ago.
+ */
+function makeRoom(db: Database, peer: string): boolean {
+	const count = (where: string, ...values: string[]) =>
+		db
+			.prepare(`SELECT COUNT(*) FROM unapplied_changes ${where}`)
+			.pluck()
+			.get(...values) as number;
+	const ofPeer = "WHERE peer_device_id = ?";
+	if (count(`${ofPeer} AND dismissed_at IS NULL`, peer) >= MAX_ROWS_PER_PEER) return false;
+	if (count("WHERE dismissed_at IS NULL") >= MAX_ROWS) return false;
+	if (count(ofPeer, peer) >= MAX_ROWS_PER_PEER) removeSeenEntry(db, ofPeer, peer);
+	else if (count("") >= MAX_ROWS) removeSeenEntry(db, "");
+	return true;
+}
+
+function removeSeenEntry(db: Database, where: string, ...values: string[]): void {
+	db.prepare(`DELETE FROM unapplied_changes WHERE id = (
+		SELECT id FROM unapplied_changes ${where || "WHERE 1"} AND dismissed_at IS NOT NULL
+		ORDER BY reason IN (SELECT value FROM json_each(?)), last_seen_at, id LIMIT 1)`).run(
+		...values,
+		JSON.stringify(ABOUT_COPIES),
+	);
+}
+
+/**
  * False when the list has no room, which it then says. A change that is listed again gets what its
  * copies are to blame for now. Another reason doesn't take the place of that one, because the copies
  * can still be unclear. Today's sync gives no state of the copies.
@@ -736,15 +764,7 @@ function storeRow(db: Database, seen: Observation, now: string): boolean {
 			seen.earlierChange ?? seen.change,
 		);
 	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return true;
-	const count = (sql: string, ...values: string[]) =>
-		db
-			.prepare(sql)
-			.pluck()
-			.get(...values) as number;
-	const full =
-		count("SELECT COUNT(*) FROM unapplied_changes WHERE peer_device_id = ?", seen.peer) >=
-			MAX_ROWS_PER_PEER || count("SELECT COUNT(*) FROM unapplied_changes") >= MAX_ROWS;
-	if (full) {
+	if (!makeRoom(db, seen.peer)) {
 		markPeer(db, seen, now);
 		return false;
 	}

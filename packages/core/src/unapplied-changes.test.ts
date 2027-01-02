@@ -796,3 +796,63 @@ it("writes no warning for a pairing that ended after the changes were noted", ()
 
 	expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: false });
 });
+
+describe("a full list with changes marked as seen", () => {
+	const total = (dismissed?: "dismissed") =>
+		db
+			.prepare(
+				`SELECT COUNT(*) FROM unapplied_changes ${dismissed ? "WHERE dismissed_at IS NOT NULL" : ""}`,
+			)
+			.pluck()
+			.get();
+
+	const list = (first: number, count: number) =>
+		recordingUnapplied(db, () => {
+			for (let index = first; index < first + count; index += 1)
+				noteUnappliedOp(db, from(PEER), change(`seen-${index}`), "two_copies");
+		});
+
+	it("gives a new change the place of one marked as seen when a device's list is full", () => {
+		list(0, 1_000);
+		db.exec(`UPDATE unapplied_changes SET dismissed_at = '2026-12-01', last_seen_at = '2026-12-01'
+			WHERE id IN (SELECT id FROM unapplied_changes ORDER BY id LIMIT 2)`);
+
+		list(1_000, 1);
+
+		expect(total()).toBe(1_000);
+		expect(total("dismissed")).toBe(1);
+		expect(
+			db.prepare("SELECT 1 FROM unapplied_change_marks WHERE since IS NOT NULL").get(),
+		).toBeUndefined();
+	});
+
+	it("takes the place of a seen change that can't lead to another read first", () => {
+		list(0, 1_000);
+		db.exec(`UPDATE unapplied_changes SET dismissed_at = '2026-12-01', last_seen_at = '2026-12-01'
+			WHERE id IN (SELECT id FROM unapplied_changes ORDER BY id LIMIT 2);
+			UPDATE unapplied_changes SET reason = 'unreadable', last_seen_at = '2026-12-02'
+			WHERE id = (SELECT id FROM unapplied_changes ORDER BY id LIMIT 1 OFFSET 1)`);
+
+		list(1_000, 1);
+
+		expect(
+			db
+				.prepare("SELECT reason FROM unapplied_changes WHERE dismissed_at IS NOT NULL")
+				.pluck()
+				.all(),
+		).toEqual(["two_copies"]);
+	});
+
+	it("gives a new change the place of one marked as seen when the whole list is full", () => {
+		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+			INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token, kind,
+				reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
+			SELECT 'old-' || (i % 20), '', '', i, 'content', 'two_copies', 'pull', '[]', '', '',
+				'2026-12-01' FROM n`);
+
+		list(0, 1);
+
+		expect(total()).toBe(10_000);
+		expect(total("dismissed")).toBe(9_999);
+	});
+});
