@@ -1223,6 +1223,7 @@ export {
 	type DuplicatedMemoryCopies,
 	listDuplicatedMemoryCopies,
 } from "./memory-duplicate-copies.js";
+export { FactIndexBackfillRunner } from "./memory-fact-index-backfill.js";
 export * from "./memory-filter-schema.js";
 export {
 	ForgetDeviceNotYoursError,
