@@ -3138,15 +3138,17 @@ export function privatePayloadOutsidePersonalScope(
  * Whether a memory's content stays on this device, whatever Spaces other devices are in. It may
  * go out when nothing in it says private, neither its own fields nor its metadata: its visibility
  * is `shared`, or missing as in memories from before visibilities, and its workspace isn't a
- * personal one. In a personal Space it has to say `shared`.
+ * personal one. A visibility nobody knows counts as private. In a personal Space a memory has to
+ * say `shared`.
  */
 function contentStaysHere(
 	op: Pick<ReplicationOp, "scope_id">,
 	payload: Record<string, unknown>,
 ): boolean {
 	const { field, metadata } = payloadFields(payload);
-	if (hasPersonalSignal(payload) || hasPersonalSignal(metadata)) return true;
-	if (!syncVisibilityAllowed(payload)) return true;
+	const saysPrivate = (fields: Record<string, unknown>) =>
+		hasPersonalSignal(fields) || !syncVisibilityAllowed(fields);
+	if (saysPrivate(payload) || saysPrivate(metadata)) return true;
 	if (!personalScopeAuthorizationRequirement(op, payload).required) return false;
 	return field("visibility")?.toLowerCase() !== "shared";
 }

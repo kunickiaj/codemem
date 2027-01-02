@@ -240,13 +240,17 @@ describe("what a memory says about itself, for a device in both Spaces", () => {
 			columns: { visibility: null, metadata_json: '{"visibility":"private"}' },
 			goes: [],
 		},
-		...[{ visibility: "private" }, { workspace_kind: "personal" }, { workspace_id: PERSONAL }].map(
-			(metadata) => ({
-				is: `shared, with ${Object.values(metadata)} in its metadata`,
-				columns: { ...shared, visibility: "shared", metadata_json: JSON.stringify(metadata) },
-				goes: [],
-			}),
-		),
+		...[
+			{ visibility: "private" },
+			{ visibility: "friends" },
+			{ visibility: 1 },
+			{ workspace_kind: "personal" },
+			{ workspace_id: PERSONAL },
+		].map((metadata) => ({
+			is: `shared, with ${Object.values(metadata)} in its metadata`,
+			columns: { ...shared, visibility: "shared", metadata_json: JSON.stringify(metadata) },
+			goes: [],
+		})),
 	])("one that is $is reaches $goes", ({ columns, goes }) => {
 		const received = [TEAM, PERSONAL].filter((scopeId) => {
 			const key = `in-${scopeId}`;
