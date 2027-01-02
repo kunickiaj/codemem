@@ -541,6 +541,11 @@ JSON results as the MCP tools, with `codemem_memory_` IDs on both hosts
 they live in the `codemem` namespace with Code Mode enabled, so Code Mode
 callers use `tools.codemem.memory_search(...)`.
 
+`memory_remember` takes an optional `visibility` of `private` or `shared`. A
+`private` save never goes to the viewer, which may be older and would save it as
+shared. It runs through a CLI that accepts `--keeps-visibility`, and with an
+older CLI it fails instead of saving. Update the CLI if that happens.
+
 Each call runs on the shared viewer when it serves this plugin's database and
 supports tool calls. Otherwise it runs `codemem memory-tool <name>` in the
 session directory and the result ends with a note that the viewer was

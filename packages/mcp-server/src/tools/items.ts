@@ -33,6 +33,10 @@ const rememberInputSchema = {
 	body: z.string().describe("Body text (high-signal content)"),
 	confidence: z.number().min(0).max(1).default(0.5).describe("Confidence 0-1"),
 	project: z.string().optional().describe("Project identifier"),
+	visibility: z
+		.enum(["private", "shared"])
+		.optional()
+		.describe("private keeps the memory on this device. Leave it out for the default, shared."),
 };
 
 const forgetInputSchema = {

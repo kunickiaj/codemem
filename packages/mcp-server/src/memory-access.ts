@@ -61,6 +61,7 @@ export interface RememberMemoryForMcpInput {
 	body: string;
 	confidence: number;
 	project?: string | null;
+	visibility?: "private" | "shared";
 }
 
 export interface RememberMemoryForMcpContext {
@@ -104,7 +105,7 @@ export function rememberMemoryForMcp(
 			input.body,
 			input.confidence,
 			undefined,
-			undefined,
+			input.visibility && { visibility: input.visibility },
 			{ createdMemories },
 		);
 		if (!getMemoryForMcp(store, memId)) {

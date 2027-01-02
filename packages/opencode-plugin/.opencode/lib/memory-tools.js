@@ -140,8 +140,9 @@ export const buildMemoryToolCaller = ({ directory, sessionID, callID, envProject
  * CODEMEM_DB would otherwise resolve against the caller directory (the CLI's
  * cwd) instead of the runtime cwd the viewer was started from.
  */
-export const buildMemoryToolCliArgs = (name, caller, dbPath) => {
+export const buildMemoryToolCliArgs = (name, caller, dbPath, toolArgs = {}) => {
   const args = ["memory-tool", name];
+  if (needsVisibility(name, toolArgs)) args.push("--keeps-visibility");
   if (dbPath) args.push("--db-path", dbPath);
   if (caller.session_id) args.push("--session-id", caller.session_id);
   if (caller.request_id) args.push("--request-id", caller.request_id);
@@ -161,6 +162,15 @@ const parseCliPayload = (stdout) => {
   }
   return null;
 };
+
+/**
+ * An older viewer or CLI drops `visibility` and saves the memory as shared. Such
+ * a save goes only to a CLI that has `--keeps-visibility`; an older one rejects it.
+ */
+const needsVisibility = (name, args) =>
+  name === "memory_remember" && args.visibility !== undefined && args.visibility !== "shared";
+
+const skipsViewer = (viewerEnabled, name, args) => !viewerEnabled || needsVisibility(name, args);
 
 const toolOutcome = (payload) => {
   if (payload.ok === true) return { ok: true, result: payload.result };
@@ -262,7 +272,7 @@ export const createMemoryToolExecutor = ({
   });
 
   const callViewer = async (name, args, caller, signal) => {
-    if (!viewerEnabled) return { kind: "fallback", reason: "viewer disabled" };
+    if (skipsViewer(viewerEnabled, name, args)) return { kind: "fallback", reason: "viewer not used" };
     if (!(await proof.prove(signal))) return { kind: "fallback", reason: "viewer unproven" };
     const link = linkSignal(memoryToolTimeoutMs(name), signal);
     try {
@@ -288,7 +298,7 @@ export const createMemoryToolExecutor = ({
   };
 
   const callCli = async (name, args, caller, signal) => {
-    const result = await runCli(buildMemoryToolCliArgs(name, caller, dbPath), {
+    const result = await runCli(buildMemoryToolCliArgs(name, caller, dbPath, args), {
       cwd: caller.directory,
       env: childEnvFor(caller.directory),
       stdinText: JSON.stringify(args),

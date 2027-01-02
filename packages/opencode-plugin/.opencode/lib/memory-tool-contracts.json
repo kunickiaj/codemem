@@ -1385,6 +1385,11 @@
 				"project": {
 					"type": "string",
 					"description": "Project identifier"
+				},
+				"visibility": {
+					"type": "string",
+					"enum": ["private", "shared"],
+					"description": "private keeps the memory on this device. Leave it out for the default, shared."
 				}
 			},
 			"required": ["kind", "title", "body"]

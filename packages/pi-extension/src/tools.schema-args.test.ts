@@ -721,3 +721,41 @@ describe("memory_forget replies", () => {
 		});
 	});
 });
+
+describe("memory_remember with a private memory", () => {
+	it("goes through the CLI, which refuses the option where it is too old to keep it", async () => {
+		const cwd = process.cwd();
+		const posted: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				const url = new URL(String(input));
+				if (url.pathname === "/api/raw-events/status")
+					return jsonOk({ ingest: { available: true } });
+				if (url.pathname === "/api/prompt-pack-profile") return matchingProfile(cwd);
+				posted.push(url.pathname);
+				return jsonOk({ id: 8 });
+			}),
+		);
+		const cliArgs: string[][] = [];
+		const client = new PiCodememClient(onlineConfig, createViewerRuntime(), {
+			cwd,
+			execImpl: async (args) => {
+				cliArgs.push([...args]);
+				return { stdout: JSON.stringify({ id: 8 }), stderr: "" };
+			},
+		});
+
+		await installTools(client).memory_remember.execute(
+			"t1",
+			{ kind: "decision", title: "t", body: "b", visibility: "private" },
+			undefined,
+		);
+
+		expect(posted).not.toContain("/api/memories/remember");
+		const remember = cliArgs.find((args) => args[1] === "remember") ?? [];
+		expect(
+			remember.slice(remember.indexOf("--visibility"), remember.indexOf("--visibility") + 2),
+		).toEqual(["--visibility", "private"]);
+	});
+});

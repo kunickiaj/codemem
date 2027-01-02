@@ -5,7 +5,7 @@ import { connect, initTestSchema, MemoryStore, queryRetrievalAttempts } from "@c
 import { callCodememToolLocally } from "@codemem/mcp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginLearningDelivery } from "../../../core/src/learning-delivery.js";
-import { parseToolArguments, runMemoryTool } from "./memory-tool.js";
+import { memoryToolCommand, parseToolArguments, runMemoryTool } from "./memory-tool.js";
 import { createPackCommand } from "./pack.js";
 
 const ENV_KEYS = ["CODEMEM_CONFIG", "CODEMEM_EMBEDDING_DISABLED", "HOME", "CODEMEM_PROJECT"];
@@ -211,5 +211,11 @@ describe("runMemoryTool ledger identity", () => {
 		} finally {
 			await reader.closeAsync();
 		}
+	});
+});
+
+describe("memory-tool --keeps-visibility", () => {
+	it("is an option this version knows, which hosts pass with a private save", () => {
+		expect(memoryToolCommand.options.map((option) => option.long)).toContain("--keeps-visibility");
 	});
 });

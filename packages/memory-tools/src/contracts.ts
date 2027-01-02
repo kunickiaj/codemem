@@ -294,6 +294,10 @@ const rememberContract: MemoryToolContract = {
 				0.5,
 			),
 			project: string("Project identifier"),
+			visibility: stringEnum(
+				["private", "shared"],
+				"private keeps the memory on this device. Leave it out for the default, shared.",
+			),
 		},
 		["kind", "title", "body"],
 	),

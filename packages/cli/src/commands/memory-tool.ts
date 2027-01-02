@@ -102,7 +102,9 @@ const memoryToolCmd = new Command("memory-tool")
 	.option(
 		"--request-id <id>",
 		"host tool-call ID; with --session-id, a retried call records one ledger attempt",
-	);
+	)
+	// Hosts pass it with a private save, so that a version without it refuses the call.
+	.option("--keeps-visibility", "keep the visibility that a save asks for");
 
 addDbOption(memoryToolCmd);
 

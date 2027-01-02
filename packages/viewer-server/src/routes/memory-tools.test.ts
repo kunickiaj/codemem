@@ -999,3 +999,34 @@ describe("memory_expand on a memory with a deletion time", () => {
 		}
 	});
 });
+
+describe("the visibility of POST /api/memories/remember", () => {
+	it("saves the visibility that is asked for, and refuses any other", async () => {
+		const { app, getStore, cleanup } = createTestApp();
+		try {
+			const post = (visibility: unknown) =>
+				app.request("/api/memories/remember", {
+					method: "POST",
+					headers: jsonHeaders(),
+					body: JSON.stringify({ kind: "decision", title: "t", body: "b", visibility }),
+				});
+			const ids: number[] = [];
+			for (const visibility of [undefined, "shared", "private"]) {
+				ids.push(((await (await post(visibility)).json()) as { id: number }).id);
+			}
+			const refused = await post("personal");
+			expect((await post(null)).status).toBe(400);
+
+			expect(refused.status).toBe(400);
+			expect(await refused.json()).toEqual({ error: "visibility must be private or shared" });
+			expect(ids.map((id) => getStore()?.get(id)?.visibility)).toEqual([
+				"shared",
+				"shared",
+				"private",
+			]);
+			expect(new Set(ids).size).toBe(3 - Number(ids[0] === ids[1]));
+		} finally {
+			cleanup();
+		}
+	});
+});

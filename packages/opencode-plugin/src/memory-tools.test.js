@@ -546,3 +546,32 @@ describe("memory tool results", () => {
 		});
 	});
 });
+
+describe("saving a private memory", () => {
+	const args = { kind: "decision", title: "t", body: "b", visibility: "private" };
+
+	// An older viewer or CLI would save it as shared, and a viewer can be replaced at any time.
+	it("goes only to a CLI that refuses the call where it can't keep the visibility", async () => {
+		const post = vi.fn(async () => jsonResponse({ ok: true, result: { id: 1 } }));
+		const { executor, runCli } = makeExecutor({ fetchImpl: makeFetch({ post }) });
+
+		await executor.execute("memory_remember", args, context);
+
+		expect(post).not.toHaveBeenCalled();
+		expect(runCli.mock.calls[0][0]).toContain("--keeps-visibility");
+		expect(JSON.parse(runCli.mock.calls[0][1].stdinText)).toMatchObject({ visibility: "private" });
+	});
+
+	it.each([undefined, "shared"])(
+		"leaves a save with visibility %j on the viewer",
+		async (visibility) => {
+			const post = vi.fn(async () => jsonResponse({ ok: true, result: { id: 1 } }));
+			const { executor, runCli } = makeExecutor({ fetchImpl: makeFetch({ post }) });
+
+			await executor.execute("memory_remember", { ...args, visibility }, context);
+
+			expect(post).toHaveBeenCalledOnce();
+			expect(runCli).not.toHaveBeenCalled();
+		},
+	);
+});

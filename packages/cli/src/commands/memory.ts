@@ -47,7 +47,7 @@ import {
 	scoreExtractionBenchmarkOutput,
 	withAuthorChecks,
 } from "@codemem/core";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { DATABASE_BUSY_MESSAGE, isDatabaseBusyError } from "../database-busy.js";
 import { helpStyle } from "../help-style.js";
 import {
@@ -237,6 +237,7 @@ interface RememberMemoryOptions extends DbOpts, JsonOpts {
 	tags?: string[];
 	project?: string;
 	confidence?: string;
+	visibility?: "private" | "shared";
 }
 
 function parseConfidence(value: string | undefined): number {
@@ -267,7 +268,7 @@ function createManualMemory(store: MemoryStore, opts: RememberMemoryOptions) {
 				opts.body,
 				parseConfidence(opts.confidence),
 				opts.tags,
-				undefined,
+				opts.visibility && { visibility: opts.visibility },
 				{ createdMemories },
 			);
 			const item = store.get(memId);
@@ -344,7 +345,13 @@ function createRememberMemoryCommand(): Command {
 		.requiredOption("-b, --body <body>", "memory body text")
 		.option("--tags <tags...>", "tags (space-separated)")
 		.option("--project <project>", "project name (defaults to git repo root)")
-		.option("--confidence <n>", "confidence 0-1", "0.5");
+		.option("--confidence <n>", "confidence 0-1", "0.5")
+		.addOption(
+			new Option(
+				"--visibility <visibility>",
+				"private keeps the memory on this device (default: shared)",
+			).choices(["private", "shared"]),
+		);
 	addDbOption(cmd);
 	addJsonOption(cmd);
 	cmd.action(rememberMemoryAction);

@@ -226,6 +226,23 @@ function parseJsonBody(
 	return { ok: true, value: body as Record<string, unknown> };
 }
 
+const VISIBILITY_MESSAGE = "visibility must be private or shared";
+
+const isBadRememberRequest = (message: string) =>
+	message.includes("Invalid memory kind") || message === VISIBILITY_MESSAGE;
+
+const filingOf = (args: Record<string, unknown>) => ({
+	project: typeof args.project === "string" ? args.project : undefined,
+	visibility: args.visibility,
+});
+
+/** Nothing when the request leaves it out; any value but the two is refused. */
+function visibilityMetadata(visibility: unknown): { visibility: string } | undefined {
+	if (visibility === undefined) return undefined;
+	if (visibility !== "private" && visibility !== "shared") throw new Error(VISIBILITY_MESSAGE);
+	return { visibility };
+}
+
 function rememberMemory(
 	store: MemoryStore,
 	input: {
@@ -234,6 +251,7 @@ function rememberMemory(
 		body: string;
 		confidence: number;
 		project?: string | null;
+		visibility?: unknown;
 	},
 ): { memId: number; title: string; body: string } {
 	const createdMemories: CreatedMemory[] = [];
@@ -265,7 +283,7 @@ function rememberMemory(
 			input.body,
 			input.confidence,
 			undefined,
-			undefined,
+			visibilityMetadata(input.visibility),
 			{ createdMemories },
 		);
 		if (!getMemoryForAccess(store, memId)) {
@@ -553,7 +571,7 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 			}
 			confidence = Math.min(1, Math.max(0, args.confidence));
 		}
-		const project = typeof args.project === "string" ? args.project : undefined;
+		const filing = filingOf(args);
 
 		try {
 			const result = rememberMemory(store, {
@@ -561,7 +579,7 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 				title,
 				body: bodyText,
 				confidence,
-				project,
+				...filing,
 			});
 			try {
 				await store.flushPendingVectorWrites();
@@ -571,7 +589,7 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 			return c.json({ id: result.memId });
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
-			if (msg.includes("Invalid memory kind")) return c.json({ error: msg }, 400);
+			if (isBadRememberRequest(msg)) return c.json({ error: msg }, 400);
 			if (msg === "unauthorized_scope") return c.json({ error: msg }, 403);
 			return c.json({ error: msg }, 400);
 		}
