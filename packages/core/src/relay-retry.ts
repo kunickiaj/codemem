@@ -6,6 +6,7 @@
 import { resolve } from "node:path";
 import { databaseFileAt } from "./database-file-identity.js";
 import type { Database } from "./db.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { writeWithoutWaiting } from "./sync-locked-store.js";
 
 const BACKOFF_MS = [2, 4, 8, 16, 30].map((minutes) => minutes * 60_000);
@@ -27,8 +28,8 @@ interface PeerRelayState {
 	answeredAtMs?: number;
 	handshakeFailures?: number;
 	handshakeRetryAtMs?: number;
-	/** The peer key the failed handshakes used. Pairing again ends the wait. */
-	handshakePin?: string | null;
+	/** The pairing and peer key the failed handshakes used. Pairing again ends the wait. */
+	handshakePairing?: string;
 }
 
 type Peers = Map<string, PeerRelayState>;
@@ -68,29 +69,29 @@ export function answeredOverRelayRecently(db: Database, peerDeviceId: string): b
 	return age >= 0 && age < ADMITTED_MS;
 }
 
-function pinOf(db: Database, peerDeviceId: string): string | null {
+function pairingOf(db: Database, peerDeviceId: string): string {
 	const row = db
 		.prepare("SELECT pinned_fingerprint AS pin FROM sync_peers WHERE peer_device_id = ?")
 		.get(peerDeviceId) as { pin: string | null } | undefined;
-	return row?.pin ?? null;
+	return `${readPairingInstanceId(db, peerDeviceId)} ${row?.pin ?? null}`;
 }
 
 /** A peer on another codemem version fails every handshake, so each failure waits longer. */
 function noteHandshakeFailure(db: Database, peerDeviceId: string): void {
 	const peers = peersOfStore(db);
 	const state = peers.get(peerDeviceId);
-	const handshakePin = pinOf(db, peerDeviceId);
-	// Failures against an earlier key don't count against this one.
-	const earlier = state?.handshakePin === handshakePin ? (state.handshakeFailures ?? 0) : 0;
+	const handshakePairing = pairingOf(db, peerDeviceId);
+	// Failures under an earlier pairing or key don't count against this one.
+	const earlier = state?.handshakePairing === handshakePairing ? (state.handshakeFailures ?? 0) : 0;
 	const handshakeFailures = earlier + 1;
 	const handshakeRetryAtMs = Date.now() + relayBackoffMs(handshakeFailures);
-	peers.set(peerDeviceId, { ...state, handshakeFailures, handshakeRetryAtMs, handshakePin });
+	peers.set(peerDeviceId, { ...state, handshakeFailures, handshakeRetryAtMs, handshakePairing });
 }
 
 export function relayHandshakePaused(db: Database, peerDeviceId: string): boolean {
 	const state = peersOfStore(db).get(peerDeviceId);
 	if (!state?.handshakeRetryAtMs || state.handshakeRetryAtMs <= Date.now()) return false;
-	return state.handshakePin === pinOf(db, peerDeviceId);
+	return state.handshakePairing === pairingOf(db, peerDeviceId);
 }
 
 export function clearStoredRelayPause(db: Database, peerDeviceId: string): void {

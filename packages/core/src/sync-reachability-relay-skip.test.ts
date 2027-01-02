@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ensurePairingInstanceSchema } from "./pairing-instance.js";
 import { createRelayPeerClient, type RelayPeerClient } from "./relay-peer-client.js";
 import { noteRelayHandshake } from "./relay-retry.js";
 import { relayAudienceId, relayBodyDigest } from "./relay-service-proof.js";
@@ -449,4 +450,17 @@ it("starts the handshake waits over for a new pairing key", async () => {
 	// One failure against this key: two minutes, not eight.
 	at("12:04:00");
 	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+});
+
+it("ends the handshake wait when the peer is unpaired and paired again with the same key", async () => {
+	ensurePairingInstanceSchema(db);
+	const { pass } = relayPasses();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	db.prepare("DELETE FROM sync_peers WHERE peer_device_id = 'peer'").run();
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES ('peer', 'pinned', 'current-public-key', '2026-01-02')",
+	).run();
+	expect(await pass()).toMatchObject({ transport: "relay" });
+	expect(scoped).toHaveBeenCalledTimes(2);
 });
