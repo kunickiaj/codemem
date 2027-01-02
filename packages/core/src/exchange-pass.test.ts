@@ -1539,6 +1539,88 @@ describe("a peer that only answers and has to read a Space from its start", () =
 	});
 });
 
+describe("a change through another connection while this device's page waits to go out", () => {
+	let elsewhere: Store;
+	// A second connection needs a file, and only changes from one show up as another's.
+	beforeEach(async () => {
+		const path = join(dir, "caller.sqlite");
+		await caller.backup(path);
+		caller.close();
+		caller = new Database(path);
+		elsewhere = new Database(path);
+	});
+	afterEach(() => elsewhere.close());
+
+	const run = (sql: string, ...values: unknown[]) => elsewhere.prepare(sql).run(...values);
+	const CHANGES = {
+		"the two unpair": () => run("DELETE FROM sync_peers"),
+		"the memory turns Only me": () =>
+			run("UPDATE memory_items SET visibility = 'private' WHERE title = 'waiting'"),
+		"its Project is filtered out": () =>
+			run("UPDATE sync_peers SET projects_exclude_json = ?", toJson([PROJECTS[SPACE]])),
+	};
+	const PAGES = {
+		"a page of changes": {
+			marker: '"ops":[{',
+			prepare: () => written(caller, "waiting"),
+			writtenAfterAnotherWrite: 1,
+		},
+		"a page of a first read": {
+			marker: '"snapshot":{',
+			// Any change holds this one back, so it goes with the next pass.
+			writtenAfterAnotherWrite: 0,
+			prepare: () => {
+				forgetPeerPosition();
+				storedHere("waiting");
+			},
+		},
+	};
+
+	/** Runs a pass in which `change` happens while the connection for the page opens. */
+	async function passWhile(kind: keyof typeof PAGES, change: () => unknown) {
+		const { marker, prepare } = PAGES[kind];
+		prepare();
+		const reach = sendTo(peer);
+		const pages = { ready: 0, written: [] as string[] };
+		await pass({
+			send: (request, body, _signal, beforeWrite) => {
+				const text = new TextDecoder().decode(body);
+				const carries = request === "write" && text.includes(marker) && text.includes("waiting");
+				if (carries) {
+					pages.ready += 1;
+					change();
+				}
+				beforeWrite?.();
+				if (carries) pages.written.push(text);
+				return reach(request, body);
+			},
+		});
+		return pages;
+	}
+
+	describe.each(Object.keys(PAGES) as (keyof typeof PAGES)[])("%s", (kind) => {
+		it.each(Object.keys(CHANGES) as (keyof typeof CHANGES)[])(
+			"isn't written once %s",
+			async (change) => {
+				const pages = await passWhile(kind, CHANGES[change]);
+
+				expect(pages.ready).toBeGreaterThan(0);
+				expect(pages.written).toEqual([]);
+				expect(titles(peer)).not.toContain("waiting");
+			},
+		);
+
+		it("still reaches the peer when something else changed", async () => {
+			const pages = await passWhile(kind, () => run("UPDATE sessions SET tool_version = 'other'"));
+			expect(pages.written).toHaveLength(PAGES[kind].writtenAfterAnotherWrite);
+
+			await pass();
+
+			expect(titles(peer)).toContain("waiting");
+		});
+	});
+});
+
 describe("what a start over that a caller writes is held to", () => {
 	it("isn't offered a start while it wouldn't take one", async () => {
 		forgetPeerPosition();

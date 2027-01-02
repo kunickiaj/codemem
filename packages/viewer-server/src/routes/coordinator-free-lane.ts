@@ -22,6 +22,7 @@ import {
 	PairingChangedError,
 	type PreparedReply,
 	prepareReply,
+	prepareSnapshotReply,
 	replyStatementsThatFit,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
@@ -186,7 +187,7 @@ function push(c: Context, input: CoordinatorFreeRequest): Response {
  * for this request, and every item is decided as it is read. A page names the boundary it was
  * read under, and the first page names the op cursor the peer continues from afterwards.
  */
-function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
+function snapshot(c: Context, input: CoordinatorFreeRequest, pairing: AcceptedPairing): Response {
 	const boundary = laneBoundary(input.store);
 	const generation = Number.parseInt(c.req.query("generation") ?? "", 10);
 	if (
@@ -197,6 +198,8 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 	const pageToken = c.req.query("page_token") ?? null;
 	const rawLimit = Number.parseInt(c.req.query("limit") ?? "200", 10);
 	const db = input.store.db;
+	// Made before the rows are read, so that it sees what changes from then on.
+	const reply = prepareSnapshotReply(db, input);
 	try {
 		// The first page's watermark is read before its rows, in one read transaction, so an
 		// edit lands either in the page or in the ops after the watermark, never in neither.
@@ -211,6 +214,8 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 				keysDir: input.keysDir,
 			}),
 		}))();
+		reply.carries(read.page.items);
+		input.recheckBeforeSending?.(() => pairReadChange(input, pairing, reply));
 		return c.json({
 			scope_id: DEFAULT_SYNC_SCOPE_ID,
 			generation: boundary.generation,
@@ -288,7 +293,7 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	if (path === "/v1/ops" && pairing.access === "read")
 		input.recheckBeforeSending?.(() => pairReadChange(input, pairing, reply));
 	try {
-		return withAcceptedPairing(db, pairing, () => serveContent(c, input, path, reply));
+		return withAcceptedPairing(db, pairing, () => serveContent(c, input, { path, pairing, reply }));
 	} catch (error) {
 		if (error instanceof PairingChangedError) return refused(c);
 		throw error;
@@ -308,7 +313,7 @@ function refused(c: Context): Response {
 function pairReadChange(
 	input: CoordinatorFreeRequest,
 	pairing: AcceptedPairing,
-	reply: PreparedReply,
+	reply: Pick<PreparedReply, "revision" | "withoutContent">,
 ): ReturnType<ReadRecheck> {
 	// Removals alone don't wait for a check, which could take longer than the peer does.
 	if (reply.withoutContent() === null) return null;
@@ -324,12 +329,11 @@ function pairReadChange(
 function serveContent(
 	c: Context,
 	input: CoordinatorFreeRequest,
-	path: string,
-	reply: PreparedReply,
+	{ path, pairing, reply }: { path: string; pairing: AcceptedPairing; reply: PreparedReply },
 ): Response {
 	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input, reply);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
-	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);
+	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input, pairing);
 	if (path === "/v1/snapshot" && c.req.method === "POST") return receiveSnapshot(c, input);
 	return c.json({ error: "not found" }, 404);
 }

@@ -666,6 +666,83 @@ describe("right before a page goes out", () => {
 	});
 });
 
+describe("a change through another connection while a page waits to go out", () => {
+	let elsewhere: InstanceType<typeof Database>;
+	// A second connection needs a file, and only changes from one show up as another's.
+	beforeEach(async () => {
+		const path = join(dir, "store.sqlite");
+		await db.backup(path);
+		db.close();
+		db = new Database(path);
+		elsewhere = new Database(path);
+	});
+	afterEach(() => elsewhere.close());
+
+	const run = (sql: string) => elsewhere.prepare(sql).run();
+	const CHANGES = {
+		"the two unpair": () => run("DELETE FROM sync_peers"),
+		"a memory turns Only me": () =>
+			run("UPDATE memory_items SET visibility = 'private' WHERE title = 'second'"),
+		"the Project is filtered out": () =>
+			run("UPDATE sync_peers SET projects_exclude_json = '[\"garden\"]'"),
+		"the settings file filters the Project out": () =>
+			useConfig({
+				sync_coordinator_url: COORDINATOR,
+				sync_coordinator_group: GROUP,
+				sync_projects_exclude: ["garden"],
+			}),
+		"something else is written": () => run("UPDATE sessions SET tool_version = 'other'"),
+	};
+	const sentTitles = (body: Record<string, unknown> | undefined) =>
+		["first", "second"].filter((title) => JSON.stringify(body).includes(`key:${title}`));
+
+	const PAGES = {
+		"a page of changes": async () => {
+			const from = fromStart();
+			memory("second");
+			return read(from);
+		},
+		"a page of a first read": async () => {
+			memory("first");
+			memory("second");
+			return rows(started(await startOver()));
+		},
+	};
+
+	describe.each(Object.keys(PAGES) as (keyof typeof PAGES)[])("%s", (kind) => {
+		/** What goes out for a prepared page once `change` has happened. */
+		async function goingOut(change: keyof typeof CHANGES) {
+			const answer = await PAGES[kind]();
+			expect(answer.body).toMatchObject({ answer: expect.stringMatching(/page/) });
+			expect(JSON.stringify(answer.body)).toContain("key:second");
+			CHANGES[change]();
+			return answer.recheck?.() ?? answer;
+		}
+
+		it("isn't sent once the two unpair", async () => {
+			const out = await goingOut("the two unpair");
+			expect(out.status).toBe(401);
+			expect(sentTitles(out.body)).toEqual([]);
+		});
+
+		it("goes without a memory that turned Only me", async () => {
+			const out = await goingOut("a memory turns Only me");
+			expect(sentTitles(out.body)).not.toContain("second");
+		});
+
+		it.each(["the Project is filtered out", "the settings file filters the Project out"] as const)(
+			"goes without content once %s",
+			async (change) => {
+				expect(sentTitles((await goingOut(change)).body)).toEqual([]);
+			},
+		);
+
+		it("goes as it was when something else is written", async () => {
+			expect(sentTitles((await goingOut("something else is written")).body)).toContain("second");
+		});
+	});
+});
+
 /** A memory of a third device in the Space. */
 function othersMemory(title: string): void {
 	const { id } = memory(title);

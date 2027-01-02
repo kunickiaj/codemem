@@ -2317,6 +2317,7 @@ export {
 	personalScopeGrantStatusForPeer,
 	planReplicationOpsAgePrune,
 	prepareReply,
+	prepareSnapshotReply,
 	pruneReplicationOps,
 	pruneReplicationOpsUntilCaughtUp,
 	REASSIGN_SCOPE_OP_TYPE,
