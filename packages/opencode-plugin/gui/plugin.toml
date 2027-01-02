@@ -1,6 +1,6 @@
 id = "codemem"
 name = "Codemem"
-version = "0.56.0"
+version = "0.56.1"
 contract = "1.22"
 entry = "src/init.ts"
 capabilities = ["server-rpc"]

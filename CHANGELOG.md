@@ -2,13 +2,30 @@
 
 ## [Unreleased]
 
-### Changed
+## [0.56.1] - 2027-01-02
 
-- The relay allows more control messages, route opens and route checks, so several devices can sync at once without running out. New installs get the higher limits. A Cloudflare coordinator that already runs relay keeps its stored limits until the operator raises them with `"raise_limits":true`, as the deployment guide describes. Deploying alone changes nothing.
+This release fixes high CPU use after a sync on devices with many memories, and raises the relay limits that could stop several devices from syncing at once.
+
+### Upgrading
+
+- **From 0.56.0:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The database doesn't change, so you can go back to 0.56.0. From an older version, also follow the upgrade steps of 0.56.0 below.
+- **If you run a coordinator, update it too.** The check of device names and IDs, see **Fixed**, only works once the coordinator is updated. On your own server, update codemem there and restart the coordinator.
+- **Cloudflare deployments:** deploy the Worker. There is no new D1 migration. If your coordinator already runs relay, raise its stored limits afterwards, see **Changed**.
+- If codemem was still checking the search vectors of all memories when you updated, it goes on from there and finishes sooner.
 
 ### Fixed
 
-- Device names and IDs are checked when a device joins, and one unreadable name or ID no longer makes a list fail. The list shows **Unnamed device** for an unreadable name, and skips an entry with an unreadable ID. Update the coordinator for this. A name with hidden or control characters or more than 120 characters is refused, and the invitation stays valid for another try.
+- **High CPU use after a sync:** after reading a Space from its start, codemem updates the search vectors of only the memories that were added or changed. Before, it checked every memory again, which could keep a CPU core busy for hours on a large store.
+- Updating search vectors no longer locks the database for seconds on a large store, so sync fails less often with "database is locked".
+- **A busy relay** no longer stops sync with a device for up to 30 minutes. When the relay refuses a device that answered over it in the last 30 minutes, codemem tries again after at most two and a half minutes. A device that can't set up an encrypted relay connection, usually because it runs an older release, is tried less and less often, with waits of 2 to 30 minutes. The wait ends when that device connects.
+- **Sync reported as incomplete:** `codemem sync doctor` no longer reports a refused version of a memory that this device already has, or a deletion it already has. Such entries from before the update end by themselves. Only some old deletions can stay listed, and you can mark those as seen with `codemem sync unapplied --dismiss <id>`.
+- **Deleted memories from an import:** a memory that was imported with a deletion time but still marked as active no longer appears in packs, search, the timeline or lists of recent memories. If you save the same memory again, codemem stores a new one.
+- **Approving an invited person:** if you close the dialog of a Team or Space before the coordinator answers, the Viewer now tells you whether the invitation was approved, refused or couldn't be confirmed.
+- **Device names and IDs** are checked when a device joins, and one unreadable name or ID no longer makes a list fail. The list shows **Unnamed device** for an unreadable name, and skips an entry with an unreadable ID. A name with hidden or control characters or more than 120 characters is refused, and the invitation stays valid for another try.
+
+### Changed
+
+- **Higher relay limits:** the relay allows more control messages, route opens and route checks, so several devices can sync at once without running out. New installs get the higher limits. A Cloudflare coordinator that already runs relay keeps its stored limits until the operator raises them with `"raise_limits":true`, as the [deployment guide](docs/cloudflare-coordinator-deployment.md#raise-stored-limits) describes. Deploying alone changes nothing.
 
 ## [0.56.0] - 2027-01-01
 
