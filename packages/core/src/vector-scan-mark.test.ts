@@ -178,7 +178,9 @@ describe("vector work while embeddings are off", () => {
 		expect(listMaintenanceJobs(db).map((job) => job.kind)).not.toContain("vector_scan_needed");
 		expect(shownAsWaiting()).toEqual([]);
 	});
+});
 
+describe("a queue that was already waiting", () => {
 	it("sets a queue that is already waiting aside", async () => {
 		write([1]);
 		await settle();
@@ -218,6 +220,24 @@ describe("vector work while embeddings are off", () => {
 		expect(
 			getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.metadata?.pending_delete_memory_ids,
 		).not.toContain(1);
+	});
+
+	it("removes the vectors of a memory with a deletion time from a set-aside queue", async () => {
+		write([1]);
+		await settle();
+		indexVectors();
+		db.prepare("UPDATE memory_items SET deleted_at = updated_at WHERE id = 1").run();
+		queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: [], deleteMemoryIds: [1] });
+
+		embeddingsOff(true);
+		retireQueuedVectorWork(db);
+		embeddingsOff(false);
+		vi.mocked(embeddings.getEmbeddingClient).mockResolvedValueOnce(null);
+		await runVectorMigrationPass(db);
+
+		expect(
+			getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.metadata?.pending_delete_memory_ids,
+		).toContain(1);
 	});
 
 	it("stays set aside when a pass that was under way finishes its step", async () => {

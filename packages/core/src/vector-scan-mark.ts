@@ -6,6 +6,7 @@
  */
 
 import type { Database } from "./db.js";
+import { LIVE_MEMORY_CLAUSES } from "./filters.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { tableExists } from "./schema-lookups.js";
 import { resolveVectorLayout } from "./vector-layout.js";
@@ -106,7 +107,8 @@ export function vectorWorkByCurrentState(
 	const active = new Set(
 		db
 			.prepare(
-				"SELECT id FROM memory_items WHERE active = 1 AND id IN (SELECT value FROM json_each(?))",
+				`SELECT id FROM memory_items WHERE ${LIVE_MEMORY_CLAUSES.join(" AND ")}
+				AND id IN (SELECT value FROM json_each(?))`,
 			)
 			.pluck()
 			.all(JSON.stringify(memoryIds)) as number[],
