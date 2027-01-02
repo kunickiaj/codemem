@@ -121,6 +121,20 @@ select.native-select:not([multiple]):not([hidden]):not([aria-hidden="true"]):whe
   user-select: none;
 }
 
+.radix-select-item:has(.radix-select-description) {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  row-gap: 0;
+}
+
+.radix-select-description {
+  order: 1;
+  grid-column: 1 / -1;
+  max-width: 14rem;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
 .radix-select-item[data-highlighted] {
   outline: none;
   background: var(--accent-subtle);

@@ -195,6 +195,9 @@ function useDisclosureFocusRecovery(
 	}, [cardRef, disclosureWasFocused, hasDisclosure]);
 }
 
+/** Changing a shared memory stops later sharing. It removes nothing that was sent. */
+const COPIES_KEPT = "Devices that already received it keep their copy";
+
 type SaveVisibilityInput = {
 	memoryId: number;
 	nextVisibility: "private" | "shared";
@@ -215,7 +218,9 @@ async function saveMemoryVisibility(input: SaveVisibilityInput): Promise<void> {
 			input.onViewRefresh();
 		}
 		showGlobalNotice(
-			input.nextVisibility === "shared" ? "Shared with synced peers" : "Only you can see this",
+			input.nextVisibility === "shared"
+				? "Shared with synced peers"
+				: `Set to Only me. ${COPIES_KEPT}.`,
 		);
 	} catch (error) {
 		input.setSelectedVisibility(input.previousVisibility);
@@ -565,7 +570,11 @@ function renderFeedVisibilityControl(input: FeedCardRenderInput) {
 	const selectId = `feed-visibility-${input.details.memoryId}`;
 	const options = [
 		...(input.visibilityKnown ? [] : [{ disabled: true, label: "Unknown", value: "unknown" }]),
-		{ label: "Only me", value: "private" },
+		{
+			description: input.selectedVisibility === "shared" ? COPIES_KEPT : undefined,
+			label: "Only me",
+			value: "private",
+		},
 		{ label: "Synced peers", value: "shared" },
 	];
 	return h(
