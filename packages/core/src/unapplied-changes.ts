@@ -733,9 +733,10 @@ const countEntries = (db: Database, where: string, ...values: string[]) =>
 
 /**
  * Removes a seen entry from a full list. One that says something about copies stays, because sync
- * reads it to decide what to read again and which deletion rows to pass. So does the last entry of a
- * device, pairing and Space, which is why the device still says that changes were never applied, and
- * to whom that may be shown. Of the others, the one offered longest ago goes.
+ * reads it to decide what to read again and which deletion rows to pass. So does the last seen entry
+ * of a device, pairing and Space: nothing else ever ends it, so the device still says that changes
+ * were never applied, and it says to whom that may be shown. Of the others, the one offered longest
+ * ago goes.
  */
 function keepsWithin(db: Database, limit: number, where: string, ...values: string[]): boolean {
 	const stored = countEntries(db, where, ...values);
@@ -747,7 +748,8 @@ function keepsWithin(db: Database, limit: number, where: string, ...values: stri
 				AND EXISTS (SELECT 1 FROM unapplied_changes AS other
 					WHERE other.peer_device_id = seen.peer_device_id
 						AND other.pairing_instance = seen.pairing_instance
-						AND other.stream = seen.stream AND other.id <> seen.id)
+						AND other.stream = seen.stream AND other.id <> seen.id
+						AND other.dismissed_at IS NOT NULL)
 			ORDER BY last_seen_at, id LIMIT 1)`)
 		.run(...values, JSON.stringify(ABOUT_COPIES));
 	return removed.changes > 0 || stored < 2 * limit;

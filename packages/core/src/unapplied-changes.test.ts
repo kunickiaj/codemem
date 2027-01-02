@@ -844,6 +844,17 @@ describe("a full list with changes marked as seen", () => {
 		expect([total(), total(seen)]).toEqual([10_001, 10_000]);
 	});
 
+	it("keeps the last seen entry of a device that also has an open one", () => {
+		fillStore(10_000);
+		db.exec(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token,
+			kind, reason, path, copy_ids, first_seen_at, last_seen_at)
+			VALUES ('old-1', '', '', 'open', 'content', 'unreadable', 'pull', '[]', '', '')`);
+
+		list(0, 1, "unreadable");
+
+		expect(total("WHERE peer_device_id = 'old-1' AND dismissed_at IS NOT NULL")).toBe(1);
+	});
+
 	it("keeps seen entries about copies, which sync still reads", () => {
 		list(0, 1_000, "two_copies");
 		dismissFirst(2);
