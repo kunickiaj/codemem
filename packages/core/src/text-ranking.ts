@@ -1,5 +1,7 @@
 /** Rank keyword matches while opening only the memories that can still reach the result. */
+
 import type { Database } from "./db.js";
+import { LIVE_MEMORY_CLAUSES } from "./filters.js";
 
 export interface TextRankingRequest {
 	/** An FTS5 expression. */
@@ -43,7 +45,7 @@ export function rankAllTextMatches(db: Database, request: TextRankingRequest): R
 		FROM memory_fts
 		JOIN memory_items ON memory_items.id = memory_fts.rowid
 		${join}
-		WHERE ${["memory_items.active = 1", "memory_fts MATCH ?", ...clauses].join(" AND ")}
+		WHERE ${[...LIVE_MEMORY_CLAUSES, "memory_fts MATCH ?", ...clauses].join(" AND ")}
 		ORDER BY (score * 1.5 + recency) DESC, memory_items.created_at DESC, memory_items.id DESC
 		LIMIT ?`)
 		.all(match, ...params, limit) as Row[];
@@ -107,7 +109,7 @@ function rankInBatches(db: Database, request: TextRankingRequest): Row[] {
 			${recencyAt("?")} AS recency
 		FROM json_each(?) AS requested CROSS JOIN memory_items ON memory_items.id = requested.value
 		${join}
-		WHERE ${["memory_items.active = 1", ...clauses].join(" AND ")}`);
+		WHERE ${[...LIVE_MEMORY_CLAUSES, ...clauses].join(" AND ")}`);
 
 	const check = (batch: Match[]) => {
 		const scores = new Map(batch.map(({ id, score }) => [id, score]));

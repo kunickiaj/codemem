@@ -2,7 +2,11 @@
 
 import { type Database, tableExists } from "./db.js";
 import { chunkText, DEFAULT_EMBEDDING_VECTOR_IDENTITY_LABEL, hashText } from "./embeddings.js";
-import { buildFilterBranchesWithContext, type OwnershipFilterContext } from "./filters.js";
+import {
+	buildFilterBranchesWithContext,
+	LIVE_MEMORY_CLAUSES,
+	type OwnershipFilterContext,
+} from "./filters.js";
 import type { MaintenanceJobSnapshot, MaintenanceJobStatus } from "./maintenance-jobs.js";
 import { summaryContinuityFilter } from "./summary-memory.js";
 import type { MemoryFilters } from "./types.js";
@@ -38,7 +42,7 @@ export function buildAuthorizedSemanticMemoryIdsQuery(
 			memoryIds === undefined
 				? "memory_items"
 				: "json_each(?) AS requested_ids CROSS JOIN memory_items ON memory_items.id = requested_ids.value";
-		const clauses = ["memory_items.active = 1", ...branch.clauses, ...continuity.clauses];
+		const clauses = [...LIVE_MEMORY_CLAUSES, ...branch.clauses, ...continuity.clauses];
 		return `SELECT memory_items.id FROM ${source} ${join}
 			WHERE ${clauses.join(" AND ")}`;
 	});

@@ -16,6 +16,7 @@ import { type Database, fromJson } from "./db.js";
 import {
 	buildFilterClausesWithContext,
 	type CheckedReadContext,
+	LIVE_MEMORY_CLAUSES,
 	type OwnershipFilterContext,
 	withSetAsideCopies,
 } from "./filters.js";
@@ -240,8 +241,7 @@ function deliverableWhere(reader: FilteredQuerySource, memoryIds: readonly numbe
 	return buildWhereSql(
 		[
 			"memory_items.id IN (SELECT value FROM json_each(?))",
-			"memory_items.active = 1",
-			"memory_items.deleted_at IS NULL",
+			...LIVE_MEMORY_CLAUSES,
 			...filterResult.clauses,
 		],
 		[JSON.stringify(memoryIds), ...filterResult.params],
@@ -477,7 +477,7 @@ export function recentMemories(
 	query: RecentMemoriesQuery,
 ): MemoryItemResponse[] {
 	return inOneSnapshot(reader.db, () =>
-		recentMatching(reader, { clauses: ["memory_items.active = 1"], params: [] }, query),
+		recentMatching(reader, { clauses: [...LIVE_MEMORY_CLAUSES], params: [] }, query),
 	);
 }
 
@@ -492,7 +492,7 @@ export function recentMemoriesByKinds(
 
 	const kindPlaceholders = kindsList.map(() => "?").join(", ");
 	const base = {
-		clauses: ["memory_items.active = 1", `memory_items.kind IN (${kindPlaceholders})`],
+		clauses: [...LIVE_MEMORY_CLAUSES, `memory_items.kind IN (${kindPlaceholders})`],
 		params: kindsList,
 	};
 	return inOneSnapshot(reader.db, () => recentMatching(reader, base, query));
