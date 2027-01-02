@@ -2,9 +2,11 @@ import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import {
 	ENROLLMENT_FIELDS,
+	enrollmentFieldSql,
 	isCurrentScopeMember,
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
+	usableDeviceIdSql,
 } from "./coordinator-scope-authorization.js";
 import type {
 	CoordinatorEnrollment,
@@ -125,7 +127,10 @@ function measuredRead(part: Part): AuthLinkStatement[] {
 	];
 }
 
-const SELF_SQL = `SELECT ${selected(columns("e", ENROLLMENT_FIELDS))} FROM enrolled_devices e
+const ENROLLMENT_COLUMNS: Columns = Object.fromEntries(
+	ENROLLMENT_FIELDS.map((field) => [field, enrollmentFieldSql("e", field)]),
+);
+const SELF_SQL = `SELECT ${selected(ENROLLMENT_COLUMNS)} FROM enrolled_devices e
  JOIN groups g ON g.group_id = e.group_id AND g.archived_at IS NULL
  WHERE e.group_id = ? AND e.device_id = ? AND ${notBlocked("device_id", "e.device_id")}
  AND ${notBlocked("ed25519_key", "?")}`;
@@ -142,7 +147,7 @@ const SHARED = `coordinator_scope_memberships mine
  JOIN coordinator_scopes s ON s.scope_id = mine.scope_id
  JOIN coordinator_scope_memberships m ON m.scope_id = s.scope_id
  WHERE mine.device_id = ? AND mine.status = 'active' AND s.group_id = ? AND s.status = 'active'
- AND ${isCurrent("mine")}`;
+ AND ${isCurrent("mine")} AND ${usableDeviceIdSql("m.device_id")}`;
 const CURRENT = `m.status = 'active' AND ${isCurrent("m")}`;
 const MEMBERS = `${SHARED} AND ((${CURRENT}) OR ${isDamaged("m")})`;
 // Starts from the shared Spaces, so that the rest of a large group costs nothing. More rows
@@ -159,7 +164,7 @@ function readStatements(requester: GroupViewRequester, keyId: string): AuthLinkS
 		{ sql: SELF_SQL, values: [groupId, deviceId, keyId] },
 		{ sql: BLOCKED_KEYS_SQL, values: [] },
 		...measuredRead({
-			columns: columns("e", ENROLLMENT_FIELDS),
+			columns: ENROLLMENT_COLUMNS,
 			source: DEVICES,
 			values: [groupId, deviceId, groupId],
 			order: "e.device_id",

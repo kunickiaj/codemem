@@ -8,6 +8,7 @@ import {
 	legacyDecisionCountsAsOwnerSql,
 	normalizeCoordinatorLegacyTeamCompletionManifest,
 } from "./coordinator-legacy-team-completion.js";
+import { usableDeviceIdSql } from "./coordinator-scope-authorization.js";
 import { LEGACY_TEAM_SETUP_MAX_DEVICES } from "./legacy-team-setup-limits.js";
 
 const MAX_KEYS = COORDINATOR_LEGACY_TEAM_COMPLETION_MAX_GROUPS * LEGACY_TEAM_SETUP_MAX_DEVICES;
@@ -207,7 +208,7 @@ export function legacyCompletionInsertStatement(input: {
  )
  AND NOT EXISTS (
  SELECT 1 FROM enrolled_devices AS enrolled
- WHERE enrolled.group_id = ?
+ WHERE enrolled.group_id = ? AND ${usableDeviceIdSql("enrolled.device_id")}
  AND NOT EXISTS (
  SELECT 1 FROM json_each(?, '$.device_decisions') AS requested
  WHERE json_extract(requested.value, '$.device_id') = enrolled.device_id

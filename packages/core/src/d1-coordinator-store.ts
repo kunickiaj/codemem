@@ -323,6 +323,7 @@ import {
 	type CapturedScopeMember,
 	captureScopeAuthorizationInput,
 	ENROLLMENT_FIELDS,
+	enrollmentFieldsSql,
 	isCurrentScopeMember,
 	MEMBERSHIP_FIELDS,
 	parseScopeAuthorizationMembers,
@@ -330,6 +331,7 @@ import {
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
 	scopeAuthorizationError,
+	usableDeviceIdSql,
 } from "./coordinator-scope-authorization.js";
 import {
 	emptyAudienceInsert,
@@ -416,6 +418,7 @@ import {
 	teamRosterEditOperations,
 } from "./coordinator-team-roster-commit.js";
 import { adoptedTurnOnGuards } from "./coordinator-turn-on.js";
+import { storedDeviceNameOrNull } from "./project-invite-identity.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 interface D1RunResultLike {
@@ -3039,6 +3042,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 						   ON presence_records.group_id = enrolled_devices.group_id
 						  AND presence_records.device_id = enrolled_devices.device_id
 						 WHERE enrolled_devices.group_id = ? ${where}
+						   AND ${usableDeviceIdSql("enrolled_devices.device_id")}
 						 ORDER BY enrolled_devices.created_at ASC, enrolled_devices.device_id ASC`)
 					.bind(_groupId),
 			)
@@ -4217,6 +4221,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		const currentSql = `${approvedSql} AND ${guard.sourceSql}`;
 		const currentValues = [...approvedValues, ...guard.sourceValues];
 		const hasEnrollment = guard.sourceValues[0] !== null;
+		const displayName = storedDeviceNameOrNull(row.display_name);
 		const { sql: keyIdSql, values: keyIdValues } = storedKeyIdWrite(keyId);
 		if (!hasEnrollment) {
 			return [
@@ -4230,7 +4235,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 						row.device_id,
 						row.public_key,
 						row.fingerprint,
-						row.display_name ?? null,
+						displayName,
 						nowISO(),
 						...keyIdValues,
 						...currentValues,
@@ -4246,13 +4251,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			.prepare(`UPDATE enrolled_devices SET public_key = ?, fingerprint = ?,
 				display_name = ?, enabled = 1${keyIdSql.assignment}
 				WHERE ${winnerSql}`)
-			.bind(
-				row.public_key,
-				row.fingerprint,
-				row.display_name ?? null,
-				...keyIdValues,
-				...winnerValues,
-			);
+			.bind(row.public_key, row.fingerprint, displayName, ...keyIdValues, ...winnerValues);
 		if (keyId === null || !guard.changesKeyTextOnly) return [update];
 		const reset = this.db
 			.prepare(`UPDATE enrolled_devices SET key_id = '' WHERE ${winnerSql}`)
@@ -4704,7 +4703,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	): Promise<CapturedScopeMember[]> {
 		const result = await this.db
 			.prepare(
-				`SELECT ${MEMBERSHIP_FIELDS.join(", ")} FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id ASC`,
+				`SELECT ${MEMBERSHIP_FIELDS.join(", ")} FROM coordinator_scope_memberships
+				 WHERE scope_id = ? AND ${usableDeviceIdSql("device_id")} ORDER BY device_id ASC`,
 			)
 			.bind(scope.scope_id)
 			.all<CoordinatorScopeMembership>();
@@ -4737,7 +4737,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		const deviceIds = new Set(memberships.map((membership) => membership.device_id));
 		const result = await this.db
 			.prepare(
-				`SELECT ${ENROLLMENT_FIELDS.join(", ")} FROM enrolled_devices WHERE group_id = ?
+				`SELECT ${enrollmentFieldsSql("e")} FROM enrolled_devices e WHERE group_id = ?
 				AND device_id IN (SELECT value FROM json_each(?))`,
 			)
 			.bind(groupId, JSON.stringify([...deviceIds]))
@@ -4932,7 +4932,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 					.prepare(`SELECT scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id,
 							manifest_issuer_device_id, manifest_hash, signed_manifest_json, updated_at
 						 FROM coordinator_scope_memberships
-						 WHERE scope_id = ? ${statusWhere}
+						 WHERE scope_id = ? ${statusWhere} AND ${usableDeviceIdSql("device_id")}
 						 ORDER BY device_id ASC`)
 					.bind(normalizedScopeId),
 			)

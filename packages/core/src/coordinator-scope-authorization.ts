@@ -48,6 +48,31 @@ export const ENROLLMENT_FIELDS = [
 	"created_at",
 ] as const;
 
+/** Replaces a stored name that can't be read. One such name must not make a whole list fail. */
+export const UNREADABLE_DEVICE_NAME = "Unnamed device";
+
+/** How a list reads an enrollment field. The stored name stays as it is. */
+export function enrollmentFieldSql(
+	alias: string,
+	field: (typeof ENROLLMENT_FIELDS)[number],
+): string {
+	const column = `${alias}.${field}`;
+	if (field !== "display_name") return column;
+	return `CASE WHEN ${column} IS NULL OR (typeof(${column}) = 'text' AND instr(${column}, char(0)) = 0)
+ THEN ${column} ELSE '${UNREADABLE_DEVICE_NAME}' END`;
+}
+
+export const enrollmentFieldsSql = (alias: string): string =>
+	ENROLLMENT_FIELDS.map((field) => `${enrollmentFieldSql(alias, field)} AS ${field}`).join(", ");
+
+/**
+ * Whether a device could sign in with this ID. A request header can't carry a null character, so a
+ * stored ID that has one is nobody, and lists and access decisions leave it out. Every other ID
+ * that can't be read still makes them fail.
+ */
+export const usableDeviceIdSql = (column: string): string =>
+	`(typeof(${column}) <> 'text' OR instr(${column}, char(0)) = 0)`;
+
 const NULLABLE_FIELDS = new Set([
 	"coordinator_id",
 	"group_id",
@@ -161,6 +186,10 @@ function pinned(alias: string, fields: readonly string[], path: string): string 
 		.map((field) => `${alias}.${field} IS json_extract(captured.value, '$.${path}${field}')`)
 		.join(" AND ");
 }
+const PINNED_ENROLLMENT_SQL = ENROLLMENT_FIELDS.map(
+	(field) =>
+		`${enrollmentFieldSql("e", field)} IS json_extract(captured.value, '$.enrollment.${field}')`,
+).join(" AND ");
 
 /** Final reads pin every captured DTO field and canonical revocation subject; no replacement key is promoted. */
 export const READ_CURRENT_SCOPE_SQL = `SELECT s.* FROM json_each(?) captured
@@ -169,7 +198,7 @@ JOIN groups g ON g.group_id = s.group_id WHERE g.archived_at IS NULL AND s.statu
 AND s.authority_type = 'coordinator'`;
 export const READ_CURRENT_SCOPE_MEMBERS_SQL = `SELECT captured.value FROM json_each(?) captured
 JOIN coordinator_scope_memberships m ON ${pinned("m", MEMBERSHIP_FIELDS, "membership.")}
-JOIN enrolled_devices e ON ${pinned("e", ENROLLMENT_FIELDS, "enrollment.")}
+JOIN enrolled_devices e ON ${PINNED_ENROLLMENT_SQL}
 WHERE e.enabled = 1 AND m.status = 'active'
 AND NOT EXISTS (SELECT 1 FROM coordinator_device_revocations r WHERE
 (r.subject_kind = 'device_id' AND r.subject_value = e.device_id) OR

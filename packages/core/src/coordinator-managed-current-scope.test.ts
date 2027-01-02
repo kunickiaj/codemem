@@ -38,6 +38,15 @@ afterEach(async () => store.close());
 const read = () => fixture.read(currentScopeInput);
 const unavailable = { kind: "unavailable" };
 
+it("doesn't depend on whether a stored device name can be read", async () => {
+	await fixture.run(
+		"UPDATE enrolled_devices SET display_name = ? WHERE device_id = ?",
+		"a\0b",
+		"sender",
+	);
+	expect(await read()).toMatchObject({ kind: "current" });
+});
+
 it("rechecks SQLite permit authority at admission and blocks revision advances until the drain finishes", async () => {
 	const context = await seedAllowedWindow(fixture);
 	await checkPermitDrain(

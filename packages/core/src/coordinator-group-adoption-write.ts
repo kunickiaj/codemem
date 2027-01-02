@@ -1,6 +1,7 @@
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { AdoptionPlan } from "./coordinator-group-adoption-plan.js";
 import type { AdoptionPreview } from "./coordinator-group-adoption-read.js";
+import { usableDeviceIdSql } from "./coordinator-scope-authorization.js";
 import {
 	type ReceiptRange,
 	revocationStatements,
@@ -226,7 +227,7 @@ function storedSpaces({ plan }: AdoptionWrite, lists: Lists): AuthLinkStatement[
 /** Exactly the devices with an entry keep an active membership, and every ending is on record. */
 function storedMemberships({ plan, commitId }: AdoptionWrite, lists: Lists): AuthLinkStatement[] {
 	const active = `SELECT scope_id, device_id FROM main.coordinator_scope_memberships
-	 WHERE status = 'active' AND ${IN_GROUP}`;
+	 WHERE status = 'active' AND ${usableDeviceIdSql("device_id")} AND ${IN_GROUP}`;
 	return [
 		{
 			sql: `(SELECT count(*) FROM (${active})) = json_array_length(?) AND NOT EXISTS (

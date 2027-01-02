@@ -26,6 +26,7 @@ import {
 import { keyHasManagedMark, markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import type { GroupAccessState } from "./coordinator-group-access-gate.js";
 import { recordStoreCoordinatorHistory } from "./coordinator-history.js";
+import { isCanonicalCoordinatorIdentifier } from "./coordinator-identifier.js";
 import {
 	type CoordinatorIdentityGroupGrantActionResult,
 	isCoordinatorControllerAttestationReference,
@@ -110,6 +111,7 @@ import {
 import {
 	normalizeHumanPresentationName,
 	normalizeIdentityDisplayName,
+	normalizeStoredDeviceName,
 } from "./project-invite-identity.js";
 import { EXACT_PROJECT_SHARES_PAUSED, ProjectSharesPausedError } from "./project-share-policy.js";
 import {
@@ -1965,6 +1967,8 @@ export async function coordinatorEnrollDeviceAction(opts: {
 	if (!groupId || !deviceId || !fingerprint || !publicKey) {
 		throw new Error("group_id, device_id, fingerprint, and public_key are required.");
 	}
+	if (!isCanonicalCoordinatorIdentifier(deviceId)) throw new Error("device_id_invalid");
+	const displayName = normalizeStoredDeviceName(opts.displayName);
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
 		if (!(await store.getGroup(groupId))) throw new Error(`Group not found: ${groupId}`);
@@ -1977,7 +1981,7 @@ export async function coordinatorEnrollDeviceAction(opts: {
 			deviceId,
 			fingerprint,
 			publicKey,
-			displayName: opts.displayName ?? null,
+			displayName,
 		});
 		const enrollment = await store.getEnrollment(groupId, deviceId);
 		if (!enrollment) throw new Error(`Failed to enroll device: ${deviceId}`);
@@ -2132,16 +2136,6 @@ function remoteEnrollmentExtras(record: Record<string, unknown>): Partial<Coordi
 		capabilities as Record<string, unknown>,
 	);
 	return extras;
-}
-
-function isCanonicalCoordinatorIdentifier(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		value.length > 0 &&
-		value.length <= 256 &&
-		value === value.trim() &&
-		!/[\p{Cc}\p{Cf}]/u.test(value)
-	);
 }
 
 export interface CoordinatorConsumedTeamInvite {

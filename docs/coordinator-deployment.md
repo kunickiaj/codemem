@@ -348,7 +348,9 @@ For the commands, see [Review and accept recipient invitations](user-guide.md#re
 Older connection-only codes can still be imported with
 `codemem coordinator invitation accept <encoded-invite>` or in **Sharing**. For an exact-Project
 invitation, use `--recipient-name "Your name"` or `--device-name "Your device"` to replace legacy
-configured names that look like internal identifiers. If an older code's policy is
+configured names that look like internal identifiers. A coordinator refuses a device whose name has
+hidden or control characters or more than 120 characters. The code stays valid, so accept it again with
+`--recipient-name` and another name. If an older code's policy is
 `approval_required`, the teammate's join request appears in the admin's pending queue. The admin
 approves it from the CLI or the viewer UI.
 

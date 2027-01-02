@@ -202,13 +202,15 @@ const failureCode = (error: unknown, fallback: string) =>
 /** A local coordinator names the refusal alone, and a remote one after its status. */
 function joinReviewFailure(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
+	if (/(^|: )device_id_invalid$/u.test(message))
+		return "The device ID in this request contains hidden or control characters, or is longer than 256 characters. Deny the request and ask the person to join again.";
 	if (!/(^|: )device_disabled$/u.test(message)) return message;
 	return "An admin turned this device, or another device with the same key, off in this group. Turn it on first, then approve the request.";
 }
 
 function enrollFailure(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
-	return message === "device_disabled" ? ENROLL_DEVICE_OFF : message;
+	return ENROLL_FAILURES.get(message) ?? message;
 }
 
 function reportFailure(opts: { json?: boolean }, code: string, message: string): void {
@@ -222,6 +224,22 @@ function reportFailure(opts: { json?: boolean }, code: string, message: string):
 
 const ENROLL_DEVICE_OFF =
 	"This device, or another device with the same key, is turned off in this group. Find it with codemem coordinator device list <group> --include-disabled, then turn it on with codemem coordinator device enable <group> <device-id>.";
+
+const ENROLL_FAILURES = new Map([
+	["device_disabled", ENROLL_DEVICE_OFF],
+	[
+		"display_name_invalid",
+		"The device name contains hidden or control characters. Use another name with --name.",
+	],
+	[
+		"display_name_too_long",
+		"The device name is longer than 120 characters. Use a shorter one with --name.",
+	],
+	[
+		"device_id_invalid",
+		"The device ID contains hidden or control characters, or is longer than 256 characters. Copy it again from that device.",
+	],
+]);
 
 function addInviteAcceptOptions(command: Command): void {
 	addDbOption(command);

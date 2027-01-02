@@ -7,7 +7,7 @@ import {
 	coordinatorReadTeamRosterAction,
 } from "./coordinator-access-edit-client.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
-import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { type Backend, setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import {
@@ -33,6 +33,8 @@ interface AdoptedGroup {
 	readonly spaces: Readonly<Record<string, readonly string[]>>;
 	/** Counts the requests against the coordinator's own limits. Without it, they don't add up. */
 	readonly limiter?: InMemoryRequestRateLimiter;
+	/** SQLite unless it is set. */
+	readonly backend?: Backend;
 }
 
 /** The coordinator's limiter with a clock that only `pass` moves. */
@@ -150,7 +152,7 @@ async function storeAudiences(
 }
 
 async function seedGroup(group: AdoptedGroup, coordinatorId: string) {
-	const fixture = setupStore("SQLite");
+	const fixture = setupStore(group.backend ?? "SQLite");
 	const { db } = fixture;
 	const fetch = answerFetch(fixture, coordinatorId, group.limiter);
 	const { device, enrollment } = createAdminDevice(group.directory);

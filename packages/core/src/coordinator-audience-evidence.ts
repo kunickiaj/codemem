@@ -14,6 +14,7 @@ import {
 	isCurrentScopeMember,
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
+	usableDeviceIdSql,
 } from "./coordinator-scope-authorization.js";
 import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import { TEAM_GROUP_BINDING_STORAGE_PRESENT_SQL } from "./coordinator-team-group-bindings.js";
@@ -83,12 +84,13 @@ const ENROLLMENTS = `SELECT e.device_id AS deviceId, e.identity_id AS identityId
  ${KEY_REFUSED_SQL} AS keyRefused
  FROM main.enrolled_devices e
  LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
- WHERE e.group_id = ?`;
+ WHERE e.group_id = ? AND ${usableDeviceIdSql("e.device_id")}`;
 
 // Refusals by device ID. Removal deletes the enrollment, so ENROLLMENTS can lack these devices.
 const REFUSED = `SELECT device_id AS deviceId FROM main.coordinator_device_removals
- WHERE group_id = ? AND lifted_at IS NULL
- UNION SELECT subject_value FROM main.coordinator_device_revocations WHERE subject_kind = 'device_id'`;
+ WHERE group_id = ? AND lifted_at IS NULL AND ${usableDeviceIdSql("device_id")}
+ UNION SELECT subject_value FROM main.coordinator_device_revocations
+ WHERE subject_kind = 'device_id' AND ${usableDeviceIdSql("subject_value")}`;
 
 const MEMBER_FIELDS = [
 	"scope_id",
@@ -101,7 +103,7 @@ const MEMBER_FIELDS = [
 	"manifest_hash",
 ] as const;
 const MEMBERS = `SELECT ${MEMBER_FIELDS.join(", ")} FROM main.coordinator_scope_memberships
- WHERE scope_id`;
+ WHERE ${usableDeviceIdSql("device_id")} AND scope_id`;
 
 // Only says whom a lost membership belonged to. It never admits a device.
 const UNENROLLED_OWNERS = `SELECT DISTINCT b.device_id AS deviceId, b.identity_id AS identityId

@@ -25,6 +25,27 @@ export function normalizeIdentityDisplayName(value: string, field: string): stri
 	return normalized;
 }
 
+/**
+ * The name to store for a device, or null when none was given. A device without a name of its own
+ * sends its ID, so a name that looks generated is accepted here.
+ */
+export function normalizeStoredDeviceName(
+	value: string | null | undefined,
+	field = "display_name",
+): string | null {
+	const name = String(value ?? "").trim();
+	return name ? normalizeIdentityDisplayName(name, field) : null;
+}
+
+/** The same for a name that was stored before it was checked. An unusable one is dropped. */
+export function storedDeviceNameOrNull(value: string | null | undefined): string | null {
+	try {
+		return normalizeStoredDeviceName(value);
+	} catch {
+		return null;
+	}
+}
+
 export function isHumanPresentationName(value: unknown): boolean {
 	if (typeof value !== "string") return false;
 	let normalized: string;
