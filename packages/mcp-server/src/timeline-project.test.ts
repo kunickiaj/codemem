@@ -72,12 +72,15 @@ it("gives no answer when access ends meanwhile", async () => {
 	expect(await expandIn("hidden-project", spaces.unauthorizedId)).toEqual(["NOT_FOUND"]);
 });
 
-it("says that a memory with a deletion time isn't found", async () => {
-	const { store, spaces } = fixture;
-	store.db
-		.prepare("UPDATE memory_items SET deleted_at = '2027-01-01T00:00:00Z' WHERE id = ?")
-		.run(spaces.personalId);
+it.each(["2027-01-01T00:00:00Z", ""])(
+	"says that a memory with deletion time %j isn't found",
+	async (at) => {
+		const { store, spaces } = fixture;
+		store.db
+			.prepare("UPDATE memory_items SET deleted_at = ? WHERE id = ?")
+			.run(at, spaces.personalId);
 
-	expect(await expandIn("hidden-project")).toEqual(["NOT_FOUND"]);
-	expect(await expandIn("own-label")).toEqual(["NOT_FOUND"]);
-});
+		expect(await expandIn("hidden-project")).toEqual(["NOT_FOUND"]);
+		expect(await expandIn("own-label")).toEqual(["NOT_FOUND"]);
+	},
+);

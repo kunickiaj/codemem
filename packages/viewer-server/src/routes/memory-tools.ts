@@ -170,7 +170,7 @@ function parseGetFilters(queryGetter: (name: string) => string | undefined): Fil
 
 /** A memory that a read reports as not found. An active one can still have a deletion time. */
 function isGone(item: { active?: unknown; deleted_at?: string | null } | null | undefined) {
-	return !item?.active || Boolean(item.deleted_at);
+	return !item?.active || item.deleted_at != null;
 }
 
 function getMemoryForAccess(

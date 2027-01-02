@@ -157,7 +157,7 @@ function expandMemories(
 
 	const expand = (id: number): ExpandErrorCode | null => {
 		const item = store.get(id);
-		if (!item?.active || item.deleted_at) return "NOT_FOUND";
+		if (!item?.active || item.deleted_at != null) return "NOT_FOUND";
 		if (projects && !projectMatchesFilter(project, projects.get(id))) return "PROJECT_MISMATCH";
 		const expanded = store.timeline(null, id, args.depth_before, args.depth_after, filters);
 		const anchor = expanded.find((item) => item.id === id);
