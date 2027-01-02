@@ -286,6 +286,22 @@ describe("relay quota provisioning route", () => {
 		});
 	});
 
+	it("does not report a raise that the realm object never confirmed", async () => {
+		// Arrange: an object still on the version before the raise ignores the option.
+		const older = {
+			idFromName: (name: string) => ({ name }),
+			get: () => ({ provisionQuota: async () => ({ ok: true, realmId, enabled: true }) }),
+		};
+		// Act
+		const response = await send(
+			adminRequest({ realm_id: realmId, enabled: true, raise_limits: true }),
+			enabledEnv({ RELAY_REALM: older }),
+		);
+		// Assert
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: "relay_quota_limits_not_raised" });
+	});
+
 	it("raises a stored share only when the operator asks, and reports it", async () => {
 		// Arrange: a realm holding the control share v0.56.0 stored for two groups.
 		const realm = relayRealmId(config.authorityId, groupId);
@@ -1028,5 +1044,56 @@ describe("relay admission limit raise", () => {
 			[`relay-route:${groupId}`]: [360, 96],
 			"relay-registration:": [120, 64],
 		});
+	});
+
+	it.each([
+		["the group is disabled", "disable-group"],
+		["the policy is disabled", "disable-policy"],
+		["the group's budget is closed", "close-group"],
+	])("writes nothing when %s after the raise was planned", async (_name, change) => {
+		// Arrange: rows as v0.56.0 wrote them, read before the operator's change.
+		const other = otherAuthority(`https://${change}.example.test`, [groupId]);
+		await call({}, other.workerEnv);
+		const set = (pool: string, group: string, rate: number, burst: number) =>
+			env.COORDINATOR_DB.prepare(
+				"UPDATE admission_budget_allocations SET rate_per_min = ?1, burst = ?2 WHERE authority_id = ?3 AND pool = ?4 AND group_id = ?5",
+			).bind(rate, burst, other.authorityId, pool, group);
+		await env.COORDINATOR_DB.batch([
+			set("relay-route", groupId, 120, 64),
+			set("relay-route", "", 120, 64),
+			set("authority", "", 240, 128),
+		]);
+		const target = await relayAdmissionTarget(other.config);
+		const planned = await readRelayAdmissionSnapshot(env.COORDINATOR_DB, target);
+		const prepare = (sql: string) => env.COORDINATOR_DB.prepare(sql).bind(other.authorityId);
+		const changes: Record<string, D1PreparedStatement[]> = {
+			"disable-group": [
+				prepare(
+					"UPDATE relay_admission_authority_policy SET policy_revision = 2 WHERE authority_id = ?1",
+				),
+				prepare(
+					"UPDATE relay_admission_realms SET operator_state = 'disabled', changed_revision = 2 WHERE authority_id = ?1",
+				),
+			],
+			"disable-policy": [
+				prepare(
+					"UPDATE relay_admission_authority_policy SET policy_revision = 2, operator_state = 'disabled' WHERE authority_id = ?1",
+				),
+			],
+			"close-group": [set("relay-route", groupId, 0, 0)],
+		};
+		await env.COORDINATOR_DB.batch(changes[change] ?? []);
+		const before = await admissionSnapshot();
+		// Act
+		const result = await applyRelayAdmissionSetup(
+			env.COORDINATOR_DB,
+			other.config,
+			target,
+			planned,
+			{ raiseLimits: true },
+		);
+		// Assert
+		expect(result).toEqual({ ok: false, error: "relay_admission_conflict" });
+		expect(await admissionSnapshot()).toEqual(before);
 	});
 });

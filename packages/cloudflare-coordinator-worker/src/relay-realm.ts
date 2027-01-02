@@ -97,7 +97,12 @@ type AdmissionLoopback = (options: { props: RelayAdmissionProps }) => RelayAdmis
 
 /** Result of the operator quota call. */
 export type RelayQuotaProvisioning =
-	| { readonly ok: true; readonly realmId: string; readonly enabled: boolean }
+	| {
+			readonly ok: true;
+			readonly realmId: string;
+			readonly enabled: boolean;
+			readonly limitsRaised?: boolean;
+	  }
 	| { readonly ok: false; readonly error: "relay_not_configured" | "relay_quota_conflict" };
 
 interface RealmHost {
@@ -207,7 +212,9 @@ export class RelayRealm extends DurableObject<Record<string, never>> {
 		if (options.raiseLimits) raiseRelayQuota(database, { realmId, profile });
 		setRelayQuotaEnabled(database, { realmId, enabled });
 		if (!enabled) this.closeAll("worker_operator_disable");
-		return { ok: true, realmId, enabled };
+		// A caller that asked for a raise checks this, because an object still
+		// running an older version ignores `options`.
+		return { ok: true, realmId, enabled, ...(options.raiseLimits && { limitsRaised: true }) };
 	}
 
 	override async fetch(request: Request): Promise<Response> {

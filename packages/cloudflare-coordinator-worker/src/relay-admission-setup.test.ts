@@ -70,6 +70,8 @@ function shape(plan: ReturnType<typeof planRelayAdmissionSetup>) {
 const RAISE = "update admission_budget_allocations";
 const ADD = "insert admission_budget_allocations";
 const BUMP = "update relay_admission_authority_policy";
+/** The statement that aborts the batch if a group being raised changed meanwhile. */
+const GUARD = "insert relay_admission_authority_policy";
 const REALM = "insert relay_admission_realms";
 
 const CASES: readonly [string, RelayAdmissionTarget, RelayAdmissionSnapshot, unknown][] = [
@@ -262,6 +264,8 @@ describe("relay admission limit raise", () => {
 		expect(plan).toEqual({
 			policyRevision: 1,
 			statements: [
+				[GUARD, A, "g1", OLD_AUDIENCE, 120, 64],
+				[GUARD, A, "g2", OLD_AUDIENCE, 120, 64],
 				[RAISE, A, "authority", "", "", 960, 320, 480, 256],
 				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 720, 192, 240, 128],
 				[RAISE, A, "relay-route", OLD_AUDIENCE, "g1", 360, 96, 120, 64],
@@ -282,11 +286,39 @@ describe("relay admission limit raise", () => {
 		// Assert: the parent covers g1's new share and g2's old one.
 		expect(plan).toMatchObject({
 			statements: [
+				[GUARD, A, "g1", OLD_AUDIENCE, 120, 64],
 				[RAISE, A, "authority", "", "", 840, 384, 720, 384],
 				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 480, 192, 360, 192],
 				[RAISE, A, "relay-route", OLD_AUDIENCE, "g1", 360, 96, 120, 64],
 			],
 		});
+	});
+
+	it("leaves a group that is no longer configured, and counts it in the parents", () => {
+		// Act: g2 still has its rows, but the Worker no longer serves it.
+		const plan = raise(["g1"], setUp(["g1", "g2"]));
+		// Assert
+		expect(plan).toMatchObject({
+			statements: [
+				[GUARD, A, "g1", OLD_AUDIENCE, 120, 64],
+				[RAISE, A, "authority", "", "", 720, 288, 480, 256],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "", 480, 160, 240, 128],
+				[RAISE, A, "relay-route", OLD_AUDIENCE, "g1", 360, 96, 120, 64],
+			],
+		});
+	});
+
+	it("leaves a registration budget an operator lowered", () => {
+		// Arrange
+		const snapshot = withRows(setUp(["g1"]), row("relay-registration", OLD_AUDIENCE, "g1", 10, 8));
+		// Act
+		const plan = planRelayAdmissionSetup(target(["g1"]), snapshot, { raiseLimits: true });
+		// Assert
+		if (!plan.ok) throw new Error(plan.error);
+		const touched = plan.value.statements.filter(({ values }) =>
+			values.includes("relay-registration"),
+		);
+		expect(touched).toEqual([]);
 	});
 
 	it("raises no group under a disabled policy", () => {

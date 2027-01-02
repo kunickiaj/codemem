@@ -85,6 +85,16 @@ function budgetsFromV056(
 
 type Fixture = Awaited<ReturnType<typeof relayClientFixture>>;
 
+/** The quota allowances too empty for one more request, as `purpose scope`. */
+function emptyAllowances(f: Fixture, nowMs: number): string[] {
+	const rows = f.quotaDb
+		.prepare(
+			"SELECT DISTINCT purpose || ' ' || scope AS name FROM relay_quota_buckets WHERE MIN(last_capacity, balance + (? - refilled_at_ms) * last_rate) < 60000",
+		)
+		.all(nowMs) as { name: string }[];
+	return rows.map(({ name }) => name);
+}
+
 /** What the two admin routes do with `raise_limits`, on the fixture's databases. */
 function raiseLimits(f: Fixture): void {
 	const { authorityId, relayAudienceId, groupId } = f.namespace;
@@ -106,7 +116,11 @@ function raiseLimits(f: Fixture): void {
 		{ raiseLimits: true },
 	);
 	if (!plan.ok) throw new Error(plan.error);
-	for (const { sql, values } of plan.value.statements) f.budgetDb.prepare(sql).run(bind(values));
+	// `budgetDb` holds budgets only, so the preconditions on policy and group
+	// rows are left to the D1 tests.
+	for (const { sql, values } of plan.value.statements)
+		if (sql.includes("UPDATE admission_budget_allocations"))
+			f.budgetDb.prepare(sql).run(bind(values));
 }
 
 /** Registered devices, each serving a small answer or, every fifth time, a large page. */
@@ -174,7 +188,7 @@ async function devices(pairs: number) {
 		}
 		return routes;
 	};
-	return { f, sync, routes, routesPerMinute: routes / MINUTES };
+	return { f, clock, sync, routes, routesPerMinute: routes / MINUTES };
 }
 
 describe("relay limits under busy pairs that share a device", () => {
@@ -194,10 +208,12 @@ describe("relay limits under busy pairs that share a device", () => {
 
 	it("keeps refusing under the limits a deploy alone leaves in place", async () => {
 		// Arrange: this Worker's code, with the rows v0.56.0 stored.
-		const { sync, routesPerMinute } = await devices(2);
+		const { f, clock, sync, routesPerMinute } = await devices(2);
 		// Act
 		const completed = await sync();
-		// Assert: an allowance runs out within the first minute.
+		// Assert: the shared device's open allowance runs out within the first
+		// minute. A failure for any other reason leaves it in credit.
 		expect(completed).toBeLessThan(routesPerMinute);
+		expect(emptyAllowances(f, clock.quotaUtcMs())).toContain("open device");
 	}, 60_000);
 });

@@ -1123,10 +1123,17 @@ curl -sS -X POST "$CODEMEM_SYNC_COORDINATOR_URL/v1/admin/relay/quota" \
   --data '{"realm_id":"<64-hex realm ID>","enabled":true,"raise_limits":true}'
 ```
 
-Neither call adds balance. Each bucket refills into its new size from the time of the call. A
-limit stored as 0/0 stays closed, and the admission route raises nothing for a disabled group or
-under a disabled policy. It raises the `relay-route` rows of the configured groups and the parents
-above them, and leaves `device`, `device-registration`, and `relay-registration` rows as stored.
+Neither call adds balance. A quota bucket refills into its new size from the time of the call. An
+admission bucket settles its first check after the call at the old rate and size, and refills into
+the new size from then.
+
+A limit stored as 0/0 stays closed. The admission route raises the `relay-route` rows of configured,
+enabled groups and the parents above them. It raises nothing under a disabled policy, and leaves
+`device`, `device-registration`, and `relay-registration` rows as stored. If the policy, a group, or
+its row changes while the call runs, it answers `relay_admission_conflict` and writes nothing. The
+quota route answers `"limits_raised":true` only when the realm's object applied the raise. While a
+gradual deploy is still running it can answer `relay_quota_limits_not_raised`, so repeat the call
+once the deploy has finished.
 
 Lowering a limit again has no route. Rolling the Worker back to a release with lower quota ceilings
 lowers each realm's stored quota on that realm's first event. The D1 admission rows stay raised until

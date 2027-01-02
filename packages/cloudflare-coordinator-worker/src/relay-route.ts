@@ -136,6 +136,9 @@ async function provisionRealmQuota(
 	const result = await stub.provisionQuota(input.realmId, input.enabled, { raiseLimits });
 	if (!result.ok)
 		return json({ error: result.error }, result.error === "relay_quota_conflict" ? 409 : 404);
+	// During a gradual deploy the object can still run a version without the raise.
+	if (raiseLimits && !result.limitsRaised)
+		return json({ error: "relay_quota_limits_not_raised" }, 503);
 	return json(
 		{
 			realm_id: result.realmId,
