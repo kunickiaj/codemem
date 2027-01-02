@@ -2215,6 +2215,32 @@ export function coordinatorFreeSnapshotItemsForKeys(
 	return rows.flatMap((row) => coordinatorFreeSnapshotItem(db, row, options, duplicated) ?? []);
 }
 
+/**
+ * `prepareReply` for a page of a first read for a pair. Call it before the page is read. The page
+ * goes out whole or not at all, because its reader goes on after it and never asks for a memory
+ * that was cut out.
+ */
+export function prepareSnapshotReply(
+	db: Database,
+	options: Parameters<typeof coordinatorFreeSnapshotItemsForKeys>[2],
+) {
+	const changed = watchSending(db, options.peerDeviceId);
+	let items: readonly SyncMemorySnapshotItem[] = [];
+	const allStillGo = () => {
+		const keys = items.map((item) => item.entity_id);
+		const rebuilt = coordinatorFreeSnapshotItemsForKeys(db, keys, options);
+		const now = new Set(rebuilt.map((item) => JSON.stringify(item)));
+		return items.every((item) => now.has(JSON.stringify(item)));
+	};
+	return {
+		carries: (page: readonly SyncMemorySnapshotItem[]) => {
+			items = page;
+		},
+		revision: (): ReplyRevision => (!changed() || allStillGo() ? null : "hold"),
+		withoutContent: (): ReplyRevision => "hold",
+	};
+}
+
 export function loadMemorySnapshotPageForPeer(
 	db: Database,
 	options: LoadMemorySnapshotPageForPeerOptions,
@@ -4138,8 +4164,8 @@ export interface PreparedReply {
  * only when something they read may have changed, because they can take as long as the page
  * itself. A removal is never taken out, because the next read may no longer pick it.
  *
- * A snapshot page isn't decided again. Its reader goes on after the page and never asks for a
- * memory that was taken out of it.
+ * A snapshot page is never cut. Its reader goes on after the page and never asks for a memory that
+ * was taken out of it. For a pair, `prepareSnapshotReply` sends such a page whole or not at all.
  */
 export function prepareReply(
 	db: Database,

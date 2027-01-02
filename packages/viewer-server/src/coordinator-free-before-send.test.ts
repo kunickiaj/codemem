@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { coordinatorFreeEligibility } from "@codemem/core";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type LaneDevice,
@@ -165,17 +166,117 @@ describe("prepared changes for a pair without a coordinator", () => {
 		expect(checks).toEqual([{ changed: null, lookups: 0 }]);
 		expect(laneActiveTitles(d.client)).toEqual([]);
 	});
+});
 
-	it("leave a waiting snapshot page as it was, with its deletions", async () => {
-		const d = pairedDevices();
+/** Writes to the server's store through a connection of its own, as another process would. */
+function fromElsewhere(d: LaneDevice, sql: string) {
+	const db = new Database(d.dbPath);
+	db.prepare(sql).run();
+	db.close();
+}
+
+const ELSEWHERE = {
+	"the two unpair": "DELETE FROM sync_peers",
+	"a memory turns private": "UPDATE memory_items SET visibility = 'private' WHERE title = 'second'",
+	"the Project is filtered out": `UPDATE sync_peers SET projects_exclude_json = '["lane"]'`,
+};
+
+function pairedWithTwoMemories() {
+	const d = pairedDevices();
+	laneRemember(d.server, "first", { importKey: "key-1" });
+	laneRemember(d.server, "second", { importKey: "key-2" });
+	return d;
+}
+
+const pageToken = (target: string) => new URL(target, "http://lane").searchParams.get("page_token");
+
+describe("a prepared page of a first read for a pair without a coordinator", () => {
+	it.each(Object.keys(ELSEWHERE) as (keyof typeof ELSEWHERE)[])(
+		"does not go out once %s",
+		async (change) => {
+			const d = pairedWithTwoMemories();
+
+			const { pages, statuses } = await readWhile(d, "/v1/snapshot", () =>
+				fromElsewhere(d.server, ELSEWHERE[change]),
+			);
+
+			expect(pages[0]).toContain("second body");
+			expect(statuses).toEqual([change === "the two unpair" ? 403 : 503]);
+			expect(laneActiveTitles(d.client)).toEqual([]);
+		},
+	);
+
+	it("goes out when only something else is written", async () => {
+		const d = pairedWithTwoMemories();
+
+		const { statuses, rechecks, result } = await readWhile(d, "/v1/snapshot", () =>
+			fromElsewhere(d.server, "UPDATE sessions SET tool_version = 'other'"),
+		);
+
+		expect(rechecks[0]).toBeDefined();
+		expect(statuses[0]).toBe(200);
+		expect(result).toMatchObject({ ok: true });
+		expect(laneActiveTitles(d.client)).toEqual(["first", "second"]);
+	});
+
+	it("is asked for again by the next exchange, with no failed attempt recorded", async () => {
+		const d = pairedWithTwoMemories();
+		const asked: (string | null)[] = [];
+		const onPage = (change: () => void) => ({
+			limit: 1,
+			prepared: (request: { target: string }) => {
+				if (!request.target.startsWith("/v1/snapshot")) return;
+				asked.push(pageToken(request.target));
+				if (asked.length === 2) change();
+			},
+		});
+
+		await laneExchange(
+			d.server,
+			d.client,
+			onPage(() => fromElsewhere(d.server, ELSEWHERE["a memory turns private"])),
+		);
+		expect(laneActiveTitles(d.client)).toEqual(["first"]);
+		const failed = "SELECT COUNT(*) FROM sync_attempts WHERE ok = 0";
+		expect(d.client.store.db.prepare(failed).pluck().get()).toBe(0);
+		fromElsewhere(d.server, "UPDATE memory_items SET visibility = 'shared' WHERE title = 'second'");
+
+		await laneExchange(
+			d.server,
+			d.client,
+			onPage(() => {}),
+		);
+
+		expect(asked[2]).toBe(asked[1]);
+		expect(laneActiveTitles(d.client)).toEqual(["first", "second"]);
+	});
+
+	it("is held back whole, deletions too, once the person takes back the pairing", async () => {
+		const d = pairedWithTwoMemories();
 		d.server.store.forget(laneRemember(d.server, "forgotten"));
-		laneRemember(d.server, "waiting");
 
-		const { pages, rechecks } = await readWhile(d, "/v1/snapshot", () =>
+		const { pages, statuses } = await readWhile(d, "/v1/snapshot", () =>
 			CHANGES["the person takes back the pairing"](d.server),
 		);
 
 		expect(pages[0]).toContain('"op_type":"delete"');
-		expect(rechecks).toEqual([undefined]);
+		expect(statuses).toEqual([403]);
+		await laneExchange(d.server, d.client);
+		expect(d.client.store.db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(0);
+	});
+
+	it("does not go out when this device can't check whether it may", async () => {
+		const d = pairedWithTwoMemories();
+
+		const { statuses } = await readWhile(d, "/v1/snapshot", () => {
+			for (const record of readdirSync(d.server.keysDir, { recursive: true, encoding: "utf8" }))
+				if (record.endsWith(".json")) {
+					rmSync(join(d.server.keysDir, record));
+					mkdirSync(join(d.server.keysDir, record));
+				}
+		});
+
+		expect(statuses).toEqual([503]);
+		expect(laneActiveTitles(d.client)).toEqual([]);
 	});
 });
