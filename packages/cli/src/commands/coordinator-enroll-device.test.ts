@@ -187,6 +187,47 @@ describe("coordinator device enroll --remote-url", () => {
 		expect(requests).toEqual([]);
 	});
 
+	it("reports an enrollment that was saved, also when the list can't be read after it", async () => {
+		const forward = globalThis.fetch;
+		let posted = false;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			if (posted) return Response.json({ error: "internal_error" }, { status: 500 });
+			posted = init.method === "POST";
+			return forward(url, init);
+		});
+
+		const printed = await enroll("group-a", "device-1");
+
+		expect(printed).toContain("Enrolled device-1 in group-a");
+		expect(process.exitCode).toBe(0);
+	});
+
+	it("never writes to a local coordinator when the address is empty", async () => {
+		await enroll("group-a", "device-1", newKey(), [], "");
+
+		expect(process.exitCode).toBe(2);
+		expect(requests).toEqual([]);
+	});
+
+	it("refuses an admin secret that a request header can't carry, without quoting it", async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "synthetic\nsecret");
+
+		const printed = await enroll("group-a", "device-1");
+
+		expect(printed).toContain("line break");
+		expect(printed).not.toContain("synthetic");
+		expect(requests).toEqual([]);
+	});
+
+	it("keeps the local command's exit status when the fingerprint is missing", async () => {
+		await coordinatorCommand.parseAsync(
+			["device", "enroll", "group-a", "device-1", "--public-key", newKey().publicKey],
+			{ from: "user" },
+		);
+
+		expect(process.exitCode).toBe(1);
+	});
+
 	it("refuses --db-path, which names a local coordinator database", async () => {
 		await enroll("group-a", "device-1", newKey(), ["--db-path", database]);
 

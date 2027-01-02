@@ -2035,8 +2035,16 @@ export async function coordinatorEnrollHostedDeviceAction(opts: {
 		public_key: publicKey,
 		display_name: opts.displayName ?? null,
 	});
-	const enrollment = await find();
-	if (!enrollment) throw new Error(`Failed to enroll device: ${deviceId}`);
+	// Not read back: a failed read would report a failure for an enrollment that was saved.
+	const enrollment: CoordinatorEnrollment = {
+		group_id: groupId,
+		device_id: deviceId,
+		public_key: publicKey,
+		fingerprint,
+		display_name: opts.displayName ?? null,
+		enabled: 1,
+		created_at: new Date().toISOString(),
+	};
 	return { enrollment, alreadyEnrolled: false };
 }
 

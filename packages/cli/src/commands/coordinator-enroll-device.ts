@@ -1,14 +1,15 @@
 import { readFileSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
-	coordinatorRemoteTarget,
 	fingerprintPublicKey,
 	RemoteCoordinatorRequestError,
 	RestoredAccessRefusedError,
+	readCodememConfigFile,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
+import { adminCoordinatorTarget } from "./coordinator-admin-target.js";
 import { enrollDeviceHere, enrollHostedDeviceHere } from "./this-device-db.js";
 
 interface Options {
@@ -32,9 +33,6 @@ interface Device {
 
 const SHARES_NOTHING =
 	"Enrolling alone shares nothing. What the device gets depends on the Teams and Projects of the person it belongs to.";
-
-const NO_ADMIN_SECRET =
-	"No coordinator admin secret. Set CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET, or sync_coordinator_admin_secret in the codemem config.";
 
 const OFF_HERE =
 	"This device, or another device with the same key, is turned off in this group. Find it with codemem coordinator device list <group> --include-disabled, then turn it on with codemem coordinator device enable <group> <device-id>.";
@@ -104,8 +102,10 @@ async function enrollHosted(options: Options, device: Device, remoteUrl: string)
 			"--db-path names a local coordinator database. Leave it out with --remote-url.",
 			2,
 		);
-	const { adminSecret } = coordinatorRemoteTarget();
-	if (!adminSecret) return fail(options, "admin_secret_missing", NO_ADMIN_SECRET);
+	// One read of the config, so the secret is checked against the settings it came from.
+	const target = adminCoordinatorTarget(readCodememConfigFile());
+	if ("problem" in target) return fail(options, "coordinator_not_configured", target.problem);
+	const { adminSecret } = target;
 	const answer = await enrollHostedDeviceHere({ ...device, remoteUrl, adminSecret });
 	report(options, device, answer.enrollment, answer.alreadyEnrolled);
 }
@@ -114,8 +114,14 @@ async function enrollDevice(group: string, id: string, options: Options) {
 	try {
 		const publicKey = readPublicKey(options);
 		const fingerprint = String(options.fingerprint ?? "").trim();
+		// The local command has always exited 2 here with --json only.
 		if (!fingerprint)
-			return fail(options, "usage_error", "Fingerprint required via --fingerprint", 2);
+			return fail(
+				options,
+				"usage_error",
+				"Fingerprint required via --fingerprint",
+				options.json ? 2 : 1,
+			);
 		if (fingerprintPublicKey(publicKey) !== fingerprint)
 			return fail(
 				options,
@@ -130,6 +136,9 @@ async function enrollDevice(group: string, id: string, options: Options) {
 			displayName: options.name?.trim() || null,
 		};
 		const remoteUrl = options.remoteUrl?.trim();
+		// An empty value, as from an unset variable, must not fall through to a local write.
+		if (remoteUrl === "")
+			return fail(options, "usage_error", "--remote-url needs a coordinator address.", 2);
 		if (remoteUrl) return await enrollHosted(options, device, remoteUrl);
 		const row = await enrollDeviceHere({ ...device, dbPath: resolveDbOpt(options) ?? null });
 		report(options, device, row);
