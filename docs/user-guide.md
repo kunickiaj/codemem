@@ -953,7 +953,7 @@ Candidate mining is deterministic and review-first:
 
 For the short Project-first walkthrough, see [Share Projects and add devices](sharing-guide.md).
 
-On an admin device, the Viewer uses the coordinator's answer for its group list and Project records for up to 30 seconds, so that several admins can keep **Projects** open without reaching the coordinator's request limit. A change made in the same Viewer shows at once. A change made on another device or on the command line can take up to 30 seconds to appear.
+When the **Projects** page refreshes itself on an admin device, the Viewer uses the coordinator's group list and Project records from the last 30 seconds, so that several admins can keep the page open without reaching the coordinator's request limit. A change made in the same Viewer shows at once. A change made on another device or on the command line can take up to 30 seconds to appear. Choosing a Project's Space reads the records again first.
 
 ### Link a Google account
 

@@ -661,15 +661,26 @@ describe("opening Choose Space", () => {
 		body: { ...LIST, records: [{ ...LIST.records[0], approved_remotes }] },
 	});
 
-	it("reads the records again while the page's own read is under way", async () => {
-		// The page's read gets an older list and is still going when the admin opens the dialog.
+	it("reads the records again, and the page's older read doesn't replace them", async () => {
+		// The page's own read gets an older list, which arrives after the dialog's read.
 		routes[`GET ${PATH}?recent=1`] = withRemotes("example.com/team/old", "example.com/team/garden");
 		routes[`GET ${PATH}`] = withRemotes("example.com/team/garden");
+		const answer = globalThis.fetch;
+		let arrive = () => {};
+		const late = new Promise<void>((resolve) => {
+			arrive = resolve;
+		});
+		vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+			if (url === `${PATH}?recent=1`) await late;
+			return answer(url, init);
+		});
 		const polled = refreshProjectRecords({ recent: true });
+		const opened = openSpaceDialog("garden");
+		await settle();
 
 		await act(async () => {
-			await openSpaceDialog("garden");
-			await polled;
+			arrive();
+			await Promise.all([polled, opened]);
 		});
 
 		const draft = recordDialog.value?.draft;
