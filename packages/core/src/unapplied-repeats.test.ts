@@ -194,14 +194,13 @@ describe("an entry that is listed already", () => {
 		expect(listed()).toEqual(["content"]);
 	});
 
-	it("ends for a clearly earlier deletion at the recorded revision", () => {
+	it("stays for another deletion at the recorded revision", () => {
 		fromMiaSnapshot(6, {}, { clock_updated_at: "2026-12-05T00:00:00.000Z" });
 		fromTom(removal({ clock_rev: 6 }));
-		expect(listed()).toEqual(["deletion"]);
 
 		endRepeatedEntries(db);
 
-		expect(listed()).toEqual([]);
+		expect(listed()).toEqual(["deletion"]);
 	});
 
 	it("ends for a deletion of the version that is deleted here", () => {

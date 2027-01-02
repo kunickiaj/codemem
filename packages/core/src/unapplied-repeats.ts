@@ -166,13 +166,14 @@ function repeatsDeletion(db: Database, entry: Entry, key: string): boolean {
 	const copies = deletedCopiesIn(db, key, entry.stream);
 	if (!copies) return false;
 	if (copies.some((copy) => isVersion(key, copy, entry))) return true;
-	return recordedDeletionCovers(db, { key, scopeId: entry.stream }, (recorded) => {
-		const [rev, updatedAt] = recorded;
-		if (rev !== entry.version) return rev > (entry.version as number);
-		// The list keeps a time in one form only, so within a second only the very version counts.
-		const second = (time: string) => Math.floor(Date.parse(time) / 1000);
-		return isListed(key, recorded, entry) || second(updatedAt) > second(entry.changedAt as string);
-	});
+	// At the recorded deletion's revision, only that very version counts.
+	return recordedDeletionCovers(
+		db,
+		{ key, scopeId: entry.stream },
+		(recorded) =>
+			recorded[0] > (entry.version as number) ||
+			(recorded[0] === entry.version && isListed(key, recorded, entry)),
+	);
 }
 
 /** Whether a version is the very one that the entry lists. */
