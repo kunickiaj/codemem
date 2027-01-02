@@ -114,7 +114,7 @@ describe("inbound cleanup of a replica", () => {
 		expect(replicaCount()).toBe(0);
 	});
 
-	it("records the deletion that only the removed replica held", () => {
+	it("records the deletion that only the removed replica held, and the notice beside it", () => {
 		const memoryId = insertReplica(QUALIFIED, "creator");
 		db.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?,
 			metadata_json = '{"clock_device_id":"member"}' WHERE id = ?`).run(NOW, memoryId);
@@ -124,7 +124,10 @@ describe("inbound cleanup of a replica", () => {
 		expect(replicaCount()).toBe(0);
 		expect(
 			db.prepare("SELECT author_device_id, scope_id, verified FROM memory_tombstones").all(),
-		).toEqual([{ author_device_id: "dropped-row:member", scope_id: SCOPE, verified: 1 }]);
+		).toEqual([
+			{ author_device_id: "dropped-row:member", scope_id: SCOPE, verified: 1 },
+			{ author_device_id: "dropped-row:notice:creator", scope_id: SCOPE, verified: 0 },
+		]);
 	});
 
 	it("applies a cleanup that names this device", () => {
