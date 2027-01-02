@@ -433,3 +433,20 @@ it("ends the handshake wait when the peer is paired again", async () => {
 	expect(await pass()).toMatchObject({ transport: "relay" });
 	expect(scoped).toHaveBeenCalledTimes(2);
 });
+
+it("starts the handshake waits over for a new pairing key", async () => {
+	const { pass } = relayPasses();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	at("12:02:00");
+	relayFailed("relay_handshake_failed");
+	await pass();
+	db.prepare(
+		"UPDATE sync_peers SET pinned_fingerprint = 'new-pin' WHERE peer_device_id = 'peer'",
+	).run();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	// One failure against this key: two minutes, not eight.
+	at("12:04:00");
+	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+});

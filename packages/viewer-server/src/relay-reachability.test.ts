@@ -9,6 +9,7 @@ import {
 } from "@codemem/core/internal/relay-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "../../core/src/coordinator-ed25519-key-id-test-fixtures.js";
+import { connect } from "../../core/src/db.js";
 import { simulatedRelayPairPacing } from "../../core/src/relay-pair-pacing-test-fixtures.js";
 import {
 	relayClientFixture,
@@ -197,6 +198,25 @@ it("stops waiting for a device once it opens a relay channel", async () => {
 
 	await inbound({} as never, { peerDeviceId: peer, serve: async () => {} } as never);
 
+	expect(relaySkipReason(f.client.db, peer)).toBeNull();
+});
+
+it("serves the channel and ends the handshake wait while the store is locked", async () => {
+	const f = await passFixture();
+	cleanups.push(() => f.cleanup());
+	const peer = f.remote.localDeviceId;
+	noteRelayOutcome(f.client.db, peer, { ok: false, relayFailureReason: "relay_handshake_failed" });
+	const other = connect(f.client.db.name);
+	cleanups.push(() => other.close());
+	f.client.db.pragma("busy_timeout = 10");
+	other.exec("BEGIN IMMEDIATE");
+	const serve = vi.fn(async () => {});
+	const inbound = serveRelayInbound({ options: { store: f.client }, dispatch: vi.fn() });
+
+	await inbound({} as never, { peerDeviceId: peer, serve } as never);
+
+	other.exec("ROLLBACK");
+	expect(serve).toHaveBeenCalledOnce();
 	expect(relaySkipReason(f.client.db, peer)).toBeNull();
 });
 

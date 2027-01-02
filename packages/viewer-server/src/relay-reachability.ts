@@ -147,8 +147,9 @@ export function serveRelayInbound({
 	return (_connection, context) => {
 		// The handshake binds the protocol version, so this device runs a current one.
 		try {
-			noteCurrentPeerVersion(options.store.db, context.peerDeviceId);
+			// First, because the version note waits for a locked store and then fails.
 			noteRelayHandshake(options.store.db, context.peerDeviceId);
+			noteCurrentPeerVersion(options.store.db, context.peerDeviceId);
 		} catch (error) {
 			options.log?.(`[codemem] couldn't note a device's relay connection: ${error}`, "warn");
 		}

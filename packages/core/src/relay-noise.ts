@@ -123,7 +123,7 @@ class RelayNoiseAttempt {
 		try {
 			this.limits = resolveLimits(options.limits);
 			if (!Number.isFinite(options.deadlineMs) || options.deadlineMs <= performance.now())
-				throw new Error("Noise deadline expired or invalid");
+				throw new RelayFailure("relay_expired", "Noise deadline expired or invalid");
 			if (
 				options.transport.destroyed ||
 				options.transport.readableEnded ||
@@ -142,7 +142,10 @@ class RelayNoiseAttempt {
 			this.prologue = relayNoisePrologue(options.context);
 			this.phaseDeadline = options.deadlineMs;
 		} catch (error) {
-			options.transport.destroy();
+			// The route keeps this reason, so an expired setup doesn't count as a failed handshake.
+			const cause = error instanceof RelayFailure ? error : undefined;
+			if (cause) options.transport.once("error", () => {});
+			options.transport.destroy(cause);
 			throw error;
 		}
 		options.transport.on("error", this.transportError);

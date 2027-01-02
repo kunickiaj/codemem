@@ -79,9 +79,11 @@ function pinOf(db: Database, peerDeviceId: string): string | null {
 function noteHandshakeFailure(db: Database, peerDeviceId: string): void {
 	const peers = peersOfStore(db);
 	const state = peers.get(peerDeviceId);
-	const handshakeFailures = (state?.handshakeFailures ?? 0) + 1;
-	const handshakeRetryAtMs = Date.now() + relayBackoffMs(handshakeFailures);
 	const handshakePin = pinOf(db, peerDeviceId);
+	// Failures against an earlier key don't count against this one.
+	const earlier = state?.handshakePin === handshakePin ? (state.handshakeFailures ?? 0) : 0;
+	const handshakeFailures = earlier + 1;
+	const handshakeRetryAtMs = Date.now() + relayBackoffMs(handshakeFailures);
 	peers.set(peerDeviceId, { ...state, handshakeFailures, handshakeRetryAtMs, handshakePin });
 }
 
