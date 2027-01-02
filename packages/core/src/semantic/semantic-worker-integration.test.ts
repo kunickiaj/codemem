@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "../coordinator-ed25519-key-id-test-fixtures.js";
 import { connect, loadSqliteVec } from "../db.js";
 import { resolveEmbeddingClientVectorIdentityLabel, serializeFloat32 } from "../embeddings.js";
+import { logSlowLookup } from "../lookup-timing.js";
 import { rankSemanticEmbedding, semanticResult } from "../vectors.js";
 import { SemanticIdentityChangedError } from "./semantic-executor-seam.js";
 import {
@@ -101,6 +102,16 @@ describe("semantic worker preparation cost contract", () => {
 });
 
 describe("real semantic worker ranking", () => {
+	it("gives the time of each step to the lookup that waits for it", async () => {
+		const executor = f.openExecutor();
+		const lines: string[] = [];
+		const options = { getDb: () => f.store.db, slowMs: 0, log: (line: string) => lines.push(line) };
+		await logSlowLookup(() => executor.search(request), options);
+		expect(lines.join("\n")).toMatch(
+			/ total_ms=\d+ semantic_wait_ms=\d+ query_vector_ms=\d+ semantic_search_ms=\d+ other_ms=/,
+		);
+	});
+
 	it("matches inline IDs/distances and chunk minimums, excludes hidden nearest, and leaves the database unchanged", async () => {
 		// Arrange: the closest vector belongs to an invisible scope.
 		const models = [resolveEmbeddingClientVectorIdentityLabel(f.client)];

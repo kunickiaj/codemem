@@ -13,6 +13,7 @@ import {
 	type LocalIdentityGenerationMarker,
 	readLocalIdentityGenerationMarker,
 } from "../local-identity-generation.js";
+import { collectLookupTimes, timeLookupPart } from "../lookup-timing.js";
 import { createMemoryReadHandle } from "../memory-reads.js";
 import { assemblePackArtifacts } from "../pack.js";
 import type { PackWorkerData, PackWorkerJob, PackWorkerRequest } from "./pack-worker-protocol.js";
@@ -101,13 +102,17 @@ port.on("message", (message: PackWorkerRequest) => {
 		}
 		const { proof, request } = message.job;
 		const store = { ...createMemoryReadHandle(db, proof), databaseFile: () => opened };
-		const held = holdPack(store, () => assemblePackArtifacts(store, request));
+		const { result: held, times } = collectLookupTimes(() =>
+			timeLookupPart("pack_build", () =>
+				holdPack(store, () => assemblePackArtifacts(store, request)),
+			),
+		);
 		// A switch that committed while the pack was assembled may have changed what it read.
 		if (!generationMatches(message.job)) {
 			port.postMessage({ type: "error", id: message.id, code: "refused" });
 			return;
 		}
-		port.postMessage({ type: "result", id: message.id, held });
+		port.postMessage({ type: "result", id: message.id, held, times });
 	} catch {
 		port.postMessage({ type: "error", id: message.id, code: "assembly_failed" });
 	}

@@ -12,6 +12,7 @@ import {
 	ForgetHistoryUncertainError,
 	ForgetMemoryMovedError,
 	fromJson,
+	logSlowLookup,
 	normalizeHumanPresentationName,
 	parsePositiveMemoryId,
 	parseStrictInteger,
@@ -946,7 +947,10 @@ function handleMemoryContextRequest(c: Context, getStore: StoreFactory) {
 	return c.json(response);
 }
 
-async function handleLegacyPackRequest(c: Context, getStore: StoreFactory) {
+const handleLegacyPackRequest = (c: Context, getStore: StoreFactory) =>
+	logSlowLookup(() => answerLegacyPackRequest(c, getStore), { getDb: () => getStore().db });
+
+async function answerLegacyPackRequest(c: Context, getStore: StoreFactory) {
 	const store = getStore();
 	const context = c.req.query("context") || "";
 	if (!context) {

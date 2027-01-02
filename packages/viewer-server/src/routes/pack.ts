@@ -17,6 +17,7 @@ import {
 	clonePromptPackAttempt,
 	inOneSnapshot,
 	isAutomaticRecallMeasurement,
+	logSlowLookup,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
 	packCheckoutSchema,
 	packSources,
@@ -26,6 +27,7 @@ import {
 	recordPromptPackTerminal,
 	reportedDbPath,
 	resolveProjectRecallFilter,
+	timeLookupPart,
 	tryUpdateRetrievalDelivery,
 	withAuthorChecks,
 	withShortPackWriteWait,
@@ -841,17 +843,19 @@ function recordPack(
 	attempt: AttemptPayload,
 	artifacts: Awaited<ReturnType<MemoryStore["buildMemoryPackWithTraceAsync"]>>,
 ): RetrievalLedgerWriteOutcome {
-	storeEarlierRecords(store, attempt);
-	return withShortPackWriteWait(store.db, () =>
-		recordPromptPackArtifacts(
-			store.db,
-			attemptMetadata(attempt),
-			request.context,
-			request.filters,
-			artifacts,
-			{ onNotStored: (record) => store.latePackRecords().add(record) },
-		),
-	);
+	return timeLookupPart("save", () => {
+		storeEarlierRecords(store, attempt);
+		return withShortPackWriteWait(store.db, () =>
+			recordPromptPackArtifacts(
+				store.db,
+				attemptMetadata(attempt),
+				request.context,
+				request.filters,
+				artifacts,
+				{ onNotStored: (record) => store.latePackRecords().add(record) },
+			),
+		);
+	});
 }
 
 const asksForSources = (c: Context) => c.req.header(SOURCES_HEADER) === "tokens";
@@ -875,6 +879,12 @@ async function refuseSources(c: Context, next: Next) {
 		return c.json(invalidRequest("a release has no source tokens"), 400);
 	return next();
 }
+
+/** A release looks up nothing. */
+const logSlow = (getStore: StoreFactory) => (c: Context, next: Next) =>
+	c.req.header("X-Codemem-Pack") === "release"
+		? next()
+		: logSlowLookup(next, { getDb: () => getStore().db });
 
 /** Which memories that a plugin added to a conversation are still readable and unchanged. */
 async function checkSources(c: Context, getStore: StoreFactory) {
@@ -906,7 +916,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 
 	app.post("/api/pack/check", (c) => checkSources(c, getStore));
 
-	app.post("/api/pack", refuseSources, async (c) => {
+	app.post("/api/pack", refuseSources, logSlow(getStore), async (c) => {
 		const options = checkoutOptions(c, getStore, defaults);
 		// Taking a new snapshot retires the previous attempt before JSON parsing.
 		if (c.req.header("X-Codemem-Pack") === "release")

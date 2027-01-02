@@ -23,6 +23,12 @@ import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { type DatabaseFileIdentity, isDatabaseFileUnchanged } from "../database-file-identity.js";
 import { type HeldPack, hasCompleteSources, isHeldPackReadable } from "../held-pack.js";
+import {
+	addLookupTimes,
+	currentLookupTimes,
+	type LookupTimes,
+	timeLookupPart,
+} from "../lookup-timing.js";
 import type { PackAssemblyRequest } from "../pack.js";
 import { packArtifactMemoryIds } from "../pack-memory-ids.js";
 import { SemanticIdentityChangedError } from "../semantic/semantic-executor-seam.js";
@@ -145,6 +151,8 @@ export function startPackWorkerThread(
 interface PendingJob {
 	finish(held: HeldPack | null): void;
 	timer: ReturnType<typeof setTimeout>;
+	/** Of the lookup that waits. The reply arrives outside it. */
+	times: LookupTimes | undefined;
 }
 
 /** One worker thread and the packs waiting for it. Every failure resolves to null. */
@@ -204,7 +212,7 @@ class PackWorkerClient {
 			const abandon = () => finish(null);
 			// A worker that is still busy after the limit is replaced, not waited for.
 			const timer = setTimeout(() => this.fail("timed out"), this.options.requestMs);
-			this.pending.set(id, { finish, timer });
+			this.pending.set(id, { finish, timer, times: currentLookupTimes() });
 			signal?.addEventListener("abort", abandon, { once: true });
 			transport.postMessage({
 				type: "assemble",
@@ -284,6 +292,7 @@ class PackWorkerClient {
 		if (!entry) return;
 		if (reply.type === "result") {
 			this.consecutiveFailures = 0;
+			if (reply.times) addLookupTimes(reply.times, entry.times);
 			entry.finish(reply.held);
 			return;
 		}
@@ -363,7 +372,9 @@ export function createPackWorkerExecutor(options: PackWorkerOptions): PackWorker
 			const requestGeneration = generation;
 			const proof = captureDeliveryProof(store);
 			assertStoreFileUnchanged(opened);
-			const held = await client.run({ proof, request }, executionOptions?.signal);
+			const held = await timeLookupPart("pack_wait", () =>
+				client.run({ proof, request }, executionOptions?.signal),
+			);
 			const deliverable = held !== null && mayDeliver(store, held);
 			// Read last, after the check of what the pack names: a switch that commits while
 			// that check runs must still refuse the pack. Read whether or not the worker

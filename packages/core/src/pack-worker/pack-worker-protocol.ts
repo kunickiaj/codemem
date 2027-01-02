@@ -1,6 +1,7 @@
 import type { DatabaseFileIdentity } from "../database-file-identity.js";
 import type { HeldPack } from "../held-pack.js";
 import type { LocalIdentityGenerationMarker } from "../local-identity-generation.js";
+import type { LookupTimes } from "../lookup-timing.js";
 import type { PackAssemblyRequest } from "../pack.js";
 import type { RuntimeProof } from "../semantic/semantic-worker-protocol.js";
 
@@ -38,5 +39,5 @@ export type PackWorkerRequest =
  */
 export type PackWorkerReply =
 	| { type: "ready" }
-	| { type: "result"; id: number; held: HeldPack }
+	| { type: "result"; id: number; held: HeldPack; times?: LookupTimes }
 	| { type: "error"; id: number; code: "assembly_failed" | "expired" | "refused" };

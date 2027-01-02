@@ -147,3 +147,51 @@ it("stores the record of a pack that was given out while the database was busy",
 		vi.unstubAllEnvs();
 	}
 });
+
+it("logs where a slow pack request spent its time, and no text of the query or the memory", async () => {
+	using temp = mkdtempDisposableSync(join(tmpdir(), "pack-slow-"));
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	const store = new MemoryStore(join(temp.path, "test.sqlite"));
+	const app = packTransportRoutes(() => store);
+	app.route(
+		"/",
+		memoryRoutes(() => store),
+	);
+	const post = (headers: Record<string, string> = {}) =>
+		app.request("/api/pack", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...headers },
+			body: JSON.stringify({
+				context: "walrus question",
+				all_projects: true,
+				attempt: { attempt_id: randomUUID(), source: "opencode" },
+			}),
+		});
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const slowLines = () =>
+		warn.mock.calls.flat().filter((line) => String(line).includes("slow memory lookup"));
+	try {
+		store.remember(store.startSession({ cwd: temp.path }), "feature", "walrus", "otter");
+		expect((await post()).status).toBe(200);
+		expect(slowLines()).toEqual([]);
+
+		let now = 0;
+		vi.spyOn(performance, "now").mockImplementation(() => {
+			now += 1_000;
+			return now;
+		});
+		expect((await post()).status).toBe(200);
+		expect((await app.request("/api/pack?context=walrus%20question")).status).toBe(200);
+		await post({ "X-Codemem-Pack": "release" });
+
+		expect(slowLines()).toHaveLength(2);
+		for (const line of slowLines())
+			expect(line).toMatch(
+				/^codemem: slow memory lookup: total_ms=\d+( (pack_build|keyword_search|save|other|thread_busy|thread_cpu)_ms=\d+){6} maintenance=\w+$/,
+			);
+	} finally {
+		vi.restoreAllMocks();
+		await store.closeAsync();
+		vi.unstubAllEnvs();
+	}
+});
