@@ -901,6 +901,10 @@ Set `CODEMEM_EMBEDDING_DISABLED=1` before starting Codemem to skip the upgrade
 and semantic retrieval. Keyword search continues to work. This is useful when
 you need to keep an older runtime on the database temporarily.
 
+While the setting is on, Codemem doesn't queue vector work. When you turn it
+off again, Codemem checks every memory and indexes what was added or changed in
+the meantime.
+
 Semantic results use only validated vectors. A model change or rebuild can
 temporarily return keyword-only results while Codemem finishes validation.
 After that audit, valid rows remain searchable even when other stored vectors

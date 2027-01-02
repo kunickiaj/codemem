@@ -2544,6 +2544,7 @@ export {
 	type UnpairedPeerPin,
 } from "./unpaired-peer-pin.js";
 export {
+	retireQueuedVectorWork,
 	runVectorMigrationPass,
 	VECTOR_MODEL_MIGRATION_JOB,
 	VectorModelMigrationRunner,

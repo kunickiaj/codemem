@@ -1,3 +1,4 @@
+import { isEmbeddingDisabled } from "./database-runtime-primitives.js";
 import type { Database } from "./db.js";
 import {
 	getMaintenanceJob,
@@ -6,6 +7,7 @@ import {
 	startMaintenanceJob,
 	updateMaintenanceJob,
 } from "./maintenance-jobs.js";
+import { markVectorScanNeeded } from "./vector-scan-mark.js";
 
 export const VECTOR_MODEL_MIGRATION_JOB = "vector_model_migration";
 export const SYNC_INCREMENTAL_TRIGGER = "sync_incremental";
@@ -131,6 +133,21 @@ function retainedQueueMetadata(
 	return cleanupMetadata;
 }
 
+/** Whether there is nothing to queue, or only a scan to ask for. */
+function handledWithoutQueue(db: Database, work: VectorBackfillWork): boolean {
+	const queuedWork = mergeQueuedSyncMemoryIds({}, work);
+	if (
+		(queuedWork.pending_upsert_memory_ids?.length ?? 0) === 0 &&
+		(queuedWork.pending_delete_memory_ids?.length ?? 0) === 0
+	) {
+		return true;
+	}
+	// With embeddings off nothing would work through a queue, so it would only grow.
+	if (!isEmbeddingDisabled()) return false;
+	markVectorScanNeeded(db, work);
+	return true;
+}
+
 /** Persist intent on this connection; nested calls commit only with the outer transaction. */
 export function queueVectorBackfill(
 	db: Database,
@@ -141,13 +158,7 @@ export function queueVectorBackfill(
 		message?: string;
 	} = {},
 ): void {
-	const queuedWork = mergeQueuedSyncMemoryIds({}, work);
-	if (
-		(queuedWork.pending_upsert_memory_ids?.length ?? 0) === 0 &&
-		(queuedWork.pending_delete_memory_ids?.length ?? 0) === 0
-	) {
-		return;
-	}
+	if (handledWithoutQueue(db, work)) return;
 
 	db.transaction(() => {
 		const existingJob = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
