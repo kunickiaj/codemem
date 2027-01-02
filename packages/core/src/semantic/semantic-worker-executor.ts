@@ -11,6 +11,7 @@ import {
 	tryResolveEmbeddingRevision,
 } from "../embeddings.js";
 import { buildFilterClausesWithContext, LIVE_MEMORY_CLAUSES } from "../filters.js";
+import { startLookupPart } from "../lookup-timing.js";
 import { ownershipFilterContext, type StoreHandle } from "../search.js";
 import { semanticResult } from "../semantic-query.js";
 import { summaryContinuityFilter } from "../summary-memory.js";
@@ -86,6 +87,14 @@ interface SearchState {
 	embeddingIdentity: string;
 	client: EmbeddingClient | null;
 }
+
+const newSearchState = (): SearchState => ({
+	generationId: "",
+	models: [],
+	model: "",
+	embeddingIdentity: "",
+	client: null,
+});
 
 function cloneRequest(input: Parameters<PackSemanticExecutor["search"]>[0]) {
 	if (input.query.length > 32_768 || JSON.stringify(input).length > 65_536) {
@@ -230,21 +239,18 @@ export function createSemanticExecutor(options: SemanticWorkerOptions): PackSema
 			readahead.start(catalog.models.reduce((total, { count }) => total + count, 0));
 			const proof = captureProof(store, requestIdentity);
 			const request = cloneRequest(input);
-			const state: SearchState = {
-				generationId: "",
-				models: [],
-				model: "",
-				embeddingIdentity: "",
-				client: null,
-			};
+			const state = newSearchState();
+			const timed = startLookupPart("semantic_wait");
 			const outcome = await queue
 				.run(async () => {
 					if (generation !== requestGeneration) throw new SemanticIdentityChangedError();
 					assertIdentity(store, proof);
+					timed.next("query_vector");
 					const embedding = await prepareEmbedding(options, request.query, state);
 					assertIdentity(store, proof);
 					if (!embedding) return null;
 					assertDatabaseIdentity(opened);
+					timed.next("semantic_search");
 					return {
 						...request,
 						generationId: state.generationId,
@@ -257,6 +263,7 @@ export function createSemanticExecutor(options: SemanticWorkerOptions): PackSema
 					(output) => ({ output }),
 					(error: unknown) => ({ error }),
 				);
+			timed.next();
 			// Check both outcomes: identity changes must not become keyword delivery on timeout/crash.
 			assertCompletion(store, proof, opened);
 			if (generation !== requestGeneration) throw new SemanticIdentityChangedError();

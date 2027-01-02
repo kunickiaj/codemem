@@ -1139,6 +1139,7 @@ export {
 	recordLocalIdentitySwitch,
 } from "./local-identity-switch.js";
 export { canClaimLocalOrigin, claimLocalOrigin } from "./local-origin-claim.js";
+export { logSlowLookup, timeLookupPart } from "./lookup-timing.js";
 export type {
 	BackfillTagsTextOptions,
 	BackfillTagsTextResult,

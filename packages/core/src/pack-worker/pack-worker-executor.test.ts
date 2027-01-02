@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "../coordinator-ed25519-key-id-test-fixtures.js";
 import { type HeldPack, holdPack } from "../held-pack.js";
 import { ensureLocalIdentitySwitchSchema } from "../local-identity-switch.js";
+import { logSlowLookup } from "../lookup-timing.js";
 import { assemblePackArtifacts, type PackArtifacts, type PackAssemblyRequest } from "../pack.js";
 import { packArtifactMemoryIds } from "../pack-memory-ids.js";
 import { refreshTestScopeRows } from "../scope-membership-cache-test-fixtures.js";
@@ -154,6 +155,20 @@ describe("a pack assembled in the worker thread", () => {
 		expect(fromWorker?.artifacts.response.pack_text).not.toContain(fixture.unauthorizedTitle);
 		expect(packArtifactMemoryIds(fromWorker?.artifacts as PackArtifacts)).not.toContain(
 			fixture.unauthorizedId,
+		);
+	}, 30_000);
+
+	it("gives its own times to the lookup that waits for it, and none of the query", async () => {
+		const packWorker = createPackWorkerExecutor({ store });
+		executor = packWorker;
+		const lines: string[] = [];
+		const options = { getDb: () => store.db, slowMs: 0, log: (line: string) => lines.push(line) };
+
+		await logSlowLookup(() => packWorker.assemble(request()), options);
+
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toMatch(
+			/^codemem: slow memory lookup: total_ms=\d+ pack_wait_ms=\d+ keyword_search_ms=\d+ pack_build_ms=\d+ other_ms=\d+ thread_busy_ms=\d+ thread_cpu_ms=\d+ maintenance=\w+$/,
 		);
 	}, 30_000);
 

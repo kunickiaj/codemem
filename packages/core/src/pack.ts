@@ -21,6 +21,7 @@ import { buildFilterClausesWithContext, LIVE_MEMORY_CLAUSES } from "./filters.js
 import { holdReadablePack, isHeldPackReadable } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
 import { captureAssembly } from "./learning-attempt-capture.js";
+import { timeLookupPart } from "./lookup-timing.js";
 import { inferMemoryRole, readArtifactClass } from "./memory-quality.js";
 import { unverifiedAuthorIds } from "./memory-reads.js";
 import { parsePackCheckout } from "./pack-checkout.js";
@@ -3099,12 +3100,17 @@ async function assembleRetrievedPack(
 ): Promise<PackArtifacts> {
 	const offThread = await store.assemblePackOffThread?.(request, { signal: options.signal });
 	options.signal?.throwIfAborted();
-	const held = offThread ?? holdReadablePack(store, () => assemblePackArtifacts(store, request));
+	const held =
+		offThread ??
+		timeLookupPart("pack_build", () =>
+			holdReadablePack(store, () => assemblePackArtifacts(store, request)),
+		);
 	options.delivery?.assertCurrent();
 	if (!held) throw new SourcesUnavailableError();
 	const { artifacts } = held;
 	if (options.recordUsage) {
-		const write = () => recordPackUsage(store, artifacts.response.metrics);
+		const write = () =>
+			timeLookupPart("save", () => recordPackUsage(store, artifacts.response.metrics));
 		if (options.usageLockWait === "short") withShortPackWriteWait(store.db, write);
 		else write();
 	}

@@ -15,6 +15,7 @@ import {
 	normalizeWorkspaceKinds,
 } from "./filters.js";
 import { parsePositiveMemoryId } from "./integers.js";
+import { timeLookupPart } from "./lookup-timing.js";
 import { inferMemoryRole } from "./memory-quality.js";
 import { inOneSnapshot, resolveOwnershipFilterContext, withoutDedupKey } from "./memory-reads.js";
 import { projectMatchesFilter } from "./project.js";
@@ -1055,6 +1056,19 @@ export function search(
 	filters?: MemoryFilters,
 	eligible: (item: MemoryResult) => boolean = () => true,
 	summarySessionId?: number | null,
+): MemoryResult[] {
+	return timeLookupPart("keyword_search", () =>
+		searchAndWiden(store, query, limit, filters, eligible, summarySessionId),
+	);
+}
+
+function searchAndWiden(
+	store: StoreHandle,
+	query: string,
+	limit: number,
+	filters: MemoryFilters | undefined,
+	eligible: (item: MemoryResult) => boolean,
+	summarySessionId: number | null | undefined,
 ): MemoryResult[] {
 	const effectiveQuery = sanitizeSearchQuery(query).clean_query;
 	let primary = searchOnce(store, effectiveQuery, limit, filters, eligible, summarySessionId);

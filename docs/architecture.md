@@ -566,6 +566,31 @@ query path and can retry installation on a later writable open. The index uses
 built-in JSON functions so older clients can maintain it. Its one-time build,
 storage, and per-event write costs trade against repeated dashboard scans.
 
+## Where a slow lookup spent its time
+
+When a pack request to the Viewer takes 5 seconds or longer, the Viewer logs one
+line that starts with `codemem: slow memory lookup:`, also when the request
+failed or the client gave up. It holds durations in milliseconds and the kinds
+of maintenance jobs that ran meanwhile, never the query or a memory's text.
+Nothing is stored. Parts that didn't happen are left out.
+
+| Field | Time |
+|---|---|
+| `semantic_wait_ms` | Until the worker for meaning-based search was free |
+| `query_vector_ms` | Making the query's vector, with loading the model |
+| `semantic_search_ms` | Meaning-based search, until its answer or its time limit |
+| `pack_wait_ms` | Until the pack worker was free, or until it failed |
+| `keyword_search_ms` | Keyword search |
+| `pack_build_ms` | The other reads and the text of the pack |
+| `save_ms` | Saving that the lookup happened, with any wait for the database lock |
+| `other_ms` | The rest of `total_ms` |
+| `thread_busy_ms` | The Viewer's main thread ran something, for this or another request |
+| `thread_cpu_ms` | The part of it that used the processor |
+
+If `thread_busy_ms` is much larger than `thread_cpu_ms`, the main thread was
+waiting for the disk or the database lock. `maintenance` names only jobs that
+Health shows.
+
 ## Prompt packs in a worker thread
 
 Assembling a prompt pack is synchronous SQL. In the Viewer it stopped every
