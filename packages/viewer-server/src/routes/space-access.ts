@@ -122,7 +122,7 @@ const REFUSALS = {
 	unavailable: [503, "The coordinator couldn't be reached. Try again."],
 	rate_limited: [
 		429,
-		"The coordinator limits how many requests a device can send in a minute. Wait about a minute, then try again.",
+		"The coordinator limits admin requests each minute, counted across all admin devices. Wait about a minute, then try again.",
 	],
 	// Sharing a new Project.
 	needs_one_group: [409, "Sharing a new Project needs exactly one coordinator group."],

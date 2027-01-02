@@ -309,7 +309,8 @@ async function refreshProjectCoordinatorGroupNames(): Promise<void> {
 		return;
 	}
 	try {
-		const payload = (await api.loadCoordinatorAdminGroupsFiltered(false)) as {
+		// Only Team names come from this, so a recent list will do.
+		const payload = (await api.loadCoordinatorAdminGroupsFiltered(false, { recent: true })) as {
 			items?: typeof state.lastProjectCoordinatorAdminGroups;
 		};
 		state.lastProjectCoordinatorAdminGroups = Array.isArray(payload?.items) ? payload.items : [];
@@ -1032,7 +1033,7 @@ function renderLoadedProjectPage([result, settings, intentResult]: Awaited<
 	recipientPolicyIntent = intentResult.ok ? intentResult.intent : emptyRecipientPolicyIntent;
 	renderProjectInventory(result);
 	// The coordinator's records may have changed too, so each inventory load reads them again.
-	void refreshProjectRecords();
+	void refreshProjectRecords({ recent: true });
 }
 
 function renderLoadedProjectSharing([shareInventory, recipientPolicyReview]: [

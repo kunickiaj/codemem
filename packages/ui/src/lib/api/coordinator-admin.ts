@@ -19,9 +19,13 @@ export async function loadCoordinatorAdminGroups(): Promise<unknown> {
 
 export async function loadCoordinatorAdminGroupsFiltered(
 	includeArchived: boolean,
-	options: ReadRequestOptions = {},
+	/** With `recent`, an answer that the Viewer read in the last 30 seconds will do. */
+	options: ReadRequestOptions & { recent?: boolean } = {},
 ): Promise<unknown> {
-	const suffix = includeArchived ? "?include_archived=1" : "";
+	const query = [includeArchived && "include_archived=1", options.recent && "recent=1"]
+		.filter(Boolean)
+		.join("&");
+	const suffix = query ? `?${query}` : "";
 	return fetchJson(`/api/coordinator/admin/groups${suffix}`, options);
 }
 

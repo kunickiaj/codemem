@@ -30,6 +30,7 @@ import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js"
 import type { createAccountOwnerRecoveryService } from "./account/owner-recovery-service.js";
 import type { AccountStatusOptions } from "./account/status.js";
 import type { TeamInvitationService } from "./account/team-invitation.js";
+import { type AdminReads, createAdminReads, forgetAdminReadsOnChange } from "./admin-reads.js";
 import { installAdoptedGroupGate } from "./adopted-group-gate.js";
 import type { ViewerRegistrations } from "./checkout-registration.js";
 import { originGuard, preflightHandler } from "./middleware.js";
@@ -435,18 +436,24 @@ function registerViewerTargetGuards(options: { app: Hono; storeFactory: () => Me
 	app.use("/api/pi/sessions/search", viewerTargetGuard);
 }
 
-function registerViewerSyncRoutes(
+function mountSyncRoutes(
 	app: Hono,
 	storeFactory: () => MemoryStore,
 	opts: AppOptions | undefined,
 	onRecipientPolicyTeamRenamed: () => void,
-): void {
+): AdminReads {
+	// Only these routes change the coordinator, so only their writes drop the kept answers. This
+	// comes before them, and before every route registered after this function.
+	const adminReads = createAdminReads();
+	app.use("/api/sync/*", forgetAdminReadsOnChange(adminReads));
+	app.use("/api/coordinator/admin/*", forgetAdminReadsOnChange(adminReads));
 	app.route(
 		"/",
 		syncRoutes(storeFactory, opts?.getSyncRuntimeStatus, {
 			syncReachability: opts?.syncReachability,
 			loadDeviceIdentityCoordinatorEvidence: opts?.loadDeviceIdentityCoordinatorEvidence,
 			onRecipientPolicyTeamRenamed,
+			adminReads,
 			readCoordinatorConfig: opts?.readCoordinatorConfig,
 			runManualCoordinatorRefresh: opts?.runManualCoordinatorRefresh,
 			renameCoordinatorGroup: opts?.renameCoordinatorGroup,
@@ -455,6 +462,7 @@ function registerViewerSyncRoutes(
 	);
 	app.route("/", deviceQuestionRoutes(storeFactory, opts?.viewerAuthority));
 	app.route("/", adoptedRefusedAccessRoutes(storeFactory));
+	return adminReads;
 }
 
 /** Routes only an admin device may use on a Team: removing a member, and recovering a disabled Team. */
@@ -561,13 +569,13 @@ export function createApp(opts?: AppOptions) {
 	app.route("/", rawEventsRoutes(storeFactory, sweeper, opts?.rawEventInbox, opts?.rawEventTarget));
 	installRecipientAccessChangeGate(app, opts?.readCoordinatorConfig);
 	installAdoptedGroupGate(app, { storeFactory, readConfig: opts?.readCoordinatorConfig });
-	registerViewerSyncRoutes(app, storeFactory, opts, () => invalidateTeamSetupSummary());
+	const adminReads = mountSyncRoutes(app, storeFactory, opts, () => invalidateTeamSetupSummary());
 	app.get(SPACE_PLACEMENT_PATH, spacePlacementGetHandler(storeFactory));
 	registerViewerDeviceRemoval(app, storeFactory, opts);
 	app.route("/", teamCreateRoutes(storeFactory, opts?.readCoordinatorConfig));
 	registerTeamAdminRoutes(app, storeFactory, opts);
 	app.route("/", projectWithdrawalRoutes(storeFactory));
-	app.route("/", projectRecordRoutes(storeFactory, opts?.readCoordinatorConfig));
+	app.route("/", projectRecordRoutes(storeFactory, opts?.readCoordinatorConfig, adminReads));
 	app.route(
 		"/",
 		teamSetupRoutes({

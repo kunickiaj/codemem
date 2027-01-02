@@ -80,7 +80,8 @@ const TEAM_VIEW = {
 	withoutOwner: [],
 };
 const WORK = "/api/sync/admin-work";
-const LIMIT = "The coordinator limits how many requests a device can send in a minute.";
+const LIMIT =
+	"The coordinator limits admin requests each minute, counted across all admin devices.";
 const refusal = (detail: string) => Response.json({ detail }, { status: 409 });
 
 let mount: HTMLDivElement;

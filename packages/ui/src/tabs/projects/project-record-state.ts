@@ -64,6 +64,7 @@ export async function refreshKeptLocalProjects(options: ReadRequestOptions = {})
 }
 
 let loading: Promise<ProjectRecordsState> | null = null;
+let latestLoad = 0;
 
 function listingState(listing: ProjectRecordListing): ProjectRecordsState {
 	if (!listing.coordinator) return { status: "none" };
@@ -108,12 +109,20 @@ async function loadReview(state: ProjectRecordsState): Promise<SplitReviewState>
 	}
 }
 
-/** Reads the records and the Split Projects list, which a record change can also change. */
-export function refreshProjectRecords(): Promise<ProjectRecordsState> {
-	loading ??= loadProjectRecords()
+/**
+ * Reads the records and the Split Projects list, which a record change can also change. With
+ * `recent`, which is for the page's own refresh, a read under way or a recent answer will do.
+ * Without it, as before a change and after one, the records are read again.
+ */
+export function refreshProjectRecords({ recent = false } = {}): Promise<ProjectRecordsState> {
+	if (recent && loading) return loading;
+	const load = ++latestLoad;
+	loading = loadProjectRecords({ recent })
 		.then(listingState, (): ProjectRecordsState => ({ status: "failed" }))
 		.then(async (state) => {
 			const [review, keptLocal] = await Promise.all([loadReview(state), readKeptLocal()]);
+			// A read that started later has newer answers, which this one must not replace.
+			if (load !== latestLoad) return loading ?? projectRecordsState.value;
 			// Publish the results together so polling never pairs old rows with new permissions.
 			batch(() => {
 				projectRecordsState.value = state;

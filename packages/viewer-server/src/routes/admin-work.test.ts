@@ -29,7 +29,7 @@ import { teamMemberRemovalRoutes } from "./team-member-removal.js";
 const GROUP = "group-a";
 const WORK_ID = "work-0123456789abcdef";
 const LIMIT =
-	"The coordinator limits how many requests a device can send in a minute. Wait about a minute, then try again.";
+	"The coordinator limits admin requests each minute, counted across all admin devices. Wait about a minute, then try again.";
 const PREVIEW = { identityId: "ada" };
 
 let directory: string;

@@ -55,8 +55,8 @@ export function AdminWorkProgress({ progress }: { progress: WorkProgress | null 
 		<div role="status">
 			{isWaiting ? (
 				<p>
-					The coordinator limits how many requests a device can send in a minute. This continues in
-					about a minute. To stop, close this dialog.
+					The coordinator limits admin requests each minute, counted across all admin devices. This
+					continues in about a minute. To stop, close this dialog.
 				</p>
 			) : null}
 			{step && total > 0 ? (

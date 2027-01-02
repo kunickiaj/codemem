@@ -201,7 +201,7 @@ it("says to wait when the coordinator's request limit stops that check", async (
 	mocks.listRemovals.mockRejectedValue(new RemoteCoordinatorRequestError(429, "rate_limited"));
 	await run();
 	expect(printed()).toContain(
-		"Couldn't check whether devices of removed people would have access. The coordinator limits how many requests a device can send in a minute. Wait about a minute, then run the command again.",
+		"Couldn't check whether devices of removed people would have access. The coordinator limits admin requests each minute, counted across all admin devices. Wait about a minute, then run the command again.",
 	);
 	expect(process.exitCode).toBeUndefined();
 });

@@ -2,7 +2,7 @@ import * as p from "@clack/prompts";
 import { type AdminWork, type AdminWorkProgress, createAdminWork } from "@codemem/core";
 
 export const REQUEST_LIMIT =
-	"The coordinator limits how many requests a device can send in a minute.";
+	"The coordinator limits admin requests each minute, counted across all admin devices.";
 
 function waitingText({ step, done, total }: AdminWorkProgress): string {
 	const lines = [`${REQUEST_LIMIT} This continues in about a minute. To stop, press Ctrl+C.`];

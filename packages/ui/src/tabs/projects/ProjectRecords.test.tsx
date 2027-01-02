@@ -8,10 +8,15 @@ vi.mock("../../lib/notice", () => ({ showGlobalNotice: notice }));
 
 import type { ProjectRecordPreview } from "../../lib/api/project-records";
 import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
-import { ProjectSpaceCell, spaceColumnNote } from "./ProjectSpaceCell";
+import {
+	openChooseSpace as openSpaceDialog,
+	ProjectSpaceCell,
+	spaceColumnNote,
+} from "./ProjectSpaceCell";
 import {
 	projectRecordsState,
 	recordDialog,
+	recordFor,
 	refreshProjectRecords,
 	splitReviewState,
 } from "./project-record-state";
@@ -648,5 +653,38 @@ describe("a Project whose new memories stay on this device", () => {
 		await renderTab();
 
 		expect(cell()).toContain(`New memories stay on this device${step}`);
+	});
+});
+
+describe("opening Choose Space", () => {
+	const withRemotes = (...approved_remotes: string[]) => ({
+		body: { ...LIST, records: [{ ...LIST.records[0], approved_remotes }] },
+	});
+
+	it("reads the records again, and the page's older read doesn't replace them", async () => {
+		// The page's own read gets an older list, which arrives after the dialog's read.
+		routes[`GET ${PATH}?recent=1`] = withRemotes("example.com/team/old", "example.com/team/garden");
+		routes[`GET ${PATH}`] = withRemotes("example.com/team/garden");
+		const answer = globalThis.fetch;
+		let arrive = () => {};
+		const late = new Promise<void>((resolve) => {
+			arrive = resolve;
+		});
+		vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+			if (url === `${PATH}?recent=1`) await late;
+			return answer(url, init);
+		});
+		const polled = refreshProjectRecords({ recent: true });
+		const opened = openSpaceDialog("garden");
+		await settle();
+
+		await act(async () => {
+			arrive();
+			await Promise.all([polled, opened]);
+		});
+
+		const draft = recordDialog.value?.draft;
+		expect(draft?.approvedRemotes).toEqual(["example.com/team/garden"]);
+		expect(recordFor("garden")?.approved_remotes).toEqual(["example.com/team/garden"]);
 	});
 });

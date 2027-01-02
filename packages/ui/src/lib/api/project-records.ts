@@ -91,8 +91,9 @@ const changeBody = (proposal: ProjectRecordProposal) => ({
 	approved_remotes: proposal.approvedRemotes,
 });
 
-export function loadProjectRecords(): Promise<ProjectRecordListing> {
-	return request<ProjectRecordListing>("");
+/** With `recent`, an answer that the Viewer read in the last 30 seconds will do. */
+export function loadProjectRecords({ recent = false } = {}): Promise<ProjectRecordListing> {
+	return request<ProjectRecordListing>(recent ? "?recent=1" : "");
 }
 
 /** A Project whose new memories stay on this device although they look shared. */

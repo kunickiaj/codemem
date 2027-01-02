@@ -425,7 +425,8 @@ it("says once that an older coordinator doesn't check Projects, and removes the 
 	expect(text).toContain("Ada is removed.");
 });
 
-const LIMIT = "The coordinator limits how many requests a device can send in a minute.";
+const LIMIT =
+	"The coordinator limits admin requests each minute, counted across all admin devices.";
 
 it("waits for the coordinator's request limit, and says how many Spaces are done", async () => {
 	clock.skipWaits();

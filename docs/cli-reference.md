@@ -489,8 +489,8 @@ checked. If a Space can't be saved or checked, the
 command names the devices that may still have access and exits with 1. Run it again
 to finish. With `--json`, or without a terminal, it only shows the preview.
 
-The coordinator limits how many requests a device can send in a minute. When a change
-to a Space or a Team reaches that limit, the command says so, waits for about a minute
+The coordinator limits admin requests each minute, counted across all admin devices.
+When a change to a Space or a Team reaches that limit, the command says so, waits for about a minute
 and goes on. Removing a person whose devices have direct access to 20 Spaces takes two
 to three minutes. While it waits, it shows how many Spaces are done. Press Ctrl+C to
 stop. Nothing is sent after that, and the Spaces that are done stay changed. If the

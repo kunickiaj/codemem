@@ -17,7 +17,7 @@ const WAITING: WorkProgress = {
 	...{ step: "removing", done: 7, total: 20, isWaiting: true, requests: 30 },
 };
 const LIMIT =
-	"The coordinator limits how many requests a device can send in a minute. This continues in about a minute. To stop, close this dialog.";
+	"The coordinator limits admin requests each minute, counted across all admin devices. This continues in about a minute. To stop, close this dialog.";
 
 let mount: HTMLElement;
 
