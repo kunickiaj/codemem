@@ -32,6 +32,7 @@ import {
 	replaceEvidenceContentTrigger,
 } from "./memory-author-schema.js";
 import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
+import { addFactIndexSchema } from "./memory-fact-index-schema.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { addOlderVersionSchema } from "./older-version-schema.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
@@ -1411,6 +1412,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "accepted_person_invitations",
 		// Earlier releases ignore the table.
 		up: (db) => addAcceptedInvitationSchema(db),
+	},
+	{
+		id: 61,
+		name: "facts_in_keyword_index",
+		// The triggers are in the store, so earlier releases keep the index right as well.
+		up: (db) => addFactIndexSchema(db),
 	},
 ];
 

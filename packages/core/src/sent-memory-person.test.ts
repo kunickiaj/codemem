@@ -834,7 +834,7 @@ it("is added to a store that already ran the earlier steps", async () => {
 	db.exec("DELETE FROM schema_migrations WHERE id >= 46");
 	expect(missingMemoryAuthorTriggers(db)).toEqual([]);
 	expect(applySchemaMigrations(db)).toEqual([
-		46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+		46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
 	]);
 	expect(kept()).toEqual([]);
 	expect(missingMemoryAuthorTriggers(db)).toEqual([]);
@@ -849,7 +849,7 @@ it("still counts a memory stored before the upgrade by the person it names, and 
 	db.exec(LOSSES.table);
 	db.exec("DELETE FROM schema_migrations WHERE id >= 46");
 	expect(applySchemaMigrations(db)).toEqual([
-		46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+		46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
 	]);
 
 	check.on = true;

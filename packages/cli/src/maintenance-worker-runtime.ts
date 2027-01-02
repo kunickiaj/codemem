@@ -3,6 +3,7 @@ import {
 	createProjectLearningMaintenance,
 	DEDUP_KEY_BACKFILL_JOB,
 	DedupKeyBackfillRunner,
+	FactIndexBackfillRunner,
 	getMaintenanceJob,
 	hasPendingDedupKeyBackfill,
 	hasPendingRefBackfill,
@@ -265,6 +266,7 @@ function createRetentionRunners(
 	// Import keys and replication ops for rows written without them. The sync pass only
 	// spends a few milliseconds on this per tick; the first full check of a store runs here.
 	runners.push(new ReplicationBackfillRunner({ dbPath, signal, logger }));
+	runners.push(new FactIndexBackfillRunner({ dbPath, signal, logger }));
 	return runners;
 }
 

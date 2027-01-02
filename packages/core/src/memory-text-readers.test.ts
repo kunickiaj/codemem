@@ -38,6 +38,8 @@ const UNCHECKED: Record<string, readonly string[]> = {
 	"creates or upgrades the tables": [
 		"core/src/db.ts",
 		"core/src/learning-retry-schema.ts",
+		"core/src/memory-fact-index-backfill.ts",
+		"core/src/memory-fact-index-schema.ts",
 		"core/src/schema-bootstrap.ts",
 		"core/src/schema-migrations.ts",
 		"core/src/schema.ts",

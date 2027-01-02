@@ -268,7 +268,7 @@ If a TS bug corrupts data (e.g., wrong values in `memory_items`, broken FTS sync
 
 1. **Stop the TS runtime**
 2. **Assess damage:** Run `codemem stats` (Python) to check memory counts, FTS integrity
-3. **If FTS is desynced:** Run `INSERT INTO memory_fts(memory_fts) VALUES('rebuild')` — this is a standard FTS5 rebuild command
+3. **If FTS is desynced:** Run the rebuild statements in [Architecture](../architecture.md#lexical-search-fts5--bm25)
 4. **If data rows are corrupted:** Restore from the pre-TS backup or from a regular backup
 5. **If the vec0 table is corrupted:** Drop and rebuild `memory_vectors` (embeddings can be regenerated)
 
