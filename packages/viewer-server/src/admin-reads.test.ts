@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, MemoryStore } from "@codemem/core";
+import { connect, MemoryStore, runWithoutCoordinatorAdmin } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "../../core/src/coordinator-api.js";
 import { setupStore } from "../../core/src/coordinator-auth-store-test-fixtures.js";
@@ -13,8 +13,8 @@ const SECRET = "fixture-admin";
 const GROUP = "group-a";
 /** What an open Projects page asks every five seconds that can reach the coordinator. */
 const PAGE = [
-	"/api/sync/project-records/v1",
-	"/api/coordinator/admin/groups",
+	"/api/sync/project-records/v1?recent=1",
+	"/api/coordinator/admin/groups?recent=1",
 	"/api/sync/team-setup/v1",
 ];
 const POLL_MS = 5_000;
@@ -89,11 +89,11 @@ type Viewer = ReturnType<typeof viewer>;
 const get = async (app: Viewer, path: string) =>
 	(await app.request(path)).json() as Promise<Record<string, unknown>>;
 
-/** The groups' IDs as the Viewer lists them. */
-const groupIds = async (app: Viewer) =>
-	((await get(app, "/api/coordinator/admin/groups")).items as Array<{ group_id: string }>).map(
-		(group) => group.group_id,
-	);
+/** The groups' IDs as the Viewer lists them, when a recent answer will do unless `query` says. */
+const groupIds = async (app: Viewer, query = "?recent=1") => {
+	const listed = await get(app, `/api/coordinator/admin/groups${query}`);
+	return (listed.items as Array<{ group_id: string }>).map((group) => group.group_id);
+};
 
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
@@ -132,6 +132,29 @@ describe("admin reads of an open Projects page", () => {
 		expect(await groupIds(app)).toEqual([GROUP, "group-b"]);
 	});
 
+	it("reads again for a caller that doesn't ask for a recent answer, and keeps that", async () => {
+		const app = viewer();
+		expect(await groupIds(app)).toEqual([GROUP]);
+		await remote.store.createGroup("group-b");
+
+		expect(await groupIds(app, "")).toEqual([GROUP, "group-b"]);
+		expect(await groupIds(app)).toEqual([GROUP, "group-b"]);
+	});
+
+	it("gives no kept answer to a request that may not use the admin secret", async () => {
+		const app = viewer();
+		await get(app, "/api/sync/project-records/v1?recent=1");
+		asked = [];
+
+		const listed = await runWithoutCoordinatorAdmin(async () =>
+			get(app, "/api/sync/project-records/v1?recent=1"),
+		);
+
+		expect(listed).toMatchObject({ stale: true, records: [] });
+		expect(listed.scopes).toEqual([]);
+		expect(asked).toEqual([]);
+	});
+
 	it("shows a change made in the same Viewer at once", async () => {
 		const app = viewer();
 		expect(await groupIds(app)).toEqual([GROUP]);
@@ -164,10 +187,10 @@ describe("admin reads of an open Projects page", () => {
 		const app = viewer();
 		const answering = globalThis.fetch;
 		vi.stubGlobal("fetch", async () => new Response("{}", { status: 503 }));
-		expect(await get(app, "/api/sync/project-records/v1")).toMatchObject({ stale: true });
+		expect(await get(app, "/api/sync/project-records/v1?recent=1")).toMatchObject({ stale: true });
 		vi.stubGlobal("fetch", answering);
 
-		const listed = await get(app, "/api/sync/project-records/v1");
+		const listed = await get(app, "/api/sync/project-records/v1?recent=1");
 
 		expect(listed).toMatchObject({ admin: true, scopes: [{ scope_id: "space-a" }] });
 		expect(listed).not.toHaveProperty("stale");

@@ -8,10 +8,15 @@ vi.mock("../../lib/notice", () => ({ showGlobalNotice: notice }));
 
 import type { ProjectRecordPreview } from "../../lib/api/project-records";
 import { ProjectRecordDialogHost } from "./ProjectRecordDialogs";
-import { ProjectSpaceCell, spaceColumnNote } from "./ProjectSpaceCell";
+import {
+	openChooseSpace as openSpaceDialog,
+	ProjectSpaceCell,
+	spaceColumnNote,
+} from "./ProjectSpaceCell";
 import {
 	projectRecordsState,
 	recordDialog,
+	recordFor,
 	refreshProjectRecords,
 	splitReviewState,
 } from "./project-record-state";
@@ -648,5 +653,27 @@ describe("a Project whose new memories stay on this device", () => {
 		await renderTab();
 
 		expect(cell()).toContain(`New memories stay on this device${step}`);
+	});
+});
+
+describe("opening Choose Space", () => {
+	const withRemotes = (...approved_remotes: string[]) => ({
+		body: { ...LIST, records: [{ ...LIST.records[0], approved_remotes }] },
+	});
+
+	it("reads the records again while the page's own read is under way", async () => {
+		// The page's read gets an older list and is still going when the admin opens the dialog.
+		routes[`GET ${PATH}?recent=1`] = withRemotes("example.com/team/old", "example.com/team/garden");
+		routes[`GET ${PATH}`] = withRemotes("example.com/team/garden");
+		const polled = refreshProjectRecords({ recent: true });
+
+		await act(async () => {
+			await openSpaceDialog("garden");
+			await polled;
+		});
+
+		const draft = recordDialog.value?.draft;
+		expect(draft?.approvedRemotes).toEqual(["example.com/team/garden"]);
+		expect(recordFor("garden")?.approved_remotes).toEqual(["example.com/team/garden"]);
 	});
 });

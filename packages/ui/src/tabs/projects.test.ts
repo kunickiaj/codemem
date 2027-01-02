@@ -1184,10 +1184,10 @@ describe("Projects inventory Space column", () => {
 			.map(([url]) => url)
 			.filter((url) => url.includes("/project-records/"));
 		expect(recordReads.map((url) => url.replace(/^.*\/v1/u, ""))).toEqual([
-			"",
+			"?recent=1",
 			"/review",
 			"/kept-local",
-			"",
+			"?recent=1",
 			"/review",
 			"/kept-local",
 		]);
@@ -2999,7 +2999,7 @@ describe("Projects cached recipient presentation", () => {
 		expect(document.body.textContent).not.toContain("Team: ExampleCo Team");
 		await flushAsyncWork();
 
-		expect(api.loadCoordinatorAdminGroupsFiltered).toHaveBeenCalledWith(false);
+		expect(api.loadCoordinatorAdminGroupsFiltered).toHaveBeenCalledWith(false, { recent: true });
 		for (const row of document.querySelectorAll(".project-inventory-row")) await expandProject(row);
 		expect(document.body.textContent).toContain("Team: ExampleCo Team");
 		expect(document.body.textContent).not.toContain("Team: Old Team");
@@ -3025,7 +3025,7 @@ describe("Projects cached recipient presentation", () => {
 		resolveStatus({ has_admin_secret: true, readiness: "ready" });
 		await flushAsyncWork();
 
-		expect(api.loadCoordinatorAdminGroupsFiltered).toHaveBeenCalledWith(false);
+		expect(api.loadCoordinatorAdminGroupsFiltered).toHaveBeenCalledWith(false, { recent: true });
 	});
 
 	it("clusters related project identities", async () => {

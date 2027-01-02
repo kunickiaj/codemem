@@ -1,17 +1,21 @@
+import { coordinatorAdminRefusedHere } from "@codemem/core";
 import type { MiddlewareHandler } from "hono";
 
 /*
  * The coordinator counts the requests of all admin devices together, and an open Projects page asks
- * for the same lists every few seconds. The Viewer uses an answer again for a while, so that several
- * admins can keep that page open. A change made through this Viewer drops the kept answers at once.
- * A change made elsewhere shows when they expire.
+ * for the same lists every few seconds. A request may say that a recent answer will do, and then
+ * gets one from the last 30 seconds. Every other request reads again. A change made through this
+ * Viewer drops the kept answers at once, and a change made elsewhere shows when they expire.
  */
 
 export const ADMIN_READ_TTL_MS = 30_000;
 
 export interface AdminReads {
-	/** The kept answer under `key`, or else what `load` returns. A failed read isn't kept. */
-	read<T>(key: readonly unknown[], load: () => Promise<T>): Promise<T>;
+	/**
+	 * What `load` returns, which is kept under `key`. With `recent`, an answer kept in the last 30
+	 * seconds is returned instead. A failed read isn't kept.
+	 */
+	read<T>(key: readonly unknown[], load: () => Promise<T>, want: { recent: boolean }): Promise<T>;
 	forget(): void;
 }
 
@@ -21,10 +25,12 @@ export const directAdminReads: AdminReads = { read: (_key, load) => load(), forg
 export function createAdminReads(): AdminReads {
 	const kept = new Map<string, { until: number; answer: Promise<unknown> }>();
 	return {
-		read<T>(key: readonly unknown[], load: () => Promise<T>): Promise<T> {
+		read<T>(key: readonly unknown[], load: () => Promise<T>, { recent }: { recent: boolean }) {
+			// A request that may not use the admin secret gets no answer that was read with it.
+			if (coordinatorAdminRefusedHere()) return load();
 			const id = JSON.stringify(key);
 			const last = kept.get(id);
-			if (last && Date.now() < last.until) return last.answer as Promise<T>;
+			if (recent && last && Date.now() < last.until) return last.answer as Promise<T>;
 			const answer = load();
 			const entry = { until: Date.now() + ADMIN_READ_TTL_MS, answer };
 			kept.set(id, entry);

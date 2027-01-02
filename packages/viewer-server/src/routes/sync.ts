@@ -7931,12 +7931,14 @@ function registerViewerDeviceInventory(
 function listAdminGroups(
 	adminReads: AdminReads = directAdminReads,
 	config: ReturnType<typeof readCoordinatorSyncConfig>,
-	includeArchived: boolean,
+	{ recent, includeArchived }: { recent: boolean; includeArchived: boolean },
 ) {
 	const remoteUrl = config.syncCoordinatorUrl || null;
 	const adminSecret = config.syncCoordinatorAdminSecret || null;
-	return adminReads.read(["groups", remoteUrl, adminSecret, includeArchived], () =>
-		coordinatorListGroupsAction({ includeArchived, remoteUrl, adminSecret }),
+	return adminReads.read(
+		["groups", remoteUrl, adminSecret, includeArchived],
+		() => coordinatorListGroupsAction({ includeArchived, remoteUrl, adminSecret }),
+		{ recent },
 	);
 }
 
@@ -9442,7 +9444,8 @@ export function syncRoutes(
 		}
 		const includeArchived = queryBool(c.req.query("include_archived"));
 		try {
-			const items = await listAdminGroups(options.adminReads, config, includeArchived);
+			const want = { recent: queryBool(c.req.query("recent")), includeArchived };
+			const items = await listAdminGroups(options.adminReads, config, want);
 			return c.json({ items, status });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "unknown";

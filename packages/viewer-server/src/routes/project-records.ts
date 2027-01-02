@@ -109,7 +109,8 @@ async function listRecords(c: Context, options: ListOptions) {
 	if (!target) return c.json({ coordinator: true, admin: false, ...cachedList(store, config) });
 	try {
 		const key = ["project-records", target.remoteUrl, target.adminSecret, target.groupId];
-		const listed = await adminReads.read(key, () => coordinatorList(target));
+		const want = { recent: c.req.query("recent") === "1" };
+		const listed = await adminReads.read(key, () => coordinatorList(target), want);
 		return c.json({ coordinator: true, admin: true, ...listed });
 	} catch {
 		return c.json({ coordinator: true, admin: true, stale: true, ...cachedList(store, config) });
