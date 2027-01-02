@@ -1466,6 +1466,25 @@ export function timeline(
 	);
 }
 
+/**
+ * Whether an active memory this device may read matches a Forget's filters. Forget asks this and
+ * not timeline(), which leaves out an active memory that has a deletion time. A person has to be
+ * able to forget that one too.
+ */
+export function activeMemoryMatches(
+	store: StoreHandle,
+	memoryId: number,
+	filters?: MemoryFilters | null,
+): boolean {
+	const filter = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
+	const join = filter.joinSessions ? "JOIN sessions ON sessions.id = memory_items.session_id" : "";
+	const where = ["memory_items.id = ?", "memory_items.active = 1", ...filter.clauses];
+	const row = store.db
+		.prepare(`SELECT 1 FROM memory_items ${join} WHERE ${where.join(" AND ")}`)
+		.get(memoryId, ...filter.params);
+	return row !== undefined;
+}
+
 /** Fetch memories before/after an anchor within the same session. */
 function timelineAround(
 	store: StoreHandle,

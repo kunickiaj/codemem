@@ -147,6 +147,7 @@ import {
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
 import { ScopeWriteAuthorityError } from "./scope-write-authority-error.js";
 import {
+	activeMemoryMatches,
 	type ExplainOptions,
 	explain as explainFn,
 	search as searchFn,
@@ -2516,6 +2517,11 @@ export class MemoryStore {
 		summarySessionId?: number | null,
 	): TimelineItemResponse[] {
 		return timelineFn(this, query, memoryId, depthBefore, depthAfter, filters, summarySessionId);
+	}
+
+	/** Whether a Forget with these filters applies to this memory. */
+	matchesForForget(memoryId: number, filters?: MemoryFilters | null): boolean {
+		return activeMemoryMatches(this, memoryId, filters);
 	}
 
 	// explain

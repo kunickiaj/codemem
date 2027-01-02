@@ -1287,7 +1287,7 @@ function forgetSafetyFilters(body: Record<string, unknown>): MemoryFilters {
 function forgetTargetExists(store: MemoryStore, memoryId: number, filters: MemoryFilters): boolean {
 	if (!store.canForgetMemory(memoryId)) return false;
 	if (Object.keys(filters).length === 0) return true;
-	return store.timeline(null, memoryId, 0, 0, filters).some((row) => row.id === memoryId);
+	return store.matchesForForget(memoryId, filters);
 }
 
 /**
