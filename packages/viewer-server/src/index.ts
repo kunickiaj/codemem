@@ -63,7 +63,6 @@ import {
 	MEMORY_TOOL_CALL_CAPABILITY,
 	type MemoryToolCallFn,
 	memoryToolCallRoutes,
-	REMEMBER_VISIBILITY_CAPABILITY,
 } from "./routes/memory-tool-call.js";
 import { memoryToolRoutes } from "./routes/memory-tools.js";
 import { newProjectRoutes } from "./routes/new-project.js";
@@ -281,7 +280,7 @@ function registerThinHostRoutes(
 ): void {
 	const call = opts?.memoryToolCall;
 	if (call) app.route("/", memoryToolCallRoutes(storeFactory, call));
-	const capabilities = call ? [MEMORY_TOOL_CALL_CAPABILITY, REMEMBER_VISIBILITY_CAPABILITY] : [];
+	const capabilities = call ? [MEMORY_TOOL_CALL_CAPABILITY] : [];
 	const checkout =
 		opts?.checkoutShadow && opts.viewerAuthority
 			? checkoutShadowRoutes(storeFactory, opts.viewerAuthority, opts.checkoutShadow)

@@ -1015,6 +1015,7 @@ describe("the visibility of POST /api/memories/remember", () => {
 				ids.push(((await (await post(visibility)).json()) as { id: number }).id);
 			}
 			const refused = await post("personal");
+			expect((await post(null)).status).toBe(400);
 
 			expect(refused.status).toBe(400);
 			expect(await refused.json()).toEqual({ error: "visibility must be private or shared" });

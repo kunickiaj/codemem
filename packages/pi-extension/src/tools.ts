@@ -718,7 +718,7 @@ async function executeMemoryRemember(
 				];
 				if (project) args.push("--project", project);
 				if (params.confidence != null) args.push("--confidence", String(params.confidence));
-				if (params.visibility != null) args.push("--visibility", String(params.visibility));
+				if (params.visibility !== undefined) args.push("--visibility", String(params.visibility));
 				const { stdout } = await client.execCodemem(args, { signal });
 				return jsonResult(parseCliJson(stdout) ?? { status: "ok" });
 			},

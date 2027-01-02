@@ -238,7 +238,7 @@ const filingOf = (args: Record<string, unknown>) => ({
 
 /** Nothing when the request leaves it out; any value but the two is refused. */
 function visibilityMetadata(visibility: unknown): { visibility: string } | undefined {
-	if (visibility === undefined || visibility === null) return undefined;
+	if (visibility === undefined) return undefined;
 	if (visibility !== "private" && visibility !== "shared") throw new Error(VISIBILITY_MESSAGE);
 	return { visibility };
 }

@@ -26,8 +26,6 @@ export const MEMORY_TOOL_NAMESPACE_DESCRIPTION =
 export const MEMORY_TOOL_ID_PREFIX = "codemem_memory_";
 export const CLI_FALLBACK_NOTE = "(codemem viewer unavailable; ran via CLI)";
 export const MEMORY_TOOL_CALL_CAPABILITY = "memory_tool_call";
-// A viewer without it drops `visibility`, and would save a private memory as shared.
-const REMEMBER_VISIBILITY_CAPABILITY = "remember_visibility";
 
 const WRITE_TOOLS = new Set(["memory_remember", "memory_forget"]);
 const TOOL_TIMEOUT_MS = Object.freeze({
@@ -142,8 +140,9 @@ export const buildMemoryToolCaller = ({ directory, sessionID, callID, envProject
  * CODEMEM_DB would otherwise resolve against the caller directory (the CLI's
  * cwd) instead of the runtime cwd the viewer was started from.
  */
-export const buildMemoryToolCliArgs = (name, caller, dbPath) => {
+export const buildMemoryToolCliArgs = (name, caller, dbPath, toolArgs = {}) => {
   const args = ["memory-tool", name];
+  if (needsVisibility(name, toolArgs)) args.push("--keeps-visibility");
   if (dbPath) args.push("--db-path", dbPath);
   if (caller.session_id) args.push("--session-id", caller.session_id);
   if (caller.request_id) args.push("--request-id", caller.request_id);
@@ -163,6 +162,15 @@ const parseCliPayload = (stdout) => {
   }
   return null;
 };
+
+/**
+ * An older viewer or CLI drops `visibility` and saves the memory as shared. Such
+ * a save goes only to a CLI that has `--keeps-visibility`; an older one rejects it.
+ */
+const needsVisibility = (name, args) =>
+  name === "memory_remember" && args.visibility !== undefined && args.visibility !== "shared";
+
+const skipsViewer = (viewerEnabled, name, args) => !viewerEnabled || needsVisibility(name, args);
 
 const toolOutcome = (payload) => {
   if (payload.ok === true) return { ok: true, result: payload.result };
@@ -196,16 +204,10 @@ const classifyViewerResponse = async (name, response) => {
   return { kind: "error", error: String(message || `viewer HTTP ${response.status}`) };
 };
 
-const capabilityFor = (name, args) =>
-  name === "memory_remember" && args.visibility === "private"
-    ? REMEMBER_VISIBILITY_CAPABILITY
-    : MEMORY_TOOL_CALL_CAPABILITY;
-
 const createViewerProof = ({ fetchImpl, profileUrl, isProfileMatch, now }) => {
   let provenUntil = 0;
-  let proven = [];
-  const prove = async (signal, required = MEMORY_TOOL_CALL_CAPABILITY) => {
-    if (now() < provenUntil) return proven.includes(required);
+  const prove = async (signal) => {
+    if (now() < provenUntil) return true;
     const link = linkSignal(PROOF_TIMEOUT_MS, signal);
     try {
       const response = await fetchImpl(profileUrl, { method: "GET", redirect: "manual", signal: link.signal });
@@ -213,9 +215,8 @@ const createViewerProof = ({ fetchImpl, profileUrl, isProfileMatch, now }) => {
       const capable = Array.isArray(profile?.capabilities)
         && profile.capabilities.includes(MEMORY_TOOL_CALL_CAPABILITY);
       if (!capable || !isProfileMatch(profile)) return false;
-      proven = profile.capabilities;
       provenUntil = now() + PROOF_TTL_MS;
-      return proven.includes(required);
+      return true;
     } catch {
       throwIfAborted(signal);
       return false;
@@ -271,8 +272,8 @@ export const createMemoryToolExecutor = ({
   });
 
   const callViewer = async (name, args, caller, signal) => {
-    if (!viewerEnabled) return { kind: "fallback", reason: "viewer disabled" };
-    if (!(await proof.prove(signal, capabilityFor(name, args)))) return { kind: "fallback", reason: "viewer unproven" };
+    if (skipsViewer(viewerEnabled, name, args)) return { kind: "fallback", reason: "viewer not used" };
+    if (!(await proof.prove(signal))) return { kind: "fallback", reason: "viewer unproven" };
     const link = linkSignal(memoryToolTimeoutMs(name), signal);
     try {
       const response = await fetchImpl(`${viewerBaseUrl}/api/memory-tools/${encodeURIComponent(name)}`, {
@@ -297,7 +298,7 @@ export const createMemoryToolExecutor = ({
   };
 
   const callCli = async (name, args, caller, signal) => {
-    const result = await runCli(buildMemoryToolCliArgs(name, caller, dbPath), {
+    const result = await runCli(buildMemoryToolCliArgs(name, caller, dbPath, args), {
       cwd: caller.directory,
       env: childEnvFor(caller.directory),
       stdinText: JSON.stringify(args),
