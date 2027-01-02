@@ -82,6 +82,7 @@ export {
 	type SqliteRelayQuotaPort,
 	setRelayQuotaEnabled,
 } from "../relay-quota-sqlite.js";
+export { noteRelayHandshake } from "../relay-retry.js";
 export type { RelayQuotaPort, RelayServerLimits, RelayServerOptions } from "../relay-server.js";
 export {
 	approveRelayServiceKey,

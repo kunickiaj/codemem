@@ -15,6 +15,7 @@ import {
 	createRelayPeerReachability,
 	type ExchangeServer,
 	noteCurrentPeerVersion,
+	noteRelayHandshake,
 	RELAY_LOGICAL_ORIGIN,
 	type RelayGroupClientConfig,
 	type RelayGroupResolution,
@@ -147,8 +148,9 @@ export function serveRelayInbound({
 		// The handshake binds the protocol version, so this device runs a current one.
 		try {
 			noteCurrentPeerVersion(options.store.db, context.peerDeviceId);
+			noteRelayHandshake(options.store.db, context.peerDeviceId);
 		} catch (error) {
-			options.log?.(`[codemem] couldn't note a device's codemem version: ${error}`, "warn");
+			options.log?.(`[codemem] couldn't note a device's relay connection: ${error}`, "warn");
 		}
 		return context.serve({
 			origin: RELAY_LOGICAL_ORIGIN,

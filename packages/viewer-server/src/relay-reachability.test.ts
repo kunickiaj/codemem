@@ -14,8 +14,10 @@ import {
 	relayClientFixture,
 	relayDeadline,
 } from "../../core/src/relay-peer-client-test-fixtures.js";
+import { noteRelayOutcome } from "../../core/src/relay-retry.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
+import { recordRelayOutcome, relaySkipReason } from "../../core/src/sync-reachability-pass.js";
 import { createViewerRelayReachability, serveRelayInbound } from "./relay-reachability.js";
 import {
 	CLOSED_LOOPBACK_URL,
@@ -183,6 +185,19 @@ it("stops naming a device as outdated once it opens a relay channel", async () =
 
 	expect(serve).toHaveBeenCalledTimes(1);
 	expect(outdatedPeers(f.client.db)).toEqual([]);
+});
+
+it("stops waiting for a device once it opens a relay channel", async () => {
+	const f = await passFixture();
+	cleanups.push(() => f.cleanup());
+	const peer = f.remote.localDeviceId;
+	recordRelayOutcome(f.client.db, peer, { ok: false, relayFailureReason: "relay_rejected" });
+	noteRelayOutcome(f.client.db, peer, { ok: false, relayFailureReason: "relay_handshake_failed" });
+	const inbound = serveRelayInbound({ options: { store: f.client }, dispatch: vi.fn() });
+
+	await inbound({} as never, { peerDeviceId: peer, serve: async () => {} } as never);
+
+	expect(relaySkipReason(f.client.db, peer)).toBeNull();
 });
 
 describe("viewer relay reachability", () => {
