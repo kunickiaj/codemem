@@ -61,3 +61,10 @@ it.each([
 
 	expect(forgetMemoryForMcp(author, authoredId, filters)).toBe(true);
 });
+
+it("doesn't forget through filters one without a creation date", () => {
+	const { author, authoredId } = devices;
+	author.db.prepare("UPDATE memory_items SET created_at = '' WHERE id = ?").run(authoredId);
+
+	expect(forgetMemoryForMcp(author, authoredId, { kind: "discovery" })).toBe(false);
+});

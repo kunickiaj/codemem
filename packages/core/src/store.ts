@@ -978,6 +978,7 @@ export class MemoryStore {
 				`SELECT id, title
 					 FROM memory_items
 					 WHERE active = 1
+				   AND deleted_at IS NULL
 				   AND session_id != ?
 				   AND kind = ?
 				   AND visibility = ?

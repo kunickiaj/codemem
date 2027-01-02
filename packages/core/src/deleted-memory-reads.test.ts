@@ -200,3 +200,23 @@ it("doesn't let a deleted summary decide which session an automatic pack continu
 
 	expect(chosen).toBe(kept);
 });
+
+it("saves a new memory instead of returning one with a deletion time", () => {
+	const again = (streamId: string) =>
+		store.remember(
+			store.getOrCreateSessionForOpencodeSession({
+				opencodeSessionId: streamId,
+				project: filters.project,
+			}),
+			"discovery",
+			"Orchid feed schedule",
+			"Feed on Fridays.",
+			0.9,
+		);
+	const deleted = again("synthetic-first");
+	store.db
+		.prepare("UPDATE memory_items SET deleted_at = '2027-01-01T00:00:00Z' WHERE id = ?")
+		.run(deleted);
+
+	expect(again("synthetic-second")).not.toBe(deleted);
+});

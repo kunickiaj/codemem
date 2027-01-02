@@ -1478,7 +1478,9 @@ export function activeMemoryMatches(
 ): boolean {
 	const filter = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
 	const join = filter.joinSessions ? "JOIN sessions ON sessions.id = memory_items.session_id" : "";
-	const where = ["memory_items.id = ?", "memory_items.active = 1", ...filter.clauses];
+	// A row without a creation date has no place in a timeline, and filters never matched one.
+	const own = ["memory_items.id = ?", "memory_items.active = 1", "memory_items.created_at <> ''"];
+	const where = [...own, ...filter.clauses];
 	const row = store.db
 		.prepare(`SELECT 1 FROM memory_items ${join} WHERE ${where.join(" AND ")}`)
 		.get(memoryId, ...filter.params);
