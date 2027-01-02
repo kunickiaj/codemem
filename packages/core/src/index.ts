@@ -187,6 +187,7 @@ export {
 	coordinatorDisableDeviceAction,
 	coordinatorEnableDeviceAction,
 	coordinatorEnrollDeviceAction,
+	coordinatorEnrollHostedDeviceAction,
 	coordinatorGetLegacyTeamCompletionAction,
 	coordinatorGrantIdentityGroupAction,
 	coordinatorGrantScopeMembershipAction,

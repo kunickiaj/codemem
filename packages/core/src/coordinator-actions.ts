@@ -1987,6 +1987,73 @@ export async function coordinatorEnrollDeviceAction(opts: {
 	}
 }
 
+/**
+ * Enrolls a device on a hosted coordinator. The route there creates a group that doesn't exist and
+ * writes over an enrollment, so both are read first: nothing is sent for an unknown or archived
+ * group, or for a device that the group already has.
+ */
+export async function coordinatorEnrollHostedDeviceAction(opts: {
+	/** This device's database, which holds what it refuses. Null when it has none. */
+	deviceDb: Database | null;
+	groupId: string;
+	deviceId: string;
+	fingerprint: string;
+	publicKey: string;
+	displayName?: string | null;
+	remoteUrl: string;
+	adminSecret: string;
+}): Promise<{ enrollment: CoordinatorEnrollment; alreadyEnrolled: boolean }> {
+	const { remoteUrl, adminSecret, deviceDb } = opts;
+	const remote = { remoteUrl, adminSecret };
+	const groupId = String(opts.groupId ?? "").trim();
+	const deviceId = String(opts.deviceId ?? "").trim();
+	const fingerprint = String(opts.fingerprint ?? "").trim();
+	const publicKey = String(opts.publicKey ?? "").trim();
+	if (!groupId || !deviceId || !fingerprint || !publicKey) {
+		throw new Error("group_id, device_id, fingerprint, and public_key are required.");
+	}
+	await requireHostedGroup(remote, groupId);
+	const find = async () =>
+		(await coordinatorListDevicesAction({ ...remote, groupId, includeDisabled: true })).find(
+			(device) => device.device_id === deviceId,
+		);
+	const existing = await find();
+	if (existing) {
+		if (!existing.enabled) throw new Error("device_disabled");
+		if (existing.fingerprint !== fingerprint) throw new Error("device_enrolled_with_another_key");
+		return { enrollment: existing, alreadyEnrolled: true };
+	}
+	await checkRestoredAccess(deviceDb, actionTarget(remoteUrl, adminSecret, null), {
+		groupId,
+		deviceId,
+		restores: isActiveSpace,
+	});
+	await remoteRequest("POST", `${stripTrailingSlashes(remoteUrl)}/v1/admin/devices`, adminSecret, {
+		group_id: groupId,
+		device_id: deviceId,
+		fingerprint,
+		public_key: publicKey,
+		display_name: opts.displayName ?? null,
+	});
+	const enrollment = await find();
+	if (!enrollment) throw new Error(`Failed to enroll device: ${deviceId}`);
+	return { enrollment, alreadyEnrolled: false };
+}
+
+async function requireHostedGroup(
+	remote: { remoteUrl: string; adminSecret: string },
+	groupId: string,
+): Promise<void> {
+	const groups = await coordinatorListGroupsAction({
+		...remote,
+		includeArchived: true,
+		requireWellFormed: true,
+	});
+	const group = groups.find((each) => each.group_id === groupId);
+	if (!group) throw new Error(`Group not found: ${groupId}`);
+	if (group.archived_at) throw new Error("This group is archived. Unarchive it, then try again.");
+}
+
 async function collectDeviceRemovals(
 	readPage: (beforeSeq?: number) => Promise<CoordinatorDeviceRemovalListResult>,
 	groupId?: string,
