@@ -236,6 +236,8 @@ const serveWaiting = (c: Context, deps: PersonInvitationReviewRouteDeps) =>
 		invalid: () => respond(c, INVALID),
 		unavailable: () => respond(c, UNAVAILABLE),
 		answer: async ({ store, groupId }) => {
+			// A device takes this list as the offer of email invitations, which need sign-in.
+			if (!deps.signIn) return respond(c, refuse("person_invitation_sign_in_unavailable"));
 			const waiting = await store.personInvitationReviews?.waiting(groupId);
 			if (!waiting) return respond(c, UNAVAILABLE);
 			const items = waiting.map((approval) => ({
