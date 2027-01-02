@@ -282,3 +282,30 @@ describe("calls sharing one connection", () => {
 		expect(titlesOf(afterCancel)).toEqual(["Alpha memory"]);
 	});
 });
+
+describe("the visibility of a save", () => {
+	it("saves a private memory beside the same text saved as shared", async () => {
+		const client = await connectClient();
+		const remember = async (visibility?: string) =>
+			call(
+				client,
+				"memory_remember",
+				{ kind: "decision", title: "Same", body: "Same text.", visibility },
+				callerOf(alpha),
+			);
+
+		const shared = await remember();
+		const kept = await remember("private");
+		const refused = await remember("personal").catch((error: Error) => ({
+			isError: true,
+			content: [{ text: error.message }],
+		}));
+
+		expect(kept.structuredContent?.id).not.toBe(shared.structuredContent?.id);
+		expect(
+			store.db.prepare("SELECT visibility FROM memory_items ORDER BY id").pluck().all(),
+		).toEqual(["shared", "private"]);
+		expect(refused.isError).toBe(true);
+		expect(refused.content[0]?.text).toMatch(/private.*shared/);
+	});
+});

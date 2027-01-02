@@ -546,3 +546,30 @@ describe("memory tool results", () => {
 		});
 	});
 });
+
+describe("saving a private memory", () => {
+	const args = { kind: "decision", title: "t", body: "b", visibility: "private" };
+
+	it("does not go to a viewer that would drop the visibility", async () => {
+		const post = vi.fn(async () => jsonResponse({ ok: true, result: { id: 1 } }));
+		const fetchImpl = makeFetch({ post });
+		const { executor, runCli } = makeExecutor({ fetchImpl });
+
+		await executor.execute("memory_remember", args, context);
+
+		expect(post).not.toHaveBeenCalled();
+		expect(runCli).toHaveBeenCalledOnce();
+		expect(JSON.parse(runCli.mock.calls[0][1].stdinText)).toMatchObject({ visibility: "private" });
+	});
+
+	it("goes to a viewer that keeps it", async () => {
+		const post = vi.fn(async () => jsonResponse({ ok: true, result: { id: 1 } }));
+		const profileBody = profile(["memory_tool_call", "remember_visibility"]);
+		const { executor, runCli } = makeExecutor({ fetchImpl: makeFetch({ profileBody, post }) });
+
+		await executor.execute("memory_remember", args, context);
+
+		expect(post).toHaveBeenCalledOnce();
+		expect(runCli).not.toHaveBeenCalled();
+	});
+});

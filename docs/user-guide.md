@@ -1504,6 +1504,8 @@ Which memories are sent depends on how their Project got its name:
 To keep memories on this device, do one of these before you join, or before an admin adds the Project:
 
 - **One memory:** choose **Only me** on it in the Feed. It stays on this device even when its Project is shared.
+- **A memory you're about to save:** pass `--visibility private` to `codemem memory remember`, or
+  `visibility: "private"` to `memory_remember`. The Viewer's save request takes the same field.
 - A memory saved with a visibility that is neither `private` nor `shared`, for example
   by an import, shows as **Only me** and stays on this device.
 - **A whole Project:** add its name to `sync_projects_exclude` in this device's codemem config file:

@@ -687,11 +687,15 @@ async function executeMemoryRemember(
 			body: params.body,
 			confidence: params.confidence ?? 0.5,
 			project,
+			visibility: params.visibility,
 		};
 		return httpOrCli(
 			client,
 			signal,
 			async () => {
+				// An older Viewer drops `visibility` and would share the memory. An older CLI
+				// refuses the option, so a private memory goes that way only.
+				if (params.visibility === "private") return null;
 				const res = await httpJson(client, "POST", "/api/memories/remember", {
 					body,
 					signal,
@@ -714,6 +718,7 @@ async function executeMemoryRemember(
 				];
 				if (project) args.push("--project", project);
 				if (params.confidence != null) args.push("--confidence", String(params.confidence));
+				if (params.visibility != null) args.push("--visibility", String(params.visibility));
 				const { stdout } = await client.execCodemem(args, { signal });
 				return jsonResult(parseCliJson(stdout) ?? { status: "ok" });
 			},
@@ -1198,6 +1203,12 @@ function registerMemoryRemember(
 					Type.Number({ minimum: 0, maximum: 1, default: 0.5, description: "Confidence 0-1" }),
 				),
 				project: Type.Optional(Type.String({ description: "Project identifier" })),
+				visibility: Type.Optional(
+					Type.Union([Type.Literal("private"), Type.Literal("shared")], {
+						description:
+							"private keeps the memory on this device. Leave it out for the default, shared.",
+					}),
+				),
 			}),
 			async execute(_id, rawParams, signal) {
 				return executeMemoryRemember(client, rawParams, signal);

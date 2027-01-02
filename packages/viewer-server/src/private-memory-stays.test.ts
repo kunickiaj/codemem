@@ -239,3 +239,33 @@ it("keeps a memory whose metadata alone holds an unknown visibility, in a shared
 	).toEqual({ scope_id: SCOPE, visibility: "shared" });
 	expect(b.get(odd)?.visibility).toBe("private");
 }, 60_000);
+
+it("never sends a memory saved as private, even one filed in a shared Space", async () => {
+	const { b, sync } = await devices("direct");
+	b.db
+		.prepare(`INSERT INTO project_scope_mappings(project_pattern, scope_id, priority, source,
+			created_at, updated_at) VALUES ('**/Journal', ?, 900, 'test', '2026-01-01', '2026-01-01')`)
+		.run(SCOPE);
+	const session = b.startSession({ cwd: join(dirname(b.dbPath), "Journal"), project: "Journal" });
+	const remember = (visibility?: "private") =>
+		b.rememberForUser(
+			session,
+			"decision",
+			"Same title",
+			"Same body",
+			0.8,
+			[],
+			visibility && { visibility },
+		);
+	const shared = remember();
+	await sync();
+	const kept = remember("private");
+
+	const sent = [await sync(), await sync()].join();
+
+	expect(kept).not.toBe(shared);
+	expect(b.get(kept)).toMatchObject({ visibility: "private" });
+	const { import_key: key } = b.get(kept) as { import_key: string };
+	b.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(SCOPE, kept);
+	expect([sent, await sync()].join()).not.toContain(key);
+}, 60_000);

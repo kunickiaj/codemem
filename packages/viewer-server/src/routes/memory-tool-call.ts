@@ -28,6 +28,8 @@ import { parseJsonObjectBody } from "../helpers.js";
 import { validateViewerTarget } from "./target-validation.js";
 
 export const MEMORY_TOOL_CALL_CAPABILITY = "memory_tool_call";
+/** A viewer without it drops `visibility`, and would save a private memory as shared. */
+export const REMEMBER_VISIBILITY_CAPABILITY = "remember_visibility";
 
 const MEMORY_TOOL_NAME = /^memory_[a-z_]+$/;
 const MEMORY_TOOL_CALL_MAX_BODY_BYTES = 1_048_576;

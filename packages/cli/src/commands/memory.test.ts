@@ -1345,3 +1345,53 @@ describe("memory command scope safety", () => {
 		}
 	});
 });
+
+describe("memory remember visibility", () => {
+	it("saves a private memory, and refuses any other value by naming both", async () => {
+		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-memory-command-visibility-"));
+		const dbPath = join(tmpDir, "test.sqlite");
+		initDatabase(dbPath);
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		let refusal = "";
+		rememberMemoryCommand.exitOverride().configureOutput({
+			writeErr: (text) => {
+				refusal += text;
+			},
+		});
+		const remember = (visibility: string) =>
+			rememberMemoryCommand.parseAsync(
+				[
+					"-k",
+					"discovery",
+					"-t",
+					"t",
+					"-b",
+					"b",
+					"--visibility",
+					visibility,
+					"--db-path",
+					dbPath,
+					"--json",
+				],
+				{ from: "user" },
+			);
+		try {
+			await remember("private");
+			const { id } = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0])) as { id: number };
+			await expect(remember("personal")).rejects.toThrow();
+
+			expect(refusal).toContain("Allowed choices are private, shared");
+			const store = new MemoryStore(dbPath);
+			try {
+				expect(store.get(id)?.visibility).toBe("private");
+			} finally {
+				store.close();
+			}
+		} finally {
+			logSpy.mockRestore();
+			vi.unstubAllEnvs();
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+});

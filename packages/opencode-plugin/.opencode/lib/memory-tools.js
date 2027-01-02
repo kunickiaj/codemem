@@ -26,6 +26,8 @@ export const MEMORY_TOOL_NAMESPACE_DESCRIPTION =
 export const MEMORY_TOOL_ID_PREFIX = "codemem_memory_";
 export const CLI_FALLBACK_NOTE = "(codemem viewer unavailable; ran via CLI)";
 export const MEMORY_TOOL_CALL_CAPABILITY = "memory_tool_call";
+// A viewer without it drops `visibility`, and would save a private memory as shared.
+const REMEMBER_VISIBILITY_CAPABILITY = "remember_visibility";
 
 const WRITE_TOOLS = new Set(["memory_remember", "memory_forget"]);
 const TOOL_TIMEOUT_MS = Object.freeze({
@@ -194,10 +196,16 @@ const classifyViewerResponse = async (name, response) => {
   return { kind: "error", error: String(message || `viewer HTTP ${response.status}`) };
 };
 
+const capabilityFor = (name, args) =>
+  name === "memory_remember" && args.visibility === "private"
+    ? REMEMBER_VISIBILITY_CAPABILITY
+    : MEMORY_TOOL_CALL_CAPABILITY;
+
 const createViewerProof = ({ fetchImpl, profileUrl, isProfileMatch, now }) => {
   let provenUntil = 0;
-  const prove = async (signal) => {
-    if (now() < provenUntil) return true;
+  let proven = [];
+  const prove = async (signal, required = MEMORY_TOOL_CALL_CAPABILITY) => {
+    if (now() < provenUntil) return proven.includes(required);
     const link = linkSignal(PROOF_TIMEOUT_MS, signal);
     try {
       const response = await fetchImpl(profileUrl, { method: "GET", redirect: "manual", signal: link.signal });
@@ -205,8 +213,9 @@ const createViewerProof = ({ fetchImpl, profileUrl, isProfileMatch, now }) => {
       const capable = Array.isArray(profile?.capabilities)
         && profile.capabilities.includes(MEMORY_TOOL_CALL_CAPABILITY);
       if (!capable || !isProfileMatch(profile)) return false;
+      proven = profile.capabilities;
       provenUntil = now() + PROOF_TTL_MS;
-      return true;
+      return proven.includes(required);
     } catch {
       throwIfAborted(signal);
       return false;
@@ -263,7 +272,7 @@ export const createMemoryToolExecutor = ({
 
   const callViewer = async (name, args, caller, signal) => {
     if (!viewerEnabled) return { kind: "fallback", reason: "viewer disabled" };
-    if (!(await proof.prove(signal))) return { kind: "fallback", reason: "viewer unproven" };
+    if (!(await proof.prove(signal, capabilityFor(name, args)))) return { kind: "fallback", reason: "viewer unproven" };
     const link = linkSignal(memoryToolTimeoutMs(name), signal);
     try {
       const response = await fetchImpl(`${viewerBaseUrl}/api/memory-tools/${encodeURIComponent(name)}`, {
