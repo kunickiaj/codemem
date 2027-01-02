@@ -5,6 +5,7 @@ import {
 	coordinatorDirectGrantAction,
 	coordinatorEnableDeviceAction,
 	coordinatorEnrollDeviceAction,
+	coordinatorEnrollHostedDeviceAction,
 	coordinatorReviewJoinRequestAction,
 	coordinatorUpdateScopeAction,
 	hasSharingRecords,
@@ -48,6 +49,11 @@ export const enableDeviceHere = (input: Input<typeof coordinatorEnableDeviceActi
 export const enrollDeviceHere = (input: Input<typeof coordinatorEnrollDeviceAction>) =>
 	withThisDeviceDb({ warnsWithoutRecords: true }, (deviceDb) =>
 		coordinatorEnrollDeviceAction({ ...input, deviceDb }),
+	);
+
+export const enrollHostedDeviceHere = (input: Input<typeof coordinatorEnrollHostedDeviceAction>) =>
+	withThisDeviceDb({ warnsWithoutRecords: true }, (deviceDb) =>
+		coordinatorEnrollHostedDeviceAction({ ...input, deviceDb }),
 	);
 
 export const reviewJoinRequestHere = (input: Input<typeof coordinatorReviewJoinRequestAction>) =>

@@ -1696,7 +1696,9 @@ the legacy runtime, so the current path is manual.
 
 Use this SQL only for the first device of a new group. It skips the checks that the
 coordinator makes when it enrolls a device. In an existing group, create an invitation or
-send the device to `POST /v1/admin/devices`.
+enroll the device with `codemem coordinator device enroll <group-id> <device-id> --fingerprint
+<fingerprint> --public-key <key> --remote-url <url>` on a computer that has the admin secret. The
+device's owner can read its ID, fingerprint and public key with `codemem sync pair --payload-only`.
 
 Generate or write SQL that creates the group and inserts the enrolled device row:
 

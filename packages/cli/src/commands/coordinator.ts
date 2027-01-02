@@ -9,8 +9,6 @@
  * on addCommand, so instances cannot be shared between parents.
  */
 
-import { readFileSync } from "node:fs";
-
 import * as p from "@clack/prompts";
 import {
 	ADMIN_SECRET_REMOVED_MESSAGE,
@@ -35,7 +33,6 @@ import {
 	coordinatorRevokeScopeMembershipAction,
 	createBetterSqliteCoordinatorApp,
 	DEFAULT_COORDINATOR_DB_PATH,
-	fingerprintPublicKey,
 	INVITE_ADMIN_SECRET_VARIABLE_SET,
 	PERSON_INVITATION_LINKS_ACCEPTED,
 	parsePersonInvitationLink,
@@ -61,6 +58,7 @@ import { buildCoordinatorDiagnoseTeamSetupCommand } from "./coordinator-diagnose
 import { buildCoordinatorDomainAccessCommand } from "./coordinator-domain-access.js";
 import { buildCoordinatorDomainGiveBackCommand } from "./coordinator-domain-give-back.js";
 import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device.js";
+import { buildCoordinatorEnrollDeviceCommand } from "./coordinator-enroll-device.js";
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
 import { buildCoordinatorExportRefusalsCommand } from "./coordinator-export-refusals.js";
 import { buildCoordinatorFillIdCommand } from "./coordinator-fill-id.js";
@@ -80,25 +78,7 @@ import { buildCoordinatorTeamConnectCommand } from "./coordinator-team-connect.j
 import { buildCoordinatorTeamDeviceCommands } from "./coordinator-team-devices.js";
 import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
 import { buildCoordinatorTeamShareCommand } from "./coordinator-team-share.js";
-import {
-	enrollDeviceHere,
-	grantDeviceHere,
-	reviewJoinRequestHere,
-	updateScopeHere,
-} from "./this-device-db.js";
-
-function readCoordinatorPublicKey(opts: { publicKey?: string; publicKeyFile?: string }): string {
-	const inline = String(opts.publicKey ?? "").trim();
-	const filePath = String(opts.publicKeyFile ?? "").trim();
-	if (inline && filePath) throw new Error("Use only one of --public-key or --public-key-file");
-	if (filePath) {
-		const text = readFileSync(filePath, "utf8").trim();
-		if (!text) throw new Error(`Public key file is empty: ${filePath}`);
-		return text;
-	}
-	if (!inline) throw new Error("Public key required via --public-key or --public-key-file");
-	return inline;
-}
+import { grantDeviceHere, reviewJoinRequestHere, updateScopeHere } from "./this-device-db.js";
 
 function parseOptionalInteger(value: string | undefined, name: string): number | null {
 	if (value == null || !String(value).trim()) return null;
@@ -206,11 +186,6 @@ function joinReviewFailure(error: unknown): string {
 	return "An admin turned this device, or another device with the same key, off in this group. Turn it on first, then approve the request.";
 }
 
-function enrollFailure(error: unknown): string {
-	const message = error instanceof Error ? error.message : String(error);
-	return message === "device_disabled" ? ENROLL_DEVICE_OFF : message;
-}
-
 function reportFailure(opts: { json?: boolean }, code: string, message: string): void {
 	if (opts.json) {
 		emitJsonError(code, message);
@@ -219,9 +194,6 @@ function reportFailure(opts: { json?: boolean }, code: string, message: string):
 	p.log.error(message);
 	process.exitCode = 1;
 }
-
-const ENROLL_DEVICE_OFF =
-	"This device, or another device with the same key, is turned off in this group. Find it with codemem coordinator device list <group> --include-disabled, then turn it on with codemem coordinator device enable <group> <device-id>.";
 
 function addInviteAcceptOptions(command: Command): void {
 	addDbOption(command);
@@ -582,77 +554,7 @@ export function buildCoordinatorCommand(): Command {
 
 	// ---- enroll-device ----
 
-	const enrollDeviceCmd = new Command("enroll")
-		.configureHelp(helpStyle)
-		.description("Enroll a device in a local coordinator group")
-		.argument("<group>", "group id")
-		.argument("<device-id>", "device id")
-		.option("--fingerprint <fingerprint>", "device fingerprint")
-		.option("--public-key <key>", "device public key")
-		.option("--public-key-file <path>", "path to device public key")
-		.option("--name <name>", "display name");
-	addDbOption(enrollDeviceCmd);
-	addJsonOption(enrollDeviceCmd);
-	enrollDeviceCmd.action(
-		async (
-			groupId: string,
-			deviceId: string,
-			opts: {
-				fingerprint?: string;
-				publicKey?: string;
-				publicKeyFile?: string;
-				name?: string;
-				db?: string;
-				dbPath?: string;
-				json?: boolean;
-			},
-		) => {
-			try {
-				const publicKey = readCoordinatorPublicKey(opts);
-				const fingerprint = String(opts.fingerprint ?? "").trim();
-				if (!fingerprint) {
-					if (opts.json) {
-						emitJsonError("usage_error", "Fingerprint required via --fingerprint", 2);
-						return;
-					}
-					p.log.error("Fingerprint required via --fingerprint");
-					process.exitCode = 1;
-					return;
-				}
-				const actualFingerprint = fingerprintPublicKey(publicKey);
-				if (actualFingerprint !== fingerprint) {
-					if (opts.json) {
-						emitJsonError(
-							"fingerprint_mismatch",
-							"Fingerprint does not match the provided public key",
-						);
-						return;
-					}
-					p.log.error("Fingerprint does not match the provided public key");
-					process.exitCode = 1;
-					return;
-				}
-				const enrollment = await enrollDeviceHere({
-					groupId,
-					deviceId,
-					fingerprint,
-					publicKey,
-					displayName: opts.name?.trim() || null,
-					dbPath: resolveDbOpt(opts) ?? null,
-				});
-				if (opts.json) {
-					console.log(JSON.stringify(enrollment, null, 2));
-					return;
-				}
-				p.intro("codemem coordinator device enroll");
-				p.log.success(`Enrolled ${deviceId.trim()} in ${groupId.trim()}`);
-				p.outro(String(enrollment.display_name ?? enrollment.device_id ?? deviceId.trim()));
-			} catch (err) {
-				reportFailure(opts, failureCode(err, "enroll_failed"), enrollFailure(err));
-			}
-		},
-	);
-	device.addCommand(enrollDeviceCmd);
+	device.addCommand(buildCoordinatorEnrollDeviceCommand());
 
 	// ---- list-devices ----
 
