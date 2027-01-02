@@ -200,7 +200,8 @@ export interface BootstrapApplicationOptions {
 	/**
 	 * A snapshot merged page by page queues the vector catch-up once. Earlier pages `defer` it.
 	 * The last page asks for a `full` scan, whose total the runner counts, so it covers every page.
-	 * With `changed`, each page queues the memories it added or changed, and no scan is started.
+	 * With `changed`, each page queues the memories it added or changed, and starts a scan only when
+	 * too many of them wait.
 	 */
 	vectorCatchUp?: "defer" | "full" | "changed";
 	/** Explicit context for a snapshot fetched by an authenticated scoped caller. */

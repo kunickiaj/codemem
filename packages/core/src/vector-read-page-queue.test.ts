@@ -51,11 +51,11 @@ function addMemories(ids: number[]): void {
 	})();
 }
 
-function addVectors(ids: number[], model = "test-model"): void {
+function addVectors(ids: number[], model = "test-model", embedded?: string): void {
 	const rows = ids.map((memoryId) => ({
 		memoryId,
 		chunkIndex: 0,
-		contentHash: embeddings.hashText(text(memoryId)),
+		contentHash: embeddings.hashText(embedded ?? text(memoryId)),
 		vector: VECTOR,
 	}));
 	db.transaction(() => {
@@ -82,11 +82,13 @@ async function passesUntilCompleted(): Promise<number> {
 
 /** The reads of vector rows from vec0 inside a transaction. On a large store they take seconds. */
 const lockedReads: string[] = [];
+const statements: string[] = [];
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	db = new Database(":memory:", {
 		verbose: (sql) => {
+			statements.push(String(sql));
 			const readsVec0 = /^\s*SELECT\b[\s\S]*\bFROM memory_vectors(_v1)?\b/.test(String(sql));
 			if (readsVec0 && db.inTransaction) lockedReads.push(String(sql));
 		},
@@ -120,12 +122,12 @@ afterEach(() => {
 	db.close();
 });
 
-/** A scan after a model change that got as far as memory 40. */
-function startModelScan(): void {
+/** A scan after a model change that got as far as the memory at `position`. */
+function startModelScan(position = 40): void {
 	startVectorMigrationJob(db, {
 		title: "Re-indexing memories",
 		status: "running",
-		metadata: { source_model: "old-model", target_model: "test-model", last_cursor_id: 40 },
+		metadata: { source_model: "old-model", target_model: "test-model", last_cursor_id: position },
 	});
 }
 
@@ -153,6 +155,41 @@ describe("a page of a Space read from its start", () => {
 		});
 	});
 
+	it("keeps a cancelled scan and the memories that wait in it", () => {
+		startModelScan();
+		queueVectorBackfillForIncrementalSync(db, { upsertMemoryIds: [3], deleteMemoryIds: [] });
+		updateMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, { status: "cancelled" });
+
+		readPage({ addedMemoryIds: [50] });
+
+		expect(job()).toMatchObject({
+			status: "cancelled",
+			metadata: { last_cursor_id: 40, pending_upsert_memory_ids: [3, 50] },
+		});
+	});
+
+	it.each([
+		["at its first step", { last_cursor_id: 0 }],
+		["in the middle", { last_cursor_id: 1 }],
+		["that an earlier version labelled", { last_cursor_id: 1, trigger: "sync_incremental" }],
+	])("leaves an unfinished scan to check every other memory %s", async (_, position) => {
+		addMemories([1, 2, 3, 4]);
+		addVectors([1, 3]);
+		addVectors([2], "test-model", "an older text");
+		startVectorMigrationJob(db, {
+			title: "Re-indexing memories",
+			status: "running",
+			metadata: { target_model: "test-model", embeddable_total: 3, ...position },
+		});
+
+		readPage({ addedMemoryIds: [4] });
+		await passesUntilCompleted();
+
+		expect(embeddedTexts()).toEqual([4, 2].map(text));
+	});
+});
+
+describe("a page at the limit of waiting memories", () => {
 	it("queues up to the limit one by one", () => {
 		readPage({ addedMemoryIds: range(1, MAX_QUEUED_MEMORIES) });
 
@@ -189,6 +226,48 @@ describe("a page of a Space read from its start", () => {
 			trigger: "sync_bootstrap",
 			pending_upsert_memory_ids: [2],
 		});
+	});
+
+	it("doesn't start a scan again that hasn't passed any memory yet", () => {
+		startModelScan(0);
+
+		readPage({ addedMemoryIds: range(1, MAX_QUEUED_MEMORIES + 1) });
+
+		expect(job()?.metadata).toMatchObject({ source_model: "old-model", job_generation: 1 });
+		expect(job()?.metadata?.pending_upsert_memory_ids).toBeUndefined();
+	});
+
+	it("starts a scan without the vector extension, and keeps the waiting memories queued", () => {
+		const legacy = new Database(":memory:");
+		loadSqliteVec(legacy);
+		initTestSchema(legacy);
+		const withoutExtension = new Database(legacy.serialize());
+		legacy.close();
+		db.close();
+		db = withoutExtension;
+		expect(() => db.prepare("SELECT memory_id FROM memory_vectors")).toThrow("no such module");
+		readPage({ addedMemoryIds: range(1, MAX_QUEUED_MEMORIES) });
+
+		readPage({ addedMemoryIds: [MAX_QUEUED_MEMORIES + 1] });
+
+		expect(job()?.metadata).toMatchObject({ trigger: "sync_bootstrap", last_cursor_id: 0 });
+		expect(job()?.metadata?.pending_upsert_memory_ids).toEqual(range(1, MAX_QUEUED_MEMORIES + 1));
+	});
+
+	it("looks up the vectors of waiting memories by index", () => {
+		addMemories([1]);
+		addVectors([1]);
+		readPage({ addedMemoryIds: range(1, MAX_QUEUED_MEMORIES) });
+		statements.length = 0;
+
+		readPage({ addedMemoryIds: [MAX_QUEUED_MEMORIES + 1] });
+
+		const lookups = statements.filter((sql) => /memory_id IN \(SELECT value/.test(sql));
+		expect(lookups).not.toEqual([]);
+		for (const sql of lookups) {
+			const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>;
+			expect(plan.map(({ detail }) => detail).join()).not.toContain("SCAN validated_vector_rows");
+		}
 	});
 
 	it("leaves only memories that the running scan still reaches to it", () => {

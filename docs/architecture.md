@@ -141,7 +141,7 @@ Local creation preserves an existing migration's status and diagnostics when rec
 
 Scheduling sync bootstrap resets scan progress while retaining pending repair IDs and their queue revision. Reading the old intent and scheduling the new job happen in one write transaction, so bootstrap cannot overwrite a repair request committed between those operations.
 
-Reading a Space from its start over the exchange doesn't schedule that scan. Each page queues the memories it added, changed or deleted in its own transaction, and a page that changed nothing leaves the job as it is. Up to 5,000 memories wait this way. Beyond that, a page starts one complete scan, and later pages leave added memories to it. A running scan keeps its position, and memories that already have vectors stay queued so that search keeps checking them against the current text.
+Reading a Space from its start over the exchange doesn't schedule that scan. Each page queues the memories it added, changed or deleted in its own transaction, and a page that changed nothing leaves the job as it is. Up to 5,000 memories wait this way. Beyond that, a page starts one complete scan, and later pages leave added memories to it. A running scan keeps its position, and memories that already have vectors stay queued so that search keeps checking them against the current text. Stores without the indexed metadata table keep every waiting memory queued, because a page must not read the virtual table.
 
 A scan passes over memories whose vectors are complete, up to 250 in one step, and embeds only the others.
 
@@ -183,10 +183,11 @@ target metadata catalog. Ordinary `memory_items` triggers track changes to ID,
 title, body, and active state; no-op rewrites and unrelated fields do not change
 that epoch. The final immediate transaction checks the epoch, schema, current
 job and queue, and exact rowid/memory/model/hash equality with the saved catalog.
-Stores with the indexed metadata table compare against that table, because older
-versions can't write vectors there. Other stores read the virtual table, which
-also catches vector-only writers from older versions without triggers on
-the virtual table or its shadow tables. Blob-only and chunk-index-only changes
+Stores with the indexed metadata table compare against that table. Versions that
+know the table write both, and the `memory_vectors` view rejects inserts and
+updates from older ones and deletes from both. Other stores read the virtual
+table, which also catches vector-only writers from older versions without
+triggers on the virtual table or its shadow tables. Blob-only and chunk-index-only changes
 do not affect hash coverage and do not invalidate that proof.
 
 The metadata comparison checks a two-second budget between rows and retries

@@ -31,10 +31,11 @@ import {
 	prepareVectorCutoverValidation,
 	type VectorCutoverValidation,
 } from "./vector-cutover-validation.js";
-import { resolveVectorLayout, vectorStoreExists } from "./vector-layout.js";
+import { resolveVectorLayout } from "./vector-layout.js";
 import {
 	hasIndexedRowOfOtherModel,
 	hasIndexedVectorMetadata,
+	readVectorMetadataRows,
 	vectorMetadataTable,
 } from "./vector-metadata-rows.js";
 import { prepareVectorWrites } from "./vector-writes.js";
@@ -463,22 +464,23 @@ export function queueVectorBackfillForSyncBootstrap(
 
 /**
  * Whether the job is a scan of every memory, which a memory added above its position can wait for.
- * Queued changes keep such a job's position, also after they set its trigger.
+ * Earlier versions gave such a job the trigger of queued changes, but kept its position.
  */
 function isScanUnderWay(job: MaintenanceJobSnapshot | null): boolean {
 	if (!hasInFlightMigrationJob(job)) return false;
 	const { trigger, last_cursor_id } = (job?.metadata ?? {}) as MigrationMetadata;
-	return trigger === SYNC_BOOTSTRAP_TRIGGER || Number(last_cursor_id ?? 0) > 0;
+	return trigger !== SYNC_INCREMENTAL_TRIGGER || Number(last_cursor_id ?? 0) > 0;
 }
 
-/** Those of the memories that have vectors, which search must not use for a newer text. */
-function withVectors(db: SqliteDatabase, memoryIds: number[]): number[] {
-	if (!vectorStoreExists(db)) return [];
-	return db
-		.prepare(`SELECT DISTINCT memory_id FROM ${vectorMetadataTable(db)}
-			WHERE memory_id IN (SELECT value FROM json_each(?)) ORDER BY memory_id`)
-		.pluck()
-		.all(JSON.stringify(memoryIds)) as number[];
+/**
+ * Those of the memories that may have vectors, which search must not use for a newer text. Without the
+ * indexed table that is all of them: vec0 is slow to read, and not loaded while embeddings are off.
+ */
+function mayHaveVectors(db: SqliteDatabase, memoryIds: number[]): number[] {
+	if (!hasIndexedVectorMetadata(db)) return memoryIds;
+	const rows = readVectorMetadataRows(db, { memoryIds }, "vector-queue-overflow");
+	const found = new Set(Array.from(rows, ({ memory_id }) => Number(memory_id)));
+	return memoryIds.filter((id) => found.has(id));
 }
 
 /**
@@ -502,11 +504,12 @@ export function queueVectorBackfillForReadPage(
 		...addedMemoryIds,
 		...changedMemoryIds,
 	]);
-	const queue = (upsertMemoryIds: number[]) =>
-		queueVectorBackfillForIncrementalSync(db, {
-			upsertMemoryIds,
-			deleteMemoryIds: [...deleteMemoryIds],
-		});
+	const queue = (upsertMemoryIds: number[]) => {
+		// Resuming a cancelled job would drop its position and the memories that wait in it.
+		const resumeMigration = job?.status !== "cancelled";
+		queueVectorBackfill(db, { upsertMemoryIds, deleteMemoryIds }, { resumeMigration });
+		wakeActiveVectorMigrationRunner();
+	};
 	if (waiting.size <= MAX_QUEUED_MEMORIES) {
 		queue([...addedMemoryIds, ...changedMemoryIds]);
 		return;
@@ -518,7 +521,7 @@ export function queueVectorBackfillForReadPage(
 	}
 	queue([]);
 	if (addedMemoryIds.length + changedMemoryIds.length === 0) return;
-	queueVectorBackfillForSyncBootstrap(db, { queuedMemoryIds: withVectors(db, [...waiting]) });
+	queueVectorBackfillForSyncBootstrap(db, { queuedMemoryIds: mayHaveVectors(db, [...waiting]) });
 }
 
 function vectorModels(db: SqliteDatabase): Array<{ model: string; rows: number }> {
@@ -1911,7 +1914,8 @@ async function runOwnedVectorMigrationPass(
 	const existingJobTrigger = existingMeta.trigger;
 	// Bootstrap is a fresh corpus scan. An old row for each ID does not prove
 	// current chunk coverage, especially for edits below the previous cursor.
-	const fromSyncTrigger = existingJobTrigger === SYNC_INCREMENTAL_TRIGGER;
+	const fromSyncTrigger =
+		existingJobTrigger === SYNC_INCREMENTAL_TRIGGER && !isScanUnderWay(existingJob);
 	const hasKnownIncompleteCoverage = Number(existingMeta.uncovered_target_memories ?? 0) > 0;
 	if (!sourceModel && fromSyncTrigger && hasInFlightJob && !hasKnownIncompleteCoverage) {
 		if (completeCoveredSyncJob(db, existingJob, targetModel, requestMetadata)) return;

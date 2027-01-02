@@ -94,6 +94,12 @@ export function mergeQueuedSyncMemoryIds(
 	};
 }
 
+type UnfinishedJob = MaintenanceJobSnapshot & { status: "pending" | "running" | "failed" };
+
+function isUnfinished(job: MaintenanceJobSnapshot | null): job is UnfinishedJob {
+	return job !== null && job.status !== "completed" && job.status !== "cancelled";
+}
+
 function retainedQueueMetadata(
 	job: MaintenanceJobSnapshot | null,
 	options: { resumeMigration?: boolean },
@@ -102,7 +108,7 @@ function retainedQueueMetadata(
 	if (job?.status === "cancelled" && !options.resumeMigration) {
 		return metadata;
 	}
-	if (job && job.status !== "completed" && job.status !== "cancelled") return metadata;
+	if (isUnfinished(job)) return metadata;
 	const cleanupMetadata: VectorBackfillQueueMetadata = metadata.cleanup_pending
 		? {
 				cleanup_pending: true,
@@ -163,8 +169,9 @@ export function queueVectorBackfill(
 			});
 			return;
 		}
-		// The worker uses this trigger to drain queued IDs before migration cutover.
-		metadata.trigger = existingMetadata.trigger ?? SYNC_INCREMENTAL_TRIGGER;
+		// A job without a trigger is a scan of every memory. It keeps none, because the worker ends a
+		// job with this trigger once its queue is empty and every memory has some vector.
+		metadata.trigger ??= isUnfinished(existingJob) ? undefined : SYNC_INCREMENTAL_TRIGGER;
 		metadata.local_repair_preserves_migration_state = undefined;
 		// Every new or changed memory records its vector work here, so this wording
 		// must not suggest the whole index is being rebuilt.
@@ -177,7 +184,7 @@ export function queueVectorBackfill(
 			metadataMemoryIds(metadata.pending_upsert_memory_ids).length +
 			metadataMemoryIds(metadata.pending_delete_memory_ids).length;
 
-		if (!existingJob || existingJob.status === "completed" || existingJob.status === "cancelled") {
+		if (!isUnfinished(existingJob)) {
 			startVectorMigrationJob(db, {
 				title: "Indexing memories",
 				status: "pending",
