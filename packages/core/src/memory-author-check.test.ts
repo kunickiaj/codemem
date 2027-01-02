@@ -134,6 +134,16 @@ describe("an upsert that its author didn't send", () => {
 		expect(listed()).toEqual([expect.objectContaining({ reason: "author_not_checked" })]);
 	});
 
+	it.each([
+		["a shared version", "upsert"],
+		["a move to another Space", "reassign_scope"],
+	])("leaves this device's own private memory private with %s", (_, opType) => {
+		const own = idFrom(SELF);
+		hold(db, own, { visibility: "private", workspace_kind: "personal", origin_device_id: SELF });
+		const shared = { payload: text(SELF) };
+		expectRefused(opType === "upsert" ? change(MIA, own, shared) : moveSide(MIA, own, "new"));
+	});
+
 	it("adds no memory that isn't here", () => {
 		expectRefused(change(MIA, TOMS, { payload: text(TOM) }));
 	});

@@ -18,6 +18,7 @@ import {
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 	setSyncResetState,
+	storedMemoryReach,
 } from "./sync-replication.js";
 import {
 	initTestSchema,
@@ -961,4 +962,34 @@ it("forwards bootstrap grant id as an auth header", async () => {
 		db.close();
 		rmSync(keysDir, { recursive: true, force: true });
 	}
+});
+
+describe("a memory that arrives without a visibility", () => {
+	let db: InstanceType<typeof Database>;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchemaWithPeers(db, ["new-peer"]);
+	});
+	afterEach(() => db.close());
+
+	it.each([
+		{ scopeId: "personal:actor-1", stored: null, reachesMembers: false },
+		{ scopeId: "acme-work", stored: "shared", reachesMembers: true },
+	])("is stored with $stored in $scopeId, also when it arrives again", (expected) => {
+		const { scopeId, stored, reachesMembers } = expected;
+		const fields = { visibility: null, workspace_id: null, workspace_kind: null };
+		const item = makeSnapshotItem(NEW_PEER_KEY, { payload: { ...fields, scope_id: scopeId } });
+		for (const generation of [2, 3]) {
+			const reset = makeResetInfo({ scope_id: scopeId, generation });
+			expect(applyBootstrapSnapshot(db, "new-peer", [item], reset).ok).toBe(true);
+		}
+
+		const rows = db.prepare("SELECT * FROM memory_items").all() as Parameters<
+			typeof storedMemoryReach
+		>[0][];
+		expect(rows).toEqual([expect.objectContaining({ visibility: stored })]);
+		expect(rows.map((row) => storedMemoryReach(row, scopeId).reachesMembers)).toEqual([
+			reachesMembers,
+		]);
+	});
 });

@@ -115,29 +115,28 @@ it.each(perMethod({ correction: correct, Forget: forget }))(
 	},
 );
 
-/** The workspace on the row, the one in its metadata, and how many items the grantee is sent. */
-const personalCopies: Record<string, [string, string, number]> = {
-	"names another person's Space": ["personal:someone", PERSONAL_SPACE, 0],
-	"names another person's Space only in its metadata": [PERSONAL_SPACE, "personal:someone", 0],
-	"names only its author's Space": [PERSONAL_SPACE, PERSONAL_SPACE, 2],
+/** The workspace on the row, and the one in its metadata. */
+const personalCopies: Record<string, [string, string]> = {
+	"names another person's Space": ["personal:someone", PERSONAL_SPACE],
+	"names another person's Space only in its metadata": [PERSONAL_SPACE, "personal:someone"],
+	"names only its author's Space": [PERSONAL_SPACE, PERSONAL_SPACE],
 };
 
 it.each(perMethod(personalCopies))(
-	"$method private sends nothing new when a personal copy $name",
+	"$method private sends nothing when a personal copy $name",
 	({ value, method }) => {
 		const { author, authoredId: memoryId } = devices;
-		const [workspace, inMetadata, items] = value;
+		const [workspace, inMetadata] = value;
 		author.db
 			.prepare(`UPDATE memory_items SET scope_id = ?, workspace_kind = 'personal', workspace_id = ?,
 			metadata_json = json_object('workspace_id', ?) WHERE id = ?`)
 			.run(PERSONAL_SPACE, workspace, inMetadata, memoryId);
 		recordReplicationOp(author.db, { memoryId, opType: "upsert", deviceId: author.deviceId });
-		// One op and one snapshot item, or neither.
-		expect(offeredToGrantee(author)).toHaveLength(items);
+		expect(offeredToGrantee(author)).toEqual([]);
 
 		expect(author[method](memoryId, "private").visibility).toBe("private");
 
-		expect(offeredToGrantee(author)).toHaveLength(items);
+		expect(offeredToGrantee(author)).toEqual([]);
 	},
 );
 

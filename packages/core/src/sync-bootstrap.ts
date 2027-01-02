@@ -765,6 +765,10 @@ function asChangePayload(sent: Record<string, unknown>): MemoryPayload {
 const newProjectSession = (d: ReturnType<typeof drizzle>, project: string | null | undefined) =>
 	ensureSessionForBootstrap(d, new Date().toISOString(), project?.trim() || null);
 
+/** A memory without a visibility isn't sent from a personal Space, so there it stays without one. */
+const missingVisibility = (scopeId: string | null) =>
+	scopeId?.startsWith("personal:") ? null : "shared";
+
 function insertSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -785,7 +789,7 @@ function insertSnapshotItem(
 			...newCopyColumns(
 				{
 					...payload,
-					visibility: payload.visibility ?? "shared",
+					visibility: payload.visibility ?? missingVisibility(scopeId),
 					workspace_id: payload.workspace_id ?? "shared:default",
 					workspace_kind: payload.workspace_kind ?? "shared",
 					origin_device_id: payload.origin_device_id ?? item.clock_device_id,

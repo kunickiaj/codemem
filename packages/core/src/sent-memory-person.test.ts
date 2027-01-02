@@ -394,7 +394,7 @@ it.each(Object.entries(LOSSES))("holds received copies once the %s is lost", asy
 	const own = writeHere();
 	const ids = [nameOf(0), nameOf(1)];
 	const tomGets = () => openToTom([...ids, "written-here"]);
-	expect(tomGets().changes).toEqual([...ids, "written-here"]);
+	expect(tomGets().changes).toEqual([nameOf(0), "written-here"]);
 	expect(sentMemoryNames(db, FIRST_IDENTITY)).toBe(false);
 	db.exec(loss);
 	expect(missingMemoryAuthorTriggers(db).length).toBeGreaterThan(0);
@@ -597,8 +597,8 @@ it.each(EVERYBODY)(
 
 // How much less a peer gets. Every memory here is received, and nobody confirmed whose device sent it.
 it.each([
-	{ name: "without the check", from: false, to: false, snapshots: 98, deletions: 114 },
-	{ name: "from a file without marks", from: false, to: true, snapshots: 56, deletions: 88 },
+	{ name: "without the check", from: false, to: false, snapshots: 44, deletions: 114 },
+	{ name: "from a file without marks", from: false, to: true, snapshots: 28, deletions: 88 },
 	{ name: "from a file with marks", from: true, to: true, snapshots: 0, deletions: 60 },
 ])("sends on $snapshots of 130 memories after an import $name", async (expected) => {
 	const ids = await openWithArrivals({ on: expected.from, confirmed: "nobody" });

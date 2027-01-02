@@ -1904,7 +1904,7 @@ same machine:
 
 | Example project | Recommended Sharing domain | Why |
 |---|---|---|
-| `personal/finance` | Personal | Private or same-person data should only sync to your own devices. |
+| `personal/finance` | Personal | Its shared memories should only sync to your own devices. |
 | `work/acme-api` | Acme Work | Employer or team data should only sync to devices granted to that domain. |
 | `oss/codemem` | OSS codemem | Public/open-source work can be shared with OSS peers without widening work access. |
 
@@ -1912,8 +1912,8 @@ Safe defaults:
 
 - Unknown projects stay in the device's own Space (**Paired devices** or **This device only**).
 - `Only me` excludes this copy from Project sharing. It does not recall earlier copies.
-- Private same-person sync uses a personal Sharing domain, not a broad work or
-  coordinator group grant.
+- Private memories stay on the device where you wrote them. No Sharing domain sends
+  them to another device, including your own.
 - A peer's project include/exclude list can remove memories from sync, but it
   cannot add memories from a Sharing domain the peer is not authorized for.
 - Review broad mappings and basename collisions before you rely on them. **Project match
@@ -1975,7 +1975,7 @@ If the Viewer shows **Memories shared before Spaces**, choose **View memories** 
 - In **Advanced → Sync**, ownership summaries come from active `identity_devices` bindings. Use the device card's **Set up Identity in Devices** or **Review or rebind in Devices** action to confirm or change ownership.
 - Older versions let you assign a person to a paired device, or mark it as your own, outside Devices. The first time codemem 0.50 runs its sync maintenance, it converts each of those assignments into an Identity binding when nothing contradicts it: the device has a pinned key, has no binding yet, names one active person, and the coordinator does not name someone else for it. This happens once per database, and only on a device that holds the coordinator admin secret and is set up for at least one coordinator group, because only that device can read what the coordinator records for each device in every group. On other devices, and on an install with no coordinator, nothing is converted. The older assignment still counts there, but only a device with the coordinator admin secret can change it. If the coordinator settings change while the conversion reads the coordinator, it writes nothing and tries again on a later run.
 - An assignment that was not converted stays as the suggested Identity on that device in Devices. It is only a hint, and it does not become ownership until you review and confirm the binding there. After the conversion has run on a device, an unconverted assignment no longer makes a device one of your own there, and the older assignment can no longer be changed outside Devices.
-- Identity setup preserves the distinction between ownership, provenance, pairing, and access. Private sync still requires membership in a personal Sharing domain; an Identity binding is not an access grant.
+- Identity setup preserves the distinction between ownership, provenance, pairing, and access. An Identity binding is not an access grant: sharing with a device still requires its membership in a Sharing domain. Private memories never sync, not even between your own devices.
 - If a machine is replaced or re-paired, use `Claim old device as mine` to reconnect older synced history to your local actor.
 
 ### Advanced actor management

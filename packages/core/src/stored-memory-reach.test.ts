@@ -20,6 +20,7 @@ function memory(
 }
 
 const SHARED = { private: false, reachesMembers: true };
+const ONLY_ME = { visibility: "private" };
 const PRIVATE_STAYS = { private: true, reachesMembers: false };
 
 describe("storedMemoryReach in a shared Space", () => {
@@ -66,6 +67,15 @@ describe("storedMemoryReach in a shared Space", () => {
 		],
 		["a personal workspace ID", memory({ workspace_id: PERSONAL })],
 		["a personal workspace ID in its metadata", memory({ metadata: { workspace_id: PERSONAL } })],
+		["shared in its row and private in its metadata", memory({ metadata: ONLY_ME })],
+		[
+			"a shared workspace in its row and a personal one in its metadata",
+			memory({
+				workspace_kind: "shared",
+				workspace_id: "shared:default",
+				metadata: { workspace_kind: "personal", workspace_id: PERSONAL },
+			}),
+		],
 		["private with no author", memory({ visibility: "private", actor_id: null })],
 		[
 			"private with the author in its metadata",
@@ -92,11 +102,8 @@ describe("storedMemoryReach on metadata that is not JSON", () => {
 });
 
 describe("storedMemoryReach in a personal Space", () => {
-	it("sends its author's private memory to that Space's members", () => {
-		expect(storedMemoryReach(memory({ visibility: "private" }), PERSONAL)).toEqual({
-			private: true,
-			reachesMembers: true,
-		});
+	it("keeps its author's private memory from that Space's members", () => {
+		expect(storedMemoryReach(memory({ visibility: "private" }), PERSONAL)).toEqual(PRIVATE_STAYS);
 	});
 
 	it("keeps another author's private memory from that Space's members", () => {
@@ -130,23 +137,23 @@ describe("storedMemoryReach in a personal Space", () => {
 		expect(storedMemoryReach(row, PERSONAL)).toEqual(PRIVATE_STAYS);
 	});
 
-	it("sends a private memory whose blank fields leave its metadata naming its author", () => {
+	it("keeps a private memory whose blank fields leave its metadata naming its author", () => {
 		const row = memory({
 			visibility: "private",
 			actor_id: "",
 			workspace_id: "",
 			metadata: { actor_id: AUTHOR, workspace_id: PERSONAL },
 		});
-		expect(storedMemoryReach(row, PERSONAL)).toEqual({ private: true, reachesMembers: true });
+		expect(storedMemoryReach(row, PERSONAL)).toEqual(PRIVATE_STAYS);
 	});
 
 	it.each([
 		["author", { actor_id: "local:local" }],
 		["workspace", { workspace_id: "personal:local:local" }],
 		["author and workspace", { actor_id: "local:local", workspace_id: "personal:local:local" }],
-	])("sends a private memory whose metadata still has the placeholder %s", (_name, metadata) => {
+	])("keeps a private memory whose metadata still has the placeholder %s", (_name, metadata) => {
 		const row = memory({ visibility: "private", workspace_id: PERSONAL, metadata });
-		expect(storedMemoryReach(row, PERSONAL)).toEqual({ private: true, reachesMembers: true });
+		expect(storedMemoryReach(row, PERSONAL)).toEqual(PRIVATE_STAYS);
 		expect(storedMemoryReach(row, TEAM)).toEqual(PRIVATE_STAYS);
 	});
 

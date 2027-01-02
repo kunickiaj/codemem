@@ -22,7 +22,6 @@ import {
 	derivePeerScopeSyncView,
 	derivePeerTrustSummary,
 	derivePeerUiStatus,
-	type PeerClaimedLocalActorScopeLike,
 	type PeerDirection,
 	type PeerLike,
 	type PeerPerScopeSyncLike,
@@ -116,7 +115,6 @@ type SyncPeer = PeerLike & {
 	address_count?: number;
 	addresses?: unknown[];
 	claimed_local_actor?: boolean;
-	claimed_local_actor_scope?: PeerClaimedLocalActorScopeLike | null;
 	per_scope_sync?: PeerPerScopeSyncLike[];
 	project_scope?: PeerProjectScopeLike;
 	scope_rejections?: PeerScopeRejectionsSummary;
@@ -245,18 +243,6 @@ export function openDeviceIdentitySetup(deviceId?: string): void {
 type SyncPeersListProps = Omit<SyncPeerCardProps, "peer"> & {
 	peers: SyncPeer[];
 };
-
-function claimedLocalActorScopeMessage(
-	scope: PeerClaimedLocalActorScopeLike | null | undefined,
-): string {
-	if (!scope) {
-		return "Private same-person sync is limited to an allowed personal Space; team or org Spaces do not carry your private memories.";
-	}
-	if (scope.authorized) {
-		return "Private same-person sync is limited to your personal Space. Team and org Spaces do not carry your private memories.";
-	}
-	return "Private same-person sync is blocked until this device is granted an allowed personal Space.";
-}
 
 function openLegacyCoordinatorAdministration(): void {
 	window.location.hash = "advanced/teams/administration";
@@ -598,7 +584,7 @@ function SyncPeerCard({ peer, onSync }: SyncPeerCardProps) {
 						<div className="peer-meta">{ownership.detail}</div>
 						{peer.claimed_local_actor ? (
 							<div className="peer-meta">
-								{claimedLocalActorScopeMessage(peer.claimed_local_actor_scope)}
+								Private memories stay on the device where you wrote them.
 							</div>
 						) : null}
 						<div className="peer-actor-row">

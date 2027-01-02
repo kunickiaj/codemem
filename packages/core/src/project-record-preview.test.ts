@@ -892,12 +892,10 @@ function sentToTom(): string[] {
 }
 
 describe("a private copy whose person field isn't text", () => {
-	// Sync holds the copy by the claim, which names another person than the Space. With the check on
-	// that claim is kept beside the memory, where the preview doesn't read: it counts one too many.
 	it.each([
-		{ state: "on", stored: null, kept: "42", lose: ["device-self", "phone"] },
-		{ state: "off", stored: "42", kept: undefined, lose: [] },
-	])("counts with the check $state", async ({ state, stored, kept, lose }) => {
+		{ state: "on", stored: null, kept: "42" },
+		{ state: "off", stored: "42", kept: undefined },
+	])("counts for no device with the check $state", async ({ state, stored, kept }) => {
 		check.on = state === "on";
 		await receivePrivateCopy();
 		expect(db.prepare("SELECT actor_id FROM memory_items").pluck().get()).toBe(stored);
@@ -917,15 +915,8 @@ describe("a private copy whose person field isn't text", () => {
 			}),
 		);
 
-		const losers = preview.devices.filter((d) => d.access === "loses" && d.memories === 1);
-		expect(losers.map((d) => d.device_id)).toEqual(lose);
-		// Sync sends the copy to nobody, before or after the move, so no device gains it.
-		expect(preview.devices.filter((d) => d.access === "gains" && d.memories)).toEqual([]);
+		// Sync sends the copy to nobody, before or after the move.
+		expect(preview.devices.filter((d) => d.memories)).toEqual([]);
 		expect(sentToTom()).toEqual([]);
-		// Without the kept claim the same page holds the copy, so the claim is what holds it back.
-		if (state === "on") {
-			db.exec("DELETE FROM sent_memory_persons");
-			expect(sentToTom()).toEqual([idFrom(MIA)]);
-		}
 	});
 });

@@ -509,7 +509,7 @@ function createMixedMemories(store: MemoryStore): SmokeFixture {
 			cwd: "/workspace/personal/finance",
 			project: "personal/finance",
 			title: `${QUERY_TOKEN} personal finance private`,
-			body: `${QUERY_TOKEN} personal finance data must only sync through ${PERSONAL_SCOPE}.`,
+			body: `${QUERY_TOKEN} personal finance data must stay on this device.`,
 			importKey: "e2e-mixed-personal-finance",
 			metadata: {
 				visibility: "private",
@@ -615,11 +615,8 @@ async function assertOutboundSync(
 		return sent;
 	};
 
-	assertSameSet(
-		allowedFor(PERSONAL_PEER),
-		[fixture.importKeys.personal],
-		"personal peer outbound ops",
-	);
+	// The only memory in the personal Space is private, so it stays here.
+	assertSameSet(allowedFor(PERSONAL_PEER), [], "personal peer outbound ops");
 	assertSameSet(allowedFor(WORK_PEER), [fixture.importKeys.work], "work peer outbound ops");
 	assertSameSet(allowedFor(OSS_PEER), [fixture.importKeys.oss], "OSS peer outbound ops");
 	assertSameSet(allowedFor(OSS_EXCLUDED_PEER), [], "OSS peer excluded-project outbound ops");
@@ -640,7 +637,7 @@ async function assertOutboundSync(
 
 	await withoutCoordinator(settingsPath, () => {
 		for (const [peerDeviceId, waits] of [
-			[PERSONAL_PEER, [fixture.importKeys.personal]],
+			[PERSONAL_PEER, []],
 			[WORK_PEER, [fixture.importKeys.work]],
 			[OSS_PEER, [fixture.importKeys.oss]],
 			[OSS_EXCLUDED_PEER, []],
