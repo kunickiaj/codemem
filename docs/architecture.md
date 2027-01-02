@@ -141,6 +141,10 @@ Local creation preserves an existing migration's status and diagnostics when rec
 
 Scheduling sync bootstrap resets scan progress while retaining pending repair IDs and their queue revision. Reading the old intent and scheduling the new job happen in one write transaction, so bootstrap cannot overwrite a repair request committed between those operations.
 
+Reading a Space from its start over the exchange doesn't schedule that scan. Each page queues the memories it added, changed or deleted in its own transaction, and a page that changed nothing leaves the job as it is. Up to 5,000 memories wait this way. Beyond that, a page starts one complete scan, and later pages leave added memories to it. A running scan keeps its position, and memories that already have vectors stay queued so that search keeps checking them against the current text.
+
+A scan passes over memories whose vectors are complete, up to 250 in one step, and embeds only the others.
+
 Each replacement of the vector maintenance job increments a persisted `job_generation` in its metadata. The runner captures that identity before asynchronous work and checks it inside write transactions before changing job state. A displaced pass stops without acknowledging queued work or restoring its old progress, including when two replacements have the same start timestamp. Existing jobs without the field use generation zero until replacement. Invalid or exhausted generations prevent replacement without changing the prior job. This also rolls back a memory write or redaction that needs a replacement job. The invalid metadata is retained for diagnosis rather than reset automatically. Bootstrap scans current chunk coverage rather than treating any existing vector row as proof of completion.
 
 Title and body redactions record repair intent in the same per-memory transaction as the content and reference updates. Metadata-only changes and dry runs do not enqueue repair. This bookkeeping works without loading the vector extension or an inference runtime.
@@ -179,7 +183,9 @@ target metadata catalog. Ordinary `memory_items` triggers track changes to ID,
 title, body, and active state; no-op rewrites and unrelated fields do not change
 that epoch. The final immediate transaction checks the epoch, schema, current
 job and queue, and exact rowid/memory/model/hash equality with the saved catalog.
-This also catches vector-only writers from older versions without triggers on
+Stores with the indexed metadata table compare against that table, because older
+versions can't write vectors there. Other stores read the virtual table, which
+also catches vector-only writers from older versions without triggers on
 the virtual table or its shadow tables. Blob-only and chunk-index-only changes
 do not affect hash coverage and do not invalidate that proof.
 

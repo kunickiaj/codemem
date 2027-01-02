@@ -229,7 +229,7 @@ export function applyRowsPage(db: Database, input: RowsPageToApply): AppliedRows
 			...options,
 			cursorPolicy: "preserve" as const,
 			rereadsBlockedDeletions: true,
-			vectorCatchUp: next === null ? ("full" as const) : ("defer" as const),
+			vectorCatchUp: "changed" as const,
 		};
 		const mergeInto = (rows: SyncMemorySnapshotItem[]) =>
 			mergeBootstrapSnapshot(db, peerDeviceId, rows, boundary, scanner, settings);

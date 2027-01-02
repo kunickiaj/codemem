@@ -1,5 +1,6 @@
 import type { Database } from "better-sqlite3";
 import { readVectorCorpusFence, type VectorCorpusFence } from "./vector-corpus-epoch.js";
+import { readVectorMetadataRows } from "./vector-metadata-rows.js";
 import { createVectorMetadataSnapshot } from "./vector-metadata-snapshot.js";
 import {
 	countIncompleteActiveMemoryVectorCoverage,
@@ -42,19 +43,12 @@ function compareCatalog(
 	const find = metadata.prepare(
 		"SELECT memory_id, model, content_hash FROM vector_metadata WHERE rowid = ?",
 	);
-	const current = db
-		.prepare(
-			"SELECT rowid, memory_id, model, content_hash FROM memory_vectors /* vector-cutover-exact-metadata */",
-		)
-		.safeIntegers();
+	// Without a model filter, so that a native step can't spend the whole budget on other models' rows.
+	const current = readVectorMetadataRows(db, {}, "vector-cutover-exact-metadata");
 	let count = 0;
-	for (const raw of current.iterate() as Iterable<
-		Omit<MetadataRow, "rowid" | "memory_id"> & { rowid: bigint; memory_id: bigint | null }
-	>) {
+	for (const raw of current) {
 		if (performance.now() > deadline)
 			return "Target metadata comparison exceeded 2 seconds; retrying";
-		// Read every row so a native step cannot spend the whole budget skipping
-		// a long run of non-target rows before control returns to JavaScript.
 		if (raw.model !== model) continue;
 		const row: MetadataRow = {
 			...raw,

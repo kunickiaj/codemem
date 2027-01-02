@@ -693,12 +693,10 @@ describe("vector migration", () => {
 		const job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
 		expect(job?.status).not.toBe("completed");
 
-		await runVectorMigrationPass(db, { batchSize: 10 });
-		expect(getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.status).toBe("running");
-
-		// An exact-size batch needs one empty cursor pass to prove the migration is drained.
+		// The finished batch counts, so the retry embeds nothing and reaches the end.
 		await runVectorMigrationPass(db, { batchSize: 10 });
 
+		expect(embedSpy.mock.calls.length).toBe(1);
 		expect(getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB)?.status).toBe("completed");
 		expect(
 			db.prepare("SELECT model, COUNT(*) AS c FROM memory_vectors GROUP BY model").all(),

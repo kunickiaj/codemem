@@ -137,6 +137,10 @@ function assertVectorMemoryId(memoryId: number): void {
 		throw new TypeError(`Expected integer, received ${String(memoryId)}`);
 }
 
+/** An empty list of memories means all of them, as for the candidates. */
+const onlyMemories = (memoryIds: number[] | null | undefined) =>
+	memoryIds?.length ? { memoryIds } : {};
+
 function createBackfillCandidateSnapshot(
 	db: Database,
 	joinClause: string,
@@ -1838,7 +1842,7 @@ export async function backfillVectors(
 
 			// Reuse only during uninterrupted synchronous reads. Inference closes
 			// this snapshot before yielding; the next page then reads current state.
-			metadata ??= createVectorMetadataSnapshot(db);
+			metadata ??= createVectorMetadataSnapshot(db, onlyMemories(memoryIds));
 			selectPageHashes ??= metadata.prepare(
 				`SELECT memory_id, content_hash FROM vector_metadata
 				 WHERE model = ? AND memory_id IN (SELECT value FROM json_each(?))`,

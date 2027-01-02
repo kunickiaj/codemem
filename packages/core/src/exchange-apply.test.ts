@@ -29,7 +29,7 @@ import {
 } from "./exchange-positions.js";
 import { createExchangeServer } from "./exchange-serve.js";
 import { applyRowsPage } from "./exchange-start-apply.js";
-import { nextSnapshotPage, startSpaceOver } from "./exchange-start-over.js";
+import { nextSnapshotPage, SNAPSHOT_PAGE_ITEMS, startSpaceOver } from "./exchange-start-over.js";
 import { nextStartOverStep, saveRemovalsRead, saveStart } from "./exchange-start-reading.js";
 import { countExchangeWaiting, readExchangeWaiting } from "./exchange-waiting.js";
 import {
@@ -39,6 +39,7 @@ import {
 } from "./exchange-waiting-status.js";
 import { fillExchangeWaiting } from "./exchange-waiting-test-fixtures.js";
 import { longerIdOf } from "./logged-op-id-test-fixtures.js";
+import { getMaintenanceJob, updateMaintenanceJob } from "./maintenance-jobs.js";
 import { newId } from "./memory-author-test-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
@@ -64,6 +65,7 @@ import {
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 import { readUnappliedChanges, unappliedLines } from "./unapplied-changes-status.js";
+import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-backfill-queue.js";
 
 /** A change with this title makes the whole apply throw, which no single savepoint catches. */
 const EXPLODES = "explodes";
@@ -1450,6 +1452,75 @@ describe("starting a Space over", () => {
 
 		expect(saved().lookAhead).toBe(held);
 		expect(countExchangeWaiting(reader, { peerDeviceId: OWNER })).toBe(1);
+	});
+});
+
+describe("the vectors of a Space that is read from its start", () => {
+	const job = () => getMaintenanceJob(reader, VECTOR_MODEL_MIGRATION_JOB);
+	const queued = () => {
+		const ids = job()?.metadata?.pending_upsert_memory_ids ?? [];
+		return reader
+			.prepare(`SELECT title FROM memory_items
+				WHERE id IN (SELECT value FROM json_each(?)) ORDER BY title`)
+			.pluck()
+			.all(JSON.stringify(ids));
+	};
+	const finishJob = () =>
+		updateMaintenanceJob(reader, VECTOR_MODEL_MIGRATION_JOB, { status: "completed", metadata: {} });
+	const readFromStart = async () => {
+		begin();
+		await removals();
+		expect(rows().stopped).toBeNull();
+	};
+
+	it("aren't queued again when nothing changed", async () => {
+		written("kept");
+		await readFromStart();
+		expect(queued()).toEqual(["kept", "seed"]);
+		finishJob();
+		const before = job();
+
+		await readFromStart();
+
+		expect(job()).toEqual(before);
+	});
+
+	it("are queued for a memory that was added or changed since", async () => {
+		const edited = written("old title");
+		await readFromStart();
+		finishJob();
+		edit(edited.id, "new title");
+		written("added");
+
+		await readFromStart();
+
+		expect(queued()).toEqual(["added", "new title"]);
+		expect(job()?.metadata).toMatchObject({ trigger: "sync_incremental" });
+	});
+
+	it("are queued with each page, so stopping between two pages loses none", async () => {
+		writtenMany(SNAPSHOT_PAGE_ITEMS);
+		begin();
+		await removals();
+
+		expect(rows().stopped).toBeNull();
+
+		expect(nextStep()?.step).toBe("rows");
+		expect(new Set(queued())).toEqual(titles());
+		expect(queued()).toHaveLength(SNAPSHOT_PAGE_ITEMS);
+	});
+
+	it("aren't queued for a page that couldn't be saved", async () => {
+		written("kept");
+		begin();
+		await removals();
+		reader.exec(`CREATE TRIGGER unsaved BEFORE UPDATE ON exchange_positions
+			BEGIN SELECT RAISE(ABORT, 'not saved'); END`);
+
+		expect(() => rows()).toThrow("not saved");
+
+		expect(titles()).toEqual(new Set());
+		expect(job()).toBeNull();
 	});
 });
 
