@@ -400,6 +400,10 @@ PL->>OC: inject codemem context
 
 **Retrieval** combines keyword search via SQLite FTS5 with BM25 scoring and semantic similarity via sqlite-vec embeddings. Hybrid packs combine channel ranks rather than raw scores; recency and other preferences break exact ties. See the [ranking contract](docs/pack-ranking.md). Near-related memories stay fully rendered by default; use compact rendering or `CODEMEM_PACK_COMPRESSION=ids` only when you intentionally want ID-based expansion via `memory_get_observations`.
 
+`memory_remember` takes an optional `visibility`. `private` keeps the memory on this device, and
+leaving it out means `shared`. With the native OpenCode tools or the Pi extension, a `private` save
+needs a CLI that has the option too, and fails with an older one.
+
 In MCP and native OpenCode tools, pass `compact: true` to `memory_get_observations` to read the full text of selected memories without their metadata. Full rows are the default.
 
 After OpenCode compacts a conversation, codemem skips the checkpoint summary when searching for memories. When combining the opening prompt with a new request, codemem drops the opener if the full query would exceed 250 characters or contain angle brackets.

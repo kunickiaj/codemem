@@ -220,20 +220,21 @@ it("keeps a memory whose metadata alone holds an unknown visibility, in a shared
 		.prepare(`INSERT INTO project_scope_mappings(project_pattern, scope_id, priority, source,
 			created_at, updated_at) VALUES ('**/Journal', ?, 900, 'test', '2026-01-01', '2026-01-01')`)
 		.run(SCOPE);
-	const odd = save(b, "Odd", "shared");
+	// The title has a space, so that no random encoded value in the traffic can spell it.
+	const odd = save(b, "Odd one", "shared");
 	save(b, "Plain", "shared");
 	// What saving an unknown visibility used to leave behind: `shared` everywhere but the metadata.
 	const set = `json_set(metadata_json, '$.visibility', 'secret')`;
 	b.db.prepare(`UPDATE memory_items SET metadata_json = ${set} WHERE id = ?`).run(odd);
 	b.db
 		.prepare(`UPDATE replication_ops SET payload_json = json_set(payload_json,
-			'$.metadata_json.visibility', 'secret') WHERE payload_json LIKE '%"Odd"%'`)
+			'$.metadata_json.visibility', 'secret') WHERE payload_json LIKE '%"Odd one"%'`)
 		.run();
 
 	const sent = [await sync(), await sync()].join();
 
 	expect(sent).toContain("Plain");
-	expect(sent).not.toContain("Odd");
+	expect(sent).not.toContain("Odd one");
 	expect(
 		b.db.prepare("SELECT scope_id, visibility FROM memory_items WHERE id = ?").get(odd),
 	).toEqual({ scope_id: SCOPE, visibility: "shared" });
