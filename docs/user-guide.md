@@ -2072,7 +2072,8 @@ What you ask for yourself doesn't wait, such as resuming a Project, answering a 
     apply the change, and the device still says that changes were never applied.
   - The list holds 1,000 changes for each device and 10,000 in all, not counting those marked as
     seen. When it's full of those too, a new change takes the place of one of them where it can.
-    Ones that are about copies of a memory stay, and so does the last seen one of a device in a Space.
+    Ones that are about copies of a memory stay, and so does the last seen one of a device
+    for the Spaces that its copies are in.
     With those the list holds up to twice as much.
   - Changes in Spaces that you can't see now are one number, without devices, names or times.
     No device is shown as incomplete because of them, but `codemem status` and `sync doctor`

@@ -855,6 +855,18 @@ describe("a full list with changes marked as seen", () => {
 		expect(total("WHERE peer_device_id = 'old-1' AND dismissed_at IS NOT NULL")).toBe(1);
 	});
 
+	it("keeps a seen entry for each set of Spaces that its copies are in", () => {
+		fillStore(10_000);
+		db.exec(`INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token,
+			kind, reason, path, copy_ids, first_seen_at, last_seen_at, dismissed_at)
+			VALUES ('old-1', '', '', 'elsewhere', 'content', 'unreadable', 'pull',
+				'[${copy(db, "key:other", "scope-b")}]', '', '', '2026-12-01')`);
+
+		list(0, 1, "unreadable");
+
+		expect(total("WHERE peer_device_id = 'old-1'")).toBe(2);
+	});
+
 	it("keeps seen entries about copies, which sync still reads", () => {
 		list(0, 1_000, "two_copies");
 		dismissFirst(2);
