@@ -60,7 +60,7 @@ const ERRORS: Partial<Record<string, string>> = {
 	coordinator_unavailable:
 		"The coordinator couldn't record the removal. Nothing changed. Try again.",
 	rate_limited:
-		"The coordinator limits how many requests a device can send in a minute. Nothing changed. Wait about a minute, then try again.",
+		"The coordinator limits admin requests each minute, counted across all admin devices. Nothing changed. Wait about a minute, then try again.",
 };
 
 /** The commit's answer was lost or unreadable, so the removal may have been recorded. */

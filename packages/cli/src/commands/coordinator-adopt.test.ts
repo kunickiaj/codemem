@@ -428,7 +428,7 @@ it("doesn't adopt when a removal isn't confirmed", async () => {
 });
 
 const LIMIT =
-	"The group isn't adopted. The coordinator limits how many requests a device can send in a minute. Wait about a minute, then run the command again.";
+	"The group isn't adopted. The coordinator limits admin requests each minute, counted across all admin devices. Wait about a minute, then run the command again.";
 const limited = () => new RemoteCoordinatorRequestError(429, "rate_limited");
 
 it("says to wait when the coordinator's request limit stops a step before the adoption", async () => {
@@ -649,7 +649,7 @@ describe("somebody removed while the adoption is saved", () => {
 	it.each([
 		[
 			limited(),
-			"The coordinator limits how many requests a device can send in a minute. Wait about a minute, then run `codemem sync doctor`",
+			"The coordinator limits admin requests each minute, counted across all admin devices. Wait about a minute, then run `codemem sync doctor`",
 		],
 		[
 			new RemoteCoordinatorRequestError(403, "forbidden"),

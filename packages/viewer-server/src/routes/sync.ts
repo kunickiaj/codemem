@@ -330,6 +330,7 @@ export type {
 import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Context, Hono } from "hono";
+import { type AdminReads, directAdminReads } from "../admin-reads.js";
 import { adoptedOf } from "../adopted-group-gate.js";
 import { queryBool, queryInt, safeJsonList } from "../helpers.js";
 import { networkAdminRefused } from "../network-admin-guard.js";
@@ -347,6 +348,8 @@ export interface SyncRoutesOptions {
 	syncReachability?: SyncPeerReachabilityResolver;
 	loadDeviceIdentityCoordinatorEvidence?: DeviceIdentityCoordinatorEvidenceLoader;
 	onRecipientPolicyTeamRenamed?: () => void;
+	/** Answers to admin reads that the Viewer uses again for a while. */
+	adminReads?: AdminReads;
 	readCoordinatorConfig?: typeof readCoordinatorSyncConfig;
 	runManualCoordinatorRefresh?: ManualCoordinatorRefresh;
 	renameCoordinatorGroup?: typeof coordinatorRenameGroupAction;
@@ -7924,6 +7927,19 @@ function registerViewerDeviceInventory(
 	});
 }
 
+/** The coordinator's groups, which an open Projects page asks for every few seconds. */
+function listAdminGroups(
+	adminReads: AdminReads = directAdminReads,
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	includeArchived: boolean,
+) {
+	const remoteUrl = config.syncCoordinatorUrl || null;
+	const adminSecret = config.syncCoordinatorAdminSecret || null;
+	return adminReads.read(["groups", remoteUrl, adminSecret, includeArchived], () =>
+		coordinatorListGroupsAction({ includeArchived, remoteUrl, adminSecret }),
+	);
+}
+
 export function syncRoutes(
 	getStore: StoreFactory,
 	getSyncRuntimeStatus?: () => SyncRuntimeStatus | null,
@@ -9426,11 +9442,7 @@ export function syncRoutes(
 		}
 		const includeArchived = queryBool(c.req.query("include_archived"));
 		try {
-			const items = await coordinatorListGroupsAction({
-				includeArchived,
-				remoteUrl: config.syncCoordinatorUrl || null,
-				adminSecret: config.syncCoordinatorAdminSecret || null,
-			});
+			const items = await listAdminGroups(options.adminReads, config, includeArchived);
 			return c.json({ items, status });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "unknown";

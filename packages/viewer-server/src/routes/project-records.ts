@@ -30,6 +30,7 @@ import {
 	shownSessionSql,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
+import { type AdminReads, directAdminReads } from "../admin-reads.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 
 export const PROJECT_RECORDS_PATH = "/api/sync/project-records/v1";
@@ -89,18 +90,27 @@ async function coordinatorList(target: ProjectRecordAdminTarget) {
 	};
 }
 
+interface ListOptions {
+	store: MemoryStore;
+	readConfig: ReadConfig;
+	adminReads: AdminReads;
+}
+
 /**
  * Without a coordinator nothing here applies. A member without the admin secret, or with several
  * groups, reads its cached records. An admin reads the coordinator's, or its cache while the
  * coordinator can't be reached.
  */
-async function listRecords(c: Context, store: MemoryStore, readConfig: ReadConfig) {
+async function listRecords(c: Context, options: ListOptions) {
+	const { store, readConfig, adminReads } = options;
 	const config = readConfig();
 	if (!coordinatorEnabled(config)) return c.json({ coordinator: false });
 	const target = adminTarget(readConfig);
 	if (!target) return c.json({ coordinator: true, admin: false, ...cachedList(store, config) });
 	try {
-		return c.json({ coordinator: true, admin: true, ...(await coordinatorList(target)) });
+		const key = ["project-records", target.remoteUrl, target.adminSecret, target.groupId];
+		const listed = await adminReads.read(key, () => coordinatorList(target));
+		return c.json({ coordinator: true, admin: true, ...listed });
 	} catch {
 		return c.json({ coordinator: true, admin: true, stale: true, ...cachedList(store, config) });
 	}
@@ -304,6 +314,7 @@ function keptLocalReader(getStore: StoreFactory, readConfig: ReadConfig) {
 export function projectRecordRoutes(
 	getStore: StoreFactory,
 	readConfig: ReadConfig = readCoordinatorSyncConfig,
+	adminReads: AdminReads = directAdminReads,
 ) {
 	const app = new Hono();
 	const withAdmin =
@@ -312,7 +323,9 @@ export function projectRecordRoutes(
 			const target = adminTarget(readConfig);
 			return target ? handler(c, target) : adminRequired(c);
 		};
-	app.get(PROJECT_RECORDS_PATH, (c) => listRecords(c, getStore(), readConfig));
+	app.get(PROJECT_RECORDS_PATH, (c) =>
+		listRecords(c, { store: getStore(), readConfig, adminReads }),
+	);
 	const readSplitReview = createSplitReviewReader();
 	app.get(`${PROJECT_RECORDS_PATH}/review`, async (c) => {
 		const { signal } = c.req.raw;
