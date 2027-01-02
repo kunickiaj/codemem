@@ -2330,6 +2330,7 @@ export {
 	scopesWrittenByInboundOp,
 	setReplicationCursor,
 	setSyncResetState,
+	shownVisibility,
 	summarizeInboundScopeRejections,
 	syncProjectAllowed,
 	syncProjectAllowedByFilters,

@@ -3138,6 +3138,13 @@ export function privatePayloadOutsidePersonalScope(
 	return requirement.private && requirement.scopeId !== scopeId;
 }
 
+/** Whether a memory's own fields or its metadata say that it is private. */
+function saysPrivate(payload: Record<string, unknown>): boolean {
+	const says = (fields: Record<string, unknown>) =>
+		hasPersonalSignal(fields) || !syncVisibilityAllowed(fields);
+	return says(payload) || says(payloadFields(payload).metadata);
+}
+
 /**
  * Whether a memory's content stays on this device, whatever Spaces other devices are in. It may
  * go out when nothing in it says private, neither its own fields nor its metadata: its visibility
@@ -3149,10 +3156,8 @@ function contentStaysHere(
 	op: Pick<ReplicationOp, "scope_id">,
 	payload: Record<string, unknown>,
 ): boolean {
-	const { field, metadata } = payloadFields(payload);
-	const saysPrivate = (fields: Record<string, unknown>) =>
-		hasPersonalSignal(fields) || !syncVisibilityAllowed(fields);
-	if (saysPrivate(payload) || saysPrivate(metadata)) return true;
+	const { field } = payloadFields(payload);
+	if (saysPrivate(payload)) return true;
 	if (!personalScopeAuthorizationRequirement(op, payload).required) return false;
 	return field("visibility")?.toLowerCase() !== "shared";
 }
@@ -3178,6 +3183,25 @@ function storedMetadataObject(text: string | null): Record<string, unknown> {
 		return parsed as Record<string, unknown>;
 	} catch {
 		return {};
+	}
+}
+
+/**
+ * The visibility to show for a stored memory: private when sync keeps it on this device for what
+ * it says about itself, whatever its column holds.
+ */
+export function shownVisibility<Visibility extends string | null>(row: {
+	visibility: Visibility;
+	workspace_id: string | null;
+	workspace_kind: string | null;
+	metadata_json: string | null;
+}): Visibility | "private" {
+	const metadata_json = storedMetadataObject(row.metadata_json);
+	try {
+		return saysPrivate({ ...row, metadata_json }) ? "private" : row.visibility;
+	} catch {
+		// A value that can't be read as text must not break the page that lists the memory.
+		return "private";
 	}
 }
 

@@ -28,6 +28,7 @@ import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-vis
 import type { StoreHandle } from "./search.js";
 import { shownAuthors } from "./shown-memory-author.js";
 import { summaryContinuityFilter } from "./summary-memory.js";
+import { shownVisibility } from "./sync-replication.js";
 import type { MemoryFilters, MemoryItem, MemoryItemResponse, MemoryResult } from "./types.js";
 
 type OwnedItem = MemoryItem | MemoryResult | Record<string, unknown>;
@@ -106,9 +107,9 @@ export function withoutDedupKey<Row extends object>(row: Row): Row {
  * Parse a row's metadata_json string into a plain object.
  * Returns a new MemoryItemResponse with metadata_json as a parsed object.
  */
-function parseMetadata(row: MemoryItem): MemoryItemResponse {
+export function parseMetadata(row: MemoryItem): MemoryItemResponse {
 	const { metadata_json, ...rest } = withoutDedupKey(row);
-	return { ...rest, metadata_json: fromJson(metadata_json) };
+	return { ...rest, visibility: shownVisibility(row), metadata_json: fromJson(metadata_json) };
 }
 
 const queryWrappers = new WeakMap<Database, ReturnType<typeof drizzle>>();

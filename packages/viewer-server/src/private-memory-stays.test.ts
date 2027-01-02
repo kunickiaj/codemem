@@ -213,3 +213,29 @@ it("sends no text while a memory is Only me, and a deletion only by its ID", asy
 	// The copy that arrived while it was shared goes with the deletion.
 	expect(titles(f.client)).toEqual([]);
 }, 60_000);
+
+it("keeps a memory whose metadata alone holds an unknown visibility, in a shared Space", async () => {
+	const { b, sync } = await devices("direct");
+	b.db
+		.prepare(`INSERT INTO project_scope_mappings(project_pattern, scope_id, priority, source,
+			created_at, updated_at) VALUES ('**/Journal', ?, 900, 'test', '2026-01-01', '2026-01-01')`)
+		.run(SCOPE);
+	const odd = save(b, "Odd", "shared");
+	save(b, "Plain", "shared");
+	// What saving an unknown visibility used to leave behind: `shared` everywhere but the metadata.
+	const set = `json_set(metadata_json, '$.visibility', 'secret')`;
+	b.db.prepare(`UPDATE memory_items SET metadata_json = ${set} WHERE id = ?`).run(odd);
+	b.db
+		.prepare(`UPDATE replication_ops SET payload_json = json_set(payload_json,
+			'$.metadata_json.visibility', 'secret') WHERE payload_json LIKE '%"Odd"%'`)
+		.run();
+
+	const sent = [await sync(), await sync()].join();
+
+	expect(sent).toContain("Plain");
+	expect(sent).not.toContain("Odd");
+	expect(
+		b.db.prepare("SELECT scope_id, visibility FROM memory_items WHERE id = ?").get(odd),
+	).toEqual({ scope_id: SCOPE, visibility: "shared" });
+	expect(b.get(odd)?.visibility).toBe("private");
+}, 60_000);
