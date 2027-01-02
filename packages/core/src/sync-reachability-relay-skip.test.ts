@@ -1,7 +1,9 @@
 import { generateKeyPairSync } from "node:crypto";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ensurePairingInstanceSchema } from "./pairing-instance.js";
 import { createRelayPeerClient, type RelayPeerClient } from "./relay-peer-client.js";
+import { noteRelayHandshake } from "./relay-retry.js";
 import { relayAudienceId, relayBodyDigest } from "./relay-service-proof.js";
 import * as syncAuth from "./sync-auth.js";
 import * as channelPass from "./sync-channel-pass.js";
@@ -92,6 +94,8 @@ function rejected() {
 		relayFailureReason: "relay_rejected",
 	});
 }
+
+const unreachable = () => vi.fn<RequestJsonExecutor>().mockRejectedValue(networkError());
 
 function peerRow() {
 	return db
@@ -282,4 +286,181 @@ it("caps the back-off at thirty minutes", async () => {
 	const row = peerRow();
 	expect(row.relay_rejections).toBe(7);
 	expect(Date.parse(row.relay_retry_after ?? "") - Date.now()).toBe(30 * 60_000);
+});
+
+/** A scoped channel result for a relay pass that failed with `reason`. */
+function relayFailed(
+	reason: "relay_rejected" | "relay_handshake_failed",
+	extra: { peerAnswered?: true } = {},
+) {
+	scoped.mockResolvedValueOnce({
+		ok: false,
+		scope_id: "space",
+		opsIn: 0,
+		opsOut: 0,
+		bootstrapped: false,
+		error: `scoped channel exchange failed: ${reason}`,
+		failureCategory: "other",
+		relayFailureReason: reason,
+		...extra,
+	});
+}
+
+const at = (time: string) => vi.setSystemTime(new Date(`2026-11-06T${time}Z`));
+
+function relayPasses(addresses: string[] = []) {
+	const relay = approvedClient();
+	const direct = unreachable();
+	const pass = () => runReachableSyncPass(db, "peer", addresses, options(direct, relay));
+	return { pass, direct };
+}
+
+it.each([
+	{ random: 0, retry: "2026-11-06T12:00:30.000Z" },
+	{ random: 0.5, retry: "2026-11-06T12:01:30.000Z" },
+	{ random: 0.999999, retry: "2026-11-06T12:02:29.999Z" },
+])(
+	"waits only briefly after a refusal from a peer that answered lately ($random)",
+	async ({ random, retry }) => {
+		// Arrange: one answered pass, then the relay refuses.
+		vi.spyOn(Math, "random").mockReturnValue(random);
+		const { pass } = relayPasses();
+		await pass();
+		rejected();
+		// Act
+		await pass();
+		// Assert
+		expect(peerRow()).toMatchObject({ relay_rejections: 0, relay_retry_after: retry });
+	},
+);
+
+it("keeps that wait short however often the relay refuses", async () => {
+	vi.spyOn(Math, "random").mockReturnValue(0);
+	const { pass } = relayPasses();
+	await pass();
+	for (const time of ["12:02:00", "12:04:00", "12:06:00", "12:08:00", "12:10:00"]) {
+		at(time);
+		rejected();
+		expect(await pass()).toMatchObject({ transport: "relay" });
+	}
+	expect(peerRow()).toMatchObject({
+		relay_rejections: 0,
+		relay_retry_after: "2026-11-06T12:10:30.000Z",
+	});
+});
+
+it("pauses again once the last answer is 30 minutes old, and a refusal doesn't renew it", async () => {
+	const { pass } = relayPasses();
+	await pass();
+	at("12:20:00");
+	rejected();
+	await pass();
+	at("12:30:00");
+	rejected();
+	await pass();
+	expect(peerRow()).toMatchObject({
+		relay_rejections: 1,
+		relay_retry_after: "2026-11-06T12:32:00.000Z",
+	});
+});
+
+it("clears the pause when a pass fails after the peer answered", async () => {
+	const { pass } = relayPasses();
+	rejected();
+	await pass();
+	at("12:02:00");
+	vi.spyOn(Math, "random").mockReturnValue(0);
+	relayFailed("relay_rejected", { peerAnswered: true });
+	await pass();
+	expect(peerRow()).toMatchObject({
+		relay_rejections: 0,
+		relay_retry_after: "2026-11-06T12:02:30.000Z",
+	});
+});
+
+it("tries a peer whose handshake fails less and less often, up to every 30 minutes", async () => {
+	const { pass, direct } = relayPasses(["http://127.0.0.1:19001"]);
+	let now = Date.parse("2026-11-06T12:00:00Z");
+	for (const minutes of [2, 4, 8, 16, 30, 30]) {
+		// Act: the due attempt fails its handshake.
+		relayFailed("relay_handshake_failed");
+		expect(await pass()).toMatchObject({ transport: "relay" });
+		// Assert: relay is skipped until the wait ends, and direct is still tried.
+		vi.setSystemTime(now + minutes * 60_000 - 1);
+		const directTries = direct.mock.calls.length;
+		expect(await pass()).toMatchObject({ transport: "wait", relaySkipped: "relay_backoff" });
+		expect(direct.mock.calls.length).toBeGreaterThan(directTries);
+		now += minutes * 60_000;
+		vi.setSystemTime(now);
+	}
+	expect(scoped).toHaveBeenCalledTimes(6);
+	expect(peerRow()).toMatchObject({ relay_rejections: 0, relay_retry_after: null });
+});
+
+it("starts the handshake waits over after a handshake that worked", async () => {
+	const { pass } = relayPasses();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	at("12:02:00");
+	relayFailed("relay_handshake_failed");
+	await pass();
+	at("12:06:00");
+	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+	relayFailed("relay_handshake_failed");
+	await pass();
+	at("12:08:00");
+	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+});
+
+it("ends every wait when the peer opens a channel to this device", async () => {
+	const { pass } = relayPasses();
+	rejected();
+	await pass();
+	at("12:02:00");
+	relayFailed("relay_handshake_failed");
+	await pass();
+	noteRelayHandshake(db, "peer");
+	expect(peerRow()).toMatchObject({ relay_rejections: 0, relay_retry_after: null });
+	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+});
+
+it("ends the handshake wait when the peer is paired again", async () => {
+	const { pass } = relayPasses();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	db.prepare(
+		"UPDATE sync_peers SET pinned_fingerprint = 'new-pin' WHERE peer_device_id = 'peer'",
+	).run();
+	expect(await pass()).toMatchObject({ transport: "relay" });
+	expect(scoped).toHaveBeenCalledTimes(2);
+});
+
+it("starts the handshake waits over for a new pairing key", async () => {
+	const { pass } = relayPasses();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	at("12:02:00");
+	relayFailed("relay_handshake_failed");
+	await pass();
+	db.prepare(
+		"UPDATE sync_peers SET pinned_fingerprint = 'new-pin' WHERE peer_device_id = 'peer'",
+	).run();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	// One failure against this key: two minutes, not eight.
+	at("12:04:00");
+	expect(await pass()).toMatchObject({ ok: true, transport: "relay" });
+});
+
+it("ends the handshake wait when the peer is unpaired and paired again with the same key", async () => {
+	ensurePairingInstanceSchema(db);
+	const { pass } = relayPasses();
+	relayFailed("relay_handshake_failed");
+	await pass();
+	db.prepare("DELETE FROM sync_peers WHERE peer_device_id = 'peer'").run();
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES ('peer', 'pinned', 'current-public-key', '2026-01-02')",
+	).run();
+	expect(await pass()).toMatchObject({ transport: "relay" });
+	expect(scoped).toHaveBeenCalledTimes(2);
 });

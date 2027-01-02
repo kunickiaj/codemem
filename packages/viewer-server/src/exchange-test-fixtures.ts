@@ -107,7 +107,13 @@ export async function answerOverRelay(
 	{
 		connected = true,
 		clock = simulatedRelayPairPacing(),
-	}: { connected?: boolean; clock?: SimulatedRelayPairPacing } = {},
+		onAnswering,
+	}: {
+		connected?: boolean;
+		clock?: SimulatedRelayPairPacing;
+		/** Gets the other device's client, for a test that takes it offline. */
+		onAnswering?: (target: { close(): Promise<void> }) => void;
+	} = {},
 ) {
 	const relay = await relayClientFixture(
 		{
@@ -138,6 +144,7 @@ export async function answerOverRelay(
 	await answering.refresh();
 	const [target] = answering.reachability.clients?.() ?? [];
 	if (!target) throw new Error("No relay client");
+	onAnswering?.(target);
 	if (connected) await target.connect(new AbortController().signal, relayDeadline());
 	return relay.client("source");
 }

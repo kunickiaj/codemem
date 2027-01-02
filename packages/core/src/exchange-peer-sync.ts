@@ -22,6 +22,7 @@ import {
 	rereadDueProjectSpaces,
 } from "./project-space-sync-refresh.js";
 import { isRelayPeerClient } from "./relay-peer-client.js";
+import { noteRelayOutcome } from "./relay-retry.js";
 import {
 	coordinatorPeersWhileRemoved,
 	REMOVED_FROM_SHARING_REASON,
@@ -274,13 +275,17 @@ function statusRequest(call: Call): PeerStatusRequest {
 
 /** Writes to the peer's row, but not after it was paired again or its pinned key changed. */
 function updatePeer(call: Call, write: () => void): void {
-	const { db, peerDeviceId, pairingInstanceId, pinnedFingerprint } = call;
-	if (!pairingInstanceId) return;
-	const pairing = { pairingInstanceId, pinnedFingerprint };
-	const update = db.transaction(() => {
-		if (pairingStillExists(db, peerDeviceId, pairing)) write();
+	if (!call.pairingInstanceId) return;
+	const update = call.db.transaction(() => {
+		if (samePairing(call)) write();
 	});
 	writeUnlessLocked(() => update.immediate());
+}
+
+/** Reads only, so it answers while another process holds the write lock. */
+function samePairing({ db, peerDeviceId, pairingInstanceId, pinnedFingerprint }: Call): boolean {
+	if (!pairingInstanceId) return false;
+	return pairingStillExists(db, peerDeviceId, { pairingInstanceId, pinnedFingerprint });
 }
 
 /** Asks again once the connection is open, right before the status request is written. */
@@ -385,7 +390,8 @@ async function relayPass(call: Call, directError: string): Promise<ExchangeAttem
 	const ran = await call.run(send, { direct: false });
 	const { pass, ok, answered } = ran;
 	const reason = factory.failureReason();
-	const outcome = { ok, relayFailureReason: reason };
+	const outcome = { ok, relayFailureReason: reason, peerAnswered: answered };
+	if (samePairing(call)) noteRelayOutcome(db, peerDeviceId, outcome);
 	const store = () => updatePeer(call, () => recordRelayOutcome(db, peerDeviceId, outcome));
 	if (ok) store();
 	// A failed pass must return its own result, so this doesn't wait for a locked store.

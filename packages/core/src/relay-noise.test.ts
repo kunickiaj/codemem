@@ -379,6 +379,14 @@ describe("relay Noise lifecycle and budgets", () => {
 		expect(f.raw[0].errored).toMatchObject(expired);
 	});
 
+	it("tags a setup that starts after its deadline as relay_expired", () => {
+		const f = fixture();
+
+		expect(() => f.prepare({ deadlineMs: performance.now() - 1 })).toThrow(/deadline/);
+
+		expect(f.raw[0].errored).toMatchObject({ reason: "relay_expired" });
+	});
+
 	it("expires held preparation at the caller deadline without releasing Message A", async () => {
 		// Arrange
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

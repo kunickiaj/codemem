@@ -703,22 +703,22 @@ describe("a peer that was paired again during a call", () => {
 	}, 60_000);
 });
 
-describe("one call with a peer that no address reaches", () => {
-	/** A has only an address that answers nothing, and B waits at the relay. */
-	async function behindRelay(options?: { connected: boolean }) {
-		const devices = await caller();
-		saveAddresses(devices.f, CLOSED);
-		const relay = await answerOverRelay(devices.f, options);
-		const gone = new AbortController();
-		const reachability = {
-			scopeId: SCOPE,
-			logicalOrigin: RELAY_LOGICAL_ORIGIN,
-			relay,
-			signal: gone.signal,
-		};
-		return { ...devices, relay, gone, sync: () => devices.sync({ reachability }) };
-	}
+/** A has only an address that answers nothing, and B waits at the relay. */
+async function behindRelay(options?: Parameters<typeof answerOverRelay>[1]) {
+	const devices = await caller();
+	saveAddresses(devices.f, CLOSED);
+	const relay = await answerOverRelay(devices.f, options);
+	const gone = new AbortController();
+	const reachability = {
+		scopeId: SCOPE,
+		logicalOrigin: RELAY_LOGICAL_ORIGIN,
+		relay,
+		signal: gone.signal,
+	};
+	return { ...devices, relay, gone, sync: () => devices.sync({ reachability }) };
+}
 
+describe("one call with a peer that no address reaches", () => {
 	it("syncs over the relay", async () => {
 		const { f, sync } = await behindRelay();
 		f.seed("remote", "from B");
@@ -804,6 +804,54 @@ describe("one call with a peer that no address reaches", () => {
 
 		expect(attempt.transport).toBe("relay");
 		expect(isOutdatedPeerError(attempt.error ?? null)).toBe(true);
+	}, 60_000);
+});
+
+describe("relay after a failure", () => {
+	it("pauses relay only briefly for a refusal right after the peer answered", async () => {
+		let answering: { close(): Promise<void> } | undefined;
+		const { f, sync } = await behindRelay({ onAnswering: (target) => (answering = target) });
+		expect(await sync()).toMatchObject({ ok: true, transport: "relay" });
+		await answering?.close();
+
+		const refused = await sync();
+
+		expect(refused.error).toContain("relay_rejected");
+		expect(peerRow(f)).toMatchObject({ relay_rejections: 0 });
+		expect(Date.parse(peerRow(f).relay_retry_after ?? "") - Date.now()).toBeLessThan(150_000);
+	}, 60_000);
+
+	it("skips a peer whose handshake failed on the next call", async () => {
+		const { relay, sync } = await behindRelay();
+		const factory = vi.spyOn(relay, "factory").mockImplementation(() => ({
+			open: async () => {
+				throw new Error("handshake failed");
+			},
+			failureReason: () => "relay_handshake_failed",
+		}));
+
+		expect(await sync()).toMatchObject({ ok: false, transport: "relay" });
+		const next = await sync();
+
+		expect(next).toMatchObject({ ok: false, transport: "wait" });
+		expect(factory).toHaveBeenCalledOnce();
+	}, 60_000);
+
+	it("counts an answer in a relay pass that then failed", async () => {
+		let answering: { close(): Promise<void> } | undefined;
+		const { f, sync } = await behindRelay({ onAnswering: (target) => (answering = target) });
+		const answer = f.exchange.getMockImplementation() as ExchangeServer;
+		f.exchange.mockImplementationOnce(answer).mockImplementationOnce(async () => {
+			throw new Error("the other device failed");
+		});
+		f.seed("client", "from A");
+		expect(await sync()).toMatchObject({ ok: false, transport: "relay" });
+		await answering?.close();
+
+		const refused = await sync();
+
+		expect(refused.error).toContain("relay_rejected");
+		expect(peerRow(f)).toMatchObject({ relay_rejections: 0 });
 	}, 60_000);
 });
 
@@ -1078,6 +1126,23 @@ describe("a store that stays locked after a pass that worked", () => {
 		unlock();
 		await sync();
 		expect(attempts(f)).toMatchObject([{ ok: 1 }]);
+	}, 60_000);
+
+	it("still counts the peer's answer when the relay pass couldn't be recorded", async () => {
+		const { f, sync } = await caller();
+		saveAddresses(f, CLOSED);
+		let answering: { close(): Promise<void> } | undefined;
+		const relay = await answerOverRelay(f, { onAnswering: (target) => (answering = target) });
+		const reachability = { scopeId: SCOPE, logicalOrigin: RELAY_LOGICAL_ORIGIN, relay };
+		const unlock = lockAfterPass(f);
+		expect(await sync({ reachability })).toMatchObject({ ok: true, transport: "relay" });
+		unlock();
+		await answering?.close();
+
+		const refused = await sync({ reachability });
+
+		expect(refused.error).toContain("relay_rejected");
+		expect(peerRow(f)).toMatchObject({ relay_rejections: 0 });
 	}, 60_000);
 
 	it("returns the result of a relay pass", async () => {

@@ -66,12 +66,12 @@ When a relayed pass fails, `codemem sync attempts` shows an error ending in a re
 
 | Code | Usual cause | What to do |
 | --- | --- | --- |
-| `relay_rejected` | The other device isn't connected to the relay, or the coordinator didn't approve the route. | Make sure the other device is online with the local service running. The next pass retries. |
+| `relay_rejected` | The other device isn't connected to the relay, the coordinator didn't approve the route, or the relay is at a request limit. | Make sure the other device is online with the local service running. If that device answered over the relay in the last 30 minutes, the service waits at most two and a half minutes. Otherwise it waits longer after each refusal, up to 30 minutes. A connection from that device ends the wait. |
 | `relay_unavailable` | This device couldn't reach or register with the relay. | Check that the coordinator is reachable. The operator may have turned relay off for the group. |
 | `relay_admission_failed` | The coordinator didn't approve this device for relay, or couldn't be reached. | Check that the device is still enrolled in the group. Right after an operator turns relay on, approvals fail for about six minutes while relay health warms up. |
 | `relay_expired` | The relayed sync ran out of time. | Retry. If it keeps happening, tell the operator. |
 | `relay_aborted` | The other device or the relay ended an exchange without reporting its original cause. | Check diagnostics on the receiving device and ask the coordinator operator to check the same time window. |
-| `relay_handshake_failed` | The other device runs an older release, or something changed the traffic between the devices and the relay. | Run `codemem --version` on the other device first. If it shows 0.51 or a 0.52 release candidate up to rc.5, update it. Otherwise, report it to the coordinator operator. |
+| `relay_handshake_failed` | The other device runs an older release, or something changed the traffic between the devices and the relay. | Run `codemem --version` on the other device first. If it shows 0.51, a 0.52 release candidate up to rc.5, or any 0.55 release, update it. Otherwise, report it to the coordinator operator. The service waits longer after each failure, up to 30 minutes, and tries again at once when the other device connects. |
 | `relay_frame_invalid`, `relay_record_invalid` | Something changed the traffic between the devices and the relay. | Report it to the coordinator operator. |
 | `relay_peer_revoked` | The other device's key changed since the pass started. | Pair the device again if the change is expected. |
 
