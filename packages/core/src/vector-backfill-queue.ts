@@ -7,9 +7,14 @@ import {
 	startMaintenanceJob,
 	updateMaintenanceJob,
 } from "./maintenance-jobs.js";
-import { markVectorScanNeeded } from "./vector-scan-mark.js";
+import { mayHaveVectors } from "./vector-metadata-rows.js";
 
 export const VECTOR_MODEL_MIGRATION_JOB = "vector_model_migration";
+/**
+ * The most memories that wait one by one after a Space is read from its start. Their IDs are stored
+ * in one JSON value that is written again for every batch, so beyond this a complete scan is cheaper.
+ */
+export const MAX_QUEUED_MEMORIES = 5_000;
 export const SYNC_INCREMENTAL_TRIGGER = "sync_incremental";
 
 export class VectorMigrationJobGenerationError extends RangeError {}
@@ -32,6 +37,8 @@ export type VectorBackfillQueueMetadata = {
 	job_generation?: number;
 	/** Local repair may drain queued IDs without resuming a cancelled migration. */
 	local_repair_preserves_migration_state?: boolean;
+	/** IDs were left out of the queue, so a complete scan has to find their memories. */
+	scan_needed?: boolean;
 };
 
 /** Replacement identity is allocated with the write, including inside an outer transaction. */
@@ -113,6 +120,7 @@ function retainedQueueMetadata(
 	if (isUnfinished(job)) return metadata;
 	const cleanupMetadata: VectorBackfillQueueMetadata = metadata.cleanup_pending
 		? {
+				scan_needed: metadata.scan_needed,
 				cleanup_pending: true,
 				target_model: metadata.target_model,
 				requested_model: metadata.requested_model,
@@ -120,7 +128,7 @@ function retainedQueueMetadata(
 				removed_stale_rows: metadata.removed_stale_rows,
 				queue_revision: metadata.queue_revision,
 			}
-		: {};
+		: { scan_needed: metadata.scan_needed };
 	if (job?.status === "cancelled" && metadata.local_repair_preserves_migration_state) {
 		// Explicit sync starts fresh, but repair IDs accumulated during cancellation must survive.
 		return {
@@ -133,19 +141,22 @@ function retainedQueueMetadata(
 	return cleanupMetadata;
 }
 
-/** Whether there is nothing to queue, or only a scan to ask for. */
-function handledWithoutQueue(db: Database, work: VectorBackfillWork): boolean {
-	const queuedWork = mergeQueuedSyncMemoryIds({}, work);
-	if (
-		(queuedWork.pending_upsert_memory_ids?.length ?? 0) === 0 &&
-		(queuedWork.pending_delete_memory_ids?.length ?? 0) === 0
-	) {
-		return true;
-	}
-	// With embeddings off nothing would work through a queue, so it would only grow.
-	if (!isEmbeddingDisabled()) return false;
-	markVectorScanNeeded(db, work);
-	return true;
+/**
+ * Nothing works through the queue while embeddings are off, so past the limit a scan takes over for
+ * the memories that have no vectors. One with vectors stays, because search distrusts them only while
+ * it waits, and so does every deletion. A cancelled migration gets no scan, so it keeps every ID.
+ */
+function limitWhileEmbeddingsOff(
+	db: Database,
+	metadata: VectorBackfillQueueMetadata,
+	job: MaintenanceJobSnapshot | null,
+): VectorBackfillQueueMetadata {
+	const waiting = metadataMemoryIds(metadata.pending_upsert_memory_ids);
+	if (!isEmbeddingDisabled() || waiting.length <= MAX_QUEUED_MEMORIES) return metadata;
+	if (job?.status === "cancelled") return metadata;
+	const kept = mayHaveVectors(db, waiting);
+	if (kept.length === waiting.length) return metadata;
+	return { ...metadata, pending_upsert_memory_ids: kept, scan_needed: true };
 }
 
 /** Persist intent on this connection; nested calls commit only with the outer transaction. */
@@ -158,16 +169,23 @@ export function queueVectorBackfill(
 		message?: string;
 	} = {},
 ): void {
-	if (handledWithoutQueue(db, work)) return;
+	const queuedWork = mergeQueuedSyncMemoryIds({}, work);
+	if (
+		(queuedWork.pending_upsert_memory_ids?.length ?? 0) === 0 &&
+		(queuedWork.pending_delete_memory_ids?.length ?? 0) === 0
+	) {
+		return;
+	}
 
 	db.transaction(() => {
 		const existingJob = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
 		const existingMetadata = retainedQueueMetadata(existingJob, options);
-		const metadata: VectorBackfillQueueMetadata = {
+		const merged: VectorBackfillQueueMetadata = {
 			...existingMetadata,
 			...mergeQueuedSyncMemoryIds(existingMetadata, work),
 			queue_revision: Number(existingMetadata.queue_revision ?? 0) + 1,
 		};
+		const metadata = limitWhileEmbeddingsOff(db, merged, existingJob);
 		if (
 			!options.resumeMigration &&
 			(existingJob?.status === "failed" || existingJob?.status === "cancelled")

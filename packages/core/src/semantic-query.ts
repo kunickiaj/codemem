@@ -10,7 +10,6 @@ import {
 import type { MaintenanceJobSnapshot, MaintenanceJobStatus } from "./maintenance-jobs.js";
 import { summaryContinuityFilter } from "./summary-memory.js";
 import type { MemoryFilters } from "./types.js";
-import { readVectorScanMark } from "./vector-scan-mark.js";
 import type { SemanticSearchResult, SemanticSearchScopeContext } from "./vectors.js";
 
 function scopeVisibleFilterContext(context: SemanticSearchScopeContext): OwnershipFilterContext {
@@ -92,20 +91,16 @@ export function pendingVectorFreshness(
 	columnPrefix = "",
 ): { sql: string; params: string[] } {
 	const job = readModelJob(db);
-	// Memories that a process with embeddings off changed wait outside the job.
-	const marked = readVectorScanMark(db)?.upsertMemoryIds ?? [];
-	if (!job && marked.length === 0) return { sql: "", params: [] };
-	const queued = job?.metadata?.pending_upsert_memory_ids;
-	const deletes = job?.metadata?.pending_delete_memory_ids;
+	if (!job) return { sql: "", params: [] };
+	const pending = job.metadata?.pending_upsert_memory_ids;
+	const deletes = job.metadata?.pending_delete_memory_ids;
 	if (
-		(job && !job.metadata) ||
-		(queued !== undefined && !validPendingIds(queued)) ||
-		(deletes !== undefined && !validPendingIds(deletes)) ||
-		!validPendingIds(marked)
+		!job.metadata ||
+		(pending !== undefined && !validPendingIds(pending)) ||
+		(deletes !== undefined && !validPendingIds(deletes))
 	) {
 		return { sql: "AND 0", params: [] };
 	}
-	const pending = marked.length > 0 ? [...new Set([...(queued ?? []), ...marked])] : queued;
 	if (pending === undefined || pending.length === 0) return { sql: "", params: [] };
 	const authorized = buildAuthorizedSemanticMemoryIdsQuery(
 		filters,

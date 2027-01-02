@@ -21,7 +21,6 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	resolveDbPath,
-	retireQueuedVectorWork,
 	SCOPE_BACKFILL_JOB,
 	ScopeBackfillRunner,
 	SESSION_CONTEXT_BACKFILL_JOB,
@@ -278,13 +277,7 @@ export function startMaintenanceWorkerRuntime(
 	const syncConfig = readWorkerSyncConfig(options.configPath);
 	const runners: ManagedMaintenanceRunner[] = [];
 
-	if (isEmbeddingDisabled()) {
-		try {
-			retireQueuedVectorWork(store.db);
-		} catch (error) {
-			logger.warn(`Couldn't set queued vector work aside: ${String(error)}`);
-		}
-	} else {
+	if (!isEmbeddingDisabled()) {
 		runners.push(createVectorMigrationRunner(dbPath, options.signal));
 	}
 

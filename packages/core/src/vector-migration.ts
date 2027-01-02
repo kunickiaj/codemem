@@ -17,6 +17,7 @@ import {
 } from "./maintenance-jobs.js";
 import type { ReplicationVectorWork } from "./sync-replication.js";
 import {
+	MAX_QUEUED_MEMORIES,
 	mergeQueuedSyncMemoryIds,
 	metadataMemoryIds,
 	queueVectorBackfill,
@@ -26,6 +27,9 @@ import {
 	type VectorBackfillQueueMetadata,
 	VectorMigrationJobGenerationError,
 } from "./vector-backfill-queue.js";
+
+export { MAX_QUEUED_MEMORIES };
+
 import { readVectorCorpusFence } from "./vector-corpus-epoch.js";
 import {
 	prepareVectorCutoverValidation,
@@ -35,16 +39,9 @@ import { resolveVectorLayout } from "./vector-layout.js";
 import {
 	hasIndexedRowOfOtherModel,
 	hasIndexedVectorMetadata,
+	mayHaveVectors,
 	vectorMetadataTable,
 } from "./vector-metadata-rows.js";
-import {
-	clearVectorScanMark,
-	forgetMarkedMemories,
-	markVectorScanNeeded,
-	mayHaveVectors,
-	readVectorScanMark,
-	vectorWorkByCurrentState,
-} from "./vector-scan-mark.js";
 import { prepareVectorWrites } from "./vector-writes.js";
 import {
 	backfillVectors,
@@ -61,12 +58,6 @@ const SYNC_BOOTSTRAP_TRIGGER = "sync_bootstrap";
 
 /** Memories that a scan looks at in one pass. Those with complete vectors are passed over. */
 const SCAN_PAGE_SIZE = 250;
-
-/**
- * The most memories that wait one by one after a Space is read from its start. Their IDs are stored
- * in one JSON value that is written again for every batch, so beyond this a complete scan is cheaper.
- */
-export const MAX_QUEUED_MEMORIES = 5_000;
 
 export interface VectorModelMigrationOptions {
 	batchSize?: number;
@@ -358,6 +349,7 @@ function finalizeQueuedSyncVectorWork(
 					...nextMetadata,
 					local_repair_preserves_migration_state:
 						latestMetadata.local_repair_preserves_migration_state,
+					scan_needed: latestMetadata.scan_needed,
 				},
 				options.targetModel,
 			);
@@ -387,52 +379,15 @@ export function queueVectorBackfillForIncrementalSync(
 }
 
 /**
- * Starts the scan that a process with embeddings off asked for. A scan under way isn't started
- * again, or steady writes could keep it from ending. It may be past a memory that changed, so the
- * request stays until it is done, and only the memories with wrong vectors are queued at once.
+ * Starts the complete scan that took over from a long queue. A scan under way isn't started again, so
+ * the request waits for it: it may be past some of the memories.
  */
-function startMarkedVectorScan(db: SqliteDatabase): void {
-	if (isEmbeddingDisabled() || !readVectorScanMark(db)) return;
-	db.transaction(() => {
-		const mark = readVectorScanMark(db);
-		if (!mark) return;
-		const underWay = isScanUnderWay(getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB));
-		const marked = [...mark.upsertMemoryIds, ...mark.deleteMemoryIds];
-		queueVectorBackfill(db, vectorWorkByCurrentState(db, marked), { resumeMigration: true });
-		if (underWay) {
-			forgetMarkedMemories(db);
-			return;
-		}
-		queueVectorBackfillForSyncBootstrap(db);
-		clearVectorScanMark(db);
-	}).immediate();
-}
-
-/**
- * For a maintenance worker with embeddings off, which runs no vector passes. Work that is still
- * queued would show as pending for as long as the setting is on, so it becomes a request for a scan.
- */
-export function retireQueuedVectorWork(db: SqliteDatabase): void {
-	if (!isEmbeddingDisabled()) return;
+function startNeededScan(db: SqliteDatabase): void {
+	if (isEmbeddingDisabled()) return;
 	db.transaction(() => {
 		const job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
-		if (!job || job.status === "completed" || job.status === "cancelled") return;
-		const metadata = (job.metadata ?? {}) as MigrationMetadata;
-		const queued = [
-			...metadataMemoryIds(metadata.pending_upsert_memory_ids),
-			...metadataMemoryIds(metadata.pending_delete_memory_ids),
-		];
-		markVectorScanNeeded(db, vectorWorkByCurrentState(db, queued));
-		completeMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB, {
-			message: "Vectors will be checked when embeddings are turned on",
-			metadata: {
-				...metadata,
-				pending_upsert_memory_ids: [],
-				pending_delete_memory_ids: [],
-				// A pass that another process has under way may not write over this.
-				job_generation: Number(metadata.job_generation ?? 0) + 1,
-			},
-		});
+		if (!job?.metadata?.scan_needed || job.status === "cancelled" || isScanUnderWay(job)) return;
+		queueVectorBackfillForSyncBootstrap(db);
 	}).immediate();
 }
 
@@ -489,13 +444,6 @@ export function queueVectorBackfillForSyncBootstrap(
 		typeof options.embeddableTotal === "number" && options.embeddableTotal >= 0
 			? options.embeddableTotal
 			: null;
-	if (isEmbeddingDisabled()) {
-		markVectorScanNeeded(db, {
-			upsertMemoryIds: [...(options.queuedMemoryIds ?? [])],
-			deleteMemoryIds: [],
-		});
-		return;
-	}
 	db.transaction(() => {
 		const existingJob = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
 		const existingMetadata = (existingJob?.metadata ?? {}) as MigrationMetadata;
@@ -553,11 +501,6 @@ export function queueVectorBackfillForReadPage(
 	>,
 ): void {
 	const { addedMemoryIds, changedMemoryIds, deleteMemoryIds } = work;
-	if (isEmbeddingDisabled()) {
-		const upsertMemoryIds = [...addedMemoryIds, ...changedMemoryIds];
-		queueVectorBackfill(db, { upsertMemoryIds, deleteMemoryIds });
-		return;
-	}
 	const job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
 	const metadata = (job?.metadata ?? {}) as MigrationMetadata;
 	const waiting = new Set([
@@ -1854,8 +1797,11 @@ async function runTrackedVectorMigrationPass(
 ): Promise<void> {
 	owner.failureHandled = false;
 	try {
-		startMarkedVectorScan(db);
 		owner.job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
+		if (owner.job?.metadata?.scan_needed) {
+			startNeededScan(db);
+			owner.job = getMaintenanceJob(db, VECTOR_MODEL_MIGRATION_JOB);
+		}
 		const preparedJob = prepareMigrationJob(db, owner.job);
 		if (preparedJob === undefined) return;
 		owner.job = preparedJob;

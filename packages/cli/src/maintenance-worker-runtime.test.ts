@@ -6,14 +6,12 @@ import {
 	createLearningConfirmationMaintenance,
 	createProjectLearningMaintenance,
 	type Database,
-	getMaintenanceJob,
 	LedgerRetentionRunner,
 	MemoryStore,
 	reviewLearning,
 	SyncAttemptRetentionRunner,
 	startMaintenanceJob,
 	updateMaintenanceJob,
-	VECTOR_MODEL_MIGRATION_JOB,
 	VectorModelMigrationRunner,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -566,30 +564,5 @@ describe("maintenance worker backfill completion", () => {
 
 		expect(runner.stop).not.toHaveBeenCalled();
 		await coordinator.stop();
-	});
-});
-
-describe("queued vector work", () => {
-	it("sets queued vector work aside when embeddings are off", async () => {
-		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "0");
-		using directory = mkdtempDisposableSync(join(tmpdir(), "vector-queue-"));
-		const dbPath = join(directory.path, "store.sqlite");
-		const seed = new MemoryStore(dbPath);
-		startMaintenanceJob(seed.db, {
-			kind: VECTOR_MODEL_MIGRATION_JOB,
-			title: "Re-indexing memories",
-			status: "pending",
-			metadata: { pending_upsert_memory_ids: [1] },
-		});
-		seed.close();
-		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-		const logger: MaintenanceWorkerLogger = { step: vi.fn(), warn: vi.fn(), error: vi.fn() };
-
-		const runtime = startMaintenanceWorkerRuntime({ dbPath, logger });
-		await runtime.stop();
-
-		const check = new MemoryStore(dbPath);
-		expect(getMaintenanceJob(check.db, VECTOR_MODEL_MIGRATION_JOB)?.status).toBe("completed");
-		check.close();
 	});
 });

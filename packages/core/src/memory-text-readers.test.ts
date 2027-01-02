@@ -102,7 +102,6 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/summary-dedup-backfill.ts",
 		"core/src/vector-index-upgrade.ts",
 		"core/src/vector-migration.ts",
-		"core/src/vector-scan-mark.ts",
 		"core/src/vector-writes.ts",
 		"core/src/vectors.ts",
 	],
