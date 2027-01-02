@@ -1861,6 +1861,8 @@ Once a release starts it, two of your devices that never used a coordinator will
 
 Restoring an older copy of a database can bring back a pairing, or Project filters, that you changed since then. codemem can't detect this. After a restore, check your pairings and their filters before you sync.
 
+If you moved a memory to another Space after the copy was made, the restored device has it in its earlier Space again. Devices that already removed it from that Space don't take it back until you edit it there.
+
 Teams, people and sharing a Project with someone else still need a coordinator.
 
 1. In **Devices**, choose **Pair a device** and copy the displayed `codemem sync pair --payload-only` command.

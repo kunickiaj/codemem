@@ -38,6 +38,7 @@ import { addOlderVersionSchema } from "./older-version-schema.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
 import { addAcceptedInvitationSchema } from "./person-invitation-store-schema.js";
 import { repositoryIdentitySql } from "./project.js";
+import { addRemovalNoticeSchema } from "./removal-notice-schema.js";
 import { tableExists } from "./schema-lookups.js";
 import { addSyncTransferScopeSchema } from "./sync-transfer-scope-schema.js";
 import { addUnappliedChangesSchema } from "./unapplied-changes-schema.js";
@@ -1418,6 +1419,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "facts_in_keyword_index",
 		// The triggers are in the store, so earlier releases keep the index right as well.
 		up: (db) => addFactIndexSchema(db),
+	},
+	{
+		id: 62,
+		name: "removal_notice_records",
+		// Earlier releases ignore the list, and the trigger adds to it for them as well.
+		up: (db) => addRemovalNoticeSchema(db),
 	},
 ];
 

@@ -680,3 +680,112 @@ describe("a device that only reaches the author through another one", () => {
 		expect(titles("outside")).toEqual([]);
 	}, 60_000);
 });
+
+describe("a memory that left the Space while another device of the person was away", () => {
+	const LAST_TO_FIRST: Link = { from: "last", to: "first", direct: true };
+
+	beforeEach(async () => {
+		await addDevice("last", ["first", "middle"]);
+		insertTestPeer(store("first"), "last");
+		makeOnePersons();
+	});
+
+	/** The last device has heard that the memory left, and the middle one still has it. */
+	async function leftWhileAway({ had = false } = {}): Promise<number> {
+		const id = write("first", "left");
+		await sync(FIRST_TO_MIDDLE);
+		if (had) await sync(LAST_TO_FIRST);
+		move(id, SPACE, CLOSED);
+		made += 10;
+		await sync(LAST_TO_FIRST);
+		expect([titles("middle"), titles("last")]).toEqual([["left"], []]);
+		return id;
+	}
+
+	function comeBack(id: number): void {
+		move(id, CLOSED, SPACE);
+		made += 10;
+	}
+
+	async function everyPair(): Promise<void> {
+		for (const link of [LAST_TO_MIDDLE, FIRST_TO_MIDDLE, LAST_TO_FIRST, LAST_TO_MIDDLE])
+			await sync(link);
+	}
+
+	/** One pass, in which the device that runs it also writes its own rows and others' to the peer. */
+	async function onePass(link: Link): Promise<void> {
+		store(link.from).exec("DELETE FROM exchange_starts");
+		store(link.to).exec("DELETE FROM exchange_starts");
+		expect((await pass(link)).ended).toBeNull();
+	}
+
+	it.each([
+		["had it, and reads the Space from the start", true, LAST_TO_MIDDLE],
+		["never had it, and reads the Space from the start", false, LAST_TO_MIDDLE],
+		["never had it, and is written the Space from the start", false, back(LAST_TO_MIDDLE)],
+	])(
+		"isn't taken from the one that was away by a device that %s",
+		async (_name, had, link) => {
+			await leftWhileAway({ had });
+			// This is their first contact, which starts over.
+			await onePass(link);
+			expect(steps.some((step) => /start_over|write/.test(step))).toBe(true);
+			expect(titles("last")).toEqual([]);
+
+			await everyPair();
+			expect([titles("middle"), titles("last")]).toEqual([[], []]);
+			expect(unsettled("last")).toEqual([]);
+		},
+		60_000,
+	);
+
+	it.each([
+		["before the others hear of it", false, "left"],
+		["after they heard that it left", true, "left"],
+		["after they heard that it left, and is edited", true, "edited"],
+	])(
+		"arrives everywhere when it comes back %s",
+		async (_name, heard, title) => {
+			const id = write("first", "left");
+			await sync(FIRST_TO_MIDDLE);
+			move(id, SPACE, CLOSED);
+			made += 10;
+			if (heard) for (const link of [LAST_TO_FIRST, FIRST_TO_MIDDLE]) await sync(link);
+			comeBack(id);
+			if (title === "edited") edit("first", id, title);
+			await sync(LAST_TO_FIRST);
+			await everyPair();
+			expect([titles("middle"), titles("last")]).toEqual([[title], [title]]);
+		},
+		60_000,
+	);
+
+	it("arrives through the other device when it comes back", async () => {
+		const id = await leftWhileAway();
+		comeBack(id);
+		await sync(FIRST_TO_MIDDLE);
+		await sync(LAST_TO_MIDDLE);
+		expect(titles("last")).toEqual(["left"]);
+	}, 60_000);
+
+	it("isn't taken again from a backup of its author's device until it is edited there", async () => {
+		const id = write("first", "left");
+		const before = store("first").serialize();
+		await sync(LAST_TO_FIRST);
+		move(id, SPACE, CLOSED);
+		made += 10;
+		await sync(LAST_TO_FIRST);
+		store("first").close();
+		writeFileSync(join(dir, "first.sqlite"), before);
+		rmSync(join(dir, "first.sqlite-wal"), { force: true });
+		stores.first = new Database(join(dir, "first.sqlite"));
+
+		forgetExchangePositions(store("last"), { peerDeviceId: "first", stream });
+		await sync(LAST_TO_FIRST);
+		expect([titles("first"), titles("last")]).toEqual([["left"], []]);
+
+		edit("first", id, "edited");
+		await sync(LAST_TO_FIRST);
+		expect(titles("last")).toEqual(["edited"]);
+	}, 60_000);
+});

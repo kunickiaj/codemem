@@ -729,6 +729,25 @@ describe("a notice that waits", () => {
 		);
 	});
 
+	it("is neither in the log nor recorded as a removal before it applies", async () => {
+		cleanup(SPACE, { key: OWNED });
+		reader.close();
+		reader = await readerStore([{ key: OWNED }, { key: OWNED }]);
+		const logged = () =>
+			stored(
+				`SELECT 1 FROM replication_ops WHERE op_type = 'access_cleanup' AND entity_id = '${OWNED}'`,
+			);
+		const recorded = () => stored(`SELECT 1 FROM memory_tombstones WHERE import_key = '${OWNED}'`);
+
+		exchange();
+		expect([copies().length, logged(), recorded()]).toEqual([2, [], []]);
+
+		reader.prepare("DELETE FROM memory_items WHERE id = 1").run();
+		goBackToPosition(reader, { peerDeviceId: OWNER, stream: "notices" });
+		exchange();
+		expect([copies().length, logged().length, recorded().length]).toEqual([0, 1, 1]);
+	});
+
 	it("stops reading ahead when the list of waiting changes is full", () => {
 		fillExchangeWaiting(reader, { peerDeviceId: OWNER, stream: spaceStream(SPACE) });
 

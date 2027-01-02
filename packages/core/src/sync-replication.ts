@@ -25,6 +25,14 @@ import {
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import {
+	ACCESS_CLEANUP_OP_TYPE,
+	type AccessCleanupPayload,
+	accessCleanupTargetsPeer,
+	cleanText,
+	parseAccessCleanupPayload,
+	parsePayload,
+} from "./access-cleanup-notice.js";
+import {
 	type ArrivingVersion,
 	copyForDeletion,
 	type DeletedCopy,
@@ -166,6 +174,7 @@ import { receivedEvidence, recordReceivedEvidence } from "./received-memory-evid
 import { decideReceive } from "./receiving-decision.js";
 import { clearMemoryRefs } from "./ref-populate.js";
 import { knownSpace } from "./refused-memory-text.js";
+import { recordRemovalNotice } from "./removal-notice-records.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import { isReservedSpaceId, LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
@@ -242,7 +251,7 @@ import { storeWriterStatement } from "./writer-statement-schema.js";
 export { syncVisibilityAllowed } from "./sync-visibility.js";
 
 export const DEFAULT_SYNC_SCOPE_ID = "local-default";
-export const ACCESS_CLEANUP_OP_TYPE = "access_cleanup";
+export { ACCESS_CLEANUP_OP_TYPE, accessCleanupTargetsPeer, parseAccessCleanupPayload };
 export const REASSIGN_SCOPE_OP_TYPE = "reassign_scope";
 export const SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER =
 	"__codemem_scoped_null_baseline_bootstrap__";
@@ -412,14 +421,6 @@ export interface MemoryPayload {
 	project?: string | null;
 }
 
-interface AccessCleanupPayload {
-	cleanup_scope_id: string | null;
-	reason: string | null;
-	target_peer_device_id: string | null;
-	/** The placement the notice ends, when that had an ID (memory-placement.ts). */
-	placement_id: string | null;
-}
-
 export interface ReassignScopePayload {
 	operation_id: string;
 	memory_id: string;
@@ -465,16 +466,6 @@ export function parseReassignScopePayload(op: ReplicationOp): ReassignScopePaylo
 		new_scope_id: newScopeId,
 		revision: Number(revision),
 		side,
-	};
-}
-
-export function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPayload {
-	const payload = parsePayload(op.payload_json);
-	return {
-		cleanup_scope_id: cleanText(payload?.cleanup_scope_id ?? payload?.scope_id),
-		reason: cleanText(payload?.reason),
-		target_peer_device_id: cleanText(payload?.target_peer_device_id),
-		placement_id: namedPlacementId(payload),
 	};
 }
 
@@ -549,15 +540,6 @@ function accessCleanupSendable(
 ): boolean {
 	if (!accessCleanupTargetsPeer(op, peerDeviceId)) return false;
 	return !options.applyScopeFilter || untargetedCleanupReachesPriorRecipient(db, op, peerDeviceId);
-}
-
-export function accessCleanupTargetsPeer(op: ReplicationOp, peerDeviceId: string | null): boolean {
-	const cleanup = parseAccessCleanupPayload(op);
-	if (!cleanup.cleanup_scope_id) return false;
-	return (
-		cleanup.target_peer_device_id === null ||
-		cleanup.target_peer_device_id === cleanText(peerDeviceId)
-	);
 }
 
 function resolveReplicatedTextUpdate(
@@ -3013,11 +2995,6 @@ export function syncCopyAllowedByFilters(
 	return syncProjectAllowedByFilters(memory_project, filters);
 }
 
-function cleanText(value: unknown): string | null {
-	const trimmed = typeof value === "string" ? value.trim() : "";
-	return trimmed.length > 0 ? trimmed : null;
-}
-
 export interface PersonalScopeGrantStatus {
 	scope_id: string | null;
 	authorized: boolean;
@@ -3219,17 +3196,6 @@ export function peerCanSyncPrivateOpByPersonalScopeGrant(
 	if (!scopeId) return false;
 	const actorId = scopeId.slice("personal:".length);
 	return personalScopeGrantStatusForPeer(db, { peerDeviceId, actorId }).authorized;
-}
-
-function parsePayload(payloadJson: string | null): Record<string, unknown> | null {
-	if (!payloadJson?.trim()) return null;
-	try {
-		const parsed = JSON.parse(payloadJson) as unknown;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-		return parsed as Record<string, unknown>;
-	} catch {
-		return null;
-	}
 }
 
 export interface FilterReplicationSkipped {
@@ -7870,6 +7836,17 @@ function applyAccessCleanupForLocalDevice(
 	return true;
 }
 
+/** Logs the notice and records what it keeps out from now on, whether or not it removed a copy. */
+function applyAndLogNotice(
+	...[db, d, op, context]: Parameters<typeof applyAccessCleanupForLocalDevice>
+) {
+	const cleaned = applyAccessCleanupForLocalDevice(db, d, op, context);
+	insertReplicationOpRow(d, op);
+	const { id: opId } = loggedOpId(db, op);
+	recordRemovalNotice(db, { opId, localDeviceId: context.localDeviceId });
+	return cleaned;
+}
+
 export function applyReplicationOps(
 	db: Database,
 	ops: ReplicationOp[],
@@ -8573,7 +8550,7 @@ function applyReplicationOpsInternal(
 		opVectorWork.set(memoryId, "delete");
 	};
 	const applyAccessCleanupOp = (op: ReplicationOp): boolean =>
-		applyAccessCleanupForLocalDevice(db, d, op, { localDeviceId, options, queueVectorDelete });
+		applyAndLogNotice(db, d, op, { localDeviceId, options, queueVectorDelete });
 
 	const effects = {
 		batchResult: result,
@@ -8669,7 +8646,6 @@ function applyReplicationOpsInternal(
 
 				if (op.op_type === ACCESS_CLEANUP_OP_TYPE) {
 					const cleaned = applyAccessCleanupOp(op);
-					insertReplicationOpRow(d, op);
 					if (cleaned) result.applied++;
 					else result.skipped++;
 					continue;

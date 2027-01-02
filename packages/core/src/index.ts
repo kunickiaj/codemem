@@ -1861,6 +1861,7 @@ export {
 	refusedGroups,
 } from "./refused-groups.js";
 export * from "./release-discovery.js";
+export { RemovalNoticeRunner } from "./removal-notice-records.js";
 export { localRemovedDeviceIds } from "./removed-device-local-ids.js";
 export { recheckRemovalFromSharing } from "./removed-device-peers.js";
 export { devicesOfRemovedPeople } from "./removed-people-devices.js";
