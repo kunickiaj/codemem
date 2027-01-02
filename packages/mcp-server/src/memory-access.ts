@@ -51,7 +51,7 @@ export function forgetMemoryForMcp(
 	filters?: MemoryFilters,
 ): boolean {
 	return store.forgetForUser(memoryId, {
-		onlyIf: () => getMemoryForMcp(store, memoryId, filters) !== null,
+		onlyIf: () => store.matchesForForget(memoryId, filters),
 	});
 }
 

@@ -93,7 +93,7 @@ function readReferenced(
 	ownership: CheckedReadContext,
 	options: RefQueryOptions | undefined,
 ): RefQueryResult[] {
-	const clauses: string[] = ["mi.active = 1"];
+	const clauses: string[] = ["mi.active = 1", "mi.deleted_at IS NULL"];
 	const params: unknown[] = [...reference.params];
 	let joinClause = "";
 	if (options?.project) {

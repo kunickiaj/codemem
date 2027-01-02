@@ -22,7 +22,7 @@ export function automaticSummarySession(
 		${filter.clause ? `AND ${filter.clause}` : ""}
 		ORDER BY (SELECT MAX(memory_items.created_at) FROM memory_items
 			WHERE memory_items.session_id = os.session_id AND memory_items.active = 1
-			AND ${summaryLikeSqlPredicate()}) DESC, s.started_at DESC, s.id DESC LIMIT 2
+			AND memory_items.deleted_at IS NULL AND ${summaryLikeSqlPredicate()}) DESC, s.started_at DESC, s.id DESC LIMIT 2
 	`)
 		.all(source, hostId, ...filter.params) as Array<{ session_id: number }>;
 	if (!filter.clause && rows.length > 1) return null;

@@ -9,6 +9,7 @@ import { fromJson } from "./db.js";
 import {
 	buildFilterClausesWithContext,
 	type CheckedReadContext,
+	LIVE_MEMORY_CLAUSES,
 	normalizeFilterStrings,
 	normalizeVisibilityValues,
 	normalizeWorkspaceKinds,
@@ -843,7 +844,7 @@ function fetchResultsByIds(
 	if (ids.length === 0) return [];
 	const placeholders = ids.map(() => "?").join(", ");
 	const params: unknown[] = [...ids];
-	const whereClauses = [`memory_items.id IN (${placeholders})`, "memory_items.active = 1"];
+	const whereClauses = [`memory_items.id IN (${placeholders})`, ...LIVE_MEMORY_CLAUSES];
 	const filterResult = buildFilterClausesWithContext(filters, readContext);
 	whereClauses.push(...filterResult.clauses);
 	params.push(...filterResult.params);
@@ -1300,7 +1301,7 @@ function searchFallbackResults(
 	const byteExpr = `(octet_length(COALESCE(memory_items.title, ''))
 		+ octet_length(COALESCE(memory_items.body_text, ''))
 		+ octet_length(COALESCE(memory_items.tags_text, '')))`;
-	const whereFilters = ["memory_items.active = 1", ...namedFilterClauses].join(" AND ");
+	const whereFilters = [...LIVE_MEMORY_CLAUSES, ...namedFilterClauses].join(" AND ");
 
 	const sql = `
 		WITH newest AS (
@@ -1465,6 +1466,27 @@ export function timeline(
 	);
 }
 
+/**
+ * Whether an active memory this device may read matches a Forget's filters. Forget asks this and
+ * not timeline(), which leaves out an active memory that has a deletion time. A person has to be
+ * able to forget that one too.
+ */
+export function activeMemoryMatches(
+	store: StoreHandle,
+	memoryId: number,
+	filters?: MemoryFilters | null,
+): boolean {
+	const filter = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
+	const join = filter.joinSessions ? "JOIN sessions ON sessions.id = memory_items.session_id" : "";
+	// A row without a creation date has no place in a timeline, and filters never matched one.
+	const own = ["memory_items.id = ?", "memory_items.active = 1", "memory_items.created_at <> ''"];
+	const where = [...own, ...filter.clauses];
+	const row = store.db
+		.prepare(`SELECT 1 FROM memory_items ${join} WHERE ${where.join(" AND ")}`)
+		.get(memoryId, ...filter.params);
+	return row !== undefined;
+}
+
 /** Fetch memories before/after an anchor within the same session. */
 function timelineAround(
 	store: StoreHandle,
@@ -1487,7 +1509,7 @@ function timelineAround(
 	const filterResult = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
 	// Automatic continuity is applied here so each depth LIMIT counts eligible rows only.
 	const continuity = summaryContinuityFilter(summarySessionId);
-	const whereParts = ["memory_items.active = 1", ...filterResult.clauses, ...continuity.clauses];
+	const whereParts = [...LIVE_MEMORY_CLAUSES, ...filterResult.clauses, ...continuity.clauses];
 	const baseParams = [...filterResult.params, ...continuity.params];
 
 	if (anchorSessionId) {
@@ -1666,7 +1688,7 @@ function loadExplainRows(store: StoreHandle, ids: number[], filters: MemoryFilte
 	return store.db
 		.prepare(
 			`SELECT memory_items.* FROM memory_items ${join}
-			 WHERE ${["memory_items.active = 1", `memory_items.id IN (${placeholders})`, ...result.clauses].join(" AND ")}`,
+			 WHERE ${[...LIVE_MEMORY_CLAUSES, `memory_items.id IN (${placeholders})`, ...result.clauses].join(" AND ")}`,
 		)
 		.all(...ids, ...result.params) as MemoryItem[];
 }

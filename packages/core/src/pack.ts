@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { automaticSummarySession } from "./automatic-continuity.js";
 import type { Database } from "./db.js";
-import { buildFilterClausesWithContext } from "./filters.js";
+import { buildFilterClausesWithContext, LIVE_MEMORY_CLAUSES } from "./filters.js";
 import { holdReadablePack, isHeldPackReadable } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
 import { captureAssembly } from "./learning-attempt-capture.js";
@@ -1180,7 +1180,7 @@ function findLatestSummaryLike(
 	);
 	const candidates = continuity.requested ? null : projectCandidateClause(store.db, filters);
 	const whereParts = [
-		"memory_items.active = 1",
+		...LIVE_MEMORY_CLAUSES,
 		summaryLikeSqlPredicate(),
 		...(continuity.requested ? ["memory_items.session_id = ?"] : []),
 		...(candidates ? [candidates.clause] : []),
@@ -1281,7 +1281,7 @@ function findVisiblePackItemIds(
 	const joinClause = filterResult.joinSessions
 		? "JOIN sessions ON sessions.id = memory_items.session_id"
 		: "";
-	const whereParts = ["memory_items.active = 1", ...filterResult.clauses, ...continuity.clauses];
+	const whereParts = [...LIVE_MEMORY_CLAUSES, ...filterResult.clauses, ...continuity.clauses];
 	const rows = store.db
 		.prepare(
 			`SELECT memory_items.id
@@ -1539,7 +1539,7 @@ function rehydrateScopedCandidateResults(
 				`SELECT memory_items.*
 				 FROM memory_items
 				 ${joinClause}
-				 WHERE ${["memory_items.active = 1", `memory_items.id IN (${placeholders})`, ...filterResult.clauses].join(" AND ")}`,
+				 WHERE ${[...LIVE_MEMORY_CLAUSES, `memory_items.id IN (${placeholders})`, ...filterResult.clauses].join(" AND ")}`,
 			)
 			.all(...chunkIds, ...filterResult.params) as Array<Record<string, unknown>>;
 

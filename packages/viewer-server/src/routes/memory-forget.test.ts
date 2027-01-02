@@ -489,11 +489,11 @@ it.each(LATE_CHANGES)(
 		saveLowSignal(pair);
 		const { held, other } = pair;
 		const { store } = held;
-		const timeline = store.timeline.bind(store);
+		const matches = store.matchesForForget.bind(store);
 		let changed: ReturnType<typeof storedState> | undefined;
-		vi.spyOn(store, "timeline").mockImplementationOnce((...args) => {
-			const matching = timeline(...args);
-			expect(matching).toHaveLength(1);
+		vi.spyOn(store, "matchesForForget").mockImplementationOnce((...args) => {
+			const matching = matches(...args);
+			expect(matching).toBe(true);
 			at(1);
 			change(held, other);
 			changed = storedState(store);

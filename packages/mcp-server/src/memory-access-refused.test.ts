@@ -49,3 +49,22 @@ it("doesn't forget one that a refusal hides right before the change", () => {
 	expect(forgetMemoryForMcp(author, authoredId)).toBe(false);
 	expect(storedState(author).written).toBe(written);
 });
+
+it.each([
+	["without filters", undefined],
+	["with filters that match", { kind: "discovery" }],
+])("forgets an active memory that has a deletion time, %s", (_name, filters) => {
+	const { author, authoredId } = devices;
+	author.db
+		.prepare("UPDATE memory_items SET deleted_at = '2027-01-01T00:00:00Z' WHERE id = ?")
+		.run(authoredId);
+
+	expect(forgetMemoryForMcp(author, authoredId, filters)).toBe(true);
+});
+
+it("doesn't forget through filters one without a creation date", () => {
+	const { author, authoredId } = devices;
+	author.db.prepare("UPDATE memory_items SET created_at = '' WHERE id = ?").run(authoredId);
+
+	expect(forgetMemoryForMcp(author, authoredId, { kind: "discovery" })).toBe(false);
+});

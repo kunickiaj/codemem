@@ -414,6 +414,15 @@ export function buildFilterBranchesWithContext(
 }
 
 /**
+ * What a read of current memories starts from. An active memory can still have a deletion time,
+ * which an import can leave, and it counts as deleted.
+ */
+export const LIVE_MEMORY_CLAUSES: readonly string[] = [
+	"memory_items.active = 1",
+	"memory_items.deleted_at IS NULL",
+];
+
+/**
  * Build WHERE clause fragments from a MemoryFilters object.
  *
  * Returns clauses, params, and whether the sessions table must be joined.

@@ -10,7 +10,7 @@ import {
 	resolveEmbeddingModel,
 	tryResolveEmbeddingRevision,
 } from "../embeddings.js";
-import { buildFilterClausesWithContext } from "../filters.js";
+import { buildFilterClausesWithContext, LIVE_MEMORY_CLAUSES } from "../filters.js";
 import { ownershipFilterContext, type StoreHandle } from "../search.js";
 import { semanticResult } from "../semantic-query.js";
 import { summaryContinuityFilter } from "../summary-memory.js";
@@ -402,7 +402,7 @@ function rehydrate(
 	);
 	const join = filter.joinSessions ? "JOIN sessions ON sessions.id = memory_items.session_id" : "";
 	const clauses = [
-		"memory_items.active = 1",
+		...LIVE_MEMORY_CLAUSES,
 		"memory_items.id IN (SELECT value FROM json_each(?))",
 		...filter.clauses,
 		...continuity.clauses,
