@@ -2,14 +2,104 @@
 
 ## [Unreleased]
 
-### Fixed
+## [0.56.0] - 2027-01-01
 
-- **Private memories stay on the device where you wrote them.** This also applies to your own devices and to personal Spaces, where shared memories still sync. Copies that were already sent stay on those devices, even if you change a memory to **Only me**. If you **Forget** such a memory, it is also removed from devices that can still use its Space.
-- **A device that already has memories keeps its person** when you open a Team or add-device invitation for someone else. codemem already refused most of these invitations. Now it also counts memories that were saved before sharing was set up, memories without a person, and imported ones that don't say which device they came from. The device's settings and sync don't change.
+Devices sync in a new way from this release, so update all devices that sync with each other together. Admins can share several Spaces with a Team in one step, and you can choose which copy of a memory a device uses when it has more than one.
+
+### Upgrading
+
+- **Update all devices that sync with each other.** A device on 0.56 and a device on 0.55 or earlier don't sync with each other, also when you paired them without a coordinator. Each keeps its memories and its pairings. Changes, deletions and removals of access that were made in the meantime arrive after the update.
+  - After the update, **Devices** and `codemem sync doctor` name a device that still needs it, if the two connect directly. The older device doesn't say that it needs an update.
+  - If you turned on pruning of the sync history (`sync_retention_enabled`), or prune it by hand, sync all devices before you update. A device that stays on an older version for longer than your limit can keep a memory that was deleted in the meantime.
+  - The first sync after the update can read a Space again from its start. That takes longer for a large Space.
+- **Coordinator first:** update the coordinator, then your devices. A self-hosted coordinator adds its new tables when it starts.
+- **Cloudflare deployments:** back up the database, apply D1 migrations `0068` to `0074`, and deploy the Worker in the same maintenance window. Pause access changes until the new Worker serves all traffic.
+  - Once `0070` is applied, a 0.55 Worker refuses to remove people from a Team. In groups whose access the coordinator manages, it also refuses to show or change a Team's people and devices, and to change who has access to a Space that is shared with a Team. Without `0069`, the new Worker refuses these changes, and turning a device on again. The [deployment guide](docs/cloudflare-coordinator-deployment.md#team-membership-history-0069) has the details.
+  - The Worker now has a daily cleanup, see **Changed**. If you deploy with your own configuration file, add its `[triggers]` lines.
+- **From 0.55.3:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The memory database gets new tables, and 0.55 can still open it. From an older version, also follow the upgrade steps of 0.55.0 below.
+- **Known limits:**
+  - In rare cases, a memory that you deleted comes back after the update. It can also come back on your other devices, and on the device of someone who had it before. This needs a Project that was taken out of the Space earlier and a device that never received the deletion. Delete the memory again, and it stays deleted everywhere.
+  - A new device that can only be reached through a relay can take hours to get its first copy of a large Space, because devices wait about 6 seconds between requests over a relay. Other syncs are hardly affected, because after the update devices usually go on where they stopped.
+- **Going back:** if devices that share through a coordinator have trouble with sync, set `sync_exchange` to `false` in the config file on all of them. They then sync in the earlier way, and you don't need to install 0.55 again. They still don't sync with a device on 0.55. You don't need to restart the service. Use the same value on all of them: two devices with different values don't sync with each other, and their changes wait. The setting is removed in a later release. To go back to 0.55.3, install it on all devices together.
+
+### Added
+
+- **Sharing several Spaces with a Team:** an admin can select several Spaces, review each one and confirm once. Use **Share Spaces with a Team** under **Sharing**, or `codemem coordinator team share <team> <space...>`. The coordinator has to manage access. A Space in which a device would lose access isn't included unless you select it, and the command names the one that shares it alone.
+- **Choosing between copies of a memory:** when a device has more than one copy of a memory, for example in two Spaces, you can choose the one it uses. Choose **Choose a copy…** in the memory's menu in the Feed or under **Devices**, or run `codemem sync duplicates use <id>`.
+  - The other copies stay stored and keep syncing, but this device no longer shows them in lists, search or packs. Other devices aren't affected. You can show a copy again in **Devices** or with `codemem sync duplicates show <id>`.
+  - Sync then tries the changes again that it couldn't place because of the copies.
+  - In a Viewer that other computers can reach, use the command.
+- **Projects whose new memories stay on this device:** `codemem sync doctor`, **Health** and the Project's row in **Projects** now name a Project that looks shared although its new memories stay here, with the reason and what to do. Where memories are stored doesn't change.
+- **Inviting someone to a Team:** when the coordinator manages access, the review before you create the invitation also lists the Projects in the Spaces shared with the Team, in the Viewer and with `--review`. If codemem can't read that list, the review says so.
+- **A person's new device** now also gets the Spaces that are shared with the person directly when they sign in on it. This applies if the person is on a Team that takes all devices and no Team excludes the device. Update the coordinator for this to work.
+- **One exchange for each Space:** devices in a coordinator group now sync each shared Space in both directions in one exchange, directly or through a relay.
+  - Over a relay, a new memory, an edit or a deletion now arrives with the next sync between two devices that are up to date with each other. Before, it took about five with three shared Spaces.
+  - Removals of access now also reach a device that is connected only through a relay, as long as the two devices still share a Space.
+  - A change that was skipped because of a second copy of the memory arrives once the copies no longer block it. Before, its author had to edit the memory again.
+  - When a Project leaves a Space and comes back, the members get its memories back.
+  - `codemem sync doctor` names removals that couldn't be delivered to a device, and memories that are too large to send.
+  - **Devices**, `codemem status`, `codemem sync doctor`, `codemem sync peers` and `codemem sync once` say when two devices can reach each other but sync nothing because their settings differ. Both devices say so, and the message names the one that has `sync_exchange` turned off.
+  - A device sometimes has to read a Space again from its start. The first time happens right away. If it is needed again within two days, the device waits between an hour and a day. What you ask for yourself, such as resuming a Project, doesn't wait. One device lets another start a Space over at most four times a day.
+  - A device whose changes wait for you to choose a copy shows **Waiting for your choice** and counts under **Need attention**.
+- **Email invitations** to a Team or a Space are in this release, but turned off. Nobody can be invited this way yet.
 
 ### Changed
 
 - **`codemem update check` tells you when a stable release is newer than your prerelease,** and shows the command to switch to it. Before, it called an old beta up to date as long as no newer beta existed. The Viewer's **Health** page shows it too. `codemem update install` and automatic updates still stay on the installed channel.
+- **`codemem sync bootstrap` merges the other device's memories with yours.** It removes nothing just because the other device doesn't have it, and no longer needs `--force`. For a device in one of your coordinator groups, it reads every shared Space again from its start, and waits when the other device limits its requests. If it says that not everything arrived, background sync continues the copy. `codemem sync once --peer <id>` continues it right away, and running `bootstrap` again starts over.
+- **Access that an admin keeps:** when you remove a person from a Team and keep a device's direct access to a Space, the coordinator remembers it. `codemem sync doctor` and **Devices** no longer list this access as left over, on any admin device. They list it again if the person is later removed from another Team. For access you kept before the update, run `codemem coordinator team remove-person` once more with `--keep-space`.
+- **Daily cleanup on Cloudflare:** the coordinator Worker now deletes old sign-ins, sessions and account changes once a day, at 04:23 UTC. Before, this ran only if you had added a schedule. To turn it off, set `crons = []` and deploy. See the [deployment guide](docs/cloudflare-coordinator-deployment.md#scheduled-cleanup).
+- **New memories wait while this device can't tell what it may send** in a Space: when its coordinator settings are missing or can't be read, or when its version doesn't know how the Space is managed. `codemem sync once`, `codemem sync doctor` and **Devices** say why and what to do. The memories go out after you fix it. Most deletions still go out in the meantime.
+- **Changes that weren't applied:** `codemem status`, `codemem sync doctor` and **Devices** now count deletions separately, and say that the memory is still on this device. A change leaves the list once its author deletes the memory and that deletion is applied.
+- The line that says what changed since a Project's last memory pack now looks back through the newest 20,000 packs of all Projects. The memories in a pack don't depend on this.
+- The Viewer shows the main action of a dialog or form as a filled button, and actions that remove access or delete something in the warning color.
+
+### Fixed
+
+- **Private memories stay on the device where you wrote them.** This also applies to your own devices and to personal Spaces, where shared memories still sync. Copies that were already sent stay on those devices, even if you change a memory to **Only me**. If you **Forget** such a memory, it is also removed from devices that can still use its Space.
+- **A device that already has memories keeps its person** when you open a Team or add-device invitation for someone else. codemem already refused most of these invitations. Now it also counts memories that were saved before sharing was set up, memories without a person, and imported ones that don't say which device they came from. The device's settings and sync don't change.
+- **Unreachable devices:** a device that can't be reached no longer delays sync with your other devices by a minute for each of its addresses. Codemem now gives up on an address after at most 23 seconds.
+- **Sync with several devices:** when sync with one device stops with an error, background sync, `codemem sync once` and **Sync now** go on to the next device. The error is shown for the device that it happened with.
+- **Saving while a new Space is copied:** saving or forgetting a shared memory no longer fails when memories arrive during the first copy of a Space.
+- **Deleted memories:**
+  - In a Project that moved to another Space, a device that received the author's deletion of a memory no longer takes an older version of it from another device. The rare case under **Known limits** above is a different one and remains.
+  - When a device has copies of a memory in two Spaces, a deletion by the memory's author now removes the copy in the Space where it was deleted.
+  - A device that gets a deletion as part of a complete copy of a Space now also removes a private copy, or one in another Space.
+- **Moved Projects:** an older deletion no longer puts a newer copy of a memory into the Space that the Project moved to.
+- **Complete copies of a Space:** one memory that this device can't place, or whose content can't be read, no longer stops the copy. Only that memory is skipped, and `codemem sync unapplied` lists it. The list now also shows a memory or deletion that is held back because this device has a copy of the memory in another Space. Between devices that share through a coordinator, it arrives after that copy no longer blocks it, which can take a day. An update that arrives this way now keeps the memory's creation date, session and file references.
+- **Waiting changes:**
+  - Sync now finds a deletion that is behind many waiting changes on the other device. This can take more than one sync, and the next one goes on where the last one stopped. `codemem sync once` says when changes are being held back.
+  - A change is no longer skipped for good when it stops waiting while the other device reads further ahead.
+  - Changes and deletions made while a finished move from 0.51 still held a Space now reach other devices.
+- **Removal notices:** a notice that is sent to one device and tells it to remove its copy of a memory now takes effect.
+- **Just before sending:** codemem checks a memory again right before it goes out. One that you made private, forgot or excluded in the meantime is held back.
+- **Project filters:** the sharing review and the device's settings now show the filter that sync uses.
+- **Devices:**
+  - It says when a device needs, or may need, a newer codemem, also when only that device can connect to yours.
+  - It no longer keeps an old receive error for a device that is connected only through a relay, or shows **Send** as stale when there is nothing to send.
+- **Busy database:** a sync that gives up because another process uses the database no longer waits a second time to record the failure. The Viewer pauses for a shorter time.
+- **Speed:**
+  - Memory packs are built faster in a large database, most of all for a Project with few memories. In a test with 50,000 memories and 600,000 recorded packs, a pack for a Project without memories took about 0.1 seconds instead of 1 second.
+  - The Feed refreshes faster when nothing was written since the last refresh.
+  - The Viewer waits about a fifth less while sync applies changes.
+  - Reading new changes from a long sync history takes less time.
+- **Removing a person from a Team:** when the coordinator manages access, an admin can now also remove somebody whom this device has no record of, in the Viewer and with `codemem coordinator team remove-person`. "No longer a member" appears only when the coordinator confirms it. Admins can no longer remove themselves by mistake when this device has them under another ID. The review no longer lists a device that the coordinator has as somebody else's.
+- **People with the same name:** the short ID next to a person's name now tells them apart. Before, the dialog for access to a Space showed `identity` for nearly everybody.
+- **Adding a person to a Team:** when the coordinator refuses because a device has no matching ownership record, the message now names the device whose owner has to sign in.
+- **Adopting a group:** when the coordinator's request limit stops `codemem coordinator group adopt` or `preview-adoption`, the command now says to wait about a minute. When `group adopt` can't check afterwards whether somebody was removed from a Team in the meantime, it says why and when to run `codemem sync doctor`.
+- **Unfinished removals:** when removing a person stops halfway, the Viewer and `codemem coordinator team remove-person` now say how many devices may still have access, and how to finish.
+- **Viewer on Linux:** a start no longer fails now and then with a message that the port is in use when nothing uses it.
+- `codemem coordinator project` and `codemem coordinator device list --removed` now use `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` and `CODEMEM_SYNC_COORDINATOR_URL`, like other admin commands.
+- Admin commands no longer print the coordinator admin secret when a coordinator's answer repeats it.
+- The coordinator reads far fewer records to review a Team change in a group with many Projects. Update the coordinator for this to work.
+
+## [0.55.3] - 2026-12-30
+
+A security update for one dependency. Nothing else changes since 0.55.2.
+
+### Security
+
+- Updated the `ws` WebSocket library from 8.23.1 to 8.23.4, which fixes denial-of-service flaws in it. codemem uses the library for sync through a relay.
 
 ## [0.55.2] - 2026-12-30
 
