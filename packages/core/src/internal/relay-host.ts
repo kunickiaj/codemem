@@ -17,6 +17,7 @@ export {
 	RELAY_QUOTA_MAX_SHARDS,
 	type RelayQuotaDatabase,
 	type RelayQuotaProfile,
+	raiseRelayQuota,
 	relayQuotaShardProfile,
 	type SqliteRelayQuotaPort,
 	setRelayQuotaEnabled,

@@ -79,15 +79,25 @@ export function handleRelayQuotaAdmin(
 	);
 }
 
+/**
+ * The one optional field of the relay admin routes. It is a switch only, so a
+ * request can never name a limit. Returns null for anything but `true`.
+ */
+function readRaiseLimits(body: Record<string, unknown>): { raiseLimits: boolean } | null {
+	if (!Object.hasOwn(body, "raise_limits")) return { raiseLimits: false };
+	return body.raise_limits === true ? { raiseLimits: true } : null;
+}
+
 async function readQuotaRequest(
 	request: Request,
-): Promise<{ realmId: string; enabled: boolean } | null> {
+): Promise<{ realmId: string; enabled: boolean; raiseLimits: boolean } | null> {
 	const body = await readOwnerJsonRequest(request).catch(() => null);
-	if (!body || Object.keys(body).length !== 2) return null;
+	const raise = body && readRaiseLimits(body);
+	if (!body || !raise || Object.keys(body).length !== (raise.raiseLimits ? 3 : 2)) return null;
 	const { realm_id: realmId, enabled } = body;
 	if (typeof realmId !== "string" || !REALM_ID.test(realmId) || typeof enabled !== "boolean")
 		return null;
-	return { realmId, enabled };
+	return { realmId, enabled, ...raise };
 }
 
 /** Method, query, Origin, secret, rate limit and content type checks shared by relay admin routes. */
@@ -122,17 +132,29 @@ async function provisionRealmQuota(
 	// Only configured realms are named, so this route cannot create arbitrary objects either.
 	if (!config.realms.has(input.realmId)) return json({ error: "relay_not_configured" }, 404);
 	const stub = namespace.get(namespace.idFromName(input.realmId));
-	const result = await stub.provisionQuota(input.realmId, input.enabled);
+	const { raiseLimits } = input;
+	const result = await stub.provisionQuota(input.realmId, input.enabled, { raiseLimits });
 	if (!result.ok)
 		return json({ error: result.error }, result.error === "relay_quota_conflict" ? 409 : 404);
-	return json({ realm_id: result.realmId, enabled: result.enabled }, 200);
+	// During a gradual deploy the object can still run a version without the raise.
+	if (raiseLimits && !result.limitsRaised)
+		return json({ error: "relay_quota_limits_not_raised" }, 503);
+	return json(
+		{
+			realm_id: result.realmId,
+			enabled: result.enabled,
+			...(raiseLimits && { limits_raised: true }),
+		},
+		200,
+	);
 }
 
 /**
  * Operator route that writes the D1 admission policy, realm rows and budgets for
- * the relay config. It takes an empty JSON object, because every value comes
- * from config and the fixed budget profile. After a successful setup it arms the
- * relay health alarm, which writes readiness. Returns null while relay is off.
+ * the relay config. It takes an empty JSON object or `{"raise_limits":true}`,
+ * because every value comes from config and the fixed budget profile. After a
+ * successful setup it arms the relay health alarm, which writes readiness.
+ * Returns null while relay is off.
  */
 export function handleRelayAdmissionSetup(
 	request: Request,
@@ -158,8 +180,10 @@ async function setupRelayAdmission(
 	const refused = await refuseAdminRequest(request, options, "relay-admission-admin");
 	if (refused) return refused;
 	const body = await readOwnerJsonRequest(request).catch(() => null);
-	if (!body || Object.keys(body).length !== 0) return json({ error: "invalid_request" }, 400);
-	const result = await provisionRelayAdmission(db, config);
+	const raise = body && readRaiseLimits(body);
+	if (!body || !raise || Object.keys(body).length !== (raise.raiseLimits ? 1 : 0))
+		return json({ error: "invalid_request" }, 400);
+	const result = await provisionRelayAdmission(db, config, raise);
 	if (!result.ok) return json({ error: result.error }, 409);
 	return json({ ...result.body, health: await startRelayHealth(env) }, 200);
 }

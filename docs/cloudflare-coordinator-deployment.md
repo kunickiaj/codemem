@@ -1005,7 +1005,8 @@ Turning relay on takes these steps, in order:
 8. Wait about six minutes. Admission checks are denied until the health object has seen five
    complete healthy minutes and published ready readiness rows.
 
-The admission route takes an empty JSON object, because every value comes from the Worker's relay
+The admission route takes an empty JSON object, or `{"raise_limits":true}` as described in
+[Raise stored limits](#raise-stored-limits), because every value comes from the Worker's relay
 config and a fixed budget profile in code. It uses the same admin secret and request checks as the
 quota route, and the same 20-per-minute admin rate limit, counted separately from the quota route.
 It rejects an `Origin` header and any query string. The command reads the coordinator URL and admin secret from the
@@ -1029,26 +1030,29 @@ path, which returns 404.
 
 | Allocation | Rate per minute | Burst |
 | --- | --- | --- |
-| Each group, in `relay-route` and in `relay-registration` | 120 | 64 |
-| Each pool's audience parent (`group_id` `''`) | 120 × groups | 64 × groups |
-| `authority` | 240 × groups | 128 × groups |
+| Each group, in `relay-route` | 360 | 96 |
+| Each group, in `relay-registration` | 120 | 64 |
+| Each pool's audience parent (`group_id` `''`) | the sum of its groups | the sum of its groups |
+| `authority` | 480 × groups | 160 × groups |
 | `device` | 96 | 16 |
 | `device-registration` | 2 | 2 |
 
 The D1 triggers require each parent to cover the sum of its children and the `authority` row to
 cover the sum of the audience parents, so each parent is set to exactly that sum. The per-group
-values are the default one-group profile: 120 route checks per minute admit about 40 route opens per
+values are the default one-group profile: 360 route checks per minute admit about 120 route opens per
 minute, because each open needs a source, relay, and responder check, which stays below the
-contract's realm open ceiling of 128 per minute. Eight groups need 960/512 per audience parent and 1,920/1,024 at the
-authority, which is far below the schema ceilings, so the per-group allotment needs no scaling.
-The `device` and `device-registration` values are the schema maximums.
+contract's realm open ceiling of 128 per minute. Eight groups need 2,880/768 in `relay-route`,
+960/512 in `relay-registration`, and 3,840/1,280 at the authority, which is far below the schema
+ceilings, so the per-group allotment needs no scaling. The `device` and `device-registration` values
+are the schema maximums. A device that syncs with several others at once spends about 30 checks a
+minute on each, so the `device` budget covers three such pairs at full pace.
 
 Rows are permanent, and the route only adds or raises:
 
 - Repeating setup with the same config writes nothing.
 - A new group in config raises the authority and audience parents by its share first, then adds
   its realm row and allocations. The policy revision goes up by one in the same batch, as the
-  metadata triggers require. Existing per-group allocations are never raised. Adding a group or
+  metadata triggers require. Existing per-group allocations are raised only on request. Adding a group or
   rotating the key bumps `policy_revision`, so admission checks already in flight fail closed once
   and then recover.
 - A group removed from config keeps all its rows and still counts toward its parents. The Worker
@@ -1086,7 +1090,7 @@ curl -sS -X POST "$CODEMEM_SYNC_COORDINATOR_URL/v1/admin/relay/quota" \
 The first call stores that realm's equal share of the service ceilings. Adding a group needs a
 deploy, and after it each provisioned realm lowers its stored allotments to the new, smaller share
 on its first event, so the total stays within each ceiling without another call. Allotments are
-never raised. Relay supports at most 8 groups per Worker, because each group's control share must keep two tokens for the challenge and registration that every connection sends back to back. With more groups, relay stays off.
+raised only on request, as described in [Raise stored limits](#raise-stored-limits). Relay supports at most 8 groups per Worker, because each group's control share must keep two tokens for the challenge and registration that every connection sends back to back. With more groups, relay stays off.
 Each realm also limits upgrades per client address, using the `CF-Connecting-IP` header that
 Cloudflare sets: at most two sockets that have not registered yet, and ten upgrade attempts a
 minute with a burst of two. IPv6 clients are grouped by /64. Excess upgrades get `429`. Devices behind one NAT, or in one IPv6 /64, share that
@@ -1096,6 +1100,44 @@ seconds later.
 sockets close. Changing `CODEMEM_RELAY_ENABLED` needs a deploy. A realm object reads it when it
 starts, so after the deploy it refuses upgrades and closes each existing socket on that socket's
 next event.
+
+#### Raise stored limits
+
+A Worker release can raise the relay's quota or admission profile. Deploying it changes nothing for
+rows that are already stored: a provisioned realm and its groups keep the limits they have until an
+operator asks for the new ones. Both admin routes take `"raise_limits":true` and no numbers, so a
+request can only move stored limits up to the ones the deployed Worker computes.
+
+Check the cost of the new ceilings first, because a higher limit also raises what a misbehaving
+enrolled device, or an unregistered socket, can make the Worker do. Then run the admission route
+once, and the quota route once for each realm, with the `enabled` value that realm should have:
+
+```fish
+curl -sS -X POST "$CODEMEM_SYNC_COORDINATOR_URL/v1/admin/relay/admission" \
+  -H "Content-Type: application/json" \
+  -H "X-Codemem-Coordinator-Admin: $CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET" \
+  --data '{"raise_limits":true}'
+curl -sS -X POST "$CODEMEM_SYNC_COORDINATOR_URL/v1/admin/relay/quota" \
+  -H "Content-Type: application/json" \
+  -H "X-Codemem-Coordinator-Admin: $CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET" \
+  --data '{"realm_id":"<64-hex realm ID>","enabled":true,"raise_limits":true}'
+```
+
+Neither call adds balance. A quota bucket refills into its new size from the time of the call. An
+admission bucket settles its first check after the call at the old rate and size, and refills into
+the new size from then.
+
+A limit stored as 0/0 stays closed. The admission route raises the `relay-route` rows of configured,
+enabled groups and the parents above them. It raises nothing under a disabled policy, and leaves
+`device`, `device-registration`, and `relay-registration` rows as stored. If the policy, a group, or
+its row changes while the call runs, it answers `relay_admission_conflict` and writes nothing. The
+quota route answers `"limits_raised":true` only when the realm's object applied the raise. While a
+gradual deploy is still running it can answer `relay_quota_limits_not_raised`, so repeat the call
+once the deploy has finished.
+
+Lowering a limit again has no route. Rolling the Worker back to a release with lower quota ceilings
+lowers each realm's stored quota on that realm's first event. The D1 admission rows stay raised until
+you update them by hand, children before their parent.
 
 #### Relay health on Workers
 

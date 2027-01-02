@@ -8,18 +8,20 @@ export interface RelayBudget {
 }
 
 /**
- * Default one-group profile, repeated per configured group in both relay ingress
- * pools. 120 route checks per minute admit about 40 route opens per minute,
+ * Default one-group profile, repeated per configured group in each relay ingress
+ * pool. 360 route checks per minute admit about 120 route opens per minute,
  * because each open needs source, relay and responder checks. That stays below
  * the contract's realm open ceiling of 128 per minute. Each group-'' parent is
  * the sum of its children and the authority is the sum of those parents, so one
- * group gives authority 240/128 and eight groups give 960/512 per audience pool
- * and 1,920/1,024 at the authority. Device limits are the schema ceilings, which
- * equal the contract's per-device bounds.
+ * group gives authority 480/160 and eight groups give 2,880/768 and 960/512 for
+ * the audience pools and 3,840/1,280 at the authority. Device limits are the
+ * schema ceilings, which equal the contract's per-device bounds.
  */
-export const RELAY_GROUP_INGRESS_BUDGET: RelayBudget = Object.freeze({
-	ratePerMin: 120,
-	burst: 64,
+export const RELAY_GROUP_INGRESS_BUDGETS: Readonly<
+	Record<"relay-route" | "relay-registration", RelayBudget>
+> = Object.freeze({
+	"relay-route": Object.freeze({ ratePerMin: 360, burst: 96 }),
+	"relay-registration": Object.freeze({ ratePerMin: 120, burst: 64 }),
 });
 export const RELAY_DEVICE_BUDGETS: Readonly<Record<"device" | "device-registration", RelayBudget>> =
 	Object.freeze({
@@ -30,6 +32,14 @@ const RELAY_INGRESS_POOLS = ["relay-route", "relay-registration"] as const;
 const PARENT_INGRESS_POOLS = new Set<string>([...RELAY_INGRESS_POOLS, "traversal"]);
 /** The allocation table's burst CHECK. Rates share the safe-integer limit. */
 const MAX_BURST = 150_119_987_579;
+
+export interface RelayAdmissionSetupOptions {
+	/**
+	 * Also raise each enabled group's stored ingress budget to the profile here.
+	 * Closed (0/0) rows and disabled policies and groups keep theirs.
+	 */
+	readonly raiseLimits?: boolean;
+}
 
 export type RelayAdmissionSetupError =
 	| "relay_audience_revoked"
@@ -90,6 +100,20 @@ const ALLOCATION_RAISE = `UPDATE admission_budget_allocations
  SET rate_per_min = ?5, burst = ?6
  WHERE authority_id = ?1 AND pool = ?2 AND audience_id = ?3 AND group_id = ?4
  AND rate_per_min = ?7 AND burst = ?8`;
+// Aborts the whole batch when the policy, audience or a group about to be raised
+// is no longer enabled, or the group's row no longer holds what the plan read.
+// It inserts only on such a mismatch, and the metadata trigger refuses a second
+// policy row, which the route reports as a conflict.
+const RAISE_GUARD = `INSERT INTO relay_admission_authority_policy(authority_id,policy_revision,operator_state)
+ SELECT ?1,1,'enabled' WHERE NOT EXISTS (
+ SELECT 1 FROM relay_admission_authority_policy p
+ JOIN relay_admission_audiences u ON u.authority_id = p.authority_id AND u.audience_id = ?3
+  AND u.state = 'enabled'
+ JOIN relay_admission_realms r ON r.authority_id = p.authority_id AND r.group_id = ?2
+  AND r.operator_state = 'enabled'
+ JOIN admission_budget_allocations a ON a.authority_id = p.authority_id AND a.pool = 'relay-route'
+  AND a.audience_id = ?3 AND a.group_id = ?2 AND a.rate_per_min = ?4 AND a.burst = ?5
+ WHERE p.authority_id = ?1 AND p.operator_state = 'enabled')`;
 const READ_POLICY =
 	"SELECT policy_revision, operator_state FROM relay_admission_authority_policy WHERE authority_id = ?1";
 const READ_AUDIENCE =
@@ -185,48 +209,86 @@ const budgetsOf = (rows: readonly AllocationRow[]): Map<string, RelayBudget> =>
 /**
  * Parent then new children for one relay ingress pool at the configured
  * audience. The parent must cover every stored child, including groups no longer
- * configured, plus each new child. `total` is the parent after this batch.
+ * configured, plus each new child. A stored child is raised only in `relay-route`
+ * and only when its group is in `raisable`. `total` is the parent after this
+ * batch, and `guards` must run before any raise.
  */
 function planIngressPool(
 	target: RelayAdmissionTarget,
 	rows: readonly AllocationRow[],
 	pool: (typeof RELAY_INGRESS_POOLS)[number],
-): Planned<{ parent: Statement | null; children: Statement[]; total: RelayBudget }> {
+	raisable: ReadonlySet<string>,
+): Planned<{
+	parent: Statement | null;
+	children: Statement[];
+	guards: Statement[];
+	total: RelayBudget;
+}> {
 	const { authorityId, audienceId } = target;
+	const budget = RELAY_GROUP_INGRESS_BUDGETS[pool];
 	const stored = budgetsOf(rows);
 	const added = target.groupIds.filter((group) => !stored.has(keyOf(pool, audienceId, group)));
 	const siblings = rows.filter(
 		(row) => row.pool === pool && row.audience_id === audienceId && row.group_id !== "",
 	);
-	const need = sum([...siblings.map(budgetOf), ...added.map(() => RELAY_GROUP_INGRESS_BUDGET)]);
+	const raised = siblings.filter(
+		(row) =>
+			pool === "relay-route" &&
+			raisable.has(row.group_id) &&
+			row.rate_per_min > 0 &&
+			!covers(budgetOf(row), budget),
+	);
+	const need = sum([
+		...siblings.map((row) =>
+			raised.includes(row) ? larger(budgetOf(row), budget) : budgetOf(row),
+		),
+		...added.map(() => budget),
+	]);
 	const current = stored.get(keyOf(pool, audienceId, ""));
 	const parent = fit(authorityId, { pool, audience: audienceId, group: "" }, current, need);
 	if (!parent.ok) return parent;
-	const { ratePerMin, burst } = RELAY_GROUP_INGRESS_BUDGET;
-	const children = added.map((group) => ({
+	const raises: Statement[] = [];
+	for (const row of raised) {
+		const slot = { pool, audience: audienceId, group: row.group_id };
+		const raise = fit(authorityId, slot, budgetOf(row), budget);
+		if (!raise.ok) return raise;
+		if (raise.value) raises.push(raise.value);
+	}
+	const inserts = added.map((group) => ({
 		sql: ALLOCATION_INSERT,
-		values: [authorityId, pool, audienceId, group, ratePerMin, burst],
+		values: [authorityId, pool, audienceId, group, budget.ratePerMin, budget.burst],
+	}));
+	const children = [...raises, ...inserts];
+	const guards = raised.map((row) => ({
+		sql: RAISE_GUARD,
+		values: [authorityId, row.group_id, audienceId, row.rate_per_min, row.burst],
 	}));
 	const total = current ? larger(current, need) : need;
-	return { ok: true, value: { parent: parent.value, children, total } };
+	return { ok: true, value: { parent: parent.value, children, guards, total } };
 }
 
 /**
  * Allocation rows, ordered so every statement passes the AFTER hierarchy
  * triggers: the authority covers the raised parents, the parents cover their new
- * children, and device rows follow the authority. Child and device rows are only
- * inserted, never raised.
+ * and raised children, and device rows follow the authority. Child rows are
+ * raised only for the groups in `raisable`, and device rows are never raised.
  */
-function planBudgets(target: RelayAdmissionTarget, rows: readonly AllocationRow[]) {
+function planBudgets(
+	target: RelayAdmissionTarget,
+	rows: readonly AllocationRow[],
+	raisable: ReadonlySet<string>,
+) {
 	const { authorityId, audienceId } = target;
-	const pools = RELAY_INGRESS_POOLS.map((pool) => planIngressPool(target, rows, pool));
+	const pools = RELAY_INGRESS_POOLS.map((pool) => planIngressPool(target, rows, pool, raisable));
 	const parents: Statement[] = [];
 	const children: Statement[] = [];
+	const guards: Statement[] = [];
 	const totals: RelayBudget[] = [];
 	for (const pool of pools) {
 		if (!pool.ok) return pool;
 		if (pool.value.parent) parents.push(pool.value.parent);
 		children.push(...pool.value.children);
+		guards.push(...pool.value.guards);
 		totals.push(pool.value.total);
 	}
 	// Every other group-'' ingress parent, such as an earlier audience, still counts.
@@ -253,28 +315,44 @@ function planBudgets(target: RelayAdmissionTarget, rows: readonly AllocationRow[
 		}));
 	const head = authority.value ? [authority.value] : [];
 	// A raise that matched no row writes nothing, so the batch relies on a later
-	// trigger to abort. Every child insert fires the AFTER INSERT hierarchy
-	// trigger, which rechecks the authority against all ingress parents and every
-	// parent against its children. A raise is only needed to admit a new child, so
-	// a plan with a raise and no child insert comes from an inconsistent snapshot.
+	// trigger to abort. Every child insert or raise fires a hierarchy trigger,
+	// which rechecks the authority against all ingress parents and every parent
+	// against its children. A parent is only raised to admit a new or raised
+	// child, so a plan with a raise and no child statement comes from an
+	// inconsistent snapshot.
 	const raises = [...head, ...parents].some((statement) => statement.sql === ALLOCATION_RAISE);
 	if (raises && children.length === 0) return failed("relay_admission_conflict");
-	return { ok: true as const, value: [...head, ...devices, ...parents, ...children] };
+	return { ok: true as const, value: [...head, ...devices, ...parents, ...children], guards };
+}
+
+/** The groups a raise may touch: configured and enabled, under an enabled policy. */
+function raisableGroups(
+	target: RelayAdmissionTarget,
+	snapshot: RelayAdmissionSnapshot,
+	options: RelayAdmissionSetupOptions,
+): ReadonlySet<string> {
+	if (!options.raiseLimits || snapshot.policy?.state !== "enabled") return new Set();
+	return new Set(target.groupIds.filter((group) => snapshot.realms.get(group) === "enabled"));
 }
 
 /** Pure plan from one consistent snapshot. An empty statement list means nothing to write. */
 export function planRelayAdmissionSetup(
 	target: RelayAdmissionTarget,
 	snapshot: RelayAdmissionSnapshot,
+	options: RelayAdmissionSetupOptions = {},
 ): RelayAdmissionPlan {
 	const metadata = planMetadata(target, snapshot);
 	if (!metadata.ok) return metadata;
-	const budgets = planBudgets(target, snapshot.allocations);
+	const budgets = planBudgets(
+		target,
+		snapshot.allocations,
+		raisableGroups(target, snapshot, options),
+	);
 	if (!budgets.ok) return budgets;
 	return {
 		ok: true,
 		value: {
-			statements: [...metadata.value.statements, ...budgets.value],
+			statements: [...budgets.guards, ...metadata.value.statements, ...budgets.value],
 			policyRevision: metadata.value.policyRevision,
 		},
 	};
@@ -375,8 +453,9 @@ export async function applyRelayAdmissionSetup(
 	config: RelayRealmConfig,
 	target: RelayAdmissionTarget,
 	snapshot: RelayAdmissionSnapshot,
+	options: RelayAdmissionSetupOptions = {},
 ): Promise<RelayAdmissionSetupResult> {
-	const plan = planRelayAdmissionSetup(target, snapshot);
+	const plan = planRelayAdmissionSetup(target, snapshot, options);
 	if (!plan.ok) return plan;
 	const { statements, policyRevision } = plan.value;
 	if (statements.length > 0) {
@@ -414,8 +493,9 @@ export async function applyRelayAdmissionSetup(
 export async function provisionRelayAdmission(
 	db: D1DatabaseLike,
 	config: RelayRealmConfig,
+	options: RelayAdmissionSetupOptions = {},
 ): Promise<RelayAdmissionSetupResult> {
 	const target = await relayAdmissionTarget(config);
 	const snapshot = await readRelayAdmissionSnapshot(db, target);
-	return applyRelayAdmissionSetup(db, config, target, snapshot);
+	return applyRelayAdmissionSetup(db, config, target, snapshot, options);
 }
