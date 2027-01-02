@@ -1987,6 +1987,12 @@ export async function coordinatorEnrollDeviceAction(opts: {
 	}
 }
 
+/** What is known of an enrollment right after it was saved. */
+type HostedEnrollment = Pick<
+	CoordinatorEnrollment,
+	"group_id" | "device_id" | "fingerprint" | "public_key" | "display_name" | "enabled"
+>;
+
 /**
  * Enrolls a device on a hosted coordinator. The route there creates a group that doesn't exist and
  * writes over an enrollment, so both are read first: nothing is sent for an unknown or archived
@@ -2002,7 +2008,7 @@ export async function coordinatorEnrollHostedDeviceAction(opts: {
 	displayName?: string | null;
 	remoteUrl: string;
 	adminSecret: string;
-}): Promise<{ enrollment: CoordinatorEnrollment; alreadyEnrolled: boolean }> {
+}): Promise<{ enrollment: HostedEnrollment; alreadyEnrolled: boolean }> {
 	const { remoteUrl, adminSecret, deviceDb } = opts;
 	const remote = { remoteUrl, adminSecret };
 	const groupId = String(opts.groupId ?? "").trim();
@@ -2028,25 +2034,23 @@ export async function coordinatorEnrollHostedDeviceAction(opts: {
 		deviceId,
 		restores: isActiveSpace,
 	});
-	await remoteRequest("POST", `${stripTrailingSlashes(remoteUrl)}/v1/admin/devices`, adminSecret, {
+	const saved = {
 		group_id: groupId,
 		device_id: deviceId,
 		fingerprint,
 		public_key: publicKey,
 		display_name: opts.displayName ?? null,
-	});
-	// Not read back: a failed read would report a failure for an enrollment that was saved.
-	const enrollment: CoordinatorEnrollment = {
-		group_id: groupId,
-		device_id: deviceId,
-		identity_id: null,
-		public_key: publicKey,
-		fingerprint,
-		display_name: opts.displayName ?? null,
-		enabled: 1,
-		created_at: new Date().toISOString(),
 	};
-	return { enrollment, alreadyEnrolled: false };
+	const answer = await remoteRequest(
+		"POST",
+		`${stripTrailingSlashes(remoteUrl)}/v1/admin/devices`,
+		adminSecret,
+		saved,
+	);
+	// A proxy can answer 200 or 204 without passing the request on.
+	if (answer?.ok !== true) throw new Error("The coordinator didn't confirm the enrollment.");
+	// Not read back: a failed read would report a failure for an enrollment that was saved.
+	return { enrollment: { ...saved, enabled: 1 }, alreadyEnrolled: false };
 }
 
 async function requireHostedGroup(

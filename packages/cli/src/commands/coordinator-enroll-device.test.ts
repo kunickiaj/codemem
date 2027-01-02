@@ -228,6 +228,34 @@ describe("coordinator device enroll --remote-url", () => {
 		expect(process.exitCode).toBe(1);
 	});
 
+	it("reports nothing saved when the coordinator doesn't confirm the enrollment", async () => {
+		const forward = globalThis.fetch;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+			init.method === "POST" ? new Response(null, { status: 204 }) : forward(url, init),
+		);
+
+		const printed = await enroll("group-a", "device-1");
+
+		expect(printed).toContain("didn't confirm the enrollment");
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("takes a coordinator address with a path", async () => {
+		const address = `${URL}/codemem`;
+		writeFileSync(join(dir, "config.json"), JSON.stringify({ sync_coordinator_url: address }));
+		const asked: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			asked.push(url);
+			return app.request(url.replace("/codemem", ""), init);
+		});
+
+		await enroll("group-a", "device-1", newKey(), [], address);
+
+		expect(process.exitCode).toBe(0);
+		expect(asked.every((url) => url.startsWith(`${address}/v1/admin/`))).toBe(true);
+		expect(await enrolled()).toHaveLength(1);
+	});
+
 	it("refuses --db-path, which names a local coordinator database", async () => {
 		await enroll("group-a", "device-1", newKey(), ["--db-path", database]);
 

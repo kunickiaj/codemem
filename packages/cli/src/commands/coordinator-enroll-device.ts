@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
+	coordinatorRemoteTarget,
 	fingerprintPublicKey,
+	noteConfigAdminSecret,
 	RemoteCoordinatorRequestError,
 	RestoredAccessRefusedError,
 	readCodememConfigFile,
@@ -9,7 +11,6 @@ import {
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
-import { adminCoordinatorTarget } from "./coordinator-admin-target.js";
 import { enrollDeviceHere, enrollHostedDeviceHere } from "./this-device-db.js";
 
 interface Options {
@@ -39,6 +40,9 @@ const OFF_HERE =
 
 const OFF_HOSTED =
 	"This device, or another device with the same key, is turned off in this group. Enrolling doesn't turn it on. Turn it on in the Viewer under Advanced → Coordinator Administration, then try again.";
+
+const NO_ADMIN_SECRET =
+	"No coordinator admin secret. Set CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET, or sync_coordinator_admin_secret in the codemem config.";
 
 const ANOTHER_KEY =
 	"This group already has the device ID with a different key. Nothing was changed. Check whose device it is before you remove the old enrollment.";
@@ -103,9 +107,10 @@ async function enrollHosted(options: Options, device: Device, remoteUrl: string)
 			2,
 		);
 	// One read of the config, so the secret is checked against the settings it came from.
-	const target = adminCoordinatorTarget(readCodememConfigFile());
-	if ("problem" in target) return fail(options, "coordinator_not_configured", target.problem);
-	const { adminSecret } = target;
+	const config = readCodememConfigFile();
+	noteConfigAdminSecret(config);
+	const { adminSecret } = coordinatorRemoteTarget(config);
+	if (!adminSecret) return fail(options, "admin_secret_missing", NO_ADMIN_SECRET);
 	const answer = await enrollHostedDeviceHere({ ...device, remoteUrl, adminSecret });
 	report(options, device, answer.enrollment, answer.alreadyEnrolled);
 }
