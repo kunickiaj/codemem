@@ -3,14 +3,21 @@ import * as p from "@clack/prompts";
 import {
 	coordinatorRemoteTarget,
 	fingerprintPublicKey,
-	noteConfigAdminSecret,
 	RemoteCoordinatorRequestError,
 	RestoredAccessRefusedError,
 	readCodememConfigFile,
+	readCodememConfigFileAtPath,
 } from "@codemem/core";
 import { Command } from "commander";
+import { keepSecretChecked } from "../admin-secret-options.js";
 import { helpStyle } from "../help-style.js";
-import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
+import {
+	addConfigOption,
+	addDbOption,
+	addJsonOption,
+	emitJsonError,
+	resolveDbOpt,
+} from "../shared-options.js";
 import { enrollDeviceHere, enrollHostedDeviceHere } from "./this-device-db.js";
 
 interface Options {
@@ -19,6 +26,7 @@ interface Options {
 	publicKeyFile?: string;
 	name?: string;
 	remoteUrl?: string;
+	config?: string;
 	db?: string;
 	dbPath?: string;
 	json?: boolean;
@@ -107,8 +115,9 @@ async function enrollHosted(options: Options, device: Device, remoteUrl: string)
 			2,
 		);
 	// One read of the config, so the secret is checked against the settings it came from.
-	const config = readCodememConfigFile();
-	noteConfigAdminSecret(config);
+	const config = keepSecretChecked(
+		options.config ? readCodememConfigFileAtPath(options.config) : readCodememConfigFile(),
+	);
 	const { adminSecret } = coordinatorRemoteTarget(config);
 	if (!adminSecret) return fail(options, "admin_secret_missing", NO_ADMIN_SECRET);
 	const answer = await enrollHostedDeviceHere({ ...device, remoteUrl, adminSecret });
@@ -163,6 +172,7 @@ export function buildCoordinatorEnrollDeviceCommand() {
 		.option("--public-key-file <path>", "path to device public key")
 		.option("--name <name>", "display name")
 		.option("--remote-url <url>", "enroll on a hosted coordinator");
+	addConfigOption(command);
 	addDbOption(command);
 	addJsonOption(command);
 	return command.action(enrollDevice);

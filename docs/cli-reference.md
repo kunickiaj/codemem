@@ -575,7 +575,8 @@ devices don't accept a device that was turned on again, see
 Use `codemem coordinator device enroll <group> <device-id> --fingerprint <fingerprint>
 --public-key <key> --remote-url <url>` to enroll a device on a hosted coordinator. Without
 `--remote-url` the command writes to the local coordinator database. The admin secret comes
-from `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` or `sync_coordinator_admin_secret` in the config,
+from `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` or `sync_coordinator_admin_secret` in the config
+(`--config <path>` picks another config file),
 and codemem sends it only to the coordinator address it belongs to. The group must exist. A
 device that the group already has is reported and left unchanged. Enrolling alone shares
 nothing.

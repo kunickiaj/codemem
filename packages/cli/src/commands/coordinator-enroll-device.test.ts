@@ -6,9 +6,14 @@ import {
 	BetterSqliteCoordinatorStore,
 	createCoordinatorApp,
 	fingerprintPublicKey,
+	useAdminSecretConfig,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAdminSecretOptions } from "../admin-secret-options.js";
 import { coordinatorCommand } from "./coordinator.js";
+
+// As the CLI does at startup, so that --config is the config the secret is checked against.
+useAdminSecretOptions(coordinatorCommand);
 
 const URL = "https://coordinator.example.test";
 const SECRET = "synthetic-admin-secret";
@@ -105,6 +110,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	useAdminSecretConfig(undefined);
 	process.exitCode = 0;
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
@@ -261,5 +267,25 @@ describe("coordinator device enroll --remote-url", () => {
 
 		expect(process.exitCode).toBe(2);
 		expect(requests).toEqual([]);
+	});
+});
+
+describe("coordinator device enroll --config", () => {
+	it("reads the address and secret from the config given with --config", async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+		const other = join(dir, "other.json");
+		writeFileSync(
+			other,
+			JSON.stringify({
+				sync_coordinator_url: URL,
+				sync_coordinator_admin_secret: SECRET,
+			}),
+		);
+
+		const printed = await enroll("group-a", "device-1", newKey(), ["--config", other]);
+
+		expect(printed).toContain("Enrolled device-1 in group-a");
+		expect(printed).not.toContain(SECRET);
+		expect(await enrolled()).toHaveLength(1);
 	});
 });
