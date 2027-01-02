@@ -1,4 +1,5 @@
 import * as Select from "@radix-ui/react-select";
+import { useId } from "preact/hooks";
 
 const VALUE_PREFIX = "__codemem-select-value__:";
 
@@ -57,6 +58,8 @@ export type RadixSelectOption = {
 	value: string;
 	label: string;
 	disabled?: boolean;
+	/** What choosing it does, shown under the label in the open list only. */
+	description?: string;
 };
 
 type RadixSelectProps = {
@@ -72,6 +75,29 @@ type RadixSelectProps = {
 	triggerClassName?: string;
 	value: string;
 };
+
+function RadixSelectItem({ option }: { option: RadixSelectOption }) {
+	const descriptionId = useId();
+	return (
+		<Select.Item
+			aria-describedby={option.description ? descriptionId : undefined}
+			className="radix-select-item"
+			disabled={option.disabled}
+			title={option.label}
+			value={encodeValue(option.value)}
+		>
+			<Select.ItemText>{option.label}</Select.ItemText>
+			{option.description ? (
+				<span className="radix-select-description" id={descriptionId}>
+					{option.description}
+				</span>
+			) : null}
+			<Select.ItemIndicator className="radix-select-indicator">
+				<SelectCheckIcon />
+			</Select.ItemIndicator>
+		</Select.Item>
+	);
+}
 
 export function RadixSelect({
 	ariaLabel,
@@ -119,18 +145,7 @@ export function RadixSelect({
 				>
 					<Select.Viewport className="radix-select-viewport">
 						{options.map((option) => (
-							<Select.Item
-								key={encodeValue(option.value)}
-								className="radix-select-item"
-								disabled={option.disabled}
-								title={option.label}
-								value={encodeValue(option.value)}
-							>
-								<Select.ItemText>{option.label}</Select.ItemText>
-								<Select.ItemIndicator className="radix-select-indicator">
-									<SelectCheckIcon />
-								</Select.ItemIndicator>
-							</Select.Item>
+							<RadixSelectItem key={encodeValue(option.value)} option={option} />
 						))}
 					</Select.Viewport>
 				</Select.Content>

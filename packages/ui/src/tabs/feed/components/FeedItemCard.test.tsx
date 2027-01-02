@@ -37,7 +37,7 @@ vi.mock("../../../components/primitives/radix-select", () => ({
 		disabled?: boolean;
 		id?: string;
 		onValueChange: (value: string) => void;
-		options: Array<{ disabled?: boolean; label: string; value: string }>;
+		options: Array<{ description?: string; disabled?: boolean; label: string; value: string }>;
 		triggerClassName?: string;
 		value: string;
 	}) =>
@@ -55,7 +55,12 @@ vi.mock("../../../components/primitives/radix-select", () => ({
 			options.map((option) =>
 				h(
 					"option",
-					{ disabled: option.disabled, key: option.value, value: option.value },
+					{
+						"data-description": option.description,
+						disabled: option.disabled,
+						key: option.value,
+						value: option.value,
+					},
 					option.label,
 				),
 			),
@@ -416,7 +421,20 @@ describe("FeedItemCard metadata and controls", () => {
 		await act(async () => {
 			select.dispatchEvent(new Event("change", { bubbles: true }));
 		});
-		expect(noticeMock).toHaveBeenLastCalledWith("Only you can see this");
+		expect(noticeMock).toHaveBeenLastCalledWith(
+			"Set to Only me. Devices that already received it keep their copy.",
+		);
+	});
+
+	it.each([
+		["shared", "Devices that already received it keep their copy"],
+		["private", null],
+	])("says beside Only me what happens to copies of a %s memory", (visibility, said) => {
+		renderCard(observation({ visibility }));
+
+		const option = mount.querySelector('.feed-visibility-select option[value="private"]');
+
+		expect(option?.getAttribute("data-description") ?? null).toBe(said);
 	});
 
 	it("disables visibility changes when legacy visibility is unknown", () => {
